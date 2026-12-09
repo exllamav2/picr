@@ -1,27 +1,18 @@
-# PICR Specification
+# spec
 
-**Status: draft v0, under active design. Nothing here is stable.**
+The PICR specification.
 
-The PICR specification defines a transport-agnostic mechanism for
-cryptographic suite negotiation and migration, with downgrade-attack
-resistance as a first-class requirement.
+- `draft-v0.md` — original skeleton, superseded, kept for history.
+- `draft-v0.1.md` — current working draft. Design decisions backed by
+  research notes in `../docs/research/` (003 MLS, 004 libp2p, 005 formal
+  models, 006 DTN, 007 binding soundness, 008 migration state machine).
 
-## Documents
+Key changes from v0 to v0.1:
 
-| Doc | Contents | Status |
-|---|---|---|
-| [draft-v0.md](draft-v0.md) | Overview, negotiation record, binding patterns, migration state machine, threat model, open questions | skeleton |
-
-## Reading order
-
-1. `docs/research/gap-analysis.md`, why this exists
-2. `docs/research/log.md`, what we surveyed and what we learned
-3. `spec/draft-v0.md`, the current design
-
-## How to review
-
-- Spec review happens in `#spec` on Discord and via PRs.
-- Attack the design, not the author. If a binding pattern is
-  unsound, show the transcript.
-- Formal-verification claims require machine-checked proofs; informal
-  arguments are labelled as such.
+- `PicrSelection` removed: selection is recomputed, never transmitted.
+- P4 commitments dropped: no formal class beyond the other patterns.
+- Three properties separated: no-confusion, no-substitution, no-regression.
+- Migration state machine elevated to core protocol.
+- Threat model expanded: control-flow attacks, withholding, Terrapin
+  shape, KNOB shape, directionality.
+- Conformance vectors grown from 6 to 16 numbered cases.

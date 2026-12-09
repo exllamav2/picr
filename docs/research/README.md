@@ -1,12 +1,14 @@
-# PICR Research Notes
+# research notes
 
-Dated research artefacts. Newest decisions and analyses live here
-before they harden into spec text.
+Numbered in order of writing, not importance.
 
-| Doc | Contents |
-|---|---|
-| [log.md](log.md) | Chronological research log, sources, findings, open questions |
-| [gap-analysis.md](gap-analysis.md) | What exists, what's missing, wedge options, honest challenges |
+- `log.md` — full research log, every source surveyed.
+- `gap-analysis.md` — the market landscape and honest challenges.
+- `003-mls-negotiation.md` — MLS capability negotiation, creator-picks-best, what transfers to 1:1.
+- `004-libp2p-transcript-binding.md` — libp2p noiseHFS wire format, recompute-and-compare, the vacuum.
+- `005-formal-models.md` — KKS16/DS15/BFG19 formal models, attack taxonomy, why migration is unproven.
+- `006-dtn-prepositioned.md` — DTN/BPSec, non-interactive negotiation, withholding attacks.
+- `007-binding-soundness.md` — stripping is indistinguishable from honest weakness; the reframe.
+- `008-migration-state-machine.md` — PeerRecord, states, hysteresis, audit as load-bearing.
 
-Conventions: every claim traces to a source in `log.md`; decisions get
-their own dated entry; unresolved questions stay visible.
+These feed `../../spec/draft-v0.1.md`.
