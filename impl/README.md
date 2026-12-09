@@ -1,7 +1,7 @@
 # impl/
 
 Reference implementation, **not started**. Blocked on spec stabilisation
-(see `spec/draft-v0.md` open questions).
+(see `spec/draft-v0.1.md` open questions).
 
 When built, this directory will contain a small, dependency-light
 implementation sufficient to:

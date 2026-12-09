@@ -136,3 +136,10 @@ surgery beyond inserting the record?
   leaning: floor is local, only the OFFER needs integrity. Verify.
 - OQ-C: capability bulletins in interactive settings: worth supporting
   as an optimisation (skip discovery phase) or out of scope?
+
+Status after spec v0.1 revision: OQ-B is resolved as leaned. Only the
+offer needs integrity; learned per-peer floors are local state checked
+after the shared predicate (spec §5). OQ-A moved to 008 §6.1, where
+hysteresis turned out to be a fleet-heterogeneity question rather than
+an attacker defence. The indistinguishability vector asked for in §5 is
+V20.

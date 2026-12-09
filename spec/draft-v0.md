@@ -1,4 +1,4 @@
-# PICR specification draft v0 — SUPERSEDED by draft-v0.1.md
+# PICR specification draft v0 (SUPERSEDED by draft-v0.1.md)
 
 **Status: skeleton. Design decisions marked `[OPEN]` are unresolved.**
 

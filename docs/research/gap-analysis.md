@@ -1,6 +1,6 @@
-# Gap Analysis, where MOSAIC could actually contribute
+# Gap Analysis, where PICR could actually contribute
 
-Date: 2026-12-09. Based on notes/000-research-log.md.
+Date: 2026-12-09. Based on log.md.
 
 ## What is already solved (do not rebuild)
 
@@ -8,7 +8,7 @@ Date: 2026-12-09. Based on notes/000-research-log.md.
 |---|---|---|
 | PQ primitives (ML-KEM/ML-DSA/SLH-DSA) | OpenSSL 3.5, AWS-LC, BoringSSL, rustls, liboqs | Commoditised |
 | TLS suite negotiation + downgrade | TLS 1.3 transcript binding + DOWNGRD sentinel | Solved *inside TLS only* |
-| Hybrid KEM in TLS | draft-ietf-tls-ecdhe-mlkem → RFC 9954; ~50-63% deployment | Deploying now |
+| Hybrid KEM in TLS | draft-ietf-tls-ecdhe-mlkem → RFC 10024 (Aug 2026); about 44% of responding Tranco top-1M sites negotiate X25519MLKEM768 (Helme, June 2026), 54% support PQ key exchange (F5 Labs, Sept 2026) | Deploying now |
 | Group messaging negotiation | MLS capabilities + creator-picks-best (RFC 9420/9750) | Solved *for MLS groups* |
 | PQ in Noise patterns | hfs modifier, PQNoise paper, noise-hybrid | Pattern-level only, no negotiation |
 | Signal's upgrade | PQXDH versioned rollout + formal verification | Bespoke, app-level |

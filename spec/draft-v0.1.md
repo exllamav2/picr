@@ -1,7 +1,7 @@
-# PICR Specification — draft v0.1
+# PICR Specification, draft v0.1
 
 **Status: working draft. Supersedes draft-v0.md. Design decisions here
-are backed by the analyses in `docs/research/` 003-008; unresolved
+are backed by the analyses in `docs/research/` 003 to 009; unresolved
 items are marked `[OPEN]` and listed in §11.**
 
 This draft restructures v0 around what the research phase established:
@@ -25,7 +25,7 @@ Non-goals unchanged from v0: no new primitives, no TLS internals, no PKI.
 ## 2. Terminology and formal grounding
 
 Following Bhargavan, Brzuska, Fournet, Green, Kohlweiss, Zanella-Béguelin
-[KKS16] and Dowling-Stebila [DS15] (see 005-formal-models.md for exact
+[BBF+16] and Dowling-Stebila [DS15] (see 005-formal-models.md for exact
 definitions):
 
 - **`Nego(cfg, cfg')`**: the suite that would be negotiated absent an
@@ -61,13 +61,15 @@ is the part no prior formal framework covers (005 §5).
   suite feeds the key schedule (003 §4.1). A transmitted `PicrSelection`
   asserting "we agreed on X" is attack surface, not evidence.
 - **D3. Ordered offers plus a floor are mandatory, not optional.**
-  Set-valued `Nego` without a floor makes downgrade security vacuous
-  [KKS16 §3].
+  [BBF+16 §3] allows `Nego` to be set-valued; with a set-valued `Nego`
+  and no floor, stripping to any mutually supported weak suite is not a
+  downgrade by definition. Ordered offers plus a floor is PICR's response
+  to that, not something the paper itself mandates (005 §1.1).
 - **D4. Version downgrade is a separate problem.** Meta-negotiation
   cannot be protected by the transcript of the version being negotiated
   away from; it needs a signal the fallback version authenticates, or
-  out-of-band pinning [KKS16 Def. 14/Thm. 11].
-- **D5. Downgrade protection is directional.** [KKS16] `DP` is a
+  out-of-band pinning [BBF+16 Def. 14/Thm. 11].
+- **D5. Downgrade protection is directional.** [BBF+16] `DP` is a
   predicate on ordered (local, peer) pairs. Per-direction floors are the
   default in the model, not a hack.
 - **D6. Breakdown resilience is a separate property.** Hybrid combiners
@@ -103,7 +105,21 @@ Suite ordering is policy input, not a property of the suite. Hybrid vs
 pure-PQ is the normal incomparable case: classical-assumption
 conservatism vs confidentiality-only are both defensible rankings. The
 policy id makes the ranking explicit so implementations cannot silently
-disagree (003, Implications §4). Registry of initial policies TBD `[OPEN]`.
+disagree (003, Implications §4).
+
+Each `rank_policy_id` MUST define a total order over the suites it
+covers. The incomparability between hybrid and pure-PQ is resolved by
+*choosing a policy*, not left inside one; a partial order would make
+"is this suite at or above the floor" undefined. Consequences:
+
+- An offer's `suites` list MUST be sorted strongest first under its own
+  declared policy. An offer that is not is malformed and MUST be
+  rejected (vector V19). Without this rule a peer could declare one
+  policy and order its list by another.
+- "Suite s satisfies floor f" means s is not ranked below f under the
+  policy in question.
+
+Registry of initial policies TBD `[OPEN]`.
 
 ### 4.2 floor
 
@@ -124,11 +140,36 @@ integer" is a live failure mode (003, citing the MLS resync analysis).
 The core mechanism, replacing any transmitted selection (004 §4.5, §9.1):
 
 ```
-expected(local_offered, peer_offered) =
-    first s in initiator_offered.suites that appears in
-    responder_offered.suites
+expected(I, R) =                      // I = initiator offer, R = responder offer
+    for s in I.suites, in order:      // strongest first under I.rank_policy_id
+        if s in R.suites
+           and s satisfies I.floor under I.rank_policy_id
+           and s satisfies R.floor under R.rank_policy_id:
+            return s
+    return NONE                       // no mutually acceptable suite: abort
+
 actual == expected  or  abort before first application data
 ```
+
+`expected` is a function of the two authenticated offers only, so both
+peers compute the same value. Design choices, stated so they can be
+argued with:
+
+- **Initiator's ranking picks.** When the two policies disagree about
+  order, the initiator's order decides. Each side is still protected by
+  its own floor, evaluated under its own policy, so neither side can be
+  pushed below what it declared acceptable. The responder's
+  disagreement about order is about preference above its floor, not
+  about safety. (Alternative: abort when the policy ids differ. Simpler
+  to analyse, worse for interop during migration. `[OPEN]`)
+- **Learned per-peer floors are not in `expected`.** The floors in the
+  offers are each side's declared will. The floor a peer has *learned*
+  about the other side (§7) is local state the other side never sees, so
+  it cannot be part of a shared computation. After `expected` passes,
+  each side checks the result against its learned floor for this peer
+  and applies the state machine verdict (REFUSE or DEGRADE_LOG). This
+  answers 007 OQ-B: only the offer needs integrity; learned floors are
+  local.
 
 Normative requirements:
 
@@ -176,21 +217,41 @@ these three (005 §6.1).
 The core protocol. Full semantics in 008-migration-state-machine.md;
 normative summary:
 
-- Per-peer records: state ∈ {DISCOVER, CLASSICAL, HYBRID, PQ_ONLY,
-  DEGRADED}, floor, bounded observation log, elevation timestamp, policy
-  epoch.
-- Elevation requires authenticated evidence; hysteresis_n confirmations
-  before elevation (default 1, policy-tunable).
-- Regression below floor is always visible: REFUSE or DEGRADE_LOG per
-  policy, never silent. Regression observed through authenticated
-  capability channels is never a network attack (only the peer's own
-  signature can narrow capabilities, 003 §6); it is a policy event
-  triggering identity-continuity re-verification.
-- Decay is downward-only and logged.
+This is per-peer trust-on-first-use pinning, the same idea as HSTS
+applied to suites. The idea is not new and we do not claim it is; the
+known ways pinning fails (HPKP lockout, first-contact exposure, expiry
+attacks) shape the rules below. See 009-prior-art-pinning.md.
+
+- Per-peer records: state ∈ {DISCOVER, HYBRID, PQ_ONLY, DEGRADED},
+  floor, floor source (STATIC or LEARNED), bounded observation log,
+  refresh timestamp, policy epoch.
+- Evidence is asymmetric (008 §2). Upward evidence (an authenticated
+  handshake at a stronger suite) is unforgeable. Downward evidence is
+  indistinguishable from stripping and MUST NOT change state; it is
+  logged only. v0's CLASSICAL state is removed for this reason.
+- Elevation requires authenticated upward evidence, `hysteresis_n`
+  times (default 1). Hysteresis exists for fleets behind one identity,
+  not as an attacker defence (008 §6.1).
+- PQ_ONLY requires the peer's own authenticated floor excluding hybrid.
+  There is no clock-driven transition: ending a migration window is an
+  operator change to the global or static floor, made deliberately and
+  logged. A floor raised without evidence from the peer is how HPKP
+  locked operators out.
+- STATIC floors (operator configured, like the HSTS preload list) apply
+  from first contact and never decay. LEARNED floors expire after
+  `max_age` without refresh; every authenticated handshake at or above
+  the floor refreshes them.
+- Regression below a learned floor is always visible: REFUSE or
+  DEGRADE_LOG per policy, never silent. Regression observed through
+  authenticated capability channels is never a network attack (only the
+  peer's own signature can narrow capabilities, 003 §6); it is a policy
+  event triggering identity-continuity re-verification.
+- Operators MUST have an audited per-peer reset to DISCOVER.
 - Every transition emits an audit record. The audit trail is load-bearing,
-  not optional (008 §5): it is the forensic answer to "when did we accept
-  classical with peer X, and why", and the measurement data for ecosystem
-  migration progress.
+  not optional (008 §8): it is the forensic answer to "when did we accept
+  classical with peer X, and why", the detector for the expiry-then-strip
+  attack (008 §7), and the measurement data for ecosystem migration
+  progress.
 
 The formal justification (005 §6.4): a per-handshake proof does not
 compose into migration security. An adversary presenting classical-only
@@ -253,7 +314,15 @@ Honesty section, because the marketing version of this space is crowded:
    detectable, not preventable.
 4. Per-handshake security does not compose into migration security by
    itself; the state machine is required, and its parameters (hysteresis,
-   decay) are policy, not constants.
+   max_age) are policy, not constants.
+5. Per-peer learned floors are not a new idea. HSTS, HPKP, TACK and SSH
+   known_hosts all pin something learned on first contact (009). What
+   PICR may add is a formal treatment of how per-handshake downgrade
+   security composes with learned floors over a migration; that claim
+   stands or falls on the formal work, which does not exist yet.
+6. An attacker who can block a relationship for longer than `max_age`
+   can wait out a learned floor and strip the next handshake. PICR
+   detects this in the audit log; it does not prevent it.
 
 ## 10. Conformance vectors
 
@@ -276,29 +345,49 @@ Catalogue lives in `tests/`. Current list (sources in parentheses):
 - V15 parameter-strength downgrade within a suite label (KNOB shape) → fail
 - V16 stale-serial bulletin replay (withholding simulation) → audit flag
 - V17 forced transport escape (e.g. Noise→TLS) → known-fail documentation
+- V18 expected suite allowed by both offers but below the learned floor
+  for this peer → REFUSE or DEGRADE_LOG per policy, audit entry either way
+- V19 `suites` not sorted per declared `rank_policy_id` → reject as malformed
+- V20 classical-only handshake with a DISCOVER peer → accept at floor,
+  audit entry, state unchanged (the indistinguishability case, 007 §2)
+- V21 learned floor expires, next contact below prior state → accept per
+  floor, audit flag "post-expiry first contact below prior state"
+- V22 peer reaches HYBRID, migration window ends, peer never declares a
+  PQ-only floor → state stays HYBRID (no clock-driven elevation)
 
 ## 11. Open questions
 
 1. rank_policy_id registry contents and governance.
 2. Hysteresis defaults; re-elevation evidence strength (OQ-SM1/2).
 3. Multi-device identities behind load balancers (OQ-SM3).
-4. picr_version pinning mechanism (§7.4).
-5. Bulletin format: embed migration hints or stay pure capability (OQ-DTN1).
-6. Cross-setting freshness for sometimes-interactive peers (OQ-DTN2).
-7. Formal verification target: machine-check R1-R5 + state machine in
+4. `max_age` default, and whether a peer may ask to be forgotten
+   (the HSTS `max-age=0` equivalent) (OQ-SM4/5).
+5. TACK-style learned floor lifetime and report-only soak before
+   REFUSE (OQ-SM6/7).
+6. Differing `rank_policy_id` between peers: initiator's order decides
+   (current text) or abort (§5).
+7. picr_version pinning mechanism (§7.4).
+8. Bulletin format: embed migration hints or stay pure capability (OQ-DTN1).
+9. Cross-setting freshness for sometimes-interactive peers (OQ-DTN2).
+10. Formal verification target: machine-check R1-R5 + state machine in
    Tamarin or ProVerif. No collaborator yet.
 
 ## References
 
-- [KKS16] Bhargavan, Brzuska, Fournet, Green, Kohlweiss, Zanella-Béguelin,
+- [BBF+16] Bhargavan, Brzuska, Fournet, Green, Kohlweiss, Zanella-Béguelin,
   "Downgrade Resilience in Key-Exchange Protocols", IEEE S&P 2016, eprint 2016/072.
 - [DS15] Dowling, Stebila, "Modelling Ciphersuite and Version Negotiation
   in the TLS Protocol", ACISP 2015.
 - [BFG19] Brendel, Fischlin, Günther, "Breakdown Resilience of Key Exchange
   Protocols", ESORICS 2019.
-- [BCK23] Badertscher, Ciampi, Kiayias, "Agile Cryptography: A UC Approach",
+- [BCK23] Badertscher, Ciampi, Kiayias, "Agile Cryptography: A Universally Composable Approach",
   TCC 2023, eprint 2022/1367.
-- [AR18] Alashwali, Rasmussen, taxonomy of downgrade attacks (see 005).
-- RFC 9420/9750 (MLS), RFC 9171-9173 (BP/BPSec), draft-burleigh-dtnwg-dtka.
+- [AR18] Alashwali, Rasmussen, "What's in a Downgrade? A Taxonomy of
+  Downgrade Attacks in the TLS Protocol and Application Protocols Using
+  TLS", ATCS 2018 (SecureComm 2018 workshop), arXiv:1809.05681.
+- RFC 9420/9750 (MLS), RFC 9171-9173 (BP/BPSec), draft-burleigh-dtnwg-dtka-02
+  (expired individual draft, 2018).
 - libp2p specs #727/#716/#446, py-libp2p #1310 (see 004).
 - Tanchev, Self-Auth-DTN (see 006).
+- RFC 6797 (HSTS), RFC 7469 (HPKP), draft-perrin-tls-tack-02 (TACK),
+  RFC 6962/9162 (CT); see 009 for the full prior-art survey.

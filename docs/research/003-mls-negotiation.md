@@ -1,12 +1,12 @@
-# 003 — MLS ciphersuite negotiation and version migration
+# 003: MLS ciphersuite negotiation and version migration
 
-Date: 2026-12-09. Sources read in full: **RFC 9420** (July 2023, <https://www.rfc-editor.org/rfc/rfc9420.txt>), **RFC 9750** (March 2025, <https://www.rfc-editor.org/rfc/rfc9750.txt>), **draft-ietf-mls-pq-ciphersuites-08** (2026-12-07, <https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/>), plus the non-normative IETF 120 MLS "Resync Risks" slides (<https://datatracker.ietf.org/doc/slides-120-mls-resync-risks/>). RFC 9420 errata were checked; none touch §§7, 10, 11, 12.1, 12.4 or 13.
+Date: 2026-12-09. Sources read in full: **RFC 9420** (July 2023, <https://www.rfc-editor.org/rfc/rfc9420.txt>), **RFC 9750** (April 2025, <https://www.rfc-editor.org/rfc/rfc9750.txt>), **draft-ietf-mls-pq-ciphersuites-08** (2026-12-07, <https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/>), plus the non-normative IETF 120 MLS "Resync Risks" slides (<https://datatracker.ietf.org/doc/slides-120-mls-resync-risks/>). RFC 9420 errata were checked; none touch §§7, 10, 11, 12.1, 12.4 or 13.
 
 ---
 
 ## 1. Three properties, not one
 
-TLS 1.3 fuses these; MLS splits them across different messages; PICR currently blends them in I1–I3.
+TLS 1.3 fuses these; MLS splits them across different messages; PICR currently blends them in I1 to I3.
 
 | | Property | MLS mechanism |
 |---|---|---|

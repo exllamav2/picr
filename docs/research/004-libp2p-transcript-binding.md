@@ -1,4 +1,4 @@
-# 004 — libp2p noiseHFS and transcript-bound security protocol negotiation
+# 004: libp2p noiseHFS and transcript-bound security protocol negotiation
 
 Date: 2026-12-09. Sources: libp2p/specs #727, #716, #723, #446;
 libp2p/js-libp2p #3761/#3762; libp2p/py-libp2p #1310; libp2p/rust-libp2p #6481.
@@ -21,7 +21,7 @@ matters.
    is the one that would become normative.
 
 Most important finding: **the mechanism PICR is generalising has no normative
-spec anywhere** — only prose in a closed PR, code behind an off-by-default flag
+spec anywhere**: only prose in a closed PR, code behind an off-by-default flag
 in one Python PR, and a recommendation in an unmerged draft's security
 considerations.
 
@@ -44,7 +44,7 @@ format is converging, the security mechanism is not.
 
 ## 2. noiseHFS wire format (the transport PICR would bind into)
 
-From #727's diff: `-> e, e1` / `<- e, ee, ekem1, s, es` / `-> s, se` — Noise
+From #727's diff: `-> e, e1` / `<- e, ee, ekem1, s, es` / `-> s, se`: Noise
 `XX` with the HFS modifier.
 
 - `e1`: initiator's ML-KEM-768 encapsulation key, **1184 B**.
@@ -74,8 +74,8 @@ any suite-name edit MUST bump the protocol ID (specs#727, 2026-10-25).
 multistream-select runs in plaintext before any handshake. The dialer sends a
 protocol ID; the responder echoes it or answers `na`; the dialer may retry.
 There is no authentication. So an on-path attacker rewrites the hybrid ID, the
-genuine listener answers `na`, the dialer falls back, and — the part that
-matters — **both peers complete a valid, mutually authenticated classical
+genuine listener answers `na`, the dialer falls back, and the part that
+matters is that **both peers complete a valid, mutually authenticated classical
 session.** The downgrade is a *control-flow* attack: the attacker does not
 corrupt any handshake bytes, it causes a different handshake to run. That is
 why the prologue-binding idea was tried and withdrawn (#727 comment,
@@ -129,34 +129,34 @@ valid for the other; that pair ships as a cross-implementation vector. PICR's
 
 ### 4.3 Two bindings, with exact signed bytes
 
-**`extension` variant** — a second signature, `transcript_sig` (field 5):
+**`extension` variant**: a second signature, `transcript_sig` (field 5):
 
 ```text
 sig = Sign_idkey( b"noise-libp2p-transcript:" || h || canonical(protocols) )
 ```
 
-**`identity` variant** — folds the binding into the existing `identity_sig`:
+**`identity` variant**: folds the binding into the existing `identity_sig`:
 
 ```text
 sig = Sign_idkey( b"noise-libp2p-static-key:" || s_pub || h || canonical(protocols) )
 ```
 
 The identity variant is the more interesting one for PICR. Its stated
-motivation is *not* the multistream attacker — `paschal533` concedes the extra
+motivation is *not* the multistream attacker: `paschal533` concedes the extra
 signature "adds nothing" there, because a list inside a payload already
 AEAD-bound to `h` cannot be altered, reordered, replayed or spliced. The reason
 to keep it is that the stock `identity_sig` is **session-independent**: it
 covers a prefix plus the static public key and no transcript or nonce. It is a
 replayable statement about a long-lived key. Folding `h` in makes the identity
 key demonstrably live in this session, which is exactly what a post-quantum
-identity key (ML-DSA) needs — otherwise hybrid Noise is PQ-confidential but
+identity key (ML-DSA) needs; otherwise hybrid Noise is PQ-confidential but
 still classical-authenticated, and a recovered X25519 static key plus a
 replayed signature impersonates the peer for the lifetime of the identity key.
 So the binding is **two fixes for one field**: downgrade detection and
 static-key-recovery replay resistance.
 
 Cost: `identity` is a flag day. A peer that sends no list signed a different
-message and fails at signature verification, *before any mode is consulted* —
+message and fails at signature verification, *before any mode is consulted*:
 `warn` cannot soften it. It therefore requires its own protocol ID (`0.3.0`),
 and Python refuses to construct the identity variant on `/noise` at all, because
 `/noise` cannot carry a second incompatible meaning.
@@ -189,7 +189,7 @@ expected == actual_protocol  →  ok
 ```
 
 `actual_protocol` comes from local transport configuration, not from the
-multistream result — the transport already knows which encrypter it is. So the
+multistream result; the transport already knows which encrypter it is. So the
 check is "does my belief about what we are running match what both signed
 offers imply", and it is symmetric in outcome without either side sending the
 answer.
@@ -204,7 +204,7 @@ Timing is deliberately asymmetric:
 Modes: `off` / `warn` / `enforce`, default `enforce`. `warn` logs and proceeds.
 Crucially, **a binding that is present but malformed aborts in every mode**, and
 an `extension` binding with exactly one of the two fields present is treated as
-malformed, not as "old peer" — both fields travel under the handshake AEAD, so
+malformed, not as "old peer", since both fields travel under the handshake AEAD, so
 an on-path attacker cannot produce the half-state. An *absent* binding is
 indistinguishable from an older peer and is never an attack, in any mode.
 
@@ -228,7 +228,7 @@ Not caught:
 
 Also out of scope: protection when only one peer implements it, and the
 `_PatternXXWithCerthashes` WebTransport path, which reimplements the handshake
-inline and never routes through the helpers — a fail-open by construction.
+inline and never routes through the helpers, a fail-open by construction.
 
 **Evidence quality.** The first harness flag reported success in every mode
 while exercising nothing, because the option went into the wrong constructor
@@ -262,7 +262,7 @@ negotiated. multistream-select's rule is: dialer proposes in preference order,
 responder echoes or `na`, dialer retries. The recomputation matches exactly
 **provided** (a) the dialer advertises its full configured list, in order, and
 (b) it stops at the first acceptance. libp2p's upgrader does both. PICR must make
-it normative — an implementation that proposes lazily or a subset silently
+it normative: an implementation that proposes lazily or a subset silently
 diverges between the "configured" list in the payload and the "actually offered"
 list on the wire, and the check becomes vacuous. Concrete vector:
 *offer-set ≠ advertised-set must fail*.
@@ -272,8 +272,8 @@ The precedent is [specs#446](https://github.com/libp2p/specs/pull/446), merged
 ALPN; Noise carries `stream_muxers` (field 2) in the same payload, responder list
 in message 2 and initiator's in message 3, with "the first item from the
 initiator's list that both parties support… if there is no overlap the handshake
-MUST fail." Same predicate, same protobuf, already merged, for a different field
-— and no anti-downgrade check at all. libp2p has had the *carrier* for P2 since
+MUST fail." Same predicate, same protobuf, already merged, for a different field,
+and no anti-downgrade check at all. libp2p has had the *carrier* for P2 since
 2022 and only noticed the *security property* in 2026. Good evidence that the
 binding pattern, not the transport plumbing, is the missing piece.
 
@@ -306,7 +306,7 @@ differ" bugs.
 
 **9.2 Downgrade resilience is a control-flow property, not an integrity
 property.** The sharpest generalisable lesson: prologue binding, hash
-commitments and transcript claims all fail for the same reason — the downgraded
+commitments and transcript claims all fail for the same reason: the downgraded
 session runs *different code*. This is direct evidence on **P4**: a commitment
 scheme in the negotiation layer does not help if the attacker can move the
 session to a suite whose implementation never checks it. P4 works only if the
@@ -326,7 +326,7 @@ message-3 is the pattern to copy.
 **9.4 Adopt the identity-fold, and say why.** PICR's open question 2 now has a
 concrete answer: transcript coverage inside the AEAD is sufficient for
 *downgrade*, but folding the transcript into the identity signature is what
-makes the identity key session-live — a prerequisite for PQ authentication and
+makes the identity key session-live, a prerequisite for PQ authentication and
 for resisting static-key-recovery replay. Recommend one signature covering
 `transcript ‖ canonical(offers)`, on a dedicated protocol ID.
 
@@ -336,7 +336,7 @@ shows the failure mode of omitting them: with no authenticated floor the only
 policy is "offer exactly one suite", which partitions mixed fleets. The
 record-format lesson is that **any negotiation-relevant field must be inside the
 signed canonical encoding**, so `floor` should be a field *inside* the signed
-offer, not a sibling — a separately transported `floor` is the Terrapin shape.
+offer, not a sibling: a separately transported `floor` is the Terrapin shape.
 
 **9.6 Free conformance vectors.** Adopt with attribution: the
 `['ab','c']` / `['a','bc']` collision; the `/noise-interop-phantom/1.0.0`
@@ -350,6 +350,6 @@ them normative deliberately scope them out and point at `/noise`. Best and worst
 news at once: the vacuum is real and libp2p has said publicly where the fix
 belongs, but the first adopter is a research branch, the lifecycle is at Stage
 1A, and a simpler competing answer (strict mode) is already shipping. PICR's
-differentiator should be what libp2p has not built — per-peer floors, migration
-state, and the out-of-transport case (P3) — not a re-derivation of the recompute
-predicate.
+differentiator should be what libp2p has not built, namely per-peer floors,
+migration state, and the out-of-transport case (P3), rather than a re-derivation
+of the recompute predicate.

@@ -1,4 +1,4 @@
-# 006 — DTN, BPSec, and pre-positioned negotiation
+# 006: DTN, BPSec, and pre-positioned negotiation
 
 Date: 2026-12-09. Sources: RFC 9171, RFC 9172, RFC 9173,
 draft-burleigh-dtnwg-dtka-02, Tanchev STINT 2026 + Self-Auth-DTN repo,
@@ -63,7 +63,8 @@ planned communication windows instead of demanding interactivity.**
 
 ## 4. Tanchev Self-Auth-DTN: the sharpest prior art
 
-github.com/MartinTanchev/Self-Auth-DTN (v0.9.0, `no_std`, PQ by default,
+github.com/MartinTanchev/Self-Auth-DTN (v0.9.0, `no_std`, real PQ behind the optional `pq` feature using ML-DSA-65
+and ML-KEM-1024; default build uses a mock,
 Tamarin models, tested against uD3TN) does something more radical:
 **identity without bulletins at all.**
 
