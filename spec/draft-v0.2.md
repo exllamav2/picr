@@ -716,7 +716,11 @@ Known weaknesses:
   classical session creates a binding-only record, so an attacker who
   completes bound classical PICR sessions under many identities can
   fill the store and keep new honest peers from being pinned. Live
-  pins are never evicted, so existing protection is kept.
+  pins are never evicted, so existing protection is kept. An
+  implementation SHOULD NOT rescan a full store on every new peer
+  when no record can have expired yet; keeping the earliest possible
+  expiry time as a lower bound makes that check constant time (the
+  reference code does this, see `docs/benchmarks.md`).
 - **Cross-transport binding lockout.** A binding pin plus
   `on_binding_lost = Refuse` plus keying by peer alone can lock out
   an honest peer whose transports differ in binding support. Key by

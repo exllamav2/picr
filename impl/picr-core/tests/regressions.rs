@@ -643,3 +643,55 @@ fn post_expiry_binding_loss_is_reported() {
     let later = store.observe(&"peer", &session(20, Some(CLASSICAL), true, false), &reg);
     assert!(finding_actions(&later).contains(&(Finding::PostExpiryBindingLost, Action::Log)));
 }
+
+// Cost fix: a full store of live pins skipped nothing and rescanned every
+// record on each new peer. The purge now keeps a lower bound on the next
+// possible expiry. These pin that the bound never hides a stale record.
+#[test]
+fn purge_bound_covers_restored_stale_record() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        capacity: 1,
+        max_age: 10,
+        ..PinPolicy::default()
+    });
+    let old = Pin {
+        level: 5,
+        binding: true,
+        last_refreshed: 0,
+    };
+    assert!(store.restore("old", old, 20));
+    let out = store.observe(&"new", &session(20, Some(HYBRID5), true, true), &reg);
+    assert!(kinds(&out).contains(&EventKind::Expired {
+        level: 5,
+        binding: true,
+    }));
+    assert!(!kinds(&out).contains(&EventKind::StoreFull));
+    assert!(store.pin(&"new", 20).is_some());
+}
+
+#[test]
+fn purge_bound_is_recomputed_after_a_purge() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        capacity: 2,
+        max_age: 100,
+        ..PinPolicy::default()
+    });
+    store.observe(&"a", &session(0, Some(HYBRID5), true, true), &reg);
+    store.observe(&"b", &session(50, Some(HYBRID5), true, true), &reg);
+    // Full and nothing stale yet: StoreFull, no purge events.
+    let early = store.observe(&"x", &session(99, Some(HYBRID5), true, true), &reg);
+    assert_eq!(kinds(&early), vec![EventKind::StoreFull]);
+    // At 100 only "a" is stale.
+    let first = store.observe(&"c", &session(100, Some(HYBRID5), true, true), &reg);
+    assert!(store.pin(&"a", 100).is_none());
+    assert!(store.pin(&"c", 100).is_some());
+    assert!(!kinds(&first).contains(&EventKind::StoreFull));
+    // At 149 nothing is stale; at 150 "b" is.
+    let mid = store.observe(&"y", &session(149, Some(HYBRID5), true, true), &reg);
+    assert_eq!(kinds(&mid), vec![EventKind::StoreFull]);
+    let second = store.observe(&"d", &session(150, Some(HYBRID5), true, true), &reg);
+    assert!(!kinds(&second).contains(&EventKind::StoreFull));
+    assert!(store.pin(&"d", 150).is_some());
+}

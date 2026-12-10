@@ -247,10 +247,22 @@ pub struct PinStore<K> {
     policy: PinPolicy,
     pins: HashMap<K, Pin>,
     static_pins: HashMap<K, u8>,
+    /// No stored record can be stale before this time. Kept as a lower
+    /// bound (refreshes only move `last_refreshed` forward and removals
+    /// only drop records), so `purge` can skip its O(n) scan when the
+    /// store is full of live pins. It changes cost, never behavior.
+    no_stale_before: Time,
 }
 
 fn is_stale(policy: &PinPolicy, p: &Pin, now: Time) -> bool {
     now.saturating_sub(p.last_refreshed) >= policy.max_age
+}
+
+/// The earliest time `p` can be stale. Saturates: a record whose expiry
+/// would overflow can never be stale, and `Time::MAX` only makes `purge`
+/// scan when `now` is `Time::MAX`, which is conservative.
+fn stale_at(policy: &PinPolicy, p: &Pin) -> Time {
+    p.last_refreshed.saturating_add(policy.max_age)
 }
 
 fn event<K: Clone>(peer: &K, s: &Session, kind: EventKind) -> AuditEvent<K> {
@@ -288,6 +300,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             policy,
             pins: HashMap::new(),
             static_pins: HashMap::new(),
+            no_stale_before: Time::MAX,
         })
     }
 
@@ -427,6 +440,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                 binding: false,
                 last_refreshed: now,
             };
+            self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &fresh));
             self.pins.insert(peer.clone(), fresh);
         }
         let pin = self.pins.get_mut(peer).expect("present or inserted above");
@@ -448,8 +462,12 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
 
     /// Remove every stale record. Returns how many were removed.
     fn purge(&mut self, now: Time, events: &mut Vec<AuditEvent<K>>) -> usize {
+        if now < self.no_stale_before {
+            return 0;
+        }
         let before = self.pins.len();
         let policy = &self.policy;
+        let mut next = Time::MAX;
         self.pins.retain(|k, p| {
             let stale = is_stale(policy, p, now);
             if stale {
@@ -458,9 +476,12 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                     binding: p.binding,
                 };
                 events.push(maintenance(k, now, kind));
+            } else {
+                next = next.min(stale_at(policy, p));
             }
             !stale
         });
+        self.no_stale_before = next;
         before - self.pins.len()
     }
 
@@ -528,6 +549,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
         if !self.pins.contains_key(&peer) && self.pins.len() >= self.policy.capacity {
             return false;
         }
+        self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &pin));
         self.pins.insert(peer, pin);
         true
     }
