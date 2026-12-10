@@ -243,6 +243,7 @@ pub struct Pin {
     pub last_refreshed: Time,
 }
 
+#[derive(Clone)]
 pub struct PinStore<K> {
     policy: PinPolicy,
     pins: HashMap<K, Pin>,
