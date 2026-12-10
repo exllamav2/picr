@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    echo "usage: $0 [seed-count] [cases-per-seed] [first-seed]" >&2
+}
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    usage
+    exit 0
+fi
+if (($# > 3)); then
+    usage
+    exit 2
+fi
+
+seed_count=${1:-50}
+cases_per_seed=${2:-200}
+first_seed=${3:-0}
+
+if ! [[ "$seed_count" =~ ^[0-9]+$ ]] || ((seed_count == 0)); then
+    echo "seed-count must be a positive integer" >&2
+    usage
+    exit 2
+fi
+if ! [[ "$cases_per_seed" =~ ^[0-9]+$ ]] || ((cases_per_seed == 0)); then
+    echo "cases-per-seed must be a positive integer" >&2
+    usage
+    exit 2
+fi
+if ! [[ "$first_seed" =~ ^[0-9]+$ ]]; then
+    echo "first-seed must be a nonnegative integer" >&2
+    usage
+    exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+impl="$root/impl"
+pyroot="$impl/picr-py"
+bin="${CARGO_TARGET_DIR:-$impl/target}/debug/examples/gen_traces"
+
+echo "building gen_traces"
+cargo build --manifest-path "$impl/Cargo.toml" -p picr-core --example gen_traces --quiet
+
+if [[ ! -x "$bin" ]]; then
+    echo "generator binary not found at $bin" >&2
+    exit 1
+fi
+
+traces=$(mktemp -d "${TMPDIR:-/tmp}/picr-diff.XXXXXX")
+cleanup() {
+    status=$?
+    if [[ $status -eq 0 && "${KEEP_DIFF_TRACES:-0}" != "1" ]]; then
+        rm -rf "$traces"
+    else
+        echo "traces kept in $traces" >&2
+    fi
+}
+trap cleanup EXIT
+
+passing_seeds=0
+failing_seeds=0
+failed_seed_list=()
+total_pin_cases=0
+total_pin_steps=0
+total_nego_expected=0
+total_nego_verify=0
+SECONDS=0
+
+for ((offset = 0; offset < seed_count; offset++)); do
+    seed=$((first_seed + offset))
+    trace="$traces/seed-$seed.json"
+    log="$traces/seed-$seed.log"
+
+    "$bin" --seed "$seed" --cases "$cases_per_seed" >"$trace"
+    counts=$(python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["expected"]), len(d["nego"]["verify"]))' "$trace")
+    read -r pin_cases pin_steps nego_expected nego_verify <<<"$counts"
+
+    total_pin_cases=$((total_pin_cases + pin_cases))
+    total_pin_steps=$((total_pin_steps + pin_steps))
+    total_nego_expected=$((total_nego_expected + nego_expected))
+    total_nego_verify=$((total_nego_verify + nego_verify))
+
+    if (cd "$pyroot" && PICR_DIFF_TRACES="$trace" python3 tests/test_differential.py >"$log" 2>&1); then
+        echo "seed $seed: ok ($pin_cases cases, $pin_steps steps)"
+        passing_seeds=$((passing_seeds + 1))
+    else
+        echo "seed $seed: FAILED" >&2
+        sed -n '1,120p' "$log" >&2
+        echo "seed $seed: full log is $log" >&2
+        failing_seeds=$((failing_seeds + 1))
+        failed_seed_list+=("$seed")
+    fi
+done
+
+echo "summary"
+echo "  seeds passed: $passing_seeds"
+echo "  seeds failed: $failing_seeds"
+echo "  pin cases: $total_pin_cases"
+echo "  pin steps: $total_pin_steps"
+echo "  nego expected cases: $total_nego_expected"
+echo "  nego verify cases: $total_nego_verify"
+echo "  elapsed: ${SECONDS}s"
+
+if ((failing_seeds > 0)); then
+    echo "  failing seeds: ${failed_seed_list[*]}"
+    exit 1
+fi

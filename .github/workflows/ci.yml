@@ -25,6 +25,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p picr-demo
+      - run: ../tools/difftest.sh 20 200
       - run: cargo test -p picr-core -- --ignored --list
 
   python:

@@ -88,3 +88,13 @@ expire more than one record, because purge order is unspecified.
   field when it has one: `version`, `level`, `count`, or `suite` for
   `OfferError`; `expected` and `actual` for `Mismatch`; and a nested
   `error` object for `InitiatorMalformed` and `ResponderMalformed`.
+
+## Randomized differential test
+
+`tools/difftest.sh [seeds] [cases] [first-seed]` generates random pin
+store and negotiation cases in the formats above with
+`impl/picr-core/examples/gen_traces.rs`, records what the Rust code
+does, and replays them through the Python port
+(`impl/picr-py/tests/test_differential.py`). Cases where one purge
+expires more than one record are skipped, as above. CI runs 20 seeds of
+200 cases.
