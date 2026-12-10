@@ -26,3 +26,18 @@ jobs:
       - run: cargo test --workspace
       - run: cargo run -p picr-demo
       - run: cargo test -p picr-core -- --ignored --list
+
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.x"]
+    defaults:
+      run:
+        working-directory: impl/picr-py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest discover -s tests -v

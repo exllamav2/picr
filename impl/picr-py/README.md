@@ -1,0 +1,62 @@
+# picr-py
+
+Python port of the PICR reference core, `impl/picr-core` in Rust. Rust
+is the reference implementation; this package mirrors it so the logic
+is available to Python hosts, for example a future py-libp2p downgrade
+guard. Where the two ever disagree, the Rust code is correct.
+
+Standard library only, no dependencies, Python 3.11 or newer.
+
+## Run the tests
+
+```
+cd impl/picr-py
+python3 -m unittest discover -s tests -v
+```
+
+The tests replay every case in `tests/vectors/` at the repo root
+(`offer.json`, `nego.json`, `pin.json` and `standard_registry.json`,
+the same files the Rust crate is checked against), plus handwritten
+ports of the important Rust regression tests.
+
+## Layout
+
+Module by module, mirroring `impl/picr-core/src`:
+
+- `picr/suite.py` vs `suite.rs`: suite ids (IANA TLS Supported Groups
+  codepoints), `SuiteInfo`, `SuiteRegistry` (`try_new`, `new`,
+  `standard`, `standard_with`, `check_own_offer`), `RegistryError`,
+  the `group` codepoint constants, `STANDARD_REGISTRY_VERSION`.
+- `picr/offer.py` vs `offer.rs`: `Offer` with the canonical big-endian
+  encoding (`encode`, `decode`, `validate`), `OfferError`,
+  `PICR_VERSION`, `MAX_SUITES`.
+- `picr/nego.py` vs `nego.rs`: `expected`, `verify`, `verify_as`,
+  `Role`, `NegoError`.
+- `picr/pin.py` vs `pin.rs`: `PinPolicy`, `Session`, `Finding`,
+  `EventKind`, `AuditEvent`, `Outcome`, `Pin`, `PinStore` (`observe`,
+  `reset`, `restore`, `pin`, `required_pq_level`, `binding_expected`,
+  `set_static_pin`, `clear_static_pin`, `iter`), `Action`, `Verdict`,
+  `ConfigError`.
+
+## Mapping notes
+
+- Rust `Result<T, E>` becomes a returned value or a raised exception.
+  Error variants are exception subclasses of `OfferError`,
+  `NegoError`, `RegistryError` and `ConfigError`, named after the Rust
+  variants and carrying the same payloads (`err.suite`, `err.level`,
+  `err.expected`, `err.actual`, `err.error`, ...). `check_own_offer`
+  returns the first unknown suite id or None.
+- Rust enums with data (`Finding`, `EventKind`) are frozen dataclasses
+  sharing a base class. `EventKind::Finding` is spelled `FindingEvent`
+  here because `Finding` is already the findings base class, and
+  `Raised { from, to }` uses the fields `from_` and `to` because
+  `from` is a Python keyword.
+- `SuiteInfo.hybrid(level)` is the hybrid constructor; the field is
+  `is_hybrid` so the two do not collide.
+- `u64` saturating subtraction becomes `max(0, a - b)`; Python ints
+  are unbounded so timestamps never wrap, matching the saturation
+  semantics.
+- Rust `HashMap` has unspecified iteration order. The Python store
+  iterates in insertion order, which only changes audit event order
+  for a capacity purge that expires several records at once; the
+  vectors avoid that case on purpose.

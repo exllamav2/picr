@@ -47,3 +47,14 @@ caught with it. See `picr-demo/README.md`.
 ```
 cargo run -p picr-demo
 ```
+
+## picr-py
+
+A Python port of `picr-core` (standard library only, Python 3.11 or
+newer) for Python hosts such as py-libp2p. It runs the same JSON
+vectors in `tests/vectors/` as the Rust crate. Rust stays the
+reference: if the two disagree, Rust is right. See `picr-py/README.md`.
+
+```
+cd picr-py && python3 -m unittest discover -s tests
+```

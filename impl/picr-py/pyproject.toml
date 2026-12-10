@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "picr"
+version = "0.2.0"
+description = "Python port of the PICR v0.2 reference core (impl/picr-core)"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools]
+packages = ["picr"]
+
+[tool.setuptools.package-data]
+picr = ["py.typed"]

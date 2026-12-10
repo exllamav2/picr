@@ -71,6 +71,8 @@ libp2p stack, no production use. Expect the design to change.
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
+| `impl/picr-py` | Python port of the core, checked against the same vectors. |
+| `tests/vectors/` | Language neutral JSON test vectors both implementations run. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign). |
 
 ## Background

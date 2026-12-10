@@ -1,0 +1,151 @@
+"""PICR reference core, v0.2, Python port of impl/picr-core (Rust).
+
+Pure logic, no cryptography and no I/O. The host transport carries the
+offers inside its authenticated handshake (a binding profile, spec
+section 6) and runs the actual key exchange. This package answers two
+questions:
+
+1. verify(): did this handshake negotiate what both authenticated
+   offers say it should have? (per handshake, spec section 5)
+2. PinStore.observe(): given what this peer has actually run with us
+   before, is this session weaker, and what should be logged or
+   refused? (across handshakes, spec section 7)
+
+Rust is the reference implementation. This port mirrors it; where the
+two disagree the Rust code is correct.
+"""
+
+from . import nego, offer, pin, suite
+from .nego import (
+    InitiatorMalformed,
+    Mismatch,
+    NegoError,
+    NoMutualSuite,
+    ResponderMalformed,
+    Role,
+    expected,
+    verify,
+    verify_as,
+)
+from .offer import (
+    MAX_SUITES,
+    PICR_VERSION,
+    MinPqLevelOutOfRange,
+    NoSuites,
+    Offer,
+    OfferError,
+    TooManySuites,
+    TrailingBytes,
+    Truncated,
+    UnsupportedVersion,
+)
+from .pin import (
+    DAY,
+    Action,
+    AuditEvent,
+    BelowGlobalFloor,
+    BelowStaticPin,
+    BindingLost,
+    BindingPinned,
+    ConfigError,
+    EventKind,
+    Expired,
+    Finding,
+    FindingEvent,
+    GlobalMinAboveMax,
+    Outcome,
+    Pin,
+    PinPolicy,
+    PinStore,
+    PostExpiryBelowPrior,
+    PostExpiryBindingLost,
+    Raised,
+    Reset,
+    Session,
+    StaticPinAboveMax,
+    StoreFull,
+    SuiteUnknown,
+    SuiteWeakened,
+    Time,
+    Unauthenticated,
+    Verdict,
+    ZeroCapacity,
+    ZeroMaxAge,
+)
+from .suite import (
+    MAX_PQ_LEVEL,
+    STANDARD_REGISTRY_VERSION,
+    DuplicateSuite,
+    LevelAboveMax,
+    RegistryError,
+    SuiteId,
+    SuiteInfo,
+    SuiteRegistry,
+    group,
+)
+
+__all__ = [
+    "nego",
+    "offer",
+    "pin",
+    "suite",
+    "expected",
+    "verify",
+    "verify_as",
+    "NegoError",
+    "InitiatorMalformed",
+    "ResponderMalformed",
+    "NoMutualSuite",
+    "Mismatch",
+    "Role",
+    "Offer",
+    "OfferError",
+    "Truncated",
+    "TrailingBytes",
+    "UnsupportedVersion",
+    "NoSuites",
+    "TooManySuites",
+    "MinPqLevelOutOfRange",
+    "PICR_VERSION",
+    "MAX_SUITES",
+    "PinPolicy",
+    "PinStore",
+    "Pin",
+    "Session",
+    "Finding",
+    "BelowGlobalFloor",
+    "BelowStaticPin",
+    "SuiteWeakened",
+    "SuiteUnknown",
+    "BindingLost",
+    "PostExpiryBelowPrior",
+    "PostExpiryBindingLost",
+    "EventKind",
+    "FindingEvent",
+    "Raised",
+    "BindingPinned",
+    "Expired",
+    "Reset",
+    "StoreFull",
+    "Unauthenticated",
+    "AuditEvent",
+    "Outcome",
+    "Action",
+    "Verdict",
+    "ConfigError",
+    "GlobalMinAboveMax",
+    "StaticPinAboveMax",
+    "ZeroMaxAge",
+    "ZeroCapacity",
+    "Time",
+    "DAY",
+    "SuiteId",
+    "SuiteInfo",
+    "SuiteRegistry",
+    "RegistryError",
+    "DuplicateSuite",
+    "LevelAboveMax",
+    "MAX_PQ_LEVEL",
+    "STANDARD_REGISTRY_VERSION",
+    "group",
+]
