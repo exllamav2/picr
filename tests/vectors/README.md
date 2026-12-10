@@ -6,16 +6,23 @@ port) can run the same cases. `impl/picr-core/tests/json_vectors.rs`
 checks every case here against the Rust reference code, so the JSON
 cannot drift from `impl/picr-core/src`.
 
-These vectors cover the offer record only: encoding, decode
-rejections, and the `expected`/`verify` negotiation check. Pin store
-vectors are not exported yet; that part of the spec is still under
-security review.
+These vectors cover the offer record and the pin store: encoding,
+decode rejections, the `expected`/`verify` negotiation check, and the
+per peer learned floor rules from spec section 7.
 
 ## registry.json
 
 The example suite registry used by the negotiation vectors: a JSON
 array of `{"id", "pq_level", "hybrid"}` objects, matching the table in
 spec section 10.1.
+
+## standard_registry.json
+
+The standard suite table from spec section 3: `version` (the
+`STANDARD_REGISTRY_VERSION`) and `suites`, an array of `{"id", "name",
+"pq_level", "hybrid"}` objects. A second implementation should load
+its built in table from this file or check against it. The Rust test
+checks it against `SuiteRegistry::standard()` for every 16 bit id.
 
 ## offer.json
 
@@ -35,6 +42,42 @@ Each case has `name`, `initiator` and `responder` objects of
 `{"min_pq_level", "suites"}`, and `verify` cases also have `actual`
 (the suite id the transport claims to have negotiated). `result` is
 either `{"ok": "<suite id>"}` or `{"error": {...}}`.
+
+## pin.json
+
+Pin store vectors have a top level `registry` array and a `cases`
+array. The registry uses the standard suite table plus private use
+suite `0xfe00`. Each case has `name`, `comment`, `policy`,
+`static_pins`, and `steps`.
+
+`policy` always has `global_min_pq_level`, `on_weakened`,
+`on_binding_lost`, `on_unknown_suite`, `max_age`, and `capacity`.
+The three action fields are `"Log"` or `"Refuse"`. `static_pins`
+maps a peer name to a required PQ level.
+
+Each step is one operation:
+
+- `observe` has `peer`, `session`, and `expect`. A session has `time`,
+  `identity_authenticated`, `suite` (a suite id string or `null`), and
+  `binding_verified`. `expect` has `verdict` (`"Accept"` or `"Refuse"`)
+  and the exact ordered `events` list.
+- `reset` has `peer`, `time`, and `expect.events`.
+- `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
+  `level`, `binding`, and `last_refreshed`.
+- `query` has `peer`, `time`, and `expect` with `required_pq_level`
+  and `binding_expected`.
+- `check_pins` has `time` and `expect.pins`, the exact set of stored
+  records, including records that are stale but not yet deleted.
+
+Event objects carry `peer`, `kind`, and only the fields for that kind.
+Finding events also carry `finding` and `action`, plus `floor` and
+`actual`, `pinned` and `actual`, or `prior` and `actual` when the
+finding has them. Other kinds are `Raised` (`from`, `to`),
+`BindingPinned`, `Expired` (`level`, `binding`), `Reset` (`level`,
+`binding`), `StoreFull`, and `Unauthenticated`. The audit event time,
+suite, and binding fields are part of the Rust API but are not
+compared by these vectors. Vectors never make one capacity purge
+expire more than one record, because purge order is unspecified.
 
 ## Formats
 

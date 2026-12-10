@@ -128,6 +128,18 @@
       "initiator": { "min_pq_level": 0, "suites": ["0x0301"] },
       "responder": { "min_pq_level": 0, "suites": ["0x001d"] },
       "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "N20_unknown_mutual_suite_is_skipped",
+      "initiator": { "min_pq_level": 0, "suites": ["0xfe01", "0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0xfe01", "0x11ec"] },
+      "result": { "ok": "0x11ec" }
+    },
+    {
+      "name": "N21_only_mutual_suite_unknown",
+      "initiator": { "min_pq_level": 0, "suites": ["0xfe01", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0xfe01"] },
+      "result": { "error": { "kind": "NoMutualSuite" } }
     }
   ],
   "verify": [
