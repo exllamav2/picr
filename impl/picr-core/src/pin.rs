@@ -1,0 +1,534 @@
+//! The per-peer learned floor (spec v0.2 §7).
+//!
+//! This is HSTS for key exchange. For each authenticated peer the store
+//! keeps two facts: the highest PQ level that peer has actually run with
+//! us, and whether it has ever completed a handshake with its offer bound
+//! and verified. A later session below either is a finding. By default
+//! findings are logged, not refused (detection); an operator opts into
+//! prevention per finding with [`Action::Refuse`], or per peer with a
+//! static pin.
+//!
+//! What counts as evidence is deliberately narrow:
+//!
+//! * Only sessions whose peer identity the transport authenticated touch
+//!   any state. Anything else could be an attacker writing to our store.
+//! * Only what actually ran counts, read from the transport, mapped
+//!   through the shared registry. A session is evidence if it ran at PQ
+//!   level 1 or above, or if its offer binding was verified (even on a
+//!   classical suite: a peer that once bound its offer and later shows up
+//!   without it is exactly the stripped extension case).
+//! * Evidence takes effect immediately. There is no confirmation delay;
+//!   v0.2 drafts had one and review showed it let an attacker launder
+//!   evidence during the delay (spec §7.2).
+//! * A refused session changes nothing.
+//!
+//! Pin scope is whatever the host uses as `K`. Keying by peer identity
+//! alone makes a hybrid proof on one transport a requirement on every
+//! transport, which is the point (an attacker cannot escape to a weaker
+//! transport) and also the risk (a peer whose transports differ in what
+//! they support gets findings). A host that wants per transport pins
+//! keys by `(peer, transport)`.
+//!
+//! Host obligations (spec v0.2 §7.6):
+//!
+//! * Serialize calls for the same peer. The store is not internally
+//!   synchronized.
+//! * Supply a clock that does not go backwards, including across
+//!   restarts. Backwards time is treated as no time passing. A clock that
+//!   jumps forward expires pins early, and a far future timestamp makes a
+//!   pin last until the clock catches up; the store cannot detect either.
+//! * Persist pins (see [`PinStore::iter`] and [`PinStore::restore`]) if
+//!   protection should survive a restart.
+//! * Count ordinary sessions yourself if you want migration statistics.
+//!   The store only reports findings and changes to its own state.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use crate::suite::{MAX_PQ_LEVEL, SuiteId, SuiteRegistry};
+
+/// Seconds on the host's clock.
+pub type Time = u64;
+
+pub const DAY: Time = 86_400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Log,
+    Refuse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Accept,
+    Refuse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinPolicy {
+    /// Never accept a session below this PQ level, from anyone. 0 means
+    /// no global floor. A violation always refuses.
+    pub global_min_pq_level: u8,
+    /// A live pin says the peer reached a higher level than this session,
+    /// and this session's offers were not bound and verified (a bound
+    /// session below the pin is the peers' honest choice, not a finding).
+    pub on_weakened: Action,
+    /// A live pin says the peer has bound its offer before, and this time
+    /// it did not.
+    pub on_binding_lost: Action,
+    /// The transport ran a suite the registry does not know, or could not
+    /// report which suite ran. It is treated as level 0 everywhere.
+    pub on_unknown_suite: Action,
+    /// A pin not refreshed for this long expires.
+    pub max_age: Time,
+    /// Maximum records held. When full, expired records are purged; live
+    /// pins are never evicted, new peers are simply not pinned.
+    pub capacity: usize,
+}
+
+impl Default for PinPolicy {
+    fn default() -> Self {
+        PinPolicy {
+            global_min_pq_level: 0,
+            on_weakened: Action::Log,
+            on_binding_lost: Action::Log,
+            on_unknown_suite: Action::Log,
+            max_age: 180 * DAY,
+            capacity: 100_000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    GlobalMinAboveMax(u8),
+    StaticPinAboveMax(u8),
+    ZeroMaxAge,
+    ZeroCapacity,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::GlobalMinAboveMax(l) => {
+                write!(f, "global_min_pq_level {l} above {MAX_PQ_LEVEL}")
+            }
+            ConfigError::StaticPinAboveMax(l) => {
+                write!(f, "static pin level {l} above {MAX_PQ_LEVEL}")
+            }
+            ConfigError::ZeroMaxAge => write!(f, "max_age must be above zero"),
+            ConfigError::ZeroCapacity => write!(f, "capacity must be above zero"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl PinPolicy {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.global_min_pq_level > MAX_PQ_LEVEL {
+            return Err(ConfigError::GlobalMinAboveMax(self.global_min_pq_level));
+        }
+        if self.max_age == 0 {
+            return Err(ConfigError::ZeroMaxAge);
+        }
+        if self.capacity == 0 {
+            return Err(ConfigError::ZeroCapacity);
+        }
+        Ok(())
+    }
+}
+
+/// What the transport reports about one completed handshake. Every field
+/// is a security assertion by the host; see spec v0.2 §7.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub time: Time,
+    /// The transport proved the peer identity this session is keyed under
+    /// (for libp2p: the peer ID, which Noise and TLS both verify). Set it
+    /// from the transport's verification result, never from which peer
+    /// was dialed.
+    pub identity_authenticated: bool,
+    /// The suite that actually ran, if the transport can report it.
+    pub suite: Option<SuiteId>,
+    /// Both offers were carried in the authenticated transcript and
+    /// [`crate::verify`] passed. Set it from the result of `verify`, never
+    /// from the mere presence of an offer. A present but malformed or
+    /// mismatched offer must abort the connection before this point.
+    pub binding_verified: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finding {
+    BelowGlobalFloor {
+        floor: u8,
+        actual: u8,
+    },
+    BelowStaticPin {
+        pinned: u8,
+        actual: u8,
+    },
+    SuiteWeakened {
+        pinned: u8,
+        actual: u8,
+    },
+    SuiteUnknown,
+    BindingLost,
+    /// The pin had expired, and this session is below what it said.
+    /// Informational: the peer may have genuinely downgraded, or the pin
+    /// may have been starved on purpose. Always logged, never refused.
+    /// Best effort: if a capacity purge removed the expired record first,
+    /// only the purge's `Expired` event remains.
+    PostExpiryBelowPrior {
+        prior: u8,
+        actual: u8,
+    },
+    /// The expired pin said the peer bound its offer, and this session is
+    /// unbound. Informational and best effort, like the one above.
+    PostExpiryBindingLost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Finding {
+        finding: Finding,
+        action: Action,
+    },
+    Raised {
+        from: u8,
+        to: u8,
+    },
+    BindingPinned,
+    Expired {
+        level: u8,
+        binding: bool,
+    },
+    Reset {
+        level: u8,
+        binding: bool,
+    },
+    StoreFull,
+    /// The session's identity was not authenticated, so no per-peer state
+    /// was read or written.
+    Unauthenticated,
+}
+
+/// One audit record. `suite` and `binding_verified` describe the session
+/// that triggered it; for store maintenance events (expiry during a
+/// purge, reset) they are `None` and `false`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditEvent<K> {
+    pub peer: K,
+    pub time: Time,
+    pub suite: Option<SuiteId>,
+    pub binding_verified: bool,
+    pub kind: EventKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome<K> {
+    pub verdict: Verdict,
+    pub events: Vec<AuditEvent<K>>,
+}
+
+/// A stored record. At least one of `level > 0` or `binding` holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    /// Watermark: highest PQ level this peer has run with us.
+    pub level: u8,
+    /// The peer has completed a handshake with its offer bound and
+    /// verified.
+    pub binding: bool,
+    /// Last session that met the pin's level. Only ever moves forward.
+    pub last_refreshed: Time,
+}
+
+pub struct PinStore<K> {
+    policy: PinPolicy,
+    pins: HashMap<K, Pin>,
+    static_pins: HashMap<K, u8>,
+}
+
+fn is_stale(policy: &PinPolicy, p: &Pin, now: Time) -> bool {
+    now.saturating_sub(p.last_refreshed) >= policy.max_age
+}
+
+fn event<K: Clone>(peer: &K, s: &Session, kind: EventKind) -> AuditEvent<K> {
+    AuditEvent {
+        peer: peer.clone(),
+        time: s.time,
+        suite: s.suite,
+        binding_verified: s.binding_verified,
+        kind,
+    }
+}
+
+fn maintenance<K: Clone>(peer: &K, now: Time, kind: EventKind) -> AuditEvent<K> {
+    AuditEvent {
+        peer: peer.clone(),
+        time: now,
+        suite: None,
+        binding_verified: false,
+        kind,
+    }
+}
+
+fn flag<K: Clone>(out: &mut Outcome<K>, peer: &K, s: &Session, finding: Finding, action: Action) {
+    if action == Action::Refuse {
+        out.verdict = Verdict::Refuse;
+    }
+    out.events
+        .push(event(peer, s, EventKind::Finding { finding, action }));
+}
+
+impl<K: Eq + Hash + Clone> PinStore<K> {
+    pub fn new(policy: PinPolicy) -> Result<Self, ConfigError> {
+        policy.validate()?;
+        Ok(PinStore {
+            policy,
+            pins: HashMap::new(),
+            static_pins: HashMap::new(),
+        })
+    }
+
+    pub fn policy(&self) -> &PinPolicy {
+        &self.policy
+    }
+
+    /// Operator configuration: this peer must always run at least
+    /// `level`. Static pins never expire, are not affected by
+    /// [`PinStore::reset`], and a violation always refuses.
+    pub fn set_static_pin(&mut self, peer: K, level: u8) -> Result<(), ConfigError> {
+        if level > MAX_PQ_LEVEL {
+            return Err(ConfigError::StaticPinAboveMax(level));
+        }
+        self.static_pins.insert(peer, level);
+        Ok(())
+    }
+
+    pub fn clear_static_pin(&mut self, peer: &K) {
+        self.static_pins.remove(peer);
+    }
+
+    /// Process one completed handshake. Call before any application data
+    /// is sent or accepted, and close the connection on `Refuse`.
+    pub fn observe(&mut self, peer: &K, s: &Session, reg: &SuiteRegistry) -> Outcome<K> {
+        let now = s.time;
+        let mut out = Outcome {
+            verdict: Verdict::Accept,
+            events: Vec::new(),
+        };
+        let known = s.suite.and_then(|id| reg.pq_level(id));
+        let level = known.unwrap_or(0);
+        // verify() only succeeds on a suite the registry knows, so a claimed
+        // binding without one is a host bug; treat it as unbound.
+        let bound = s.binding_verified && known.is_some();
+
+        if known.is_none() {
+            let action = self.policy.on_unknown_suite;
+            flag(&mut out, peer, s, Finding::SuiteUnknown, action);
+        }
+        let floor = self.policy.global_min_pq_level;
+        if level < floor {
+            let f = Finding::BelowGlobalFloor {
+                floor,
+                actual: level,
+            };
+            flag(&mut out, peer, s, f, Action::Refuse);
+        }
+        if !s.identity_authenticated {
+            out.events.push(event(peer, s, EventKind::Unauthenticated));
+            return out;
+        }
+
+        if let Some(&pinned) = self.static_pins.get(peer)
+            && level < pinned
+        {
+            let f = Finding::BelowStaticPin {
+                pinned,
+                actual: level,
+            };
+            flag(&mut out, peer, s, f, Action::Refuse);
+        }
+
+        // Lazy expiry. A stale record is treated as absent for every check
+        // below, and deleted only if this session is accepted, so a refused
+        // session changes nothing (rule 5 takes precedence over rule 6).
+        let record = self.pins.get(peer).copied();
+        let stale = record.is_some_and(|p| is_stale(&self.policy, &p, now));
+        if let Some(p) = record {
+            if stale {
+                let kind = EventKind::Expired {
+                    level: p.level,
+                    binding: p.binding,
+                };
+                out.events.push(event(peer, s, kind));
+                if !bound && level < p.level {
+                    let f = Finding::PostExpiryBelowPrior {
+                        prior: p.level,
+                        actual: level,
+                    };
+                    flag(&mut out, peer, s, f, Action::Log);
+                }
+                if p.binding && !bound {
+                    flag(
+                        &mut out,
+                        peer,
+                        s,
+                        Finding::PostExpiryBindingLost,
+                        Action::Log,
+                    );
+                }
+            } else {
+                // A bound, verified session below the pin is not a
+                // downgrade: both offers are authenticated, so the result
+                // is what the two peers honestly offered (for example the
+                // initiator prefers classical this time). Only an unbound
+                // session, where an attacker could have interfered, is
+                // compared against the level.
+                if !bound && level < p.level {
+                    let f = Finding::SuiteWeakened {
+                        pinned: p.level,
+                        actual: level,
+                    };
+                    flag(&mut out, peer, s, f, self.policy.on_weakened);
+                }
+                if p.binding && !bound {
+                    let action = self.policy.on_binding_lost;
+                    flag(&mut out, peer, s, Finding::BindingLost, action);
+                }
+            }
+        }
+
+        if out.verdict == Verdict::Accept {
+            if stale {
+                self.pins.remove(peer);
+            }
+            self.learn(peer, s, level, bound, &mut out);
+        }
+        out
+    }
+
+    fn learn(&mut self, peer: &K, s: &Session, level: u8, bound: bool, out: &mut Outcome<K>) {
+        let now = s.time;
+        if level == 0 && !bound {
+            return;
+        }
+        if !self.pins.contains_key(peer) {
+            if self.pins.len() >= self.policy.capacity {
+                self.purge(now, &mut out.events);
+            }
+            if self.pins.len() >= self.policy.capacity {
+                out.events.push(event(peer, s, EventKind::StoreFull));
+                return;
+            }
+            let fresh = Pin {
+                level: 0,
+                binding: false,
+                last_refreshed: now,
+            };
+            self.pins.insert(peer.clone(), fresh);
+        }
+        let pin = self.pins.get_mut(peer).expect("present or inserted above");
+
+        if level > pin.level {
+            let from = pin.level;
+            pin.level = level;
+            out.events
+                .push(event(peer, s, EventKind::Raised { from, to: level }));
+        }
+        if bound && !pin.binding {
+            pin.binding = true;
+            out.events.push(event(peer, s, EventKind::BindingPinned));
+        }
+        if level >= pin.level {
+            pin.last_refreshed = pin.last_refreshed.max(now);
+        }
+    }
+
+    /// Remove every stale record. Returns how many were removed.
+    fn purge(&mut self, now: Time, events: &mut Vec<AuditEvent<K>>) -> usize {
+        let before = self.pins.len();
+        let policy = &self.policy;
+        self.pins.retain(|k, p| {
+            let stale = is_stale(policy, p, now);
+            if stale {
+                let kind = EventKind::Expired {
+                    level: p.level,
+                    binding: p.binding,
+                };
+                events.push(maintenance(k, now, kind));
+            }
+            !stale
+        });
+        before - self.pins.len()
+    }
+
+    /// Operator action: forget everything learned about this peer. Static
+    /// pins are configuration and are left alone.
+    pub fn reset(&mut self, peer: &K, now: Time) -> Option<AuditEvent<K>> {
+        let p = self.pins.remove(peer)?;
+        let kind = EventKind::Reset {
+            level: p.level,
+            binding: p.binding,
+        };
+        Some(maintenance(peer, now, kind))
+    }
+
+    /// The live pin for this peer, if any.
+    pub fn pin(&self, peer: &K, now: Time) -> Option<Pin> {
+        self.pins
+            .get(peer)
+            .filter(|p| !is_stale(&self.policy, p, now))
+            .copied()
+    }
+
+    /// For the dialer, before connecting: the lowest PQ level this peer
+    /// may run at without a finding. A dialer that wants prevention puts
+    /// this in its offer's `min_pq_level`, so the handshake itself cannot
+    /// settle lower.
+    pub fn required_pq_level(&self, peer: &K, now: Time) -> u8 {
+        let learned = self.pin(peer, now).map_or(0, |p| p.level);
+        let stat = self.static_pins.get(peer).copied().unwrap_or(0);
+        self.policy.global_min_pq_level.max(learned).max(stat)
+    }
+
+    /// For the dialer, before connecting: whether this peer is expected
+    /// to bind its offer. A dialer that wants prevention can skip
+    /// transports that cannot carry the binding.
+    pub fn binding_expected(&self, peer: &K, now: Time) -> bool {
+        self.pin(peer, now).is_some_and(|p| p.binding)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pins.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pins.is_empty()
+    }
+
+    /// All records, for persistence.
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &Pin)> {
+        self.pins.iter()
+    }
+
+    /// Load a persisted record. Refuses a record `observe` could never
+    /// have produced (level above the maximum, neither level nor binding,
+    /// refreshed in the future relative to `now`) or one that would exceed
+    /// capacity. Beyond that, restoring trusts the storage it reads from:
+    /// anyone who can write it can lower pins.
+    pub fn restore(&mut self, peer: K, pin: Pin, now: Time) -> bool {
+        let impossible = pin.level > MAX_PQ_LEVEL
+            || (pin.level == 0 && !pin.binding)
+            || pin.last_refreshed > now;
+        if impossible {
+            return false;
+        }
+        if !self.pins.contains_key(&peer) && self.pins.len() >= self.policy.capacity {
+            return false;
+        }
+        self.pins.insert(peer, pin);
+        true
+    }
+}

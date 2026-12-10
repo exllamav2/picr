@@ -1,7 +1,7 @@
 # Research Log
 
 Chronological record of sources consulted and what was learned.
-Each entry: date, source, key findings, relevance to MOSAIC.
+Each entry: date, source, key findings, relevance to PICR.
 
 ---
 

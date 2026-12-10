@@ -1,0 +1,645 @@
+//! Regression tests for security review findings, restated against the
+//! v0.2 API.
+
+use picr_core::*;
+
+const CLASSICAL: SuiteId = 0x001d;
+const HYBRID1: SuiteId = 0x0201;
+const HYBRID2: SuiteId = 0x0202;
+const HYBRID3: SuiteId = 0x11ec;
+const HYBRID5: SuiteId = 0x0205;
+
+type TestStore = PinStore<&'static str>;
+
+fn registry() -> SuiteRegistry {
+    SuiteRegistry::new(vec![
+        (CLASSICAL, SuiteInfo::classical()),
+        (HYBRID1, SuiteInfo::hybrid(1)),
+        (HYBRID2, SuiteInfo::hybrid(2)),
+        (HYBRID3, SuiteInfo::hybrid(3)),
+        (HYBRID5, SuiteInfo::hybrid(5)),
+    ])
+}
+
+fn session(time: Time, suite: Option<SuiteId>, authenticated: bool, binding: bool) -> Session {
+    Session {
+        time,
+        identity_authenticated: authenticated,
+        suite,
+        binding_verified: binding,
+    }
+}
+
+fn kinds<K>(outcome: &Outcome<K>) -> Vec<EventKind> {
+    outcome.events.iter().map(|event| event.kind).collect()
+}
+
+fn finding_actions<K>(outcome: &Outcome<K>) -> Vec<(Finding, Action)> {
+    outcome
+        .events
+        .iter()
+        .filter_map(|event| match event.kind {
+            EventKind::Finding { finding, action } => Some((finding, action)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn new_store(policy: PinPolicy) -> TestStore {
+    PinStore::new(policy).expect("test policy must be valid")
+}
+
+// Weakness: unbound hybrid sessions were ignored as evidence, so starvation expired the floor.
+#[test]
+fn unbound_hybrid_starvation_is_gone() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        max_age: 10,
+        ..PinPolicy::default()
+    });
+
+    for time in [0, 5] {
+        let outcome = store.observe(&"peer", &session(time, Some(HYBRID3), true, false), &reg);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+    }
+    let continued = store.observe(&"peer", &session(11, Some(HYBRID3), true, false), &reg);
+    assert_eq!(continued.verdict, Verdict::Accept);
+    assert!(
+        !kinds(&continued)
+            .iter()
+            .any(|kind| matches!(kind, EventKind::Expired { .. }))
+    );
+    assert_eq!(store.pin(&"peer", 11).unwrap().last_refreshed, 11);
+
+    let stripped = store.observe(&"peer", &session(12, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(
+        finding_actions(&stripped),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Log
+        )]
+    );
+}
+
+// Weakness: unauthenticated input moved the epoch waterline and blocked later honest evidence.
+#[test]
+fn unauthenticated_epoch_poisoning_is_gone() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    let poison = session(0, Some(CLASSICAL), false, false);
+    let outcome = store.observe(&"peer", &poison, &reg);
+    assert_eq!(outcome.verdict, Verdict::Accept);
+    assert_eq!(kinds(&outcome), vec![EventKind::Unauthenticated]);
+    assert!(store.is_empty());
+
+    let honest = session(1, Some(HYBRID3), true, false);
+    let outcome = store.observe(&"peer", &honest, &reg);
+    assert_eq!(outcome.verdict, Verdict::Accept);
+    assert_eq!(kinds(&outcome), vec![EventKind::Raised { from: 0, to: 3 }]);
+    assert_eq!(store.pin(&"peer", 1).unwrap().level, 3);
+}
+
+// Weakness: broad hybrid classes hid a drop from level 5 to level 1.
+#[test]
+fn within_class_downgrade_is_visible_as_pq_level_drop() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    store.observe(&"peer", &session(0, Some(HYBRID5), true, false), &reg);
+    let outcome = store.observe(&"peer", &session(1, Some(HYBRID1), true, false), &reg);
+    assert_eq!(
+        finding_actions(&outcome),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 5,
+                actual: 1
+            },
+            Action::Log
+        )]
+    );
+    assert_eq!(store.pin(&"peer", 1).unwrap().level, 5);
+}
+
+// Weakness: bounded nonce cache eviction made an old weak offer look new.
+#[test]
+fn nonce_eviction_replay_is_gone_by_construction() {
+    let offer = Offer {
+        picr_version: PICR_VERSION,
+        min_pq_level: 0,
+        suites: vec![HYBRID3],
+    };
+    assert_eq!(offer.encode().unwrap().len(), 6);
+
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+    let repeated = session(7, Some(HYBRID3), true, false);
+
+    let first = store.observe(&"peer", &repeated, &reg);
+    let second = store.observe(&"peer", &repeated, &reg);
+    assert_eq!(first.verdict, Verdict::Accept);
+    assert_eq!(second.verdict, Verdict::Accept);
+    assert!(second.events.is_empty());
+    assert_eq!(store.pin(&"peer", 7).unwrap().level, 3);
+}
+
+// Weakness: reset left epoch and nonce state behind and rejected honest handshakes after reimage.
+#[test]
+fn reset_leftover_state_is_gone() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+    let original = session(0, Some(HYBRID3), true, false);
+
+    store.observe(&"peer", &original, &reg);
+    let reset = store.reset(&"peer", 1).unwrap();
+    assert_eq!(
+        reset.kind,
+        EventKind::Reset {
+            level: 3,
+            binding: false,
+        }
+    );
+    assert!(store.is_empty());
+
+    let resumed = session(2, Some(HYBRID3), true, false);
+    let outcome = store.observe(&"peer", &resumed, &reg);
+    let mut fresh = new_store(PinPolicy::default());
+    let fresh_outcome = fresh.observe(&"peer", &resumed, &reg);
+    assert_eq!(outcome, fresh_outcome);
+    assert_eq!(store.pin(&"peer", 2), fresh.pin(&"peer", 2));
+}
+
+// Weakness: an out of order completion time moved the refresh watermark backwards.
+#[test]
+fn refresh_watermark_never_moves_backwards() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        max_age: 60,
+        ..PinPolicy::default()
+    });
+
+    store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+    store.observe(&"peer", &session(90, Some(HYBRID3), true, false), &reg);
+    store.observe(&"peer", &session(50, Some(HYBRID3), true, false), &reg);
+    assert_eq!(store.pin(&"peer", 90).unwrap().last_refreshed, 90);
+
+    let later = store.observe(&"peer", &session(149, Some(HYBRID3), true, false), &reg);
+    assert!(
+        !kinds(&later)
+            .iter()
+            .any(|kind| matches!(kind, EventKind::Expired { .. }))
+    );
+}
+
+// Weakness: local policy controlled suite ranking, so honest copies could compute different answers.
+#[test]
+fn independent_registries_with_shared_attributes_agree() {
+    let left = SuiteRegistry::new(vec![
+        (HYBRID3, SuiteInfo::hybrid(3)),
+        (HYBRID1, SuiteInfo::hybrid(1)),
+        (0x9000, SuiteInfo::pq_only(5)),
+    ]);
+    let right = SuiteRegistry::new(vec![
+        (0x9001, SuiteInfo::classical()),
+        (HYBRID1, SuiteInfo::hybrid(1)),
+        (HYBRID3, SuiteInfo::hybrid(3)),
+    ]);
+    let initiator = Offer::new(0, vec![HYBRID3, HYBRID1]);
+    let responder = Offer::new(0, vec![HYBRID1, HYBRID3]);
+
+    assert_eq!(expected(&initiator, &responder, &left), Ok(HYBRID3));
+    assert_eq!(expected(&initiator, &responder, &right), Ok(HYBRID3));
+}
+
+// Weakness: the selected peer policy decided suite class, so evidence depended on policy choice.
+#[test]
+fn suite_class_policy_confusion_is_gone() {
+    let reg = registry();
+    assert_eq!(reg.get(HYBRID3), Some(SuiteInfo::hybrid(3)));
+
+    let initiator = Offer::new(0, vec![HYBRID3]);
+    let responder = Offer::new(0, vec![HYBRID3]);
+    assert_eq!(verify(&initiator, &responder, HYBRID3, &reg), Ok(HYBRID3));
+
+    let mut store = new_store(PinPolicy::default());
+    let outcome = store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+    assert_eq!(kinds(&outcome), vec![EventKind::Raised { from: 0, to: 3 }]);
+}
+
+// Weakness: oversized lengths were truncated when encoding instead of rejected.
+#[test]
+fn oversized_offer_length_truncation_is_gone() {
+    let suites: Vec<SuiteId> = (0u16..65).collect();
+    let offer = Offer::new(0, suites);
+    assert_eq!(offer.encode(), Err(OfferError::TooManySuites(65)));
+
+    let boundary = Offer::new(0, (0u16..64).collect());
+    assert!(boundary.encode().is_ok());
+}
+
+// Weakness: length truncation and ambiguous concatenation made distinct offers share bytes.
+#[test]
+fn offer_encoding_collisions_are_gone() {
+    let first = Offer::new(0, vec![HYBRID1, HYBRID3]);
+    let second = Offer::new(0, vec![HYBRID3, HYBRID1]);
+    let third = Offer::new(1, vec![HYBRID1, HYBRID3]);
+
+    let first_bytes = first.encode().unwrap();
+    let second_bytes = second.encode().unwrap();
+    let third_bytes = third.encode().unwrap();
+    assert_ne!(first_bytes, second_bytes);
+    assert_ne!(first_bytes, third_bytes);
+    assert_eq!(Offer::decode(&first_bytes), Ok(first));
+    assert_eq!(Offer::decode(&second_bytes), Ok(second));
+    assert_eq!(Offer::decode(&third_bytes), Ok(third));
+}
+
+// Weakness: post expiry downgrades were missed when the weaker suite stayed in one broad class.
+#[test]
+fn post_expiry_any_lower_level_is_reported() {
+    let reg = registry();
+
+    for (suite, actual) in [(CLASSICAL, 0u8), (HYBRID1, 1), (HYBRID2, 2)] {
+        let mut store = new_store(PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        });
+        store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+        let outcome = store.observe(&"peer", &session(10, Some(suite), true, false), &reg);
+        assert!(finding_actions(&outcome).contains(&(
+            Finding::PostExpiryBelowPrior { prior: 3, actual },
+            Action::Log,
+        )));
+    }
+
+    let mut equal_level_store = new_store(PinPolicy {
+        max_age: 10,
+        ..PinPolicy::default()
+    });
+    equal_level_store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+    let equal = equal_level_store.observe(&"peer", &session(10, Some(HYBRID3), true, false), &reg);
+    assert!(!equal.events.iter().any(|event| matches!(
+        event.kind,
+        EventKind::Finding {
+            finding: Finding::PostExpiryBelowPrior { .. },
+            ..
+        }
+    )));
+}
+
+// Weakness: later valid contact no longer refreshed a pin after a degradation finding.
+#[test]
+fn weakened_finding_does_not_block_later_refresh() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        max_age: 60,
+        ..PinPolicy::default()
+    });
+
+    store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+    let weakened = store.observe(&"peer", &session(1, Some(HYBRID1), true, false), &reg);
+    assert_eq!(
+        finding_actions(&weakened),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 1
+            },
+            Action::Log
+        )]
+    );
+
+    let refreshed = store.observe(&"peer", &session(2, Some(HYBRID3), true, false), &reg);
+    assert!(refreshed.events.is_empty());
+    assert_eq!(store.pin(&"peer", 2).unwrap().last_refreshed, 2);
+
+    let later = store.observe(&"peer", &session(61, Some(HYBRID3), true, false), &reg);
+    assert!(
+        !kinds(&later)
+            .iter()
+            .any(|kind| matches!(kind, EventKind::Expired { .. }))
+    );
+}
+
+// Weakness: confirmation-only storage let forced classical sessions erase strong evidence silently.
+#[test]
+fn strong_evidence_survives_forced_classical_session() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    let strong = store.observe(&"peer", &session(0, Some(HYBRID5), true, true), &reg);
+    assert_eq!(
+        kinds(&strong),
+        vec![
+            EventKind::Raised { from: 0, to: 5 },
+            EventKind::BindingPinned
+        ]
+    );
+
+    let stripped = store.observe(&"peer", &session(1, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(stripped.verdict, Verdict::Accept);
+    assert_eq!(
+        finding_actions(&stripped),
+        vec![
+            (
+                Finding::SuiteWeakened {
+                    pinned: 5,
+                    actual: 0,
+                },
+                Action::Log,
+            ),
+            (Finding::BindingLost, Action::Log),
+        ]
+    );
+    let pin = store.pin(&"peer", 1).unwrap();
+    assert_eq!(pin.level, 5);
+    assert!(pin.binding);
+}
+
+// Weakness: an unbound final confirmation laundered away earlier binding evidence.
+#[test]
+fn binding_evidence_survives_next_unbound_session() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    let bound = store.observe(&"peer", &session(0, Some(HYBRID5), true, true), &reg);
+    assert_eq!(
+        kinds(&bound),
+        vec![
+            EventKind::Raised { from: 0, to: 5 },
+            EventKind::BindingPinned
+        ]
+    );
+
+    let unbound = store.observe(&"peer", &session(1, Some(HYBRID5), true, false), &reg);
+    assert_eq!(
+        finding_actions(&unbound),
+        vec![(Finding::BindingLost, Action::Log)]
+    );
+    let pin = store.pin(&"peer", 1).unwrap();
+    assert_eq!(pin.level, 5);
+    assert!(pin.binding);
+}
+
+// Weakness: the minimum across confirmations capped the watermark below an observed level.
+#[test]
+fn watermark_is_max_not_min_of_observed_levels() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    store.observe(&"peer", &session(0, Some(HYBRID5), true, false), &reg);
+    let lower = store.observe(&"peer", &session(1, Some(HYBRID3), true, false), &reg);
+    assert_eq!(
+        finding_actions(&lower),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 5,
+                actual: 3,
+            },
+            Action::Log,
+        )]
+    );
+    assert_eq!(store.pin(&"peer", 1).unwrap().level, 5);
+}
+
+// Weakness: timing control over confirmations suppressed upgrades indefinitely.
+#[test]
+fn upgrade_raises_immediately_after_lower_pin() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    let lower = store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+    assert_eq!(kinds(&lower), vec![EventKind::Raised { from: 0, to: 3 }]);
+    let higher = store.observe(&"peer", &session(1, Some(HYBRID5), true, false), &reg);
+    assert_eq!(kinds(&higher), vec![EventKind::Raised { from: 3, to: 5 }]);
+    assert_eq!(
+        store.pin(&"peer", 1),
+        Some(Pin {
+            level: 5,
+            binding: false,
+            last_refreshed: 1,
+        })
+    );
+}
+
+// Weakness: capacity purge hid expired evidence, leaving only the documented maintenance event.
+#[test]
+fn capacity_purge_reports_expired_victim_level_and_binding() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        capacity: 2,
+        max_age: 10,
+        ..PinPolicy::default()
+    });
+
+    store.observe(&"victim", &session(0, Some(HYBRID5), true, true), &reg);
+    store.observe(&"sybil-1", &session(0, Some(HYBRID5), true, true), &reg);
+    store.observe(&"sybil-1", &session(9, Some(HYBRID5), true, true), &reg);
+    assert!(store.pin(&"victim", 9).is_some());
+
+    let purge = store.observe(&"sybil-2", &session(11, Some(HYBRID5), true, true), &reg);
+    let victim_expiry = purge
+        .events
+        .iter()
+        .find(|event| event.peer == "victim")
+        .expect("purge must name the expired victim");
+    assert_eq!(victim_expiry.time, 11);
+    assert_eq!(victim_expiry.suite, None);
+    assert!(!victim_expiry.binding_verified);
+    assert_eq!(
+        victim_expiry.kind,
+        EventKind::Expired {
+            level: 5,
+            binding: true,
+        }
+    );
+    assert!(store.pin(&"victim", 11).is_none());
+
+    let stripped = store.observe(&"victim", &session(12, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(stripped.verdict, Verdict::Accept);
+    assert!(
+        stripped.events.is_empty(),
+        "after the documented purge there is no per-session expiry finding"
+    );
+}
+
+// Weakness: restore accepted future dated or evidence-free records that observe could never make.
+#[test]
+fn restore_rejects_future_refresh_and_empty_evidence() {
+    let mut store = new_store(PinPolicy::default());
+
+    assert!(!store.restore(
+        "future",
+        Pin {
+            level: 3,
+            binding: false,
+            last_refreshed: 11,
+        },
+        10,
+    ));
+    assert!(!store.restore(
+        "empty",
+        Pin {
+            level: 0,
+            binding: false,
+            last_refreshed: 0,
+        },
+        0,
+    ));
+    assert!(store.is_empty());
+    assert!(store.restore(
+        "binding",
+        Pin {
+            level: 0,
+            binding: true,
+            last_refreshed: 0,
+        },
+        0,
+    ));
+}
+
+// Weakness: registry attribute skew makes honest peers compute different expectations.
+#[test]
+fn registry_attribute_skew_fails_at_least_one_side() {
+    let x = 0x5000;
+    let y = 0x3000;
+    let reg_i = SuiteRegistry::new(vec![(x, SuiteInfo::hybrid(5)), (y, SuiteInfo::hybrid(3))]);
+    let reg_r = SuiteRegistry::new(vec![(x, SuiteInfo::classical()), (y, SuiteInfo::hybrid(3))]);
+    let initiator = Offer::new(1, vec![x, y]);
+    let responder = Offer::new(1, vec![x, y]);
+
+    assert_eq!(reg_i.check_own_offer(&initiator.suites), Ok(()));
+    assert_eq!(reg_r.check_own_offer(&responder.suites), Ok(()));
+    assert_eq!(expected(&initiator, &responder, &reg_i), Ok(x));
+    assert_eq!(expected(&initiator, &responder, &reg_r), Ok(y));
+
+    for actual in u16::MIN..=u16::MAX {
+        let initiator_side = verify(&initiator, &responder, actual, &reg_i);
+        let responder_side = verify(&initiator, &responder, actual, &reg_r);
+        assert!(
+            initiator_side.is_err() || responder_side.is_err(),
+            "both sides accepted {actual:#06x} under skewed registries"
+        );
+        if initiator_side.is_ok() && responder_side.is_ok() {
+            assert_eq!(initiator_side, responder_side);
+        }
+    }
+}
+
+// Weakness: passing local then remote to verify made the responder check the reverse order.
+#[test]
+fn verify_as_keeps_both_sides_on_same_expected_suite() {
+    let reg = registry();
+    let initiator = Offer::new(0, vec![HYBRID5, HYBRID3]);
+    let responder = Offer::new(0, vec![HYBRID3, HYBRID5]);
+
+    assert_eq!(verify(&initiator, &responder, HYBRID5, &reg), Ok(HYBRID5));
+    assert_eq!(
+        verify(&responder, &initiator, HYBRID5, &reg),
+        Err(NegoError::Mismatch {
+            expected: HYBRID3,
+            actual: HYBRID5,
+        })
+    );
+
+    assert_eq!(
+        verify_as(Role::Initiator, &initiator, &responder, HYBRID5, &reg),
+        Ok(HYBRID5)
+    );
+    assert_eq!(
+        verify_as(Role::Responder, &responder, &initiator, HYBRID5, &reg),
+        Ok(HYBRID5)
+    );
+}
+
+// Weakness: a stripped offer extension was invisible because classical binding evidence was discarded.
+#[test]
+fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+
+    let bound = store.observe(&"peer", &session(0, Some(CLASSICAL), true, true), &reg);
+    assert_eq!(kinds(&bound), vec![EventKind::BindingPinned]);
+    assert_eq!(
+        store.pin(&"peer", 0),
+        Some(Pin {
+            level: 0,
+            binding: true,
+            last_refreshed: 0,
+        })
+    );
+
+    let unbound = store.observe(&"peer", &session(1, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(unbound.verdict, Verdict::Accept);
+    assert_eq!(
+        finding_actions(&unbound),
+        vec![(Finding::BindingLost, Action::Log)]
+    );
+    assert_eq!(
+        store.pin(&"peer", 1),
+        Some(Pin {
+            level: 0,
+            binding: true,
+            last_refreshed: 0,
+        })
+    );
+}
+
+// Second review: an honest preference order made the result depend on who
+// dialed, and the pin flagged (or refused) a peer with no attacker present.
+#[test]
+fn honest_preference_order_is_not_a_downgrade() {
+    let reg = registry();
+    let mut alice = new_store(PinPolicy {
+        on_weakened: Action::Refuse,
+        ..PinPolicy::default()
+    });
+    let alice_offer = Offer::new(0, vec![CLASSICAL, HYBRID3]);
+    let bob_offer = Offer::new(0, vec![HYBRID3, CLASSICAL]);
+
+    // Bob dials: his order picks the hybrid, and Alice pins Bob at level 3.
+    let picked = verify_as(Role::Responder, &alice_offer, &bob_offer, HYBRID3, &reg).unwrap();
+    let first = alice.observe(&"bob", &session(0, Some(picked), true, true), &reg);
+    assert_eq!(first.verdict, Verdict::Accept);
+    assert_eq!(alice.pin(&"bob", 0).unwrap().level, 3);
+
+    // Alice dials: her own order honestly picks classical. Both offers are
+    // bound and verified, so this is not a finding and is not refused.
+    let picked = verify_as(Role::Initiator, &alice_offer, &bob_offer, CLASSICAL, &reg).unwrap();
+    let second = alice.observe(&"bob", &session(1, Some(picked), true, true), &reg);
+    assert_eq!(second.verdict, Verdict::Accept);
+    assert!(finding_actions(&second).is_empty());
+
+    // The same classical result without the binding could be an attacker,
+    // so it is still flagged and, under this policy, refused.
+    let third = alice.observe(&"bob", &session(2, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(third.verdict, Verdict::Refuse);
+}
+
+// Second review: Session accepted binding_verified with no suite, a state no
+// successful verify() can produce, and pinned a binding from it.
+#[test]
+fn binding_claim_without_a_known_suite_is_ignored() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+    store.observe(&"peer", &session(0, None, true, true), &reg);
+    store.observe(&"peer", &session(0, Some(0x7777), true, true), &reg);
+    assert!(store.pin(&"peer", 0).is_none());
+}
+
+// Second review: once a binding only pin expired, a later unbound session
+// was completely silent.
+#[test]
+fn post_expiry_binding_loss_is_reported() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        max_age: 10,
+        ..PinPolicy::default()
+    });
+    store.observe(&"peer", &session(0, Some(CLASSICAL), true, true), &reg);
+    let later = store.observe(&"peer", &session(20, Some(CLASSICAL), true, false), &reg);
+    assert!(finding_actions(&later).contains(&(Finding::PostExpiryBindingLost, Action::Log)));
+}

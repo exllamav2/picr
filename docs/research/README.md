@@ -11,5 +11,7 @@ Numbered in order of writing, not importance.
 - `007-binding-soundness.md`: stripping is indistinguishable from honest weakness; the reframe.
 - `008-migration-state-machine.md`: PeerRecord, asymmetric evidence, states, expiry, audit as load-bearing.
 - `009-prior-art-pinning.md`: HSTS, HPKP, TACK, SSH TOFU; what per-peer floors inherit from pinning and how pinning fails.
+- `010-libp2p-integration.md`: py-libp2p #1310 read closely; where the per-peer guard hooks into the libp2p upgrader; first contribution plan.
+- `011-v0.2-redesign.md`: what changed in v0.2 and why: shared suite registry, smaller offer, the pin store replacing the state machine, how each security review proof is answered, what PICR now claims.
 
-These feed `../../spec/draft-v0.1.md`.
+Notes 003 to 010 fed `../../spec/draft-v0.1.md`; 011 drives `../../spec/draft-v0.2.md`.

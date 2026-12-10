@@ -5,61 +5,98 @@
 <h1 align="center">PICR</h1>
 
 <p align="center">
-  <b>Patryck Institute for Cryptographic Research</b><br>
-  Transport-agnostic cryptographic negotiation and migration,<br>
-  with downgrade-attack resistance for the post-quantum transition.
+  Downgrade protection for cipher suite negotiation<br>
+  during the post-quantum migration.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License"></a>
-  <img src="https://img.shields.io/badge/status-research%20phase-orange" alt="Status">
-  <img src="https://img.shields.io/badge/spec-draft%20v0.1-lightgrey" alt="Spec">
+  <img src="https://img.shields.io/badge/status-early%20research-orange" alt="Status">
+  <img src="https://img.shields.io/badge/spec-draft%20v0.2-lightgrey" alt="Spec">
 </p>
 
 ---
 
-## Position
+## The problem
 
-My own research into cryptographic negotiation and the post-quantum transition has led to conclusions I think are under-appreciated. The hard part of PQ migration is not the primitives. ML-KEM and ML-DSA are already commoditised: OpenSSL 3.5 ships them, AWS-LC is FIPS-validated, liboqs fills the remaining gaps. The hard part is *agreement under adversarial conditions*: how do two endpoints, running different versions of software in the middle of a live migration, agree on which algorithms to use without an attacker in the middle silently downgrading them?
+While a network moves to post-quantum crypto, some peers support hybrid
+key exchange and some don't. Most protocols outside TLS pick the suite in
+plaintext before the handshake. An attacker in the middle can delete the
+hybrid option, both sides fall back to classical, and neither notices.
+The traffic can be recorded now and decrypted later.
 
-The downgrade problem is not theoretical. It has already happened to TLS (version rollback), to SSH (the Terrapin attack, CVE-2023-48795), and to cipher-suite negotiation in custom RPC and P2P stacks. TLS 1.3 fixed it internally through transcript binding and a downgrade sentinel. MLS fixed it for groups through capability advertisement. But most of the internet's custom protocols, the 1:1 handshakes inside RPC frameworks, P2P networks, IoT fleets and messaging systems, have no such mechanism at all. And the PQ transition is about to force every one of them through renegotiation at once, across mixed-version deployments, while harvest-now-decrypt-later already makes every classical handshake a stored liability.
+## The idea
 
-We are not building another crypto library. Primitives are solved. We are building the negotiation and migration semantics that sit above them: a reusable spec for binding suite selection into whatever transcript a transport already has, a state machine for tracking peer capability across a migration, and a conformance suite of downgrade scenarios that any implementation must survive.
+Two parts:
 
-This is a research programme, not a product. We publish demonstrated results, not claims, and we expect the spec to be attacked before it is trusted.
+1. **Check each handshake.** Both peers put their offered suites inside the
+   authenticated handshake, recompute what should have been negotiated, and
+   abort before any application data if it differs. This catches tampering
+   with the offer list.
+2. **Remember each peer.** A stripped offer looks exactly like an honest
+   peer that never upgraded, so no single handshake can tell them apart.
+   So each node remembers, for each authenticated peer, the highest
+   post-quantum level it has actually run with that peer and whether the
+   peer has ever bound its offer into the handshake. A later session that
+   comes in below either is flagged. This is HSTS style pinning applied to key exchange, with expiry,
+   an operator reset and an audit trail. By default a weaker session is
+   logged; an operator can choose to refuse it, or pin important peers
+   ahead of time. First contact stays unprotected; nothing fixes that.
 
-## What exists, and what does not
+## See it
+
+```
+cd impl
+cargo run -p picr-demo     # in-process strip attack on a real hybrid Noise handshake
+cargo test -p picr-core    # conformance vectors
+```
+
+The demo runs a suite strip against a real hybrid Noise handshake: on
+first contact it silently lands on classical, the handshake check catches
+tampering with a bound offer, and once a peer is pinned a stripped session
+is flagged (or refused, if configured). Its README lists the limits.
+
+## Status
+
+Early research. A spec draft, a small Rust core with no dependencies,
+conformance, regression and property tests, and a demo. Version 0.2 was
+redesigned after several rounds of adversarial review; note 011 explains
+what changed and why, including the known weaknesses. No independent
+outside review yet, no formal verification, no integration with a real
+libp2p stack, no production use. Expect the design to change.
+
+| Path | What |
+|---|---|
+| `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `draft-v0.1.md` is kept for history. |
+| `impl/picr-core` | Reference implementation of the check and the pin store. |
+| `impl/picr-demo` | The attack demo. |
+| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign). |
+
+## Background
+
+The primitives are not the hard part: ML-KEM and ML-DSA ship in OpenSSL
+3.5, AWS-LC, BoringSSL and liboqs. The hard part is two endpoints on
+different software versions agreeing on what to use without an attacker
+quietly downgrading them. This has bitten TLS (version rollback), SSH
+(Terrapin, CVE-2023-48795) and custom P2P stacks. TLS 1.3 solved it for
+itself and MLS for groups, but most other protocols have nothing.
 
 | Layer | State |
 |---|---|
-| PQ primitives (ML-KEM, ML-DSA, SLH-DSA) | Commoditised. OpenSSL 3.5, AWS-LC, BoringSSL, rustls, liboqs. |
-| TLS suite negotiation | Solved inside TLS 1.3 (transcript binding + `DOWNGRD` sentinel). |
-| Hybrid TLS key exchange | Deploying now. X25519MLKEM768 is negotiated by about 44% of responding Tranco top-1M sites ([Helme, June 2026](https://scotthelme.co.uk/top-1-million-analysis-june-2026-the-state-of-crypto/)); origins behind CDNs lag well behind. |
-| Group messaging negotiation | Solved in MLS (capabilities + creator-picks-best). |
-| Enterprise crypto governance | Served. AQtive Guard, QuProtect, IBM Quantum Safe, DigiCert, others. |
-| **Transport-agnostic negotiation + migration** | **Open. This is PICR.** |
+| PQ primitives | Commoditised. OpenSSL 3.5, AWS-LC, BoringSSL, rustls, liboqs. |
+| TLS suite negotiation | Solved inside TLS 1.3 (transcript binding plus the `DOWNGRD` sentinel). |
+| Hybrid TLS key exchange | Deploying. X25519MLKEM768 is negotiated by about 44% of responding Tranco top 1M sites ([Helme, June 2026](https://scotthelme.co.uk/top-1-million-analysis-june-2026-the-state-of-crypto/)). |
+| Group messaging | Solved in MLS (capabilities plus creator picks best). |
+| Negotiation and migration for other transports | Open. This is what PICR is about. |
 
-## Current work
+The open question we care most about: whether this generalises across
+transports, or whether every transport needs its own surgery, in which
+case PICR becomes a checklist rather than a protocol.
 
-The current spec draft (`spec/draft-v0.1.md`, superseding `spec/draft-v0.md`) defines:
+## About
 
-- a single negotiation record (`PicrOffer`) embeddable in arbitrary handshakes; there is no `PicrSelection`, the selection is recomputed by both peers and compared,
-- three binding profiles for tying suite selection to transport transcripts: transcript-covered, post-hoc confirm, and pre-positioned bulletins,
-- the migration state machine (DISCOVER, HYBRID, PQ_ONLY, DEGRADED) as the core of the protocol: per-peer learned floors, in the same family as HSTS pinning, with expiry, an operator reset and a mandatory audit trail,
-- a threat model and a conformance catalogue of vectors V1 through V22 covering strip, replay, floor removal, regression, learned-floor expiry, and KEM re-encapsulation attacks.
-
-The key finding behind the restructure is in `docs/research/007-binding-soundness.md`: stripping an offer is indistinguishable from an honest weak peer, so the state machine, not the wire format, is what carries downgrade defence.
-
-Open questions are listed honestly in the spec. The uncomfortable one: whether offer-inside-handshake binding generalises across transports, or whether every transport needs bespoke surgery, in which case PICR becomes a checklist rather than a protocol. We do not know yet. That is what the research phase is for.
-
-## Repository layout
-
-```
-docs/research/   landscape survey, gap analysis, dated research log
-spec/            the protocol specification (draft v0.1)
-impl/            reference implementation (pending spec stability)
-tests/           conformance vectors and downgrade scenarios (pending)
-```
+Started in December 2026. We use AI to accelerate our work. Corrections
+and attacks on the design are welcome; open an issue.
 
 ## License
 

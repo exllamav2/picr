@@ -1,6 +1,11 @@
 # Migration State Machine: precise semantics
 
 Date: 2026-12-09. Revised same day after review. Working document for spec v0.1.
+
+> Superseded in v0.2 by the pin store in 011-v0.2-redesign.md. The
+> asymmetry of evidence argument (§2) still holds; the states, epochs and
+> nonces described here were dropped.
+
 Depends on: 007-binding-soundness.md (the state machine is the core
 protocol; the record format is plumbing) and 009-prior-art-pinning.md
 (this is per-peer pinning, and HSTS/HPKP already taught us how pinning
@@ -135,7 +140,11 @@ Notes on what changed and why:
   window is an operator change to `global_floor` or a STATIC floor: one
   logged decision affecting everyone, made on purpose, instead of a
   silent per-peer side effect of the clock.
-- **PQ_ONLY requires the peer's own word.** Seeing a PQ suite negotiated
+- **PQ_ONLY requires the peer's own word.** "Floor is PQ-only" means every
+  suite that satisfies the floor under the peer's own rank policy is
+  PQ-only. A floor *set at* a PQ suite is not enough: if the peer's policy
+  ranks some hybrid suite above it, hybrid still satisfies the floor and
+  the peer has not excluded it (found by the conformance tests, 2026-12-10). Seeing a PQ suite negotiated
   proves the peer *can* do PQ, not that it has stopped accepting hybrid
   with everyone else. Only the peer's authenticated floor (its *will*,
   per 003) justifies refusing hybrid with it.

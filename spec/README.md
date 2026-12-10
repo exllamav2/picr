@@ -3,10 +3,12 @@
 The PICR specification.
 
 - `draft-v0.md`: original skeleton, superseded, kept for history.
-- `draft-v0.1.md`: current working draft. Design decisions backed by
-  research notes in `../docs/research/` (003 MLS, 004 libp2p, 005 formal
-  models, 006 DTN, 007 binding soundness, 008 migration state machine, 009 prior art
-  on pinning).
+- `draft-v0.2.md`: current working draft. Shared suite registry, a
+  smaller offer, and a per-peer pin store in place of the v0.1 state
+  machine. The reasons are in `../docs/research/011-v0.2-redesign.md`;
+  the draft opens with a list of changes from v0.1.
+- `draft-v0.1.md`: previous draft, superseded, kept for history. Backed
+  by research notes 003 to 009 in `../docs/research/`.
 
 Key changes from v0 to v0.1:
 

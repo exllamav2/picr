@@ -1,0 +1,169 @@
+{
+  "encode": [
+    {
+      "name": "E1",
+      "version": 2,
+      "min_pq_level": 0,
+      "suites": ["0x11ec", "0x001d"],
+      "hex": "0002000211ec001d"
+    },
+    {
+      "name": "E2",
+      "version": 2,
+      "min_pq_level": 3,
+      "suites": ["0x11ec"],
+      "hex": "0002030111ec"
+    },
+    {
+      "name": "E3",
+      "version": 2,
+      "min_pq_level": 5,
+      "suites": ["0x11ec", "0x11ed", "0x001d"],
+      "hex": "0002050311ec11ed001d"
+    },
+    {
+      "name": "E4",
+      "version": 2,
+      "min_pq_level": 0,
+      "suites": ["0x001d"],
+      "hex": "00020001001d"
+    },
+    {
+      "name": "E5",
+      "version": 2,
+      "min_pq_level": 0,
+      "suites": [
+        "0x0000", "0x0001", "0x0002", "0x0003", "0x0004", "0x0005", "0x0006", "0x0007",
+        "0x0008", "0x0009", "0x000a", "0x000b", "0x000c", "0x000d", "0x000e", "0x000f",
+        "0x0010", "0x0011", "0x0012", "0x0013", "0x0014", "0x0015", "0x0016", "0x0017",
+        "0x0018", "0x0019", "0x001a", "0x001b", "0x001c", "0x001d", "0x001e", "0x001f",
+        "0x0020", "0x0021", "0x0022", "0x0023", "0x0024", "0x0025", "0x0026", "0x0027",
+        "0x0028", "0x0029", "0x002a", "0x002b", "0x002c", "0x002d", "0x002e", "0x002f",
+        "0x0030", "0x0031", "0x0032", "0x0033", "0x0034", "0x0035", "0x0036", "0x0037",
+        "0x0038", "0x0039", "0x003a", "0x003b", "0x003c", "0x003d", "0x003e", "0x003f"
+      ],
+      "hex": "000200400000000100020003000400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003b003c003d003e003f"
+    },
+    {
+      "name": "enc_unsupported_version",
+      "version": 1,
+      "min_pq_level": 0,
+      "suites": ["0x11ec"],
+      "error": { "kind": "UnsupportedVersion", "version": 1 }
+    },
+    {
+      "name": "enc_unsupported_version_zero",
+      "version": 0,
+      "min_pq_level": 0,
+      "suites": ["0x001d"],
+      "error": { "kind": "UnsupportedVersion", "version": 0 }
+    },
+    {
+      "name": "enc_min_pq_level_out_of_range",
+      "version": 2,
+      "min_pq_level": 6,
+      "suites": ["0x001d"],
+      "error": { "kind": "MinPqLevelOutOfRange", "level": 6 }
+    },
+    {
+      "name": "enc_min_pq_level_out_of_range_max",
+      "version": 2,
+      "min_pq_level": 255,
+      "suites": ["0x001d"],
+      "error": { "kind": "MinPqLevelOutOfRange", "level": 255 }
+    },
+    {
+      "name": "enc_no_suites",
+      "version": 2,
+      "min_pq_level": 0,
+      "suites": [],
+      "error": { "kind": "NoSuites" }
+    },
+    {
+      "name": "enc_too_many_suites",
+      "version": 2,
+      "min_pq_level": 0,
+      "suites": [
+        "0x0000", "0x0001", "0x0002", "0x0003", "0x0004", "0x0005", "0x0006", "0x0007",
+        "0x0008", "0x0009", "0x000a", "0x000b", "0x000c", "0x000d", "0x000e", "0x000f",
+        "0x0010", "0x0011", "0x0012", "0x0013", "0x0014", "0x0015", "0x0016", "0x0017",
+        "0x0018", "0x0019", "0x001a", "0x001b", "0x001c", "0x001d", "0x001e", "0x001f",
+        "0x0020", "0x0021", "0x0022", "0x0023", "0x0024", "0x0025", "0x0026", "0x0027",
+        "0x0028", "0x0029", "0x002a", "0x002b", "0x002c", "0x002d", "0x002e", "0x002f",
+        "0x0030", "0x0031", "0x0032", "0x0033", "0x0034", "0x0035", "0x0036", "0x0037",
+        "0x0038", "0x0039", "0x003a", "0x003b", "0x003c", "0x003d", "0x003e", "0x003f",
+        "0x0040"
+      ],
+      "error": { "kind": "TooManySuites", "count": 65 }
+    },
+    {
+      "name": "enc_duplicate_suite",
+      "version": 2,
+      "min_pq_level": 0,
+      "suites": ["0x11ec", "0x001d", "0x11ec"],
+      "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
+    }
+  ],
+  "decode_reject": [
+    {
+      "name": "D1",
+      "hex": "00020000",
+      "error": { "kind": "NoSuites" }
+    },
+    {
+      "name": "D2",
+      "hex": "00010001001d",
+      "error": { "kind": "UnsupportedVersion", "version": 1 }
+    },
+    {
+      "name": "D3",
+      "hex": "00020601001d",
+      "error": { "kind": "MinPqLevelOutOfRange", "level": 6 }
+    },
+    {
+      "name": "D4",
+      "hex": "00020041",
+      "error": { "kind": "TooManySuites", "count": 65 }
+    },
+    {
+      "name": "D5",
+      "hex": "0002000211ec11ec",
+      "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
+    },
+    {
+      "name": "D6",
+      "hex": "00020001001dff",
+      "error": { "kind": "TrailingBytes" }
+    },
+    {
+      "name": "D7",
+      "hex": "0002000100",
+      "error": { "kind": "Truncated" }
+    },
+    {
+      "name": "D8_empty",
+      "hex": "",
+      "error": { "kind": "Truncated" }
+    },
+    {
+      "name": "D9_partial_header",
+      "hex": "0002",
+      "error": { "kind": "Truncated" }
+    },
+    {
+      "name": "D10_too_many_suites_u8_max",
+      "hex": "000200ff",
+      "error": { "kind": "TooManySuites", "count": 255 }
+    },
+    {
+      "name": "D11_unsupported_version_three",
+      "hex": "00030001001d",
+      "error": { "kind": "UnsupportedVersion", "version": 3 }
+    },
+    {
+      "name": "D12_min_pq_level_255",
+      "hex": "0002ff01001d",
+      "error": { "kind": "MinPqLevelOutOfRange", "level": 255 }
+    }
+  ]
+}

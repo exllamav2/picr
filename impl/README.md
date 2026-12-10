@@ -1,14 +1,49 @@
 # impl/
 
-Reference implementation, **not started**. Blocked on spec stabilisation
-(see `spec/draft-v0.1.md` open questions).
+Reference implementation of `spec/draft-v0.2.md`. Rust, no dependencies
+in the core.
 
-When built, this directory will contain a small, dependency-light
-implementation sufficient to:
+## picr-core
 
-- parse/emit negotiation records,
-- run the migration state machine,
-- execute conformance vectors in `tests/`.
+Pure logic: no cryptography, no I/O, time passed in by the caller. The
+host transport carries the offers inside its authenticated handshake
+(a binding profile, spec §6) and does the key exchange. The crate
+answers two questions before the first application byte:
 
-Language choice `[OPEN]`: Rust is the likely candidate (memory safety,
-crypto ecosystem, easy FFI for bindings); final call after spec review.
+1. `verify(initiator_offer, responder_offer, actual_suite, &registry)`:
+   did this handshake negotiate what both authenticated offers say it
+   should have? This is the recompute-and-compare check from spec §5.
+2. `PinStore::observe(&peer, &session, &registry)`: given the highest
+   PQ level this authenticated peer has actually run with us, and whether
+   it has bound its offer before, is this session weaker? Returns accept or refuse and the audit events
+   to store. This is the pin store from spec §7 and docs/research/011.
+   Before dialing, `required_pq_level` and `binding_expected` tell the
+   dialer what to insist on.
+
+Modules:
+
+- `suite`: suite ids, which are IANA TLS Supported Groups codepoints,
+  and the registry of their attributes (PQ level, hybrid or not).
+  `SuiteRegistry::standard()` is the table to start from.
+- `offer`: `Offer` with a strict, injective encoding and validation.
+- `nego`: `expected`, `verify`, and `verify_as`, which takes this
+  host's role and puts the two offers in the right order for it.
+- `pin`: `PinStore`, `PinPolicy`, sessions, findings and audit events.
+
+```
+cargo test -p picr-core
+```
+
+Tests live in `picr-core/tests/`: `vectors.rs` (conformance cases from
+the spec), `regressions.rs` (one test per bug found in v0.1 review, so
+they stay fixed) and `properties.rs` (property tests with proptest).
+
+## picr-demo
+
+An in-process Noise handshake with a man in the middle, showing a
+suite-stripping downgrade succeeding silently without PICR and being
+caught with it. See `picr-demo/README.md`.
+
+```
+cargo run -p picr-demo
+```

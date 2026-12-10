@@ -1,0 +1,5 @@
+[
+  { "id": "0x001d", "pq_level": 0, "hybrid": false },
+  { "id": "0x11ec", "pq_level": 3, "hybrid": true },
+  { "id": "0x0301", "pq_level": 5, "hybrid": false }
+]

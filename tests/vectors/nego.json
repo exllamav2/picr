@@ -1,0 +1,204 @@
+{
+  "expected": [
+    {
+      "name": "N1",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "result": { "ok": "0x0301" }
+    },
+    {
+      "name": "N2",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x0301", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec"] },
+      "result": { "ok": "0x11ec" }
+    },
+    {
+      "name": "N3",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x0301", "0x001d"] },
+      "responder": { "min_pq_level": 4, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "result": { "ok": "0x0301" }
+    },
+    {
+      "name": "N4",
+      "initiator": { "min_pq_level": 0, "suites": ["0x9999", "0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "result": { "ok": "0x11ec" }
+    },
+    {
+      "name": "N5",
+      "initiator": { "min_pq_level": 0, "suites": ["0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec", "0x001d"] },
+      "result": { "ok": "0x001d" }
+    },
+    {
+      "name": "N6",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x001d"] },
+      "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "N7",
+      "initiator": { "min_pq_level": 0, "suites": ["0x001d", "0x11ec"] },
+      "responder": { "min_pq_level": 4, "suites": ["0x001d", "0x11ec"] },
+      "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "N8",
+      "initiator": { "min_pq_level": 4, "suites": ["0x11ec", "0x0301"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec", "0x0301"] },
+      "result": { "ok": "0x0301" }
+    },
+    {
+      "name": "N9",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "result": {
+        "error": {
+          "kind": "InitiatorMalformed",
+          "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
+        }
+      }
+    },
+    {
+      "name": "N10_floor_five_only_pq_suite",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 5, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "result": { "ok": "0x0301" }
+    },
+    {
+      "name": "N11_single_suite",
+      "initiator": { "min_pq_level": 3, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "result": { "ok": "0x11ec" }
+    },
+    {
+      "name": "N12_initiator_order_beats_responder_order",
+      "initiator": { "min_pq_level": 0, "suites": ["0x001d", "0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec", "0x001d"] },
+      "result": { "ok": "0x001d" }
+    },
+    {
+      "name": "N13_floor_is_max_of_both_minimums",
+      "initiator": { "min_pq_level": 3, "suites": ["0x0301", "0x11ec"] },
+      "responder": { "min_pq_level": 5, "suites": ["0x0301", "0x11ec"] },
+      "result": { "ok": "0x0301" }
+    },
+    {
+      "name": "N14_unknown_suite_only_in_responder",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x9999", "0x001d"] },
+      "result": { "ok": "0x001d" }
+    },
+    {
+      "name": "N15_floor_five_excludes_level_three",
+      "initiator": { "min_pq_level": 5, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec", "0x001d"] },
+      "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "N16_responder_malformed",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec", "0x11ec"] },
+      "result": {
+        "error": {
+          "kind": "ResponderMalformed",
+          "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
+        }
+      }
+    },
+    {
+      "name": "N17_initiator_min_pq_level_out_of_range",
+      "initiator": { "min_pq_level": 6, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "result": {
+        "error": {
+          "kind": "InitiatorMalformed",
+          "error": { "kind": "MinPqLevelOutOfRange", "level": 6 }
+        }
+      }
+    },
+    {
+      "name": "N18_floor_equals_suite_level",
+      "initiator": { "min_pq_level": 3, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 3, "suites": ["0x11ec", "0x0301"] },
+      "result": { "ok": "0x11ec" }
+    },
+    {
+      "name": "N19_disjoint_offers",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x001d"] },
+      "result": { "error": { "kind": "NoMutualSuite" } }
+    }
+  ],
+  "verify": [
+    {
+      "name": "V1",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "actual": "0x0301",
+      "result": { "ok": "0x0301" }
+    },
+    {
+      "name": "V2",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "actual": "0x11ec",
+      "result": {
+        "error": { "kind": "Mismatch", "expected": "0x0301", "actual": "0x11ec" }
+      }
+    },
+    {
+      "name": "V3",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x001d"] },
+      "actual": "0x001d",
+      "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "V4_classical_actual",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "actual": "0x001d",
+      "result": {
+        "error": { "kind": "Mismatch", "expected": "0x0301", "actual": "0x001d" }
+      }
+    },
+    {
+      "name": "V5_unknown_actual",
+      "initiator": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x0301", "0x11ec", "0x001d"] },
+      "actual": "0x9999",
+      "result": {
+        "error": { "kind": "Mismatch", "expected": "0x0301", "actual": "0x9999" }
+      }
+    },
+    {
+      "name": "V6_malformed_initiator",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "actual": "0x11ec",
+      "result": {
+        "error": {
+          "kind": "InitiatorMalformed",
+          "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
+        }
+      }
+    },
+    {
+      "name": "V7_floor_driven_expected",
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x0301"] },
+      "responder": { "min_pq_level": 4, "suites": ["0x0301", "0x11ec"] },
+      "actual": "0x11ec",
+      "result": {
+        "error": { "kind": "Mismatch", "expected": "0x0301", "actual": "0x11ec" }
+      }
+    },
+    {
+      "name": "V8_single_suite_ok",
+      "initiator": { "min_pq_level": 3, "suites": ["0x11ec"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
+      "actual": "0x11ec",
+      "result": { "ok": "0x11ec" }
+    }
+  ]
+}

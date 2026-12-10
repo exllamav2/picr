@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 29c4d2cff94ddabd0177d82a3e603f157137d131f68ed7d8b2d977ff0b071f1f # shrinks to (policy, registry, seeds) = (PinPolicy { global_min_pq_level: 0, on_weakened: Log, on_binding_lost: Log, on_unknown_suite: Log, max_age: 1, capacity: 8 }, SuiteRegistry { suites: [(0, SuiteInfo { pq_level: 3, hybrid: true })] }, [SessionSeed { peer: 0, time: 0, authenticated: true, suite: None, binding: true, reset_before: false }])
