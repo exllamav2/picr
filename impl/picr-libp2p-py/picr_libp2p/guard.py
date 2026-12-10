@@ -1,0 +1,214 @@
+"""Downgrade guard for py-libp2p, built on the picr package.
+
+libp2p picks its security transport with multistream-select in
+plaintext, before the handshake runs. An on-path attacker can strip the
+hybrid entry from the announced protocol list and both peers silently
+fall back to classical key exchange. This guard applies the
+cross-session half of PICR (spec draft v0.2 section 7): for each
+authenticated peer ID it remembers the highest post-quantum level the
+peer has actually run with us, and whether the peer has ever bound its
+offer into the handshake. A later session below either is a finding,
+logged by default and refused where the policy opts in.
+
+The guard is pure picr plus a protocol-id mapping. It does not import
+libp2p, so it can run and be tested without py-libp2p installed; the
+py-libp2p specific wrapper lives in picr_libp2p.adapter.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Callable, Dict, Mapping, Optional, Tuple
+
+import picr
+from picr import (
+    Offer,
+    Outcome,
+    Pin,
+    PinPolicy,
+    PinStore,
+    Role,
+    Session,
+    SuiteId,
+    SuiteRegistry,
+    group,
+    verify_as,
+)
+
+# libp2p security protocol ids to PICR suite ids (spec draft v0.2
+# section 3, the normative libp2p mapping table). A value of None means
+# the suite is reported per session: for /tls/1.0.0 the suite is the TLS
+# group the TLS stack negotiated, passed to after_handshake() as
+# tls_group. A protocol id absent from the map is an unknown suite,
+# level 0, which the store reports as SuiteUnknown.
+DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = {
+    # X25519 only.
+    "/noise": group.X25519,
+    # X25519 plus ML-KEM-768 (Noise XXhfs). 0.1.0 is the id the spec
+    # draft names; 0.2.0 and the identity-bound 0.3.0 are the ids
+    # py-libp2p PR 1310 actually ships.
+    "/noise-mlkem768-hfs/0.1.0": group.X25519_MLKEM768,
+    "/noise-mlkem768-hfs/0.2.0": group.X25519_MLKEM768,
+    "/noise-mlkem768-hfs/0.3.0": group.X25519_MLKEM768,
+    # The suite is the negotiated TLS group, supplied per session.
+    "/tls/1.0.0": None,
+}
+
+
+@dataclass(frozen=True)
+class DialAdvice:
+    """What the dialer should do before connecting to a peer.
+
+    required_pq_level is the lowest PQ level this peer may run at
+    without a finding (the maximum of the global floor, the live learned
+    pin, and any static pin). A dialer that wants prevention puts it in
+    its own offer's min_pq_level, so the handshake itself cannot settle
+    lower.
+
+    binding_expected is whether this peer is expected to bind its offer.
+    A dialer can use it to skip transports that cannot carry the
+    binding.
+    """
+
+    required_pq_level: int
+    binding_expected: bool
+
+
+class DowngradeGuard:
+    """Per-peer downgrade detection for libp2p security sessions.
+
+    Owns a picr PinStore keyed by peer ID string. Report one completed
+    handshake per call to after_handshake(), before any application
+    data, and close the connection when the returned outcome's verdict
+    is picr.Verdict.Refuse.
+    """
+
+    def __init__(
+        self,
+        *,
+        policy: Optional[PinPolicy] = None,
+        registry: Optional[SuiteRegistry] = None,
+        protocol_suites: Optional[Mapping[str, Optional[SuiteId]]] = None,
+        clock: Optional[Callable[[], int]] = None,
+    ) -> None:
+        self.registry = registry or SuiteRegistry.standard()
+        self.store: PinStore[str] = PinStore(policy or PinPolicy())
+        self.protocol_suites: Dict[str, Optional[SuiteId]] = dict(
+            DEFAULT_PROTOCOL_SUITES if protocol_suites is None else protocol_suites
+        )
+        # Seconds; the pin store treats backwards time as no time
+        # passing (spec section 7.6).
+        self._clock: Callable[[], int] = clock or (lambda: int(time.time()))
+
+    def suite_for(
+        self, protocol_id: str, tls_group: Optional[int] = None
+    ) -> Optional[SuiteId]:
+        """Map a negotiated libp2p security protocol id to a PICR suite.
+
+        Returns None when the protocol is unknown to this guard, or when
+        it is /tls/1.0.0 and no negotiated group was reported. Both are
+        level 0 and produce a SuiteUnknown finding.
+        """
+        suite = self.protocol_suites.get(protocol_id)
+        if suite is None:
+            if protocol_id == "/tls/1.0.0":
+                return tls_group
+            return None
+        return suite
+
+    def before_dial(
+        self, peer_id: str, now: Optional[int] = None
+    ) -> DialAdvice:
+        """Query the store before dialling (spec section 7.4)."""
+        t = self._clock() if now is None else now
+        return DialAdvice(
+            required_pq_level=self.store.required_pq_level(peer_id, t),
+            binding_expected=self.store.binding_expected(peer_id, t),
+        )
+
+    def check_offers(
+        self,
+        role: Role,
+        local_offer: Offer,
+        remote_offer: Offer,
+        protocol_id: str,
+        tls_group: Optional[int] = None,
+    ) -> SuiteId:
+        """Run picr.verify_as over the two authenticated offers.
+
+        The per-handshake half of PICR (spec section 5): both peers
+        recompute what the negotiation should have produced and compare
+        it against the suite that actually ran. Raises picr.NegoError on
+        a mismatch, a malformed offer, or when no mutual suite exists;
+        the caller must abort the connection before application data.
+        Returns the verified suite.
+        """
+        actual = self.suite_for(protocol_id, tls_group)
+        if actual is None:
+            raise picr.NegoError(
+                f"no suite for protocol {protocol_id!r}, verify cannot run"
+            )
+        return verify_as(role, local_offer, remote_offer, actual, self.registry)
+
+    def after_handshake(
+        self,
+        peer_id: str,
+        protocol_id: Optional[str],
+        authenticated: bool,
+        binding_verified: bool,
+        now: Optional[int] = None,
+        tls_group: Optional[int] = None,
+    ) -> Outcome[str]:
+        """Report one completed handshake, before application data.
+
+        Every argument is a host security assertion, not a transport
+        claim (spec section 7.6): authenticated comes from the
+        transport's verification of the peer identity, and
+        binding_verified from the result of verify(), never from the
+        mere presence of an offer. On py-libp2p main there is no offer
+        carriage, so binding_verified is always False there; it becomes
+        meaningful once a transport exposes it.
+
+        Returns the picr Outcome: a verdict plus the audit events. The
+        caller must process the events and close the connection on
+        Verdict.Refuse.
+        """
+        t = self._clock() if now is None else now
+        suite = (
+            self.suite_for(protocol_id, tls_group)
+            if protocol_id is not None
+            else None
+        )
+        session = Session(
+            time=t,
+            identity_authenticated=authenticated,
+            suite=suite,
+            binding_verified=binding_verified,
+        )
+        return self.store.observe(peer_id, session, self.registry)
+
+    def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
+        """The live pin for this peer, if any."""
+        t = self._clock() if now is None else now
+        return self.store.pin(peer_id, t)
+
+    def set_static_pin(self, peer_id: str, level: int) -> None:
+        """Operator configuration: this peer must always run at least
+        `level`. A violation always refuses."""
+        self.store.set_static_pin(peer_id, level)
+
+    def reset(self, peer_id: str, now: Optional[int] = None) -> None:
+        """Operator action: forget everything learned about this peer.
+        Static pins are configuration and are left alone."""
+        t = self._clock() if now is None else now
+        self.store.reset(peer_id, t)
+
+    def export_pins(self) -> Tuple[Tuple[str, Pin], ...]:
+        """All pin records, for persistence across restarts."""
+        return tuple(self.store.iter())
+
+    def restore_pin(self, peer_id: str, pin: Pin, now: Optional[int] = None) -> bool:
+        """Load a persisted pin (spec section 7.5)."""
+        t = self._clock() if now is None else now
+        return self.store.restore(peer_id, pin, t)

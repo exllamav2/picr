@@ -58,3 +58,10 @@ reference: if the two disagree, Rust is right. See `picr-py/README.md`.
 ```
 cd picr-py && python3 -m unittest discover -s tests
 ```
+
+## picr-libp2p-py
+
+A prototype downgrade guard for py-libp2p built on `picr-py`: it wraps
+py-libp2p's security upgrade and feeds each authenticated session to a
+pin store. Its README lists the hook points py-libp2p has today and
+what is missing. See `picr-libp2p-py/README.md`.
