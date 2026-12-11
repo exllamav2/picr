@@ -59,11 +59,16 @@ is flagged (or refused, if configured). Its README lists the limits.
 ## Status
 
 Early research. A spec draft, a small Rust core with no dependencies,
-conformance, regression and property tests, and a demo. Version 0.2 was
-redesigned after several rounds of adversarial review; note 011 explains
-what changed and why, including the known weaknesses. No independent
-outside review yet, no formal verification, no integration with a real
-libp2p stack, no production use. Expect the design to change.
+ports of it in Python, Go and TypeScript that agree with it on shared
+vectors and random traces, a bounded exhaustive model check, and a
+demo. Prototype guards wrap real rust-libp2p, go-libp2p, py-libp2p and
+js-libp2p stacks, and an interop harness runs the Go and Rust guards
+against each other over real TLS. Version 0.2 was redesigned after
+several rounds of adversarial review; note 011 explains what changed
+and why, including the known weaknesses. No independent outside review
+yet, no formal verification, no stack carries PICR offers yet (so no
+guard can report a verified binding), no production use. Expect the
+design to change.
 
 | Path | What |
 |---|---|

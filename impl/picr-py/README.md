@@ -76,5 +76,7 @@ Module by module, mirroring `impl/picr-core/src`:
   semantics.
 - Rust `HashMap` has unspecified iteration order. The Python store
   iterates in insertion order, which only changes audit event order
-  for a capacity purge that expires several records at once; the
-  vectors avoid that case on purpose.
+  for a capacity purge that expires several records at once. The
+  vector and differential runners put each run of consecutive
+  `Expired` events in a canonical order before comparing, so those
+  cases still match.

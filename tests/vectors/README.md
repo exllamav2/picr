@@ -1,10 +1,10 @@
 # Conformance vectors
 
 Language neutral test vectors for PICR, exported from spec draft v0.2
-section 10. A second implementation (for example the planned Python
-port) can run the same cases. `impl/picr-core/tests/json_vectors.rs`
-checks every case here against the Rust reference code, so the JSON
-cannot drift from `impl/picr-core/src`.
+section 10. The Python, Go and TypeScript ports run the same cases.
+`impl/picr-core/tests/json_vectors.rs` checks every case here against
+the Rust reference code, so the JSON cannot drift from
+`impl/picr-core/src`.
 
 These vectors cover the offer record and the pin store: encoding,
 decode rejections, the `expected`/`verify` negotiation check, and the
