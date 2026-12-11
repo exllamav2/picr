@@ -75,6 +75,26 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  interop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: impl/picr-libp2p-rs
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - run: tools/interop/run.sh
+
   libp2p-rs:
     runs-on: ubuntu-latest
     defaults:
