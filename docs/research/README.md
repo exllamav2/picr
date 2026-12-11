@@ -15,5 +15,6 @@ Numbered in order of writing, not importance.
 - `011-v0.2-redesign.md`: what changed in v0.2 and why: shared suite registry, smaller offer, the pin store replacing the state machine, how each security review proof is answered, what PICR now claims.
 - `012-rust-libp2p-integration.md`: rust-libp2p read closely: where selection happens, where an offer rides in Noise, what rustls and quinn report, where the pin store sits, and a first PR.
 - `013-open-questions-proposals.md`: the spec's open questions as concrete options with recommendations: version rollback, a typed evidence API, a BP-C profile for TLS, and the rest of section 11. Nothing in it is decided.
+- `014-go-libp2p-integration.md`: go-libp2p read closely: remote NoiseExtensions are already public (EarlyDataHandler), every transport can report a negotiated suite today via tls.ConnectionState.CurveID, where the pin store hooks (SecureTransport wrapper plus the gater), and why BP-T for Noise still waits on a hybrid pattern.
 
 Notes 003 to 010 fed `../../spec/draft-v0.1.md`; 011 drives `../../spec/draft-v0.2.md`.
