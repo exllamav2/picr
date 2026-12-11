@@ -203,9 +203,11 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
 
     /// The unauthenticated path: global-floor and unknown-suite
     /// findings only, reads and writes no per-peer state. Replaces
-    /// today's early return.
-    pub fn observe_anonymous(&mut self, s: &Session,
-                             reg: &SuiteRegistry) -> Vec<AuditEvent<K>>;
+    /// today's early return. `claimed` is whatever key the host would
+    /// have used: AuditEvent<K> requires one, so it keys the events
+    /// only and is never trusted as an identity.
+    pub fn observe_anonymous(&mut self, claimed: &K, s: &Session,
+                             reg: &SuiteRegistry) -> Outcome<K>;
 }
 ```
 
@@ -215,6 +217,15 @@ Prevents: setting `binding_verified` without calling `verify_as`; the
 internally inconsistent (bound, unknown-suite) session; keying a
 session under a peer the transport did not authenticate, for hosts
 that only build `AuthenticatedPeer` inside the transport adapter.
+
+One precision on what "prevents" means here: the tokens stop
+accidental misuse, where a host writes the flag without running the
+check. They do not prove the check ran for this connection. Neither
+token carries a transcript or connection freshness marker, so a host
+can stash a `VerifiedBinding` or an `AuthenticatedPeer` from one
+session and present it on a later one. Deliberate reuse of that kind
+is the same class of host behaviour as calling `observe` against the
+wrong peer, and no type system reaches it.
 
 Does not prevent: a transport adapter that mints `AuthenticatedPeer`
 without checking (the token moves the trust boundary to the adapter
@@ -276,28 +287,205 @@ cannot ride in the cert extension usefully (the cert is built once per
 predicate anyway, note 012 section 3 and OQ-R1), so BP-C is the only
 profile that fits `/tls/1.0.0` today.
 
+Two places below deviate from the generic BP-C shape, both forced by
+TLS itself: the selection check cannot be `expected` (the section 5
+predicate does not model TLS group selection), and a legacy peer
+cannot be detected in-band by peeking (the implementing side has
+already written its own frame by the time it classifies the peer, and
+a legacy muxer cannot unreceive it). The capability signal must be
+negotiated before any frame byte is written.
+
+### Capability negotiation
+
+Options for the signal, each with its legacy behaviour and what an
+attacker gains by stripping it:
+
+- **A multistream round for `/picr/bpc/1` after TLS, before the
+  muxer.** The initiator runs `dialer_select_proto` for the versioned
+  id and the responder runs `listener_select_proto` on the secured
+  stream. On `na` the initiator moves on to muxer negotiation and the
+  session proceeds unbound; on selection the confirm exchange below
+  runs. A legacy peer interoperates unchanged: the proposal is
+  ordinary multistream traffic its listener already answers `na` to,
+  and no foreign byte reaches its muxer. An attacker cannot strip the
+  signal at all, because it lives inside the TLS channel where a MITM
+  cannot forge an `na`. The only downgrade avenue is earlier, at the
+  plaintext security negotiation, where a forged `na` steers the pair
+  off `/tls/1.0.0` entirely; the result is an unbound session, the
+  named absent-binding state the pin store covers. Cost: one extra
+  round trip inside the channel.
+- **A compound id at the security stage**, for example a PICR-marked
+  TLS id proposed before plain `/tls/1.0.0`. A legacy peer answers
+  `na` and the dialer falls back, interoperating unchanged. An
+  attacker can strip the signal with a forged `na` in the plaintext
+  stage; the result is an unbound session, again the pin store's case.
+  This saves the post-TLS round trip but multiplies protocol ids by
+  confirm version, changes which transport gets proposed first, and is
+  not reachable from a wrapper: neither rust-libp2p's
+  `SelectSecurityUpgrade` nor go-libp2p's `SecureTransport` list let
+  an outside crate add ids without an upstream change.
+- **An ALPN token.** The client offers a PICR id and a server that
+  implements the profile selects it. Legacy servers ignore ALPN and
+  interoperate unchanged, and the token cannot be stripped from the
+  transcript. But ALPN on `/tls/1.0.0` already has a job: the libp2p
+  TLS spec's early muxer negotiation puts the muxer ids in ALPN, and
+  go-libp2p does this by default (`p2p/security/tls/transport.go:91`
+  and `:117` at go-libp2p 070481b, muxer ids prepended to
+  `NextProtos`). ALPN selects exactly one protocol, so a PICR token
+  competes with the muxer choice instead of riding beside it. It would
+  need a token per muxer (for example a PICR marked yamux id), which
+  is upstream TLS config work in every stack, and the QUIC `libp2p`
+  ALPN already means something else.
+- **A field in the libp2p TLS cert extension.** A capability bit in
+  the signed extension (or a second OID): each side reads the peer's
+  cert and runs the confirm iff both carry it. Legacy peers ignore
+  unknown extensions unchanged, and the bit cannot be stripped because
+  it is signed into the cert. Costs: the cert is built once per
+  identity, so the signal is per-identity rather than per-connection,
+  flipping it needs a cert regeneration, and every stack's cert
+  generation changes.
+
+**Recommendation: the post-TLS multistream round.** It needs no TLS
+stack changes and fits the upgrade-wrapper hook from note 012 section
+5 and the `SecureTransport` wrapper from note 014 section 5; legacy
+interop is native `na` behaviour rather than a heuristic on byte
+prefixes; and inside TLS the signal cannot be stripped, so a network
+attacker's best move is keeping the pair off `/tls/1.0.0` at the
+earlier negotiation, which lands the session in the ordinary
+absent-binding state.
+
+Caveat that limits this recommendation: early muxer negotiation. When
+both TLS peers agree a muxer through ALPN (go-libp2p does by default,
+see the ALPN option above), there is no post-TLS multistream round at
+all, and the first bytes after the handshake belong to the muxer. A
+`/picr/bpc/1` proposal written then would reach a legacy peer's yamux
+parser, which is the same failure F7 found with the in-band frame. So
+the round may run only when the TLS handshake did not select a muxer
+through ALPN; each side knows this from its own TLS state, so both
+make the same decision without extra bytes. Sessions that did use
+early muxer negotiation get no channel binding from this profile and
+fall back to the pin store, unless the cert extension option is used
+for them. Coverage differs by stack. rust-libp2p offers only the
+`libp2p` ALPN id (`transports/tls/src/lib.rs:91` and `:125` at
+d27588f), so its sessions never negotiate a muxer early and the round
+always runs. py-libp2p offers its preferred muxers before `libp2p`
+when configured (`security/tls/transport.py:277` at 15982b2) and
+treats a selected `libp2p` as no early muxer (`security/tls/io.py:196`).
+go-libp2p prepends muxers by default, so go to go TLS sessions would
+mostly fall in the uncovered case. That makes the cert extension
+option worth keeping open as the second signal.
+
 ### The profile
 
 - **Where it runs**: on the secured stream after the security upgrade
   returns and before the muxer or any application data. In
   rust-libp2p, inside the `PicrSecurity` wrapper from note 012 section
   5. In py-libp2p, inside `GuardedUpgrader.upgrade_security`. Both are
-  confirmed hook points.
-- **Who**: both sides, once each. The TLS client is the PICR
-  initiator, matching the initiator-order rule of section 5.
-- **Framing**: one frame per direction on the TLS stream itself:
+  confirmed hook points. The first use of the stream is the
+  `/picr/bpc/1` negotiation above; only a peer that selected it ever
+  sees a frame.
+- **Who**: both sides, once each. The role byte names the TLS role:
+  0 = initiator (TLS client), 1 = responder (TLS server). These are
+  TLS roles, not the section 5 initiator-order roles, because the
+  selection check below is not initiator-ordered.
+- **Offers**: the initiator's offer is its `supported_groups` list as
+  sent in the ClientHello, in wire order; building it from anything
+  else breaks R2. The responder's offer is the set of groups its TLS
+  stack will negotiate. TLS 1.3 servers never advertise
+  `supported_groups`, so the responder's offer has no wire form and is
+  first authenticated by its channel frame. This is the profile's one
+  deviation from BP-C's letter: there is no separate plaintext offer
+  exchange to restate, because the only pre-channel offer artifact is
+  the ClientHello, which the TLS transcript already covers. The
+  restatement therefore checks host honesty (declared vs actually
+  sent), not wire tampering; the wire strip is TLS's own job.
+- **Framing**: after `/picr/bpc/1` is selected the initiator writes
+  first, then the responder; each side reads exactly one frame:
 
   ```
-  u16 frame_len || "PICR" || u8 role (0 = initiator, 1 = responder)
+  u16 frame_len   || "PICR" || u8 role
       || u16 sent_len || sent_offer || recv_offer
   ```
 
-  `sent_offer` and `recv_offer` are the section 4 canonical encodings
-  of the offer this side sent and the offer this side received in the
-  plaintext phase. Each side writes one frame, reads one frame,
-  compares the peer's `sent_offer` to its own `recv_offer` and vice
-  versa, then runs `verify_as`. The role byte fixes whose order
-  decides, per the spec's BP-C text.
+  `frame_len` counts every byte after itself: `4 + 1 + 2 + sent_len +
+  recv_len`. `sent_offer` is a section 4 canonical offer encoding, 6
+  to 132 bytes. `recv_len` is derived: `frame_len - 7 - sent_len`. For
+  the initiator's frame `recv_len` is 0, because TLS gives the
+  initiator no responder offer to restate; for the responder's frame
+  `recv_len` is 6 to 132. `frame_len` is therefore 13 to 271, anything
+  else is malformed, as is a `sent_len` outside 6 to 132, a nonzero
+  `recv_len` in the initiator's frame, or a `recv_len` outside 6 to
+  132 in the responder's. `role` is 0 or 1 and must be the sender's
+  own role; a frame carrying the receiver's role, or any value above
+  1, is malformed.
+
+  The responder's `recv_offer` echoes the initiator's `sent_offer`
+  bitwise. Before writing, the responder checks that the `suites`
+  field of the initiator's `sent_offer` equals the `supported_groups`
+  list in the ClientHello it received; `min_pq_level` has no TLS wire
+  form, so it is a declared floor authenticated only by the channel,
+  the same status it has in every profile. After reading, the
+  initiator checks the responder's `recv_offer` against its own
+  `sent_offer` and takes the responder's offer from `sent_offer`. Any
+  divergence is a mismatch. Both offer fields must pass
+  `Offer::decode`. Everything malformed aborts in every policy mode
+  (R4).
+- **Selection check**: not `verify_as`. Section 5's `expected` picks
+  the first mutual suite in initiator order; TLS 1.3 servers pick by
+  their own preference and may also weigh which `key_shares` the
+  client sent, because choosing a group the client already keyed
+  avoids a HelloRetryRequest. Some stacks ignore the configured order
+  for an internal one (note 014 section 2). No deterministic predicate
+  over the two restated offers reproduces that, so the profile needs
+  its own rule. Options:
+
+  - **T1, a mutual-best-level check.** Compute the mutual set (in both
+    restated offers, known to the registry, at or above the shared
+    floor) and accept `actual` iff it is in the set and its `pq_level`
+    equals the maximum level in the set. Deterministic from the two
+    restatements alone, with no model of the server's internals. The
+    cost is real: the rule is stricter than TLS itself. A server that
+    honestly prefers a classical group over a mutual hybrid, or skips
+    a hybrid the client sent no key share for, produces a compliant
+    TLS session this rule refuses. It turns "server preferred weaker
+    while stronger was mutual" into a hard abort, so it is a selection
+    policy rather than a downgrade detection, and honest but weakly
+    configured servers will be refused. Within one `pq_level` the
+    server's choice stays free, so same-level moves remain invisible
+    (Q1). A variant breaks same-level ties by initiator order for a
+    total rule, at the price of more false aborts.
+  - **T2, responder-order recompute.** Recompute `expected` over the
+    responder's restated order instead of the initiator's. Faithful
+    when the server really selects by its declared preference, and it
+    accepts the honest classical-first session T1 refuses. Two holes:
+    a server that prefers a group the client sent a `key_share` for
+    honestly produces a different result than the naive recompute, and
+    modelling that needs the client's key share list restated, for
+    which the offer record has no field (it would have to ride in the
+    frame); and on stacks whose real order is internal the responder
+    restates an order the wire never showed, so drift between
+    restatement and stack causes false aborts.
+  - **T3, membership plus floor.** Accept `actual` iff it is in both
+    restated offers and at or above the floor. Detects only a
+    negotiated group outside both offers, which TLS already guarantees
+    for the client's list, so it adds almost nothing over the
+    restatement comparison itself. Floor option if T1 proves too
+    strict to deploy.
+
+  **Recommendation: T1**, stated as policy rather than detection. It
+  is the only option that is both deterministic from the restatements
+  and refuses a weak result while a stronger suite was mutual, which
+  is the case PICR exists to catch. Deployments that cannot require
+  the mutual best fall back to T2 with the key share caveat, or accept
+  that on TLS the profile contributes the offer binding and the pin
+  evidence without a selection check (T3).
+- **Absent vs malformed**: absent is now explicit. The peer answered
+  `na` to `/picr/bpc/1`, or the pair never negotiated `/tls/1.0.0` at
+  all; either way the session proceeds unbound, the named policy state
+  per R4. A present-but-malformed confirm (the peer selected the
+  protocol, then sent an oversize or inconsistent length, bad magic, a
+  bad or duplicated role byte, an `Offer::decode` failure, or offers
+  that fail the cross-checks) aborts in every policy mode per R4.
 - **Authentication**: the TLS record layer. Bytes inside the channel
   cannot be modified by the MITM, and the channel is session-unique,
   which is the freshness story. No signature or extra MAC is needed
@@ -308,23 +496,12 @@ profile that fits `/tls/1.0.0` today.
   profile wants the confirm on a different stream than the data path,
   for example QUIC stream 0; for BP-C-TLS1 it is unnecessary and not
   used.
-- **Absent vs malformed**: on a peer that does not implement this
-  profile the first post-handshake bytes are the muxer's multistream
-  line (`/multistream/1.0.0\n`), which cannot begin with a
-  `u16`-length-plus-`"PICR"` prefix of sane size, so the reader can
-  peek and push back. That distinguishes an absent binding (legacy
-  peer, unbound session, named policy state per R4) from a present but
-  malformed frame (bad magic, oversize length, `Offer::decode`
-  failure), which aborts in every policy mode per R4. The peeking
-  relies on the muxer line's known first bytes; treat that as an
-  implementation note to verify against the actual muxer, not a
-  guarantee.
-- **Mismatch reporting**: a bitwise mismatch or a `verify_as` failure
-  aborts the connection before the muxer and emits an audit event from
-  the wrapper (`PicrConfirmMismatch`), not a `Finding`: the session
-  never completed, so `observe` is never called for it. The abort is
-  the defence; an attacker who keeps inducing aborts is a denial of
-  service already declared out of scope for BP-C.
+- **Mismatch reporting**: a bitwise mismatch or a failed selection
+  check aborts the connection before the muxer and emits an audit
+  event from the wrapper (`PicrConfirmMismatch`), not a `Finding`: the
+  session never completed, so `observe` is never called for it. The
+  abort is the defence; an attacker who keeps inducing aborts is a
+  denial of service already declared out of scope for BP-C.
 
 ### What the stacks expose
 
@@ -351,14 +528,18 @@ marginal value justifies the frame is a scoping call for the authors.
 
 ### Test
 
-Two in-process TLS connections through the wrapper. Honest run: both
-confirms compare equal, `verify_as` passes, session reports
-`binding_verified`, pin gains `binding`. Tampered run: rewrite the
-plaintext offer list seen by one side; the responder's `recv_offer`
-differs from the initiator's `sent_offer`, both sides abort before the
-muxer, audit shows `PicrConfirmMismatch`. Legacy run: a peer that
-sends no frame; session proceeds unbound, `SuiteUnknown` /
-`BindingLost` behave as today.
+Two in-process TLS connections through the wrapper. Honest run: the
+`/picr/bpc/1` round selects, both confirms compare equal, the T1 check
+passes, the session reports `binding_verified`, and the pin gains
+`binding`. Tampered run: make one side restate an offer different from
+what it sent; the cross-check fails, both sides abort before the
+muxer, audit shows `PicrConfirmMismatch`. Strictness run: a server
+configured classical-first against a mutual hybrid produces an honest
+TLS session the T1 check still aborts; that refusal, not a finding, is
+the specified behaviour. Legacy run: a peer that answers `na` to
+`/picr/bpc/1`; muxer negotiation follows, the session proceeds
+unbound, `SuiteUnknown` / `BindingLost` behave as today, and no PICR
+byte ever reached the peer's muxer parser.
 
 ---
 
@@ -367,17 +548,44 @@ sends no frame; session proceeds unbound, `SuiteUnknown` /
 ### Q1: hybrid to PQ-only at the same level
 
 The gap is real (ML-KEM-768 alone at level 3 vs X25519MLKEM768 at level
-3 are indistinguishable to `pq_level`), but the data is already there:
-every audit event carries the suite id, and the registry knows which
-ids are hybrid. An offline log processor can flag same-level
-hybrid-to-PQ-only moves today with zero protocol change. The in-store
-version would add a `had_hybrid` latch to `Pin` and a `HybridDropped`
-finding firing on an unbound session below it at equal level; cost is
-a pin field, a finding, a policy knob, and one more judgement call
-about whether PQ-only-with-classical-net is even the right thing to
-protect. **Recommendation**: document the offline option, add the latch
-only if deployments actually run mixed suites at one level. **Test**:
-script over the emitted `AuditEvent` stream that reconstructs the move.
+3 are indistinguishable to `pq_level`), and the earlier claim here that
+the data for offline detection is already in the audit trail is wrong
+in two ways. Store maintenance events carry no suite (spec section
+7.3), and an accepted session that only refreshes `last_refreshed`
+produces no event at all: the trail reports findings and store events,
+not sessions. The move slips through silently:
+
+```
+t=0 observe peer on hybrid level 3 suite 0x11ec:
+  events [(suite 0x11ec, Raised(0 to 3))], pin level 3 refreshed at 0
+t=1 observe same peer on PQ-only level 3 suite 0x0201:
+  events [], pin level 3 refreshed at 1
+```
+
+The second session is exactly the move in question and emits nothing,
+so an offline log processor cannot flag it today with zero protocol
+change. Offline detection needs new data. Options:
+
+- **A `last_suite` field on `Pin` plus a `SuiteChanged` event** fired
+  when an accepted session's suite differs from the stored one. Cost:
+  one pin field and one event kind; no finding, no policy action. The
+  offline processor then sees every suite transition, hybrid to
+  PQ-only included, and the flag-it-in-post story survives.
+- **An audit event on every accepted session**, which needs no new
+  state but contradicts section 7.3's "the audit trail is not a
+  session log" and multiplies event volume for one question.
+- **The in-store latch**: `had_hybrid` on `Pin` and a `HybridDropped`
+  finding firing on a session below it at equal level. Cost is a pin
+  field, a finding, a policy knob, and the same judgement call as
+  before about whether PQ-only-with-classical-net is even the right
+  thing to protect.
+
+**Recommendation**: the `SuiteChanged` event if the offline-detection
+option is wanted, and the latch only if deployments actually run mixed
+suites at one level and want the finding inline. **Test**: the two
+session sequence above; with the event, the second session emits
+`SuiteChanged { from: 0x11ec, to: 0x0201 }` while the pin still
+refreshes.
 
 ### Q2: should `binding` require PQ evidence
 
@@ -432,8 +640,8 @@ mutual suite.
 |---|---|---|
 | Q5 version rollback | Pin max bound binding version (A); defer the offer claim until a second version exists | Session + Pin field, one finding |
 | Session booleans | Typed `VerifiedBinding` / `AuthenticatedPeer` tokens | Breaking signature change now |
-| BP-C for TLS | BP-C-TLS1: magic-framed role-labeled restatement on the TLS stream before the muxer; record-layer auth, no signature | One frame each way; zero value where the stack cannot report the group |
-| Q1 hybrid visibility | Offline via suite id in audit events | none |
+| BP-C for TLS | BP-C-TLS1: `/picr/bpc/1` multistream round, then framed restatements and a mutual-best-level check | One RTT plus one frame each way; aborts honest weak servers; zero value where the stack cannot report the group |
+| Q1 hybrid visibility | `SuiteChanged` audit event on a new `last_suite` pin field, or the in-store latch | Pin field plus event kind |
 | Q2 binding without PQ | Keep status quo | none |
 | Q3 max_age scaling | Keep global; refresh already scales | none |
 | Q4 deprecated flag | No flag; retire at offer and floor | none |
