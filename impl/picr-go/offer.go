@@ -109,12 +109,14 @@ func (o Offer) Validate() error {
 	if len(o.Suites) > MaxSuites {
 		return &OfferTooManySuitesError{Count: len(o.Suites)}
 	}
-	seen := make(map[SuiteID]struct{}, len(o.Suites))
-	for _, suite := range o.Suites {
-		if _, duplicate := seen[suite]; duplicate {
-			return &OfferDuplicateSuiteError{Suite: suite}
+	// Quadratic like the Rust reference: at most 64 suites, so this is
+	// at most 2016 comparisons and needs no map allocation.
+	for i, suite := range o.Suites {
+		for _, earlier := range o.Suites[:i] {
+			if earlier == suite {
+				return &OfferDuplicateSuiteError{Suite: suite}
+			}
 		}
-		seen[suite] = struct{}{}
 	}
 	return nil
 }
