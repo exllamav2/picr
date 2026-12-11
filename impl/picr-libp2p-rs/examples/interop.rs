@@ -1,14 +1,21 @@
+use std::collections::HashMap;
 use std::env;
+use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use libp2p::futures::StreamExt;
+use libp2p::core::UpgradeInfo;
+use libp2p::core::transport::TransportError;
+use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
+use libp2p::futures::future::BoxFuture;
+use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
-use libp2p::swarm::{SwarmEvent, dummy};
-use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, tcp, yamux};
-use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy, group};
-use picr_libp2p::{PicrHandle, noise_config, tls_config};
+use libp2p::swarm::{DialError, SwarmEvent, dummy};
+use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
+use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
+use picr_libp2p::{PicrError, PicrHandle, noise_config, tls_config};
 
 type InteropSwarm = Swarm<dummy::Behaviour>;
 
@@ -23,10 +30,114 @@ struct Args {
 
 struct SessionOutcome {
     remote: Option<PeerId>,
-    security: &'static str,
+    security: Option<String>,
     connected: bool,
     refused: bool,
     error: Option<String>,
+}
+
+#[derive(Clone)]
+struct SecurityProtocols(Arc<Mutex<HashMap<PeerId, String>>>);
+
+impl SecurityProtocols {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(HashMap::new())))
+    }
+
+    fn insert(&self, peer: PeerId, protocol: String) {
+        lock(&self.0).insert(peer, protocol);
+    }
+
+    fn get(&self, peer: &PeerId) -> Option<String> {
+        lock(&self.0).get(peer).cloned()
+    }
+}
+
+/// Security upgrade wrapper that retains the protocol id selected by
+/// multistream negotiation. rust-libp2p does not expose that id on an
+/// established connection, and deriving it from the configured mode would
+/// only repeat local configuration. The `info` value passed to an upgrade
+/// is the negotiated value, so recording it here is connection evidence.
+#[derive(Clone)]
+struct RecordingSecurity<S> {
+    inner: S,
+    protocols: SecurityProtocols,
+}
+
+impl<S> RecordingSecurity<S> {
+    fn new(inner: S, protocols: SecurityProtocols) -> Self {
+        Self { inner, protocols }
+    }
+}
+
+impl<S> UpgradeInfo for RecordingSecurity<S>
+where
+    S: UpgradeInfo,
+{
+    type Info = S::Info;
+    type InfoIter = S::InfoIter;
+
+    fn protocol_info(&self) -> Self::InfoIter {
+        self.inner.protocol_info()
+    }
+}
+
+impl<C, S, D, E> InboundConnectionUpgrade<C> for RecordingSecurity<S>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
+    S::Future: Send + 'static,
+    S::Info: Send + 'static,
+    D: Send + 'static,
+    E: Send + 'static,
+{
+    type Output = (PeerId, D);
+    type Error = E;
+    type Future = BoxFuture<'static, Result<Self::Output, Self::Error>>;
+
+    fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
+        let negotiated = info.as_ref().to_owned();
+        let protocols = self.protocols;
+        let inner = self.inner;
+        async move {
+            let (peer, stream) = inner.upgrade_inbound(socket, info).await?;
+            protocols.insert(peer, negotiated);
+            Ok((peer, stream))
+        }
+        .boxed()
+    }
+}
+
+impl<C, S, D, E> OutboundConnectionUpgrade<C> for RecordingSecurity<S>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
+    S::Future: Send + 'static,
+    S::Info: Send + 'static,
+    D: Send + 'static,
+    E: Send + 'static,
+{
+    type Output = (PeerId, D);
+    type Error = E;
+    type Future = BoxFuture<'static, Result<Self::Output, Self::Error>>;
+
+    fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
+        let negotiated = info.as_ref().to_owned();
+        let protocols = self.protocols;
+        let inner = self.inner;
+        async move {
+            let (peer, stream) = inner.upgrade_outbound(socket, info).await?;
+            protocols.insert(peer, negotiated);
+            Ok((peer, stream))
+        }
+        .boxed()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -51,7 +162,13 @@ async fn run() -> Result<(), String> {
     let handle = PicrHandle::new(policy).map_err(|error| format!("new guard: {error}"))?;
     restore_pins(args.pins_file.as_deref(), &handle)?;
 
-    let mut swarm = build_swarm(&args.mode, keypair, handle.clone())?;
+    let security_protocols = SecurityProtocols::new();
+    let mut swarm = build_swarm(
+        &args.mode,
+        keypair,
+        handle.clone(),
+        security_protocols.clone(),
+    )?;
     let local_peer = *swarm.local_peer_id();
     let listen = listen_addr(&mut swarm, Duration::from_secs(args.timeout_secs)).await?;
     let full_addr = listen.with(Protocol::P2p(local_peer));
@@ -65,13 +182,13 @@ async fn run() -> Result<(), String> {
 
     let timeout = Duration::from_secs(args.timeout_secs);
     let outcome = if args.role == "listener" {
-        listener_outcome(&mut swarm, timeout, security_for_mode(&args.mode)).await?
+        listener_outcome(&mut swarm, timeout, &security_protocols).await?
     } else {
         let dial = args
             .dial
             .as_deref()
             .ok_or_else(|| "dialer requires --dial".to_owned())?;
-        dial_outcome(&mut swarm, timeout, dial, security_for_mode(&args.mode)).await?
+        dial_outcome(&mut swarm, timeout, dial, &security_protocols).await?
     };
     print_outcome(&handle, &args, &local_peer, &outcome)
 }
@@ -268,20 +385,28 @@ fn build_swarm(
     mode: &str,
     keypair: identity::Keypair,
     handle: PicrHandle,
+    protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
     if mode == "tls" {
-        tls_swarm(keypair, handle)
+        tls_swarm(keypair, handle, protocols)
     } else {
-        noise_swarm(keypair, handle)
+        noise_swarm(keypair, handle, protocols)
     }
 }
 
-fn tls_swarm(keypair: identity::Keypair, handle: PicrHandle) -> Result<InteropSwarm, String> {
+fn tls_swarm(
+    keypair: identity::Keypair,
+    handle: PicrHandle,
+    protocols: SecurityProtocols,
+) -> Result<InteropSwarm, String> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            move |keypair: &identity::Keypair| tls_config(keypair, handle.clone()),
+            move |keypair: &identity::Keypair| {
+                tls_config(keypair, handle.clone())
+                    .map(|security| RecordingSecurity::new(security, protocols.clone()))
+            },
             yamux::Config::default,
         )
         .map_err(|error| format!("tls security config: {error}"))?
@@ -290,12 +415,19 @@ fn tls_swarm(keypair: identity::Keypair, handle: PicrHandle) -> Result<InteropSw
         .build())
 }
 
-fn noise_swarm(keypair: identity::Keypair, handle: PicrHandle) -> Result<InteropSwarm, String> {
+fn noise_swarm(
+    keypair: identity::Keypair,
+    handle: PicrHandle,
+    protocols: SecurityProtocols,
+) -> Result<InteropSwarm, String> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            move |keypair: &identity::Keypair| noise_config(keypair, handle.clone()),
+            move |keypair: &identity::Keypair| {
+                noise_config(keypair, handle.clone())
+                    .map(|security| RecordingSecurity::new(security, protocols.clone()))
+            },
             yamux::Config::default,
         )
         .map_err(|error| format!("noise security config: {error}"))?
@@ -325,7 +457,7 @@ async fn listen_addr(swarm: &mut InteropSwarm, timeout: Duration) -> Result<Mult
 async fn listener_outcome(
     swarm: &mut InteropSwarm,
     timeout: Duration,
-    security: &'static str,
+    protocols: &SecurityProtocols,
 ) -> Result<SessionOutcome, String> {
     let mut last_error = String::new();
     tokio::time::timeout(timeout, async {
@@ -335,7 +467,7 @@ async fn listener_outcome(
                     wait_for_close(swarm, peer_id).await;
                     return SessionOutcome {
                         remote: Some(peer_id),
-                        security,
+                        security: protocols.get(&peer_id),
                         connected: true,
                         refused: false,
                         error: None,
@@ -377,7 +509,7 @@ async fn dial_outcome(
     swarm: &mut InteropSwarm,
     timeout: Duration,
     dial: &str,
-    security: &'static str,
+    protocols: &SecurityProtocols,
 ) -> Result<SessionOutcome, String> {
     let address: Multiaddr = dial
         .parse()
@@ -394,7 +526,7 @@ async fn dial_outcome(
                 SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == target => {
                     return SessionOutcome {
                         remote: Some(target),
-                        security,
+                        security: protocols.get(&target),
                         connected: true,
                         refused: false,
                         error: None,
@@ -404,11 +536,16 @@ async fn dial_outcome(
                     if peer_id == Some(target) || peer_id.is_none() =>
                 {
                     let text = format!("{error} {error:?}");
+                    let refusal = picr_refusal_in_dial_error(&error)
+                        .filter(|(refused_peer, _)| *refused_peer == target);
                     return SessionOutcome {
                         remote: Some(target),
-                        security,
+                        security: refusal
+                            .as_ref()
+                            .map(|(_, protocol)| protocol.clone())
+                            .or_else(|| protocols.get(&target)),
                         connected: false,
-                        refused: text.contains("PICR pin store refused"),
+                        refused: refusal.is_some(),
                         error: Some(text),
                     };
                 }
@@ -430,11 +567,38 @@ fn peer_from_addr(address: &Multiaddr) -> Option<PeerId> {
     })
 }
 
-fn security_for_mode(mode: &str) -> &'static str {
-    if mode == "noise" {
-        "/noise"
-    } else {
-        "/tls/1.0.0"
+fn picr_refusal_in_dial_error(error: &DialError) -> Option<(PeerId, String)> {
+    let DialError::Transport(errors) = error else {
+        return None;
+    };
+    errors.iter().find_map(|(_, transport_error)| {
+        if let TransportError::Other(error) = transport_error {
+            find_picr_refusal(error)
+        } else {
+            None
+        }
+    })
+}
+
+fn find_picr_refusal(mut error: &(dyn Error + 'static)) -> Option<(PeerId, String)> {
+    loop {
+        if let Some(refusal) = picr_refusal::<noise::Error>(error) {
+            return Some(refusal);
+        }
+        if let Some(refusal) = picr_refusal::<tls::UpgradeError>(error) {
+            return Some(refusal);
+        }
+        error = error.source()?;
+    }
+}
+
+fn picr_refusal<E>(error: &(dyn Error + 'static)) -> Option<(PeerId, String)>
+where
+    E: Error + 'static,
+{
+    match error.downcast_ref::<PicrError<E>>() {
+        Some(PicrError::Refused { peer, protocol, .. }) => Some((*peer, protocol.clone())),
+        _ => None,
     }
 }
 
@@ -454,10 +618,6 @@ fn print_outcome(
         }
         print_json_line(audit_json(event));
     }
-    if observed_suite.is_none() && args.mode == "noise" && (outcome.connected || outcome.refused) {
-        observed_suite = Some(group::X25519);
-    }
-
     let pin = outcome.remote.and_then(|peer| handle.pin(&peer));
     let pin_json = match pin {
         Some(pin) => format!(
@@ -483,7 +643,7 @@ fn print_outcome(
         quote(&remote),
         outcome.connected,
         outcome.refused,
-        quote(outcome.security),
+        string_or_null(outcome.security.as_deref()),
         number_or_null_u16(observed_suite),
         hex_or_null(observed_suite),
         pin_json,
@@ -564,6 +724,10 @@ fn action_name(action: Action) -> &'static str {
         Action::Log => "log",
         Action::Refuse => "refuse",
     }
+}
+
+fn string_or_null(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".to_owned(), quote)
 }
 
 fn number_or_null_u16(value: Option<u16>) -> String {

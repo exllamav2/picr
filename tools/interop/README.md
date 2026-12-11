@@ -31,17 +31,31 @@ For each TLS direction the script asserts that both sides:
 
 For each downgrade the script asserts that the dialer:
 
-- negotiated or attempted plain `/noise`, suite `0x001d`;
+- observed the negotiated `/noise` protocol, suite `0x001d`, before refusal;
 - kept the level 3 pin;
-- emitted a `suite_weakened` finding with action `refuse`; and
+- emitted a `suite_weakened` finding with action `refuse` for suite
+  `0x001d`; and
 - did not establish the connection.
 
+The reported security protocol is connection evidence, not the configured
+mode. On a successful TLS connection Go reads `ConnState().Security`. Rust
+records the protocol identifier selected during multistream upgrade
+negotiation because rust-libp2p does not expose that identifier on the
+established connection. During a downgrade the security protocol has been
+negotiated before the pin store refuses the session, and both guards carry
+that protocol in their typed refusal errors. The refused summaries therefore
+honestly report `/noise`. If a failure happens before the protocol and peer
+are observed, the summary reports JSON null for security.
+
 The TLS suite is read from the completed TLS session: `CurveID` in Go and
-`negotiated_key_exchange_group()` in rustls. It is not copied from local
-configuration. Current Go and rustls defaults both prefer X25519MLKEM768,
-so the expected group is `0x11ec`. If an operator disables hybrid key
-exchange, for example with Go's `GODEBUG=tlsmlkem=0`, the honest result
-will be a different group and this strict check will fail.
+`negotiated_key_exchange_group()` in rustls. Plain Noise has a fixed X25519
+suite in the guard mapping. The summary `observed_suite` is copied only from
+an audit event carrying that evidence. It is null when no such audit event
+exists, never invented from the configured mode. Current Go and rustls
+defaults both prefer X25519MLKEM768, so the expected TLS group is `0x11ec`.
+If an operator disables hybrid key exchange, for example with Go's
+`GODEBUG=tlsmlkem=0`, the honest result will be a different group and this
+strict check will fail.
 
 This harness does not test PICR offer binding. Neither libp2p stack has a
 PICR offer carrier or verification result yet, so both guards honestly
@@ -71,8 +85,11 @@ The default is `/tmp/picr-interop-target`. The script sets Cargo's dev
 profile debug level to zero by default so the large Rust dependency tree
 uses less temporary disk. Runtime keys and pins are written to a fresh
 temporary directory that is removed when the run ends. The Go binary is
-also temporary. Rust dependency artifacts remain in the selected Cargo
-target directory so repeated runs are fast.
+also temporary. The Rust executable path is taken from Cargo's JSON
+compiler artifact report rather than assumed from the target directory
+layout. The final example is rebuilt with a per-run rustc metadata value so
+a stale or replaced persistent output is not reused. Dependency artifacts
+remain in the selected Cargo target directory so repeated runs stay fast.
 
 ## Requirements
 
@@ -94,7 +111,8 @@ completion the harness terminates any child processes it still owns.
 Each program prints JSON Lines. A `ready` line contains the peer id and a
 loopback multiaddr ending in `/p2p/<peer>`. Each `audit` line is one PICR
 audit event. A `summary` line contains the connected or refused outcome,
-the security protocol, the observed suite, and the pin for the remote peer.
+the security protocol or null, the observed suite or null, and the pin
+for the remote peer.
 
 Pins are persisted in a simple text format shared by the two helper
 programs. The first line is `picr-pins-v1`. Each later line is:

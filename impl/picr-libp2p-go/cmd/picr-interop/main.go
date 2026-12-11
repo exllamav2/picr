@@ -90,7 +90,7 @@ type summaryLine struct {
 	RemotePeer       string        `json:"remote_peer"`
 	Connected        bool          `json:"connected"`
 	Refused          bool          `json:"refused"`
-	Security         string        `json:"security"`
+	Security         *protocol.ID  `json:"security"`
 	ObservedSuite    *picr.SuiteID `json:"observed_suite"`
 	ObservedSuiteHex string        `json:"observed_suite_hex,omitempty"`
 	Pin              *pinLine      `json:"pin"`
@@ -104,7 +104,7 @@ type connectionNotice struct {
 
 type sessionOutcome struct {
 	remote    peer.ID
-	security  protocol.ID
+	security  *protocol.ID
 	connected bool
 	refused   bool
 	errText   string
@@ -171,7 +171,7 @@ func run() error {
 	if cfg.role == "listener" {
 		outcome, err = waitForListenerOutcome(ctx, connected, disconnected)
 	} else {
-		outcome, err = dialOutcome(ctx, h, cfg.dial, cfg.mode, connected)
+		outcome, err = dialOutcome(ctx, h, cfg.dial, connected)
 	}
 	if err != nil {
 		return err
@@ -385,7 +385,7 @@ func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNoti
 		waitForPeerClose(notice.peer, disconnected, 2*time.Second)
 		return sessionOutcome{
 			remote:    notice.peer,
-			security:  notice.security,
+			security:  observedSecurity(notice.security),
 			connected: true,
 		}, nil
 	case <-ctx.Done():
@@ -408,7 +408,7 @@ func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Du
 	}
 }
 
-func dialOutcome(ctx context.Context, h host.Host, dial string, mode string, connected <-chan connectionNotice) (sessionOutcome, error) {
+func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice) (sessionOutcome, error) {
 	address, err := ma.NewMultiaddr(dial)
 	if err != nil {
 		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
@@ -422,10 +422,14 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, mode string, con
 	}
 
 	err = h.Connect(ctx, *info)
-	outcome := sessionOutcome{remote: info.ID, security: securityForMode(mode)}
+	outcome := sessionOutcome{remote: info.ID}
 	if err != nil {
 		outcome.errText = err.Error()
-		outcome.refused = errors.Is(err, picrlibp2p.ErrRefused)
+		var refusal *picrlibp2p.RefusedError
+		if errors.As(err, &refusal) {
+			outcome.refused = true
+			outcome.security = observedSecurity(refusal.Protocol)
+		}
 		return outcome, nil
 	}
 
@@ -433,22 +437,22 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, mode string, con
 	select {
 	case notice := <-connected:
 		if notice.peer == info.ID {
-			outcome.security = notice.security
+			outcome.security = observedSecurity(notice.security)
 		}
 	default:
 	}
 	conns := h.Network().ConnsToPeer(info.ID)
 	if len(conns) != 0 {
-		outcome.security = conns[0].ConnState().Security
+		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
 	return outcome, nil
 }
 
-func securityForMode(mode string) protocol.ID {
-	if mode == "noise" {
-		return noise.ID
+func observedSecurity(security protocol.ID) *protocol.ID {
+	if security == "" {
+		return nil
 	}
-	return libp2ptls.ID
+	return &security
 }
 
 func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sessionOutcome) error {
@@ -464,11 +468,6 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 			observed = &suite
 		}
 	}
-	if observed == nil && cfg.mode == "noise" && (outcome.connected || outcome.refused) {
-		suite := picr.SuiteID(picr.GroupX25519)
-		observed = &suite
-	}
-
 	var pin *pinLine
 	if outcome.remote != "" {
 		if stored, ok := guard.Pin(outcome.remote); ok {
@@ -479,10 +478,6 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 	if observed != nil {
 		suiteHex = fmt.Sprintf("0x%04x", *observed)
 	}
-	security := outcome.security
-	if security == "" {
-		security = securityForMode(cfg.mode)
-	}
 	line := summaryLine{
 		Type:             "summary",
 		Implementation:   "go",
@@ -492,7 +487,7 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 		RemotePeer:       outcome.remote.String(),
 		Connected:        outcome.connected,
 		Refused:          outcome.refused,
-		Security:         string(security),
+		Security:         outcome.security,
 		ObservedSuite:    observed,
 		ObservedSuiteHex: suiteHex,
 		Pin:              pin,

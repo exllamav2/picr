@@ -441,6 +441,9 @@ def assert_downgrade_refusal(pair: PairResult, first: PairResult, pins_file: Pat
         summary.get("refused") is True,
         f"scenario {label} downgrade was not a PICR refusal",
     )
+    # Both guards negotiate the security protocol before observing the
+    # session. Their typed refusal errors carry that negotiated protocol, so
+    # /noise is observed evidence here rather than the configured mode.
     require(
         summary.get("security") == "/noise",
         f"scenario {label} security was {summary.get('security')!r}",
@@ -466,9 +469,10 @@ def assert_downgrade_refusal(pair: PairResult, first: PairResult, pins_file: Pat
             and event.get("action") == "refuse"
             and event.get("pinned") == 3
             and event.get("actual") == 0
+            and event.get("suite") == SUITE_X25519
             for event in events
         ),
-        f"scenario {label} lacks a refused suite_weakened audit event",
+        f"scenario {label} lacks a refused suite_weakened audit event for suite 0x001d",
     )
     assert_pin_file(pins_file, second_listener_peer, label)
     print(
