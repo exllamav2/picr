@@ -181,6 +181,13 @@ aborts; bit flips and malformed offers dying in the transport or
 a bound classical run that still pins `binding`, so a later legacy
 session reports `BindingLost`.
 
+Ports and prototypes:
+
+- `impl/picr-go`: Go port of `picr-core`, run against the same
+  conformance vectors.
+- `impl/picr-libp2p-go`: go-libp2p prototype that puts the learned pin
+  store inside a `sec.SecureTransport` wrapper.
+
 ## Further reading
 
 - [Spec, draft v0.2](../spec/draft-v0.2.md): suite registry, offer

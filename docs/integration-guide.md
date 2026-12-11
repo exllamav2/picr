@@ -5,8 +5,8 @@ Read `spec/draft-v0.2.md` first; this guide is the practical half. It
 covers where the two PICR calls sit in a handshake, how to build an
 offer, how to fill a `Session`, policy choices, a conformance
 checklist, and per-stack notes. The reference code is `impl/picr-core`
-(Rust) and `impl/picr-py` (Python). Where the two disagree, Rust is
-correct.
+(Rust), with ports in `impl/picr-py` (Python) and `impl/picr-go` (Go).
+Where a port disagrees with the Rust reference, Rust is correct.
 
 ## 1. The two calls and where they go
 
@@ -108,6 +108,63 @@ for ev in out.events:
     persist_audit_event(ev)
 if out.verdict is Verdict.Refuse:
     close_connection()
+```
+
+The equivalent Go (`impl/picr-go`; `PinStore` is generic over the peer
+identity type `K` and is not internally synchronized, so `Observe`
+calls are serialized behind a mutex):
+
+```go
+import (
+	"sync"
+	"time"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+)
+
+reg := picr.StandardRegistry()
+policy := picr.DefaultPinPolicy()
+
+// PinStore is not internally synchronized; go-libp2p upgrades many
+// connections at once, so serialize Observe calls.
+var pinsMu sync.Mutex
+pins, err := picr.NewPinStore[string](policy) // K is your peer identity type
+if err != nil {
+	panic(err)
+}
+
+mySuites := []picr.SuiteID{picr.GroupX25519MLKEM768, picr.GroupX25519}
+if err := reg.CheckOwnOffer(mySuites); err != nil {
+	/* fix the offer */
+}
+myOffer := picr.NewOffer(0, mySuites)
+
+// Inside the handshake, before application data.
+peerOffer, err := picr.DecodeOffer(peerBytes) // decode error aborts
+if err != nil {
+	abort(err)
+}
+suite, err := picr.VerifyAs(picr.RoleInitiator, myOffer, peerOffer, actual, reg)
+if err != nil {
+	abort(err) // abort the handshake
+}
+bindingVerified := true // only because VerifyAs returned
+
+// Once per completed handshake.
+pinsMu.Lock()
+out := pins.Observe(peerID, picr.Session{
+	Time:                  picr.Time(time.Now().Unix()),
+	IdentityAuthenticated: peerAuthenticated,
+	Suite:                 &suite,
+	BindingVerified:       bindingVerified,
+}, reg)
+pinsMu.Unlock()
+for _, ev := range out.Events {
+	persist_audit_event(ev)
+}
+if out.Verdict == picr.VerdictRefuse {
+	close_connection()
+}
 ```
 
 ## 2. Building offers
@@ -284,14 +341,17 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
 Then run the conformance vectors in `tests/vectors/` (`offer.json`,
 `nego.json`, `pin.json`, `registry.json`, `standard_registry.json`;
 the §10 tables are the normative text). `cargo test -p picr-core` runs
-them against the reference. If you port the core to another language,
-run `tools/difftest.sh` to replay recorded Rust pin store and
-negotiation traces through the port.
+them against the Rust reference, and `go test ./...` in `impl/picr-go`
+runs the same vector files against the Go port. If you port the core to
+another language, run `tools/difftest.sh` to replay recorded Rust pin
+store and negotiation traces through the port.
 
 ## 6. Per-stack notes
 
-From `docs/research/012-rust-libp2p-integration.md` (rust-libp2p) and
-`impl/picr-libp2p-py/README.md` (py-libp2p).
+From `docs/research/012-rust-libp2p-integration.md` (rust-libp2p),
+`impl/picr-libp2p-py/README.md` (py-libp2p), and
+`docs/research/014-go-libp2p-integration.md` plus
+`impl/picr-libp2p-go/README.md` (go-libp2p).
 
 | Stack | Offer carriage (binding profile) | Suite for `Session` | Where the pin store hooks | Main gap |
 |---|---|---|---|---|
@@ -299,3 +359,6 @@ From `docs/research/012-rust-libp2p-integration.md` (rust-libp2p) and
 | rust-libp2p TLS | None defined. TLS 1.3 group selection is server-preferred and key-share-weighted, so generic `expected` does not apply; a BP-C profile for TLS needs its own selection check and a capability signal negotiated before any confirm bytes (note 012 §3, note 013 §3, spec §5) | rustls `CommonState::negotiated_key_exchange_group()`; `u16::from(g.name())` is the IANA codepoint, hence the `SuiteId` | Same upgrade wrapper; the group is readable off the output stream | No BP-T or BP-C profile for TLS yet, so `binding_verified` stays false. `require_post_quantum` strict mode already exists. The TLS transcript already covers `supported_groups`; PICR's value here is the pin store |
 | rust-libp2p QUIC | No transport parameter path through quinn's public API; BP-C inside the channel is the option (note 012 §4) | None. quinn exposes no negotiated group; sessions report `suite: None` and produce `SuiteUnknown` | QUIC bypasses the security upgrade; observe via a `Transport` wrapper | A quinn-proto change is needed before QUIC sessions are evidence (note 012 §4) |
 | py-libp2p | None on main. PR 1310 adds `security_protocols` and `transcript_sig` to `NoiseExtensions` for the Noise family | `negotiated_security_protocol` maps `/noise` to 0x001d and the hybrid ids to 0x11ec; `/tls/1.0.0` reports none because stdlib `ssl` cannot expose the negotiated group | Wrap `TransportUpgrader.upgrade_security` (`GuardedUpgrader` in picr-libp2p-py); runs after the security upgrade, before the muxer | TLS counts as authenticated only when the peer certificate carries the libp2p extension (OID 1.3.6.1.4.1.53594.1.1), its SignedKey signature verifies and the peer ID it derives equals `get_remote_peer()`; AutoTLS sessions without it do not. QUIC, WebTransport and WebRTC skip the security upgrader entirely, so they are not covered (guard README) |
+| go-libp2p Noise | None on main. `NoiseExtensions` has no PICR field; remote extensions are already handed to the public `EarlyDataHandler.Received` inside the handshake, at exactly the `verify_as` point, so BP-T needs only a proto field or a zero-change proto2 unknown-field carrier (note 014 §3) | `/noise` reports 0x001d. The hybrid Noise ids are mapped for completeness but no go-libp2p release implements them; flynn/noise v1.1.0 has no HFS pattern | A `sec.SecureTransport` wrapper sees the authenticated peer and the protocol id and runs before the muxer. For Noise, a `SessionTransport` with a PICR `EarlyDataHandler` is where `verify_as` and `binding_verified` would live (note 014 §5) | No hybrid Noise exists to protect: the noiseHFS request was closed pending a spec. A custom `SessionTransport` replaces the muxer handler and silently loses early muxer negotiation unless it reimplements `stream_muxers`, and `Received` gets the `net.Conn`, not the peer (note 014 §3) |
+| go-libp2p TLS | None. TLS 1.3 group selection follows an internal preference order, so the initiator-ordered `expected` cannot be reused; a BP-C profile needs its own selection check and a capability signal negotiated before any confirm bytes (note 014 §2, spec §5) | `crypto/tls` `ConnectionState().CurveID` is the IANA codepoint, hence the `SuiteId`. Read it by asserting the secure conn to `interface{ ConnectionState() tls.ConnectionState }`, which `libp2ptls.conn` satisfies by embedding `*tls.Conn` | Same `SecureTransport` wrapper as Noise, installed with `libp2p.Security`; runs after `SecureInbound`/`SecureOutbound`, before the muxer setup | No BP-T or BP-C profile for TLS, so `binding_verified` stays false. The wrapper sees only the negotiated outcome, not which proposals were sent or `na`'d. `GODEBUG=tlsmlkem=0` or `tlssecpmlkem=0` disables the default hybrids and changes what a session reports (note 014 §2) |
+| go-libp2p QUIC | No public API for custom QUIC transport parameters; BP-C inside the channel is the option, or report the suite and skip binding evidence (note 014 §4) | Readable with zero upstream change: quic-go `ConnectionState().TLS.CurveID` is the IANA codepoint, reached through `conn.As` to `**quic.Conn` on QUIC and WebTransport conns. The `SecureTransport` wrapper never sees the QUIC family | `ConnectionGater.InterceptUpgraded` gets the full `network.Conn`; `As` reaches the `*quic.Conn` and its `CurveID`. The gater slot is single-tenant, so the pin gater must compose with the application's own `ConnectionGater` (note 014 §4, §5) | QUIC, WebTransport and WebRTC bypass the security upgrader entirely; `ConnState().Security` is empty for QUIC conns, so the wrapper covers only TCP-style transports (note 014 §1, §4) |
