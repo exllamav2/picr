@@ -32,6 +32,7 @@ var (
 	ErrZeroMaxAge        = errors.New("max age must be above zero")
 	ErrZeroCapacity      = errors.New("capacity must be above zero")
 	ErrInvalidAction     = errors.New("invalid action")
+	ErrNonReflexiveKey   = errors.New("pin store key type lacks reflexive equality")
 )
 
 // RegistryDuplicateSuiteError is returned when a registry table lists a
@@ -260,6 +261,23 @@ type ZeroCapacityError struct{}
 func (e *ZeroCapacityError) Error() string { return "capacity must be above zero" }
 func (e *ZeroCapacityError) Is(target error) bool {
 	return target == ErrZeroCapacity
+}
+
+// NonReflexiveKeyError reports a pin store key type whose values are
+// not all equal to themselves. Go map lookup uses ==, and NaN != NaN,
+// so a float or complex key would write records that no lookup could
+// ever find. Rust cannot represent this state: Eq requires reflexive
+// equality.
+type NonReflexiveKeyError struct {
+	Type string
+}
+
+func (e *NonReflexiveKeyError) Error() string {
+	return "pin store key type " + e.Type + " lacks reflexive equality"
+}
+
+func (e *NonReflexiveKeyError) Is(target error) bool {
+	return target == ErrNonReflexiveKey
 }
 
 // InvalidActionError reports an action outside ActionLog and

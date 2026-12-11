@@ -15,6 +15,14 @@ Requires Go 1.22 or newer.
 connections on several goroutines, as go-libp2p does, must guard each
 store with a mutex.
 
+The store key type `K` must have reflexive equality: Go map lookup uses
+`==`, and a key that is not equal to itself writes records no lookup
+can ever find. `NewPinStore` rejects the float and complex kinds
+outright (`NaN != NaN`), but reflection cannot cheaply rule out structs
+containing float or complex fields, or interface types that could hold
+such a value, so those remain the caller's responsibility. A
+string-like key such as `peer.ID` is recommended.
+
 ## Test
 
 ```

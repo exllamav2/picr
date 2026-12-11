@@ -1,6 +1,9 @@
 package picr
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 const (
 	regressionClassical SuiteID = 0x001d
@@ -138,6 +141,83 @@ func TestPurgeBoundIsRecomputedAfterPurge(t *testing.T) {
 	}
 	if _, ok := store.Pin("d", 150); !ok {
 		t.Fatal("pin d is not live at time 150")
+	}
+}
+
+// Review finding: a float64 or complex key compiles under `comparable`
+// but NaN keys write records no lookup can read back. NewPinStore now
+// rejects the float and complex kinds outright.
+func TestNonReflexiveKeyTypesAreRejected(t *testing.T) {
+	type namedFloat float64
+	attempts := map[string]func() error{
+		"float64":    func() error { _, err := NewPinStore[float64](DefaultPinPolicy()); return err },
+		"float32":    func() error { _, err := NewPinStore[float32](DefaultPinPolicy()); return err },
+		"complex64":  func() error { _, err := NewPinStore[complex64](DefaultPinPolicy()); return err },
+		"complex128": func() error { _, err := NewPinStore[complex128](DefaultPinPolicy()); return err },
+		"namedFloat": func() error { _, err := NewPinStore[namedFloat](DefaultPinPolicy()); return err },
+	}
+	for name, attempt := range attempts {
+		err := attempt()
+		if !errors.Is(err, ErrNonReflexiveKey) {
+			t.Fatalf("%s key error = %v, want ErrNonReflexiveKey", name, err)
+		}
+		var typed *NonReflexiveKeyError
+		if !errors.As(err, &typed) || typed.Type == "" {
+			t.Fatalf("%s key error payload = %#v", name, err)
+		}
+	}
+}
+
+// Review finding: ClearStaticPin had no coverage at all. Clearing must
+// remove the refusal for that peer only and must not touch other
+// peers' static pins or learned pins.
+func TestClearStaticPinRemovesOnlyThatPeersRefusal(t *testing.T) {
+	registry := regressionRegistry(t)
+	store := newRegressionStore(t, regressionPolicy(100, 1_000))
+	if err := store.SetStaticPin("pinned", 3); err != nil {
+		t.Fatalf("set static pin: %v", err)
+	}
+	if err := store.SetStaticPin("other", 5); err != nil {
+		t.Fatalf("set static pin: %v", err)
+	}
+	store.Observe("learned", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+
+	refused := store.Observe("pinned", regressionSession(0, suitePointer(regressionClassical), true, false), registry)
+	if refused.Verdict != VerdictRefuse {
+		t.Fatalf("session below static pin verdict = %v, want Refuse", refused.Verdict)
+	}
+	if !hasEventKind(refused.Events, FindingEvent{Finding: BelowStaticPin{Pinned: 3, Actual: 0}, Action: ActionRefuse}) {
+		t.Fatalf("events = %#v, want a BelowStaticPin refusal", eventKinds(refused.Events))
+	}
+
+	store.ClearStaticPin("pinned")
+	accepted := store.Observe("pinned", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	if accepted.Verdict != VerdictAccept {
+		t.Fatalf("after clear verdict = %v, want Accept", accepted.Verdict)
+	}
+	if got := store.RequiredPQLevel("pinned", 1); got != 0 {
+		t.Fatalf("required level after clear = %d, want 0", got)
+	}
+
+	stillRefused := store.Observe("other", regressionSession(1, suitePointer(regressionHybrid3), true, false), registry)
+	if stillRefused.Verdict != VerdictRefuse {
+		t.Fatalf("other peer's static pin lost: verdict = %v, want Refuse", stillRefused.Verdict)
+	}
+	if got := store.RequiredPQLevel("other", 1); got != 5 {
+		t.Fatalf("other peer required level = %d, want 5", got)
+	}
+
+	pin, ok := store.Pin("learned", 1)
+	if !ok || pin != (Pin{Level: 3, Binding: false, LastRefreshed: 0}) {
+		t.Fatalf("learned pin = %#v, %v, want level 3 record", pin, ok)
+	}
+
+	// Clearing a peer with no static pin is a no-op.
+	store.ClearStaticPin("absent")
+	store.ClearStaticPin("pinned")
+	again := store.Observe("other", regressionSession(2, suitePointer(regressionHybrid3), true, false), registry)
+	if again.Verdict != VerdictRefuse {
+		t.Fatalf("other peer's static pin lost after no-op clears: verdict = %v, want Refuse", again.Verdict)
 	}
 }
 

@@ -63,8 +63,9 @@
 //! from spec draft v0.2 section 7. The reference model is intentionally
 //! separate from the implementation in `pin.rs`, including its independent
 //! implementation of the restore acceptance rules. After every operation the
-//! two must agree on the verdict or restore result and the complete stored
-//! pin records. Observations must also agree on complete audit events in
+//! two must agree on the verdict or restore result, the complete stored pin
+//! records, and the public `pin()`, `len()` and `is_empty()` views.
+//! Observations must also agree on complete audit events in
 //! order, except that a consecutive run of purge expiry events is
 //! canonicalized first: those events are simultaneous victims of one hash
 //! table scan, and the spec does not give them an order. The test also checks
@@ -81,11 +82,12 @@
 //!   new epoch and counts as evidence of its own level. When the store is
 //!   full, evidence for a peer that receives no record is not counted, because
 //!   spec rule 6 says that the peer is not pinned.
-//! - `len()` never exceeds capacity
-//! - `required_pq_level` and `binding_expected` exactly match the values the
-//!   reference model computes for every peer in the universe, including
-//!   absent peers, and `required_pq_level` is never below the global floor or
-//!   the static pin
+//! - `len()` and `is_empty()` exactly match the reference model, and
+//!   `len()` never exceeds capacity
+//! - `pin()`, `required_pq_level` and `binding_expected` exactly match the
+//!   values the reference model computes for every peer in the universe,
+//!   including absent peers, and `required_pq_level` is never below the
+//!   global floor or the static pin
 //!
 //! What this proves: within these finite universes, depth bounds, policy list,
 //! one-step backward clock moves, and restoration from this fixed record set,
@@ -621,6 +623,10 @@ impl ReferenceModel {
         self.records.iter().flatten().count()
     }
 
+    fn is_empty(&self) -> bool {
+        self.records.iter().all(Option::is_none)
+    }
+
     fn live_pin(&self, peer: u8, now: Time) -> Option<Pin> {
         self.records[peer_index(peer)].filter(|pin| !is_stale(&self.policy, pin, now))
     }
@@ -1059,8 +1065,37 @@ impl Harness {
             self.store.len(),
             self.scenario.policy.capacity
         );
+        check!(
+            self.store.len() == self.model.len(),
+            &self.scenario,
+            &self.path,
+            "len equals reference model",
+            "real len {}, model len {}",
+            self.store.len(),
+            self.model.len()
+        );
+        check!(
+            self.store.is_empty() == self.model.is_empty(),
+            &self.scenario,
+            &self.path,
+            "is_empty equals reference model",
+            "real is_empty {}, model is_empty {}",
+            self.store.is_empty(),
+            self.model.is_empty()
+        );
 
         for peer in PEERS {
+            let actual_pin = self.store.pin(&peer, self.now);
+            let model_pin = self.model.live_pin(peer, self.now);
+            check!(
+                actual_pin == model_pin,
+                &self.scenario,
+                &self.path,
+                "pin equals reference model",
+                "peer {peer}: real pin {actual_pin:?}, model pin {model_pin:?}, now {}, model records {:?}",
+                self.now,
+                self.model.records
+            );
             let required = self.store.required_pq_level(&peer, self.now);
             let expected_required = self.model.required_pq_level(peer, self.now);
             check!(
@@ -1103,7 +1138,7 @@ impl Harness {
                 );
             }
 
-            if let Some(pin) = self.store.pin(&peer, self.now) {
+            if let Some(pin) = actual_pin {
                 let expected_level = self.epochs.max_level(peer);
                 check!(
                     expected_level == Some(pin.level),

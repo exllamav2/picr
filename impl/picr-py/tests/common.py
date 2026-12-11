@@ -97,21 +97,17 @@ _EVENT_KIND_NAMES = {
 def check_event(
     tc: unittest.TestCase, spec: Dict[str, Any], ev: picr.AuditEvent
 ) -> None:
-    """Compare one audit event against its JSON form. peer, kind and
-    the kind's own fields are always compared; the AuditEvent time,
-    suite and binding_verified fields are compared whenever the spec
-    carries them. pin.json and the generated differential traces
-    record them on every event."""
+    """Compare one audit event against its JSON form. Every field is
+    compared: peer, time, suite and binding_verified are required keys
+    on every event spec. pin.json and the generated differential
+    traces record them on every event."""
     tc.assertEqual(ev.peer, spec["peer"])
-    if "time" in spec:
-        tc.assertEqual(ev.time, spec["time"])
-    if "suite" in spec:
-        want_suite = spec["suite"]
-        tc.assertEqual(
-            ev.suite, None if want_suite is None else suite_id(want_suite)
-        )
-    if "binding_verified" in spec:
-        tc.assertEqual(ev.binding_verified, spec["binding_verified"])
+    tc.assertEqual(ev.time, spec["time"])
+    want_suite = spec["suite"]
+    tc.assertEqual(
+        ev.suite, None if want_suite is None else suite_id(want_suite)
+    )
+    tc.assertEqual(ev.binding_verified, spec["binding_verified"])
     kind = spec["kind"]
     tc.assertEqual(_EVENT_KIND_NAMES[type(ev.kind)], kind)
     k = ev.kind
@@ -130,13 +126,13 @@ def check_event(
 
 
 def _expired_spec_key(spec: Dict[str, Any]) -> tuple:
-    suite = spec.get("suite")
+    suite = spec["suite"]
     return (
         spec["peer"],
-        spec.get("time", 0),
+        spec["time"],
         suite is not None,
         0 if suite is None else suite_id(suite),
-        spec.get("binding_verified", False),
+        spec["binding_verified"],
         spec["level"],
         spec["binding"],
     )

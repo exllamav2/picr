@@ -51,6 +51,18 @@ class DifferentialTraces(unittest.TestCase):
         data = json.loads(path.read_text())
         reg = common.registry_from_json(data["registry"])
 
+        counts = (
+            len(data["cases"]),
+            len(data["nego"]["expected"]),
+            len(data["nego"]["verify"]),
+            len(data["decode"]),
+        )
+        if 0 in counts:
+            self.fail(
+                "trace has an empty section: pin %d, nego expected %d, "
+                "nego verify %d, decode %d" % counts
+            )
+
         for case in data["cases"]:
             with self.subTest(pin_case=case["name"]):
                 _run_case(self, reg, case)
@@ -77,7 +89,7 @@ class DifferentialTraces(unittest.TestCase):
                     lambda: picr.verify(initiator, responder, actual, reg),
                 )
 
-        for index, case in enumerate(data.get("decode", [])):
+        for index, case in enumerate(data["decode"]):
             with self.subTest(decode_case=index):
                 _check_decode_result(self, case["result"], bytes.fromhex(case["hex"]))
 

@@ -1,6 +1,9 @@
 package picr
 
-import "math"
+import (
+	"math"
+	"reflect"
+)
 
 // Time is seconds on the host's clock. It is an alias for uint64,
 // matching the Rust type alias.
@@ -270,8 +273,17 @@ type Pin struct {
 }
 
 // PinStore is the per-peer learned-floor store. K is whatever identity
-// the transport authenticates, such as a libp2p peer ID string. The
-// store is not internally synchronized and every method may touch
+// the transport authenticates, such as a libp2p peer ID string.
+//
+// K must have reflexive equality: Go map lookup uses ==, and a key that
+// is not equal to itself writes records no lookup can ever find. That
+// rules out float and complex keys (NaN != NaN), structs containing
+// float or complex fields, and interface types that could hold such a
+// value. A string-like key such as peer.ID is recommended. NewPinStore
+// rejects the float and complex kinds outright; key types that merely
+// contain or can hold such values are the caller's responsibility.
+//
+// The store is not internally synchronized and every method may touch
 // records of other peers (capacity purge), so all calls on one store
 // must be serialized, for example behind a sync.Mutex. go-libp2p
 // upgrades connections on many goroutines at once.
@@ -282,10 +294,19 @@ type PinStore[K comparable] struct {
 	noStaleBefore Time
 }
 
-// NewPinStore validates policy and constructs an empty store.
+// NewPinStore validates policy and constructs an empty store. It also
+// rejects a key type whose kind is float or complex: their NaN values
+// break the reflexive equality map lookup relies on. Keys that only
+// contain or can hold such values cannot be detected this cheaply; see
+// the PinStore documentation.
 func NewPinStore[K comparable](policy PinPolicy) (*PinStore[K], error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
+	}
+	key := reflect.TypeFor[K]()
+	switch key.Kind() {
+	case reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		return nil, &NonReflexiveKeyError{Type: key.String()}
 	}
 	return &PinStore[K]{
 		policy:        policy,

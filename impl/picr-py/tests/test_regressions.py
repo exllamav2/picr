@@ -258,6 +258,41 @@ class PinStoreTests(unittest.TestCase):
         )
         self.assertTrue(store.is_empty())
 
+    def test_clear_static_pin_removes_only_that_peers_refusal(self) -> None:
+        reg = registry()
+        store = new_store(policy())
+        store.set_static_pin("pinned", 3)
+        store.set_static_pin("other", 5)
+        store.observe("learned", session(0, HYBRID3, True, False), reg)
+
+        refused = store.observe("pinned", session(0, CLASSICAL, True, False), reg)
+        self.assertEqual(refused.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(refused),
+            [(picr.BelowStaticPin(pinned=3, actual=0), Action.Refuse)],
+        )
+
+        store.clear_static_pin("pinned")
+        accepted = store.observe("pinned", session(1, CLASSICAL, True, False), reg)
+        self.assertEqual(accepted.verdict, Verdict.Accept)
+        self.assertEqual(finding_actions(accepted), [])
+        self.assertEqual(store.required_pq_level("pinned", 1), 0)
+
+        still_refused = store.observe("other", session(1, HYBRID3, True, False), reg)
+        self.assertEqual(still_refused.verdict, Verdict.Refuse)
+        self.assertEqual(store.required_pq_level("other", 1), 5)
+
+        self.assertEqual(
+            store.pin("learned", 1),
+            Pin(level=3, binding=False, last_refreshed=0),
+        )
+
+        # Clearing a peer with no static pin is a no-op.
+        store.clear_static_pin("absent")
+        store.clear_static_pin("pinned")
+        again = store.observe("other", session(2, HYBRID3, True, False), reg)
+        self.assertEqual(again.verdict, Verdict.Refuse)
+
     def test_unbound_hybrid_starvation_is_gone(self) -> None:
         reg = registry()
         store = new_store(policy(max_age=10))

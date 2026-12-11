@@ -79,16 +79,14 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                 tc.assertEqual(ok, expect["ok"])
             elif op == "query":
                 peer, now = step["peer"], step["time"]
-                if "required_pq_level" in expect:
-                    tc.assertEqual(
-                        store.required_pq_level(peer, now),
-                        expect["required_pq_level"],
-                    )
-                if "binding_expected" in expect:
-                    tc.assertEqual(
-                        store.binding_expected(peer, now),
-                        expect["binding_expected"],
-                    )
+                tc.assertEqual(
+                    store.required_pq_level(peer, now),
+                    expect["required_pq_level"],
+                )
+                tc.assertEqual(
+                    store.binding_expected(peer, now),
+                    expect["binding_expected"],
+                )
             elif op == "check_pins":
                 got = {
                     peer: {
