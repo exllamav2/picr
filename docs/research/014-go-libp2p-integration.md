@@ -418,6 +418,12 @@ Open questions:
   gater returns is unconfirmed from this read; if yes, the QUIC
   `observe` is nominally after the "before first application byte"
   window, which only matters for BP-C, not for `Observe` itself.
+  Answered by experiment in picr-libp2p-go (`gater_test.go`): with the
+  listener's `InterceptUpgraded` held, the dialer opened a raw stream
+  and the exact bytes were readable from the listener's quic-go
+  connection before the gater returned false. The listener swarm had
+  not registered the connection, so no protocol handler saw them.
+  Refusal stops dispatch, not delivery to the transport.
 - OQ-G4: `SessionTransport` loses early muxer negotiation silently.
   Acceptable for a guard (one extra round trip via multistream) or
   worth step 3 above.

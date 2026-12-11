@@ -23,6 +23,7 @@ The typed evidence API is not part of this branch. It lives on branch
 
 - Rust: `impl/picr-libp2p-rs`, a prototype learned floor guard for rust-libp2p 0.57.1; maps the negotiated protocol id and, for TLS, the rustls key exchange group to a suite, and calls `PinStore::observe` keyed by the authenticated `PeerId` before the muxer runs (ddef88c)
 - Go: `impl/picr-libp2p-go`, a prototype `sec.SecureTransport` wrapper for go-libp2p TLS and Noise; the TLS suite comes from `crypto/tls` `ConnectionState.CurveID`, a refusal fails the upgrade before the muxer, and audit events go to a bounded channel (22f58e6)
+- Go: `NewGater` observes QUIC and WebTransport sessions at `InterceptUpgraded` from the quic-go negotiated group, refuses when the pin store refuses, and composes with one application gater; tests pin 0x11ec over real QUIC and WebTransport and refuse a forced X25519 QUIC reconnect (85c4e42)
 - Python: `impl/picr-libp2p-py`, a prototype py-libp2p downgrade guard with a `DowngradeGuard` pin store and a `GuardedUpgrader` that checks each upgraded connection before the muxer runs (020d5ae)
 - Python: the guard adapter fails closed on malformed offers and TLS identity, and verifies the TLS `SignedKey` and cross checks the peer ID (00c54d2, 5485f88)
 - Interop harness: `tools/interop` connects the Go and Rust guards to each other over real TLS in both directions; stock Go and Rust TLS agree on X25519MLKEM768 and a later Noise only session is refused with `SuiteWeakened` (04b1a5d)
