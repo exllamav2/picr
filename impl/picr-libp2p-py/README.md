@@ -19,7 +19,7 @@ its own.
 |---|---|
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
-| `tests/` | `unittest`, stdlib only. `test_guard.py` and `test_adapter.py` need nothing but `picr`. `test_integration.py` spins up two real in-process py-libp2p hosts and is skipped when libp2p cannot be imported. |
+| `tests/` | `unittest`, stdlib only. `test_guard.py` and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, and `test_integration.py` (two real in-process py-libp2p hosts), are skipped when libp2p cannot be imported. |
 
 ## Running the tests
 
@@ -73,11 +73,20 @@ registration; `secure_outbound` falls back to that same unauthenticated
 primitive identity when the peer certificate lacks the extension
 (`libp2p/security/tls/io.py` and `transport.py`).
 
-So a `/tls/1.0.0` session counts as authenticated only when a peer
-certificate carrying the libp2p extension can be found on the
-connection, through `get_peer_certificate()` on the secure conn or on
-its `.conn` (matching `SecureSession` wrapping `TLSReadWriter`).
-Anything the adapter cannot check is reported unauthenticated.
+So a `/tls/1.0.0` session counts as authenticated only when the
+adapter can re-verify the certificate's proof itself. The peer
+certificate is looked up through `get_peer_certificate()` on the
+secure conn or on its `.conn` (matching `SecureSession` wrapping
+`TLSReadWriter`). Its libp2p extension must parse as a SignedKey
+(the serialized host public key plus a signature), the embedded host
+key's signature must verify over `b"libp2p-tls-handshake:"` plus the
+certificate's SubjectPublicKeyInfo DER, and the peer ID derived from
+that key must equal `get_remote_peer()`. These are the same checks
+py-libp2p's `verify_certificate_chain` applies to the extension; the
+cross check on the derived peer ID additionally catches a session
+whose certificate is valid for a different peer than the one the
+transport reported. Anything the adapter cannot check, including a
+missing py-libp2p install, is reported unauthenticated.
 Unauthenticated sessions write no per-peer state (spec section 7.2
 rule 1), so failing closed is safe. An explicit boolean
 `picr_identity_authenticated` on the conn overrides this, and an

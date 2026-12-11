@@ -1,5 +1,7 @@
 """Adapter tests using fake connections: picr_libp2p.adapter never
-imports libp2p, so these run without py-libp2p installed."""
+imports libp2p at module level, so these run without py-libp2p
+installed. The TLS certificate cases that need a real verifiable
+certificate are skipped when libp2p cannot be imported."""
 
 import asyncio
 import sys
@@ -18,6 +20,13 @@ from picr_libp2p import (
     OfferVerificationFailed,
 )
 from picr_libp2p.adapter import LIBP2P_TLS_EXTENSION_OID
+
+try:
+    import libp2p  # noqa: F401
+
+    HAS_LIBP2P = True
+except ImportError:
+    HAS_LIBP2P = False
 
 HYBRID = "/noise-mlkem768-hfs/0.2.0"
 NOISE = "/noise"
@@ -49,16 +58,80 @@ class FakeOid:
         self.dotted_string = dotted
 
 
+class FakeUnrecognizedExtension:
+    """Shape of x509.UnrecognizedExtension: .value is the DER bytes."""
+
+    def __init__(self, value):
+        self.value = value
+
+
 class FakeExtension:
-    def __init__(self, dotted):
+    def __init__(self, dotted, value=None):
         self.oid = FakeOid(dotted)
+        if value is not None:
+            self.value = FakeUnrecognizedExtension(value)
 
 
 class FakeCertificate:
     """Just enough x509.Certificate shape for the adapter's TLS check."""
 
-    def __init__(self, oids):
-        self.extensions = [FakeExtension(o) for o in oids]
+    def __init__(self, exts):
+        self.extensions = [
+            e if isinstance(e, FakeExtension) else FakeExtension(e)
+            for e in exts
+        ]
+
+
+def make_tls_cert(host_key_pair, signing_private_key=None):
+    """Build a real libp2p TLS peer certificate for a host key pair.
+
+    Mirrors libp2p.security.tls.certificate.generate_certificate, but
+    returns the x509.Certificate object directly and lets the caller
+    sign the SignedKey with a different key to forge a bad extension
+    signature. Only called when py-libp2p is importable.
+    """
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from libp2p.security.tls.certificate import (
+        LIBP2P_CERT_PREFIX,
+        add_libp2p_extension,
+        create_cert_template,
+    )
+
+    tls_private_key = ec.generate_private_key(ec.SECP256R1())
+    spki_der = tls_private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    signer = (
+        host_key_pair.private_key
+        if signing_private_key is None
+        else signing_private_key
+    )
+    signature = signer.sign(LIBP2P_CERT_PREFIX + spki_der)
+    builder = create_cert_template().public_key(tls_private_key.public_key())
+    builder = add_libp2p_extension(
+        builder, host_key_pair.public_key, signature
+    )
+    return builder.sign(
+        private_key=tls_private_key, algorithm=hashes.SHA256()
+    )
+
+
+def make_tls_peer(signing_key_pair=None):
+    """A real libp2p TLS certificate plus the peer ID string it proves."""
+    from libp2p.crypto.ed25519 import create_new_key_pair
+    from libp2p.peer.id import ID
+
+    key_pair = create_new_key_pair()
+    cert = make_tls_cert(
+        key_pair,
+        signing_private_key=(
+            None if signing_key_pair is None
+            else signing_key_pair.private_key
+        ),
+    )
+    return str(ID.from_pubkey(key_pair.public_key)), cert
 
 
 class FakeTlsIo:
@@ -176,19 +249,21 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNotNone(pin)
         self.assertTrue(pin.binding)
 
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
     def test_tls_group_attribute(self) -> None:
         """A TLS session authenticated through a libp2p-extension peer
         certificate pins the negotiated group."""
+        peer, cert = make_tls_peer()
         conn = FakeSecureConn(
             TLS,
-            "peer-tls",
-            conn=FakeTlsIo(FakeCertificate([LIBP2P_TLS_EXTENSION_OID])),
+            peer,
+            conn=FakeTlsIo(cert),
             picr_tls_group=X25519_MLKEM768,
         )
         guard = DowngradeGuard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
-        pin = guard.pin("peer-tls", now=T0)
+        pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertEqual(pin.level, 3)
 
@@ -222,6 +297,66 @@ class AdapterTest(unittest.TestCase):
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
         self.assertIsNone(guard.pin("peer-autotls2", now=T0))
+
+    def test_tls_extension_unparseable_is_unauthenticated(self) -> None:
+        """A certificate carrying the libp2p OID but a value that is
+        not a parseable SignedKey fails closed: presence of the OID
+        alone is not proof."""
+        conn = FakeSecureConn(
+            TLS,
+            "peer-tls-badext",
+            conn=FakeTlsIo(
+                FakeCertificate(
+                    [FakeExtension(LIBP2P_TLS_EXTENSION_OID, b"not der")]
+                )
+            ),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin("peer-tls-badext", now=T0))
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_peer_id_mismatch_is_unauthenticated(self) -> None:
+        """A valid certificate for peer A on a session reporting peer
+        B is not authenticated: the pin would be recorded under B."""
+        peer_a, cert_a = make_tls_peer()
+        peer_b, _ = make_tls_peer()
+        self.assertNotEqual(peer_a, peer_b)
+        conn = FakeSecureConn(
+            TLS,
+            peer_b,
+            conn=FakeTlsIo(cert_a),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin(peer_b, now=T0))
+        self.assertIsNone(guard.pin(peer_a, now=T0))
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_bad_signature_is_unauthenticated(self) -> None:
+        """A certificate whose SignedKey signature does not verify
+        against the embedded host key is not authenticated."""
+        from libp2p.crypto.ed25519 import create_new_key_pair
+
+        other_key_pair = create_new_key_pair()
+        peer, cert = make_tls_peer(signing_key_pair=other_key_pair)
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            conn=FakeTlsIo(cert),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin(peer, now=T0))
 
     def test_tls_unknown_shape_is_unauthenticated(self) -> None:
         """A TLS conn the adapter cannot inspect gets no authentication
@@ -275,17 +410,19 @@ class AdapterTest(unittest.TestCase):
                 self.assertTrue(conn.closed)
                 self.assertIsNone(guard.pin(peer, now=T0))
 
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
     def test_picr_offers_on_tls_recorded_unbound(self) -> None:
         """Spec section 6 defines no TLS binding profile: carried
         offers on /tls/1.0.0 cannot be verified, so the session is
         recorded unbound rather than aborting or running the
         initiator-order predicate."""
+        peer, cert = make_tls_peer()
         initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
         responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
         conn = FakeSecureConn(
             TLS,
-            "peer-tls-offers",
-            conn=FakeTlsIo(FakeCertificate([LIBP2P_TLS_EXTENSION_OID])),
+            peer,
+            conn=FakeTlsIo(cert),
             picr_tls_group=X25519_MLKEM768,
             picr_offers=(picr.Role.Initiator, initiator, responder),
         )
@@ -293,25 +430,27 @@ class AdapterTest(unittest.TestCase):
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
-        pin = guard.pin("peer-tls-offers", now=T0)
+        pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertEqual(pin.level, 3)
         self.assertFalse(pin.binding)
 
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
     def test_tls_binding_verified_claim_masked(self) -> None:
         """A direct picr_binding_verified on TLS is masked too: with no
         binding profile nothing can have run verify()."""
+        peer, cert = make_tls_peer()
         conn = FakeSecureConn(
             TLS,
-            "peer-tls-bv",
-            conn=FakeTlsIo(FakeCertificate([LIBP2P_TLS_EXTENSION_OID])),
+            peer,
+            conn=FakeTlsIo(cert),
             picr_tls_group=X25519_MLKEM768,
             picr_binding_verified=True,
         )
         guard = DowngradeGuard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
-        pin = guard.pin("peer-tls-bv", now=T0)
+        pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertFalse(pin.binding)
 

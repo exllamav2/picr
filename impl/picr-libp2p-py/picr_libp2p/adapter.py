@@ -40,9 +40,10 @@ What the secure connection reports, and where it comes from:
   assumes the transports in AUTHENTICATING_PROTOCOLS authenticate the
   peer identity and everything else does not. /tls/1.0.0 is kept out of
   the default set; a TLS session counts as authenticated only when the
-  peer certificate carrying the libp2p extension can be found on the
-  connection, and an operator can still force the old blanket
-  assumption by passing a custom ``authenticating`` set containing it.
+  peer certificate carries a libp2p extension whose SignedKey verifies
+  and whose derived peer ID equals get_remote_peer(), and an operator
+  can still force the old blanket assumption by passing a custom
+  ``authenticating`` set containing it.
 
 None of the picr_* attributes exist on py-libp2p main; they name the
 hooks the upstream change would provide. The module only duck-types
@@ -83,11 +84,13 @@ AUTHENTICATING_PROTOCOLS = frozenset(
 )
 
 # Dotted string form of the libp2p TLS certificate extension OID
-# (libp2p/security/tls/certificate.py LIBP2P_EXTENSION_OID). Its presence
-# on the peer certificate means py-libp2p derived and verified the peer
-# ID from the certificate inside the handshake; its absence means the
-# session identity came from the unauthenticated primitive key exchange
-# or a placeholder, if it came from anywhere at all.
+# (libp2p/security/tls/certificate.py LIBP2P_EXTENSION_OID). The
+# extension carries a SignedKey: the peer's serialized host public key
+# and that key's signature over b"libp2p-tls-handshake:" plus the
+# certificate's SubjectPublicKeyInfo DER. Its presence is necessary but
+# not sufficient for an authenticated session; the adapter re-parses
+# and re-verifies it and cross checks the derived peer ID against
+# get_remote_peer() before crediting authentication.
 LIBP2P_TLS_EXTENSION_OID = "1.3.6.1.4.1.53594.1.1"
 
 
@@ -275,14 +278,26 @@ class GuardedUpgrader:
         peer certificate without the extension reaches the same
         primitive path on outbound.
 
-        So the session counts as authenticated only when a peer
-        certificate carrying the extension is reachable on the
-        connection: it is looked up through get_peer_certificate() on
-        the secure conn itself or on its .conn, matching SecureSession
-        wrapping TLSReadWriter. Anything the adapter cannot check,
-        including a conn shape it does not recognize, is reported
-        unauthenticated. Unauthenticated sessions write no per-peer
-        state (spec section 7.2 rule 1), so failing closed is safe.
+        Presence of the extension alone is also not proof: the
+        certificate could carry a SignedKey whose embedded host key
+        derives a different peer ID than the one get_remote_peer()
+        reports (an AutoTLS session keyed by a pre-TLS primitive, or a
+        buggy transport), and the pin would be recorded under the wrong
+        peer. So the session counts as authenticated only when a peer
+        certificate is reachable through get_peer_certificate() on the
+        secure conn itself or on its .conn (matching SecureSession
+        wrapping TLSReadWriter), its libp2p extension parses as a
+        SignedKey, the embedded host key's signature verifies over
+        b"libp2p-tls-handshake:" plus the certificate's
+        SubjectPublicKeyInfo DER, and the peer ID derived from that key
+        equals get_remote_peer(). This re-runs the same checks
+        py-libp2p's verify_certificate_chain applies to the extension
+        (security/tls/certificate.py); the helpers are imported lazily,
+        and anything the adapter cannot check, including a missing
+        libp2p install, a malformed certificate, or a conn shape it
+        does not recognize, is reported unauthenticated.
+        Unauthenticated sessions write no per-peer state (spec section
+        7.2 rule 1), so failing closed is safe.
         """
         get_cert = getattr(secure_conn, "get_peer_certificate", None)
         if not callable(get_cert):
@@ -291,14 +306,53 @@ class GuardedUpgrader:
             )
         if not callable(get_cert):
             return False
-        cert = get_cert()
+        try:
+            cert = get_cert()
+        except Exception:
+            return False
         if cert is None:
             return False
-        for ext in getattr(cert, "extensions", ()):
-            oid = getattr(ext, "oid", None)
-            if getattr(oid, "dotted_string", None) == LIBP2P_TLS_EXTENSION_OID:
-                return True
-        return False
+        try:
+            ext_value = None
+            for ext in cert.extensions:
+                oid = getattr(ext, "oid", None)
+                if (
+                    getattr(oid, "dotted_string", None)
+                    == LIBP2P_TLS_EXTENSION_OID
+                ):
+                    ext_value = getattr(
+                        getattr(ext, "value", None), "value", None
+                    )
+                    break
+            if not isinstance(ext_value, bytes):
+                return False
+            # Lazy imports: the module must stay importable without
+            # py-libp2p, and a missing library fails closed.
+            from cryptography.hazmat.primitives import serialization
+            from libp2p.crypto.serialization import deserialize_public_key
+            from libp2p.peer.id import ID
+            from libp2p.security.tls.certificate import (
+                LIBP2P_CERT_PREFIX,
+                decode_signed_key,
+            )
+
+            signed = decode_signed_key(ext_value)
+            host_pub = deserialize_public_key(signed.public_key_bytes)
+            spki_der = cert.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            if not host_pub.verify(
+                LIBP2P_CERT_PREFIX + spki_der, signed.signature
+            ):
+                return False
+            derived_peer = ID.from_pubkey(host_pub)
+            # get_remote_peer() returns a libp2p ID in real sessions;
+            # comparing string forms also matches any other peer-id
+            # shaped object with the same rendering.
+            return str(derived_peer) == str(secure_conn.get_remote_peer())
+        except Exception:
+            return False
 
     def _verify_offers(
         self,
