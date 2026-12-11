@@ -609,7 +609,7 @@ class PinStore(Generic[K]):
 
     def required_pq_level(self, peer: K, now: Time) -> int:
         """For the dialer, before connecting: the lowest PQ level this
-        peer may run at without a finding. A dialer that wants
+        peer may run at without a level finding. A dialer that wants
         prevention puts this in its offer's min_pq_level, so the
         handshake itself cannot settle lower."""
         p = self.pin(peer, now)

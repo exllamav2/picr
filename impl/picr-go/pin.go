@@ -497,7 +497,7 @@ func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
 	return pin, true
 }
 
-// RequiredPQLevel is the lowest PQ level this peer may run at without a
+// RequiredPQLevel is the lowest PQ level this peer may run at without a level
 // finding: the maximum of the global floor, the live learned pin, and
 // the static pin.
 func (s *PinStore[K]) RequiredPQLevel(peer K, now Time) uint8 {

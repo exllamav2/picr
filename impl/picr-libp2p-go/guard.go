@@ -33,7 +33,7 @@ type QUICSuiteMapper func(conn network.Conn) (picr.SuiteID, bool)
 // DialAdvice is what a dialer should know before connecting to a peer.
 type DialAdvice struct {
 	// RequiredPQLevel is the lowest PQ level this peer may run at without
-	// a finding.
+	// a level finding (BelowGlobalFloor, BelowStaticPin, SuiteWeakened).
 	RequiredPQLevel uint8
 	// BindingExpected reports whether this peer is expected to bind its
 	// offers.
@@ -166,7 +166,7 @@ func (g *Guard) BeforeDial(peerID peer.ID) DialAdvice {
 	}
 }
 
-// RequiredPQLevel is the lowest PQ level this peer may run at without a
+// RequiredPQLevel is the lowest PQ level this peer may run at without a level
 // finding. It is a passthrough to the guarded pin store.
 func (g *Guard) RequiredPQLevel(peerID peer.ID) uint8 {
 	g.mu.Lock()

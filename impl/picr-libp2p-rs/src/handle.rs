@@ -48,7 +48,7 @@ struct Shared {
 /// What the dialer should know before connecting to a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DialAdvice {
-    /// The lowest PQ level this peer may run at without a finding.
+    /// The lowest PQ level this peer may run at without a level finding.
     pub required_pq_level: u8,
     /// Whether this peer is expected to bind its offers.
     pub binding_expected: bool,
@@ -121,7 +121,7 @@ impl PicrHandle {
         }
     }
 
-    /// The lowest PQ level this peer may run at without a finding.
+    /// The lowest PQ level this peer may run at without a level finding.
     pub fn required_pq_level(&self, peer: &PeerId) -> u8 {
         let now = self.now();
         lock(&self.shared).store.required_pq_level(peer, now)

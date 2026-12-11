@@ -170,7 +170,9 @@ Normative rules:
   used between organisations.
 - The standard table is not a complete copy of the IANA registry.
   `SuiteRegistry::standard_with` adds private use entries or newly
-  assigned public groups, may not redefine a standard entry, and
+  assigned public groups, may not repeat or redefine a standard
+  entry (any id already in the table is rejected, even with the same
+  attributes), and
   returns `RegistryError` on invalid input.
 - Registry support MUST ship no later than the transport support it
   describes (§5).
@@ -526,7 +528,11 @@ handshake, before any application data, and returns `Accept` or
    `Log` and never refused: the peer may have genuinely downgraded,
    or the pin may have been starved on purpose. A bound session below
    the old level is the peers' honest choice and produces neither
-   post-expiry finding.
+   post-expiry finding. The `Expired` event and the post-expiry
+   findings are reported by every authenticated session that finds
+   the record stale, including one that is refused; only the
+   deletion waits for an `Accept`. Until then each new session that
+   finds the record stale reports them again.
 6. **Capacity.** When the store is full, stale records are purged on
    the next insert. A live pin is never evicted; if the store is
    still full, the new peer simply does not get pinned and a
@@ -562,7 +568,12 @@ A bound, verified session below a learned pin is the peers' honest
 choice and is not `SuiteWeakened` or `PostExpiryBelowPrior`.
 
 Every audit event carries the peer, the time, the suite that ran, and
-whether the binding was verified. Store maintenance events (expiry
+whether the binding was verified. The event kinds are: a `Finding`,
+which also records the action applied to it (`Log` or `Refuse`);
+`Raised { from, to }`, when learning raises the pin level, including
+the first pin of a new record (`from` 0); `BindingPinned`, when
+learning sets the `binding` latch; `Expired`, `Reset`, `StoreFull`
+and `Unauthenticated` as described in §7.2. Store maintenance events (expiry
 during a purge, reset) carry no suite; their `Expired` and `Reset`
 kinds do carry the record's level and binding. The audit trail reports
 findings and store events; it is not a session log. An accepted session
@@ -577,7 +588,8 @@ host's job, not the store's.
 Before connecting, a dialer that wants prevention can ask:
 
 - `required_pq_level(peer, now)`: the lowest PQ level this peer may
-  run at without a finding, the maximum of the global floor, the live
+  run at without a level finding (`BelowGlobalFloor`,
+  `BelowStaticPin` or `SuiteWeakened`), the maximum of the global floor, the live
   learned pin, and the static pin. Put it in the offer's
   `min_pq_level` and the handshake itself cannot settle lower.
 - `binding_expected(peer, now)`: whether this peer is expected to bind

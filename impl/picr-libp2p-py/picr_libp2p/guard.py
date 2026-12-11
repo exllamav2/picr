@@ -61,7 +61,7 @@ class DialAdvice:
     """What the dialer should do before connecting to a peer.
 
     required_pq_level is the lowest PQ level this peer may run at
-    without a finding (the maximum of the global floor, the live learned
+    without a level finding (the maximum of the global floor, the live learned
     pin, and any static pin). A dialer that wants prevention puts it in
     its own offer's min_pq_level, so the handshake itself cannot settle
     lower.

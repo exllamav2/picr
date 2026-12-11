@@ -367,7 +367,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
 
         // Lazy expiry. A stale record is treated as absent for every check
         // below, and deleted only if this session is accepted, so a refused
-        // session changes nothing (rule 5 takes precedence over rule 6).
+        // session changes nothing (rule 4 takes precedence over rule 5).
         let record = self.pins.get(peer).copied();
         let stale = record.is_some_and(|p| is_stale(&self.policy, &p, now));
         if let Some(p) = record {
@@ -506,7 +506,8 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
     }
 
     /// For the dialer, before connecting: the lowest PQ level this peer
-    /// may run at without a finding. A dialer that wants prevention puts
+    /// may run at without a level finding (`BelowGlobalFloor`,
+    /// `BelowStaticPin` or `SuiteWeakened`). A dialer that wants prevention puts
     /// this in its offer's `min_pq_level`, so the handshake itself cannot
     /// settle lower.
     pub fn required_pq_level(&self, peer: &K, now: Time) -> u8 {
