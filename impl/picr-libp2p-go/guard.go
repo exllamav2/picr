@@ -8,6 +8,7 @@ import (
 	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
@@ -22,6 +23,12 @@ const DefaultAuditCapacity = 1024
 // report a suite. A custom mapper must report what actually ran. Reporting
 // a stronger suite is pin store poisoning.
 type SuiteMapper func(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool)
+
+// QUICSuiteMapper resolves the suite that actually ran on one upgraded
+// QUIC-family connection. The boolean is false when the connection cannot
+// report a suite. A custom mapper must report what actually ran. Reporting
+// a stronger suite is pin store poisoning.
+type QUICSuiteMapper func(conn network.Conn) (picr.SuiteID, bool)
 
 // DialAdvice is what a dialer should know before connecting to a peer.
 type DialAdvice struct {
@@ -41,11 +48,12 @@ type DialAdvice struct {
 // new events are dropped and DroppedEvents increases. The refusal decision
 // does not wait for a consumer.
 type Guard struct {
-	mu       sync.Mutex
-	store    *picr.PinStore[peer.ID]
-	registry *picr.SuiteRegistry
-	mapper   SuiteMapper
-	clock    func() picr.Time
+	mu         sync.Mutex
+	store      *picr.PinStore[peer.ID]
+	registry   *picr.SuiteRegistry
+	mapper     SuiteMapper
+	quicMapper QUICSuiteMapper
+	clock      func() picr.Time
 
 	events        chan picr.AuditEvent[peer.ID]
 	droppedEvents atomic.Uint64
@@ -76,6 +84,20 @@ func WithSuiteMapper(mapper SuiteMapper) GuardOption {
 			return errors.New("picr suite mapper must not be nil")
 		}
 		guard.mapper = mapper
+		return nil
+	}
+}
+
+// WithQUICSuiteMapper uses a custom QUIC-family suite mapping. It is
+// intended for private TLS groups and tests. The mapper must report the
+// suite that actually ran, never the strongest suite that was offered. It
+// must be safe for concurrent use.
+func WithQUICSuiteMapper(mapper QUICSuiteMapper) GuardOption {
+	return func(guard *Guard) error {
+		if mapper == nil {
+			return errors.New("picr QUIC suite mapper must not be nil")
+		}
+		guard.quicMapper = mapper
 		return nil
 	}
 }
@@ -115,11 +137,12 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		return nil, err
 	}
 	guard := &Guard{
-		store:    store,
-		registry: picr.StandardRegistry(),
-		mapper:   DefaultSuiteMapper,
-		clock:    monotonicSystemClock(),
-		events:   make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
+		store:      store,
+		registry:   picr.StandardRegistry(),
+		mapper:     DefaultSuiteMapper,
+		quicMapper: DefaultQUICSuiteMapper,
+		clock:      monotonicSystemClock(),
+		events:     make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 	}
 	for _, option := range options {
 		if option == nil {
@@ -237,26 +260,36 @@ func (g *Guard) DroppedEvents() uint64 {
 
 func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
-	var suitePointer *picr.SuiteID
-	if known {
-		suiteCopy := suite
-		suitePointer = &suiteCopy
-	}
-	peerID := conn.RemotePeer()
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known))
+}
+
+func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
+	suite, known := g.quicMapper(conn)
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known))
+}
+
+func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
 		Time:                  g.now(),
 		IdentityAuthenticated: true,
-		Suite:                 suitePointer,
-		// go-libp2p v0.52.0 does not carry PICR offers in Noise or TLS
-		// and does not surface a verification result. No binding exists
-		// for this wrapper to report.
+		Suite:                 suite,
+		// go-libp2p v0.52.0 does not carry PICR offers in Noise, TLS,
+		// QUIC, or WebTransport and does not surface a verification result.
+		// No binding exists for this integration to report.
 		BindingVerified: false,
 	}
 	outcome := g.store.Observe(peerID, session, g.registry)
 	g.enqueueLocked(outcome.Events)
 	return outcome
+}
+
+func suitePointer(suite picr.SuiteID, known bool) *picr.SuiteID {
+	if !known {
+		return nil
+	}
+	return &suite
 }
 
 func (g *Guard) enqueueLocked(events []picr.AuditEvent[peer.ID]) {

@@ -4,10 +4,12 @@ import (
 	"crypto/tls"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	"github.com/quic-go/quic-go"
 )
 
 // tlsConnectionState is the method promoted onto go-libp2p's TLS secure
@@ -33,6 +35,46 @@ func TLSGroupSuite(conn sec.SecureConn) (picr.SuiteID, bool) {
 		return 0, false
 	}
 	return picr.SuiteID(curve), true
+}
+
+// quicConn reaches the underlying quic-go connection on QUIC and
+// WebTransport connections. swarm.Conn delegates As to the transport
+// connection, the QUIC transport exposes **quic.Conn, and the WebTransport
+// transport does the same. TCP connections upgraded through Noise or TLS do
+// not expose this type through their muxer, so this is also the transport
+// capability test used to avoid double observation.
+func quicConn(conn network.Conn) (*quic.Conn, bool) {
+	if conn == nil {
+		return nil, false
+	}
+	var qconn *quic.Conn
+	if !conn.As(&qconn) || qconn == nil {
+		return nil, false
+	}
+	return qconn, true
+}
+
+// QUICGroupSuite reads the negotiated TLS key exchange group from a QUIC or
+// WebTransport connection as an IANA u16 codepoint, which PICR uses directly
+// as a suite id. The boolean is false when the connection does not expose a
+// quic-go connection or when TLS reports no key exchange mechanism.
+func QUICGroupSuite(conn network.Conn) (picr.SuiteID, bool) {
+	qconn, ok := quicConn(conn)
+	if !ok {
+		return 0, false
+	}
+	curve := qconn.ConnectionState().TLS.CurveID
+	if curve == 0 {
+		return 0, false
+	}
+	return picr.SuiteID(curve), true
+}
+
+// DefaultQUICSuiteMapper is the default QUIC-family mapping. QUIC uses TLS
+// 1.3 for its authenticated handshake, so the negotiated group is already the
+// PICR suite codepoint.
+func DefaultQUICSuiteMapper(conn network.Conn) (picr.SuiteID, bool) {
+	return QUICGroupSuite(conn)
 }
 
 // DefaultSuiteMapper is the default go-libp2p security protocol mapping.

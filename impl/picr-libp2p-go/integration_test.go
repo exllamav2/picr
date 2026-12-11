@@ -31,7 +31,7 @@ const (
 	tlsThenNoise
 )
 
-func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securitySetup) host.Host {
+func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securitySetup, extraOptions ...libp2p.Option) host.Host {
 	t.Helper()
 	options := []libp2p.Option{
 		libp2p.Identity(key),
@@ -54,6 +54,7 @@ func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securi
 	default:
 		t.Fatalf("unknown security setup %d", setup)
 	}
+	options = append(options, extraOptions...)
 	h, err := libp2p.New(options...)
 	if err != nil {
 		t.Fatalf("new host: %v", err)

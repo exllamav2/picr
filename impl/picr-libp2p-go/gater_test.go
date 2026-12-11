@@ -1,0 +1,318 @@
+package picrlibp2p
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+	libp2p "github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/control"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/core/sec"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	ma "github.com/multiformats/go-multiaddr"
+	"github.com/quic-go/quic-go"
+)
+
+type testGater struct {
+	peerDial func(peer.ID) bool
+	addrDial func(peer.ID, ma.Multiaddr) bool
+	accept   func(network.ConnMultiaddrs) bool
+	secured  func(network.Direction, peer.ID, network.ConnMultiaddrs) bool
+	upgraded func(network.Conn) (bool, control.DisconnectReason)
+}
+
+func (g *testGater) InterceptPeerDial(p peer.ID) bool {
+	if g.peerDial != nil {
+		return g.peerDial(p)
+	}
+	return true
+}
+
+func (g *testGater) InterceptAddrDial(p peer.ID, addr ma.Multiaddr) bool {
+	if g.addrDial != nil {
+		return g.addrDial(p, addr)
+	}
+	return true
+}
+
+func (g *testGater) InterceptAccept(conn network.ConnMultiaddrs) bool {
+	if g.accept != nil {
+		return g.accept(conn)
+	}
+	return true
+}
+
+func (g *testGater) InterceptSecured(direction network.Direction, p peer.ID, conn network.ConnMultiaddrs) bool {
+	if g.secured != nil {
+		return g.secured(direction, p, conn)
+	}
+	return true
+}
+
+func (g *testGater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectReason) {
+	if g.upgraded != nil {
+		return g.upgraded(conn)
+	}
+	return true, 0
+}
+
+func TestNewGaterRequiresGuard(t *testing.T) {
+	if gater, err := NewGater(nil, nil); err == nil || gater != nil {
+		t.Fatalf("NewGater with nil guard returned gater %v error %v", gater, err)
+	}
+}
+
+func TestTLSOverTCPIsNotObservedByQUICGater(t *testing.T) {
+	var tlsCalls atomic.Int32
+	secureMapper := func(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
+		if protocolID == libp2ptls.ID {
+			tlsCalls.Add(1)
+		}
+		return DefaultSuiteMapper(protocolID, conn)
+	}
+	var quicCalls atomic.Int32
+	quicMapper := func(conn network.Conn) (picr.SuiteID, bool) {
+		quicCalls.Add(1)
+		return DefaultQUICSuiteMapper(conn)
+	}
+	dialerGuard, err := NewGuard(
+		picr.DefaultPinPolicy(),
+		WithSuiteMapper(secureMapper),
+		WithQUICSuiteMapper(quicMapper),
+	)
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+
+	var upgradedCalls atomic.Int32
+	delegate := &testGater{
+		upgraded: func(network.Conn) (bool, control.DisconnectReason) {
+			upgradedCalls.Add(1)
+			return true, 0
+		},
+	}
+	gater, err := NewGater(dialerGuard, delegate)
+	if err != nil {
+		t.Fatalf("new gater: %v", err)
+	}
+
+	listener := newGuardedHost(t, generateIdentity(t), listenerGuard, tlsOnly)
+	dialer := newGuardedHost(t, generateIdentity(t), dialerGuard, tlsOnly, libp2p.ConnectionGater(gater))
+	requireConnect(t, dialer, listener)
+	requireConnState(t, dialer, listener.ID(), libp2ptls.ID)
+
+	if got := upgradedCalls.Load(); got != 1 {
+		t.Fatalf("delegate saw %d upgraded TCP connections; want 1", got)
+	}
+	if got := tlsCalls.Load(); got != 1 {
+		t.Fatalf("secure transport mapper ran %d times; want exactly once", got)
+	}
+	if got := quicCalls.Load(); got != 0 {
+		t.Fatalf("QUIC mapper ran %d times for TCP plus TLS; want zero", got)
+	}
+	requirePinLevel(t, dialerGuard, listener.ID(), 3)
+}
+
+func TestGaterComposesUserUpgradedDenial(t *testing.T) {
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+
+	var upgradedCalls atomic.Int32
+	delegate := &testGater{
+		upgraded: func(network.Conn) (bool, control.DisconnectReason) {
+			upgradedCalls.Add(1)
+			return false, 0
+		},
+	}
+	listener := newQUICHost(t, generateIdentity(t), listenerGuard, nil)
+	dialer := newQUICHost(t, generateIdentity(t), dialerGuard, delegate)
+
+	err = connectHosts(dialer, listener)
+	if err == nil {
+		t.Fatal("QUIC connection succeeded despite the delegate upgraded denial")
+	}
+	if got := upgradedCalls.Load(); got != 1 {
+		t.Fatalf("delegate was called %d times; want 1", got)
+	}
+
+	// The authenticated QUIC handshake did complete before the application
+	// delegate denied the upgraded connection. The gater deliberately treats
+	// that as real suite evidence, matching the TCP security wrapper ordering.
+	requirePinLevel(t, dialerGuard, listener.ID(), 3)
+}
+
+func TestQUICStreamBytesCanArriveBeforeUpgradedGateReturns(t *testing.T) {
+	payload := []byte("picr-oqg3-application-bytes")
+	entered := make(chan struct{})
+	readResult := make(chan error, 1)
+	var firstConnection atomic.Bool
+
+	delegate := &testGater{
+		upgraded: func(conn network.Conn) (bool, control.DisconnectReason) {
+			if !firstConnection.CompareAndSwap(false, true) {
+				return false, 0
+			}
+			close(entered)
+
+			qconn, ok := quicConn(conn)
+			if !ok {
+				readResult <- errors.New("upgraded connection did not expose a quic-go connection")
+				return false, 0
+			}
+
+			// The diagnostic deliberately uses the underlying quic-go connection.
+			// A production gater must not consume streams this way. Here the
+			// connection will be refused, and consuming them is how the test
+			// determines what the remote side was able to deliver before the
+			// decision. Identify may race the explicit stream below, so accept
+			// streams until the exact test payload appears.
+			acceptCtx, stopAccepting := context.WithCancel(context.Background())
+			defer stopAccepting()
+			accepted := make(chan *quic.Stream, 4)
+			acceptErr := make(chan error, 1)
+			type streamRead struct {
+				data []byte
+				err  error
+			}
+			reads := make(chan streamRead, 8)
+			go func() {
+				for {
+					stream, err := qconn.AcceptStream(acceptCtx)
+					if err != nil {
+						acceptErr <- err
+						return
+					}
+					select {
+					case accepted <- stream:
+					case <-acceptCtx.Done():
+						return
+					}
+				}
+			}()
+
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			for {
+				select {
+				case stream := <-accepted:
+					go func(stream *quic.Stream) {
+						_ = stream.SetReadDeadline(time.Now().Add(2 * time.Second))
+						data := make([]byte, len(payload))
+						_, err := io.ReadFull(stream, data)
+						select {
+						case reads <- streamRead{data: data, err: err}:
+						case <-acceptCtx.Done():
+						}
+					}(stream)
+				case read := <-reads:
+					if read.err == nil && bytes.Equal(read.data, payload) {
+						t.Logf("received exact application payload before gate return: %q", read.data)
+						readResult <- nil
+						return false, 0
+					}
+				case err := <-acceptErr:
+					readResult <- fmt.Errorf("accept remote stream before gate return: %w", err)
+					return false, 0
+				case <-timer.C:
+					readResult <- errors.New("timed out waiting for the explicit application payload")
+					return false, 0
+				}
+			}
+		},
+	}
+
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	listener := newQUICHost(t, generateIdentity(t), listenerGuard, delegate)
+	dialer := newQUICHost(t, generateIdentity(t), dialerGuard, nil)
+
+	connectCtx, connectCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer connectCancel()
+	connectResult := make(chan error, 1)
+	go func() {
+		connectResult <- dialer.Connect(connectCtx, peer.AddrInfo{ID: listener.ID(), Addrs: listener.Addrs()})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener upgraded gate was not entered")
+	}
+
+	var dialerConn network.Conn
+	deadline := time.Now().Add(3 * time.Second)
+	for dialerConn == nil {
+		conns := dialer.Network().ConnsToPeer(listener.ID())
+		if len(conns) != 0 {
+			dialerConn = conns[0]
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("dialer swarm did not register its side of the connection")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if conns := listener.Network().ConnsToPeer(dialer.ID()); len(conns) != 0 {
+		t.Fatalf("listener swarm registered %d connections before the gate returned; want 0", len(conns))
+	}
+
+	// The dialer-side swarm has already registered its half of the connection.
+	// Open a raw stream on that registered connection and write bytes that are
+	// not part of QUIC, TLS, multistream-select, or another libp2p service.
+	streamCtx, streamCancel := context.WithTimeout(context.Background(), time.Second)
+	stream, err := dialerConn.NewStream(streamCtx)
+	streamCancel()
+	if err != nil {
+		t.Fatalf("open explicit stream before listener gate return: %v", err)
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := stream.Write(payload); err != nil {
+		t.Fatalf("write explicit application payload before listener gate return: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close explicit application stream before listener gate return: %v", err)
+	}
+
+	select {
+	case err := <-readResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("gate did not finish reading the stream")
+	}
+
+	waitNotConnected(t, listener, dialer.ID())
+	select {
+	case err := <-connectResult:
+		t.Logf("dialer Connect after listener refusal returned: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("dialer Connect did not finish after the refused connection closed")
+	}
+	t.Log("explicit application bytes were readable from the underlying quic-go connection before InterceptUpgraded returned false; the listener swarm had not registered the connection")
+}
