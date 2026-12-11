@@ -743,11 +743,11 @@ The tables in this section are normative. The same cases, plus pin
 store sequences (`pin.json`) and the standard table of §3
 (`standard_registry.json`), are exported as language neutral JSON in
 `tests/vectors/`. A conforming implementation should run all of them.
-Three implementations do today: `impl/picr-core` (Rust, the
-reference), `impl/picr-py` (Python) and `impl/picr-go` (Go).
-`tools/difftest.sh` replays random pin store, negotiation and offer
-decode cases recorded from the Rust code through the Python and Go
-ports. If the JSON and this text ever disagree, this text wins
+Four implementations do today: `impl/picr-core` (Rust, the
+reference), `impl/picr-py` (Python), `impl/picr-go` (Go) and
+`impl/picr-js` (TypeScript). `tools/difftest.sh` replays random pin
+store, negotiation and offer decode cases recorded from the Rust code
+through the Python, Go and TypeScript ports. If the JSON and this text ever disagree, this text wins
 and the JSON is a bug.
 
 ### 10.1 Offer encodings

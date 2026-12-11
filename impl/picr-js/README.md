@@ -1,0 +1,44 @@
+# picr-js
+
+TypeScript port of the PICR v0.2 core for js-libp2p hosts. It mirrors the Rust reference implementation in `impl/picr-core` and is checked against every shared vector in `tests/vectors` plus randomized Rust traces replayed by `tools/difftest.sh`.
+
+The package has no runtime dependencies. It uses erasable TypeScript syntax only, so Node 26 runs the `.ts` files directly with its built in type stripping. Node 26 or newer is required. No build step and no npm install are needed.
+
+Run the tests:
+
+```sh
+cd impl/picr-js
+node --test
+```
+
+or:
+
+```sh
+npm test
+```
+
+Run one differential trace:
+
+```sh
+node bin/difftest.ts TRACE.json
+```
+
+Times and `maxAge` are `bigint` values in the unsigned 64 bit range. Suite ids and PQ levels are integer numbers and are range checked at runtime. Pin stores are keyed by peer identity strings.
+
+```ts
+import {
+  GROUP,
+  PinStore,
+  defaultPinPolicy,
+  standardRegistry,
+} from "picr-js";
+
+const registry = standardRegistry();
+const store = new PinStore(defaultPinPolicy());
+store.observe("12D3KooWPeer", {
+  time: 1_700_000_000n,
+  identityAuthenticated: true,
+  suite: GROUP.X25519_MLKEM768,
+  bindingVerified: true,
+}, registry);
+```

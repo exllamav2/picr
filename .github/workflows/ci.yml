@@ -60,6 +60,18 @@ jobs:
       - run: go test ./...
       - run: go test -run='^$' -fuzz=FuzzDecodeOffer -fuzztime=30s
 
+  js:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - run: node --test
+
   libp2p-go:
     runs-on: ubuntu-latest
     defaults:

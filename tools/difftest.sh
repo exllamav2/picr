@@ -66,6 +66,18 @@ if command -v go >/dev/null 2>&1; then
     go_replay=1
 fi
 
+# The JS port runs .ts files directly, which needs Node 26 or newer
+# (see impl/picr-js/README.md). Older Node is skipped, not failed.
+js_replay=0
+if command -v node >/dev/null 2>&1; then
+    node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+    if [[ "$node_major" =~ ^[0-9]+$ ]] && ((node_major >= 26)); then
+        js_replay=1
+    else
+        echo "skipping js replay: node $node_major is older than 26" >&2
+    fi
+fi
+
 passing_seeds=0
 failing_seeds=0
 failed_seed_list=()
@@ -105,8 +117,16 @@ print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["
             go_ok=1
         fi
     fi
+    js_ok=1
+    js_log="$traces/seed-$seed.js.log"
+    if ((js_replay)); then
+        js_ok=0
+        if node "$impl/picr-js/bin/difftest.ts" "$trace" >"$js_log" 2>&1; then
+            js_ok=1
+        fi
+    fi
 
-    if ((python_ok && go_ok)); then
+    if ((python_ok && go_ok && js_ok)); then
         echo "seed $seed: ok ($pin_cases cases, $pin_steps steps)"
         passing_seeds=$((passing_seeds + 1))
     else
@@ -120,6 +140,11 @@ print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["
             echo "go replay log:" >&2
             sed -n '1,120p' "$go_log" >&2
             echo "seed $seed: full go log is $go_log" >&2
+        fi
+        if ((js_replay && js_ok == 0)); then
+            echo "js replay log:" >&2
+            sed -n '1,120p' "$js_log" >&2
+            echo "seed $seed: full js log is $js_log" >&2
         fi
         failing_seeds=$((failing_seeds + 1))
         failed_seed_list+=("$seed")
@@ -136,6 +161,9 @@ echo "  nego verify cases: $total_nego_verify"
 echo "  offer decode cases: $total_decode_cases"
 if ((go_replay)); then
     echo "  go replay: enabled"
+fi
+if ((js_replay)); then
+    echo "  js replay: enabled"
 fi
 echo "  elapsed: ${SECONDS}s"
 

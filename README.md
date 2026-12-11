@@ -74,6 +74,7 @@ libp2p stack, no production use. Expect the design to change.
 | `impl/picr-demo` | The attack demo. |
 | `impl/picr-py` | Python port of the core, checked against the same vectors. |
 | `impl/picr-go` | Go port of the core (standard library only), checked against the same vectors and the Rust differential traces. |
+| `impl/picr-js` | TypeScript port of the core (no dependencies, Node 26 runs it directly), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
 | `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later classical Noise session to it is refused. |
 | `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |

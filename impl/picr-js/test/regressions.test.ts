@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  InvalidRoleError,
+  MismatchError,
+  PinStore,
+  Role,
+  SuiteRegistry,
+  classicalSuiteInfo,
+  defaultPinPolicy,
+  hybridSuiteInfo,
+  newOffer,
+  pqOnlySuiteInfo,
+  verify,
+  verifyAs,
+} from "../src/index.ts";
+import type { AuditEvent, PinPolicy, Session } from "../src/index.ts";
+
+const CLASSICAL = 0x001d;
+const HYBRID1 = 0x0201;
+const HYBRID2 = 0x0202;
+const HYBRID3 = 0x11ec;
+const HYBRID5 = 0x0205;
+const PQ5 = 0x0301;
+
+function regressionRegistry(): SuiteRegistry {
+  return new SuiteRegistry([
+    { id: CLASSICAL, info: classicalSuiteInfo() },
+    { id: HYBRID1, info: hybridSuiteInfo(1) },
+    { id: HYBRID2, info: hybridSuiteInfo(2) },
+    { id: HYBRID3, info: hybridSuiteInfo(3) },
+    { id: HYBRID5, info: hybridSuiteInfo(5) },
+    { id: PQ5, info: pqOnlySuiteInfo(5) },
+  ]);
+}
+
+function session(time: bigint, suite: number | null, authenticated: boolean, binding: boolean): Session {
+  return {
+    time,
+    identityAuthenticated: authenticated,
+    suite,
+    bindingVerified: binding,
+  };
+}
+
+function regressionPolicy(capacity: number, maxAge: bigint): PinPolicy {
+  return { ...defaultPinPolicy(), capacity, maxAge };
+}
+
+function hasExpired(events: AuditEvent[], level: number, binding: boolean): boolean {
+  return events.some((event) => event.kind.kind === "Expired" && event.kind.level === level && event.kind.binding === binding);
+}
+
+function kindNames(events: AuditEvent[]): string[] {
+  return events.map((event) => event.kind.kind);
+}
+
+function newRegressionStore(policy: PinPolicy): PinStore {
+  return new PinStore(policy);
+}
+
+function thrown(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  assert.fail("expected an exception");
+}
+
+test("purge bound covers restored stale record", () => {
+  const registry = regressionRegistry();
+  const store = newRegressionStore(regressionPolicy(1, 10n));
+  assert.equal(store.restore("old", { level: 5, binding: true, lastRefreshed: 0n }, 20n), true);
+
+  const out = store.observe("new", session(20n, HYBRID5, true, true), registry);
+  assert.equal(hasExpired(out.events, 5, true), true, `purge did not report expired record: ${kindNames(out.events)}`);
+  assert.equal(kindNames(out.events).includes("StoreFull"), false, `new peer was not pinned: ${kindNames(out.events)}`);
+  assert.notEqual(store.pin("new", 20n), null);
+});
+
+test("purge bound is recomputed after purge", () => {
+  const registry = regressionRegistry();
+  const store = newRegressionStore(regressionPolicy(2, 100n));
+  store.observe("a", session(0n, HYBRID5, true, true), registry);
+  store.observe("b", session(50n, HYBRID5, true, true), registry);
+
+  const early = store.observe("x", session(99n, HYBRID5, true, true), registry);
+  assert.deepStrictEqual(kindNames(early.events), ["StoreFull"]);
+
+  const first = store.observe("c", session(100n, HYBRID5, true, true), registry);
+  assert.equal(store.pin("a", 100n), null);
+  assert.notEqual(store.pin("c", 100n), null);
+  assert.equal(kindNames(first.events).includes("StoreFull"), false);
+
+  const mid = store.observe("y", session(149n, HYBRID5, true, true), registry);
+  assert.deepStrictEqual(kindNames(mid.events), ["StoreFull"]);
+
+  const second = store.observe("d", session(150n, HYBRID5, true, true), registry);
+  assert.equal(kindNames(second.events).includes("StoreFull"), false);
+  assert.notEqual(store.pin("d", 150n), null);
+});
+
+test("verifyAs keeps both sides on the same expected suite", () => {
+  const registry = regressionRegistry();
+  const initiator = newOffer(0, [HYBRID5, HYBRID3]);
+  const responder = newOffer(0, [HYBRID3, HYBRID5]);
+
+  assert.equal(verify(initiator, responder, HYBRID5, registry), HYBRID5);
+  const reversedError = thrown(() => verify(responder, initiator, HYBRID5, registry));
+  assert.ok(reversedError instanceof MismatchError);
+  assert.equal(reversedError.expected, HYBRID3);
+  assert.equal(reversedError.actual, HYBRID5);
+
+  assert.equal(verifyAs(Role.Initiator, initiator, responder, HYBRID5, registry), HYBRID5);
+  assert.equal(verifyAs(Role.Responder, responder, initiator, HYBRID5, registry), HYBRID5);
+  const invalidRoleError = thrown(() => verifyAs("bad" as Role, initiator, responder, HYBRID5, registry));
+  assert.ok(invalidRoleError instanceof InvalidRoleError);
+});

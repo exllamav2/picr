@@ -75,6 +75,20 @@ traces through it when `go` is on PATH. Rust stays the reference. See
 cd picr-go && go test ./...
 ```
 
+## picr-js
+
+A TypeScript port of `picr-core` with no dependencies, for js-libp2p
+hosts. It uses erasable syntax only, so Node 26 or newer runs the
+`.ts` files directly with no build step. Times are `bigint` with the
+same saturating arithmetic as Rust. It runs the same JSON vectors, a
+randomized decode test, and `tools/difftest.sh` replays the Rust traces
+through it on Node 26 or newer. See `picr-js/README.md` and
+`docs/research/015-js-libp2p-integration.md`.
+
+```
+cd picr-js && node --test
+```
+
 ## picr-libp2p-go
 
 A prototype go-libp2p security transport wrapper (its own Go module,
