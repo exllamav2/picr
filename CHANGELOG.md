@@ -43,7 +43,7 @@ The typed evidence API is not part of this branch. It lives on branch
 - Integration guide: `docs/integration-guide.md` with Rust and Python examples, common mistakes, a host checklist, and per stack rows for py-libp2p, go-libp2p, and js-libp2p (c1c2bb2, f1ae8b8, d21c6b1)
 - Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907)
 - Spec: section 10 points at the JSON vectors and both ports (8642baf); section 9 gains a SHOULD for skipping the stale scan (58d0e9f); ports listed in section 10 (9fb0368, 0aebe99)
-- Benchmarks: `docs/benchmarks.md` records Rust numbers (58d0e9f)
+- Benchmarks: `docs/benchmarks.md` records Rust numbers (58d0e9f) and Go numbers beside a same session Rust rerun (66289fe)
 
 ### Fixes from reviews
 
