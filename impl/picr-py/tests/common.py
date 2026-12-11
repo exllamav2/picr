@@ -97,10 +97,21 @@ _EVENT_KIND_NAMES = {
 def check_event(
     tc: unittest.TestCase, spec: Dict[str, Any], ev: picr.AuditEvent
 ) -> None:
-    """Compare one audit event against its JSON form. Only peer, kind
-    and the kind's own fields are compared; the vector format ignores
-    the AuditEvent time, suite and binding_verified fields."""
+    """Compare one audit event against its JSON form. peer, kind and
+    the kind's own fields are always compared; the AuditEvent time,
+    suite and binding_verified fields are compared whenever the spec
+    carries them. Generated differential traces record them; the hand
+    written vectors do not."""
     tc.assertEqual(ev.peer, spec["peer"])
+    if "time" in spec:
+        tc.assertEqual(ev.time, spec["time"])
+    if "suite" in spec:
+        want_suite = spec["suite"]
+        tc.assertEqual(
+            ev.suite, None if want_suite is None else suite_id(want_suite)
+        )
+    if "binding_verified" in spec:
+        tc.assertEqual(ev.binding_verified, spec["binding_verified"])
     kind = spec["kind"]
     tc.assertEqual(_EVENT_KIND_NAMES[type(ev.kind)], kind)
     k = ev.kind
@@ -118,9 +129,65 @@ def check_event(
         tc.assertEqual(k.binding, spec["binding"])
 
 
+def _expired_spec_key(spec: Dict[str, Any]) -> tuple:
+    suite = spec.get("suite")
+    return (
+        spec["peer"],
+        spec.get("time", 0),
+        suite is not None,
+        0 if suite is None else suite_id(suite),
+        spec.get("binding_verified", False),
+        spec["level"],
+        spec["binding"],
+    )
+
+
+def _expired_event_key(ev: picr.AuditEvent) -> tuple:
+    return (
+        ev.peer,
+        ev.time,
+        ev.suite is not None,
+        0 if ev.suite is None else ev.suite,
+        ev.binding_verified,
+        ev.kind.level,
+        ev.kind.binding,
+    )
+
+
+def _canonical_expired_runs(items: list, is_expired, key) -> list:
+    """Sort each consecutive run of Expired entries by a stable key.
+
+    One capacity purge can expire several records in a single scan;
+    those events are simultaneous and their relative order is
+    unspecified, so both sides are canonicalized before comparing."""
+    out = []
+    index = 0
+    while index < len(items):
+        if not is_expired(items[index]):
+            out.append(items[index])
+            index += 1
+            continue
+        end = index
+        while end < len(items) and is_expired(items[end]):
+            end += 1
+        out.extend(sorted(items[index:end], key=key))
+        index = end
+    return out
+
+
 def check_events(
     tc: unittest.TestCase, specs: Any, events: Any
 ) -> None:
+    specs = _canonical_expired_runs(
+        list(specs),
+        lambda spec: spec["kind"] == "Expired",
+        _expired_spec_key,
+    )
+    events = _canonical_expired_runs(
+        list(events),
+        lambda ev: isinstance(ev.kind, picr.Expired),
+        _expired_event_key,
+    )
     tc.assertEqual(len(events), len(specs))
     for spec, ev in zip(specs, events):
         check_event(tc, spec, ev)

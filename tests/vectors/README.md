@@ -69,15 +69,29 @@ Each step is one operation:
 - `check_pins` has `time` and `expect.pins`, the exact set of stored
   records, including records that are stale but not yet deleted.
 
-Event objects carry `peer`, `kind`, and only the fields for that kind.
+Event objects carry `peer`, `kind`, and the fields for that kind.
 Finding events also carry `finding` and `action`, plus `floor` and
 `actual`, `pinned` and `actual`, or `prior` and `actual` when the
 finding has them. Other kinds are `Raised` (`from`, `to`),
 `BindingPinned`, `Expired` (`level`, `binding`), `Reset` (`level`,
-`binding`), `StoreFull`, and `Unauthenticated`. The audit event time,
-suite, and binding fields are part of the Rust API but are not
-compared by these vectors. Vectors never make one capacity purge
-expire more than one record, because purge order is unspecified.
+`binding`), `StoreFull`, and `Unauthenticated`. An event object may
+also carry `time`, `suite` (a suite id or `null`), and
+`binding_verified`, matching the remaining audit event fields; when a
+spec event carries them, replays compare them. Session triggered
+events copy the session's time, suite, and binding flag; store
+maintenance events (capacity purge expiry, reset) carry the
+maintenance time, `null` suite, and `binding_verified` false. The
+hand written vectors in `pin.json` omit these fields, so they are not
+compared there; the generated differential traces record them, so the
+Python and Go replays compare them.
+
+One capacity purge can expire several records in a single scan. Those
+`Expired` events are simultaneous victims of one hash table scan and
+the spec does not give them an order, so before comparing, each
+consecutive run of `Expired` events in one step's list is
+canonicalized by sorting on (peer, time, suite, binding_verified,
+level, binding). The trace generator records the run in canonical
+order and each replay canonicalizes its own events the same way.
 
 ## Formats
 
@@ -95,9 +109,16 @@ expire more than one record, because purge order is unspecified.
 store, negotiation, and offer decode cases in the formats above with
 `impl/picr-core/examples/gen_traces.rs`, records what the Rust code
 does, and replays them through the Python port
-(`impl/picr-py/tests/test_differential.py`). Pin cases where one purge
-expires more than one record are skipped, as above. Each `decode` entry
-has `hex` and `result`; `result` is either the decoded offer fields
+(`impl/picr-py/tests/test_differential.py`) and the Go port
+(`impl/picr-go/cmd/picr-difftest`). Pin cases where one purge expires
+several records are kept; the simultaneous `Expired` run is
+canonicalized as described above. Each case also records a
+`time_mode`: `small` keeps times below a few thousand,
+`near_u64_max` places `now`, `max_age`, and `last_refreshed` near
+2^64 - 1 to exercise the saturating arithmetic and the purge bound,
+and `backward` makes the clock step backwards much more often. Each
+`decode` entry has `hex` and `result`; `result` is either the decoded
+offer fields
 (`version`, `min_pq_level`, and `suites`) or an `OfferError` object.
 The decode inputs cycle through fully random byte strings, single bit
 flips in valid encodings, truncations, trailing bytes, wrong versions,

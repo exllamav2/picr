@@ -75,6 +75,7 @@ enum StepSpec {
 
 struct CaseSpec {
     name: String,
+    time_mode: TimeMode,
     policy: PinPolicy,
     static_pins: Vec<(String, u8)>,
     steps: Vec<StepSpec>,
@@ -100,9 +101,24 @@ enum StepOutcome {
     },
 }
 
-struct Simulation {
-    outcomes: Vec<StepOutcome>,
-    multi_expired: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimeMode {
+    /// Small times below a few thousand, the original behavior.
+    Small,
+    /// `now`, `max_age` and `last_refreshed` close to u64::MAX, so the
+    /// saturating arithmetic in the stale check and the purge bound is
+    /// exercised.
+    NearMax,
+    /// Backward time steps much more often than usual.
+    Backward,
+}
+
+fn time_mode_name(mode: TimeMode) -> &'static str {
+    match mode {
+        TimeMode::Small => "small",
+        TimeMode::NearMax => "near_u64_max",
+        TimeMode::Backward => "backward",
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -225,6 +241,18 @@ fn finding_json(obj: &mut Map<String, Value>, finding: &Finding, action: Action)
 fn event_json(event: &AuditEvent<String>) -> Value {
     let mut obj = Map::new();
     obj.insert("peer".to_string(), json!(event.peer));
+    obj.insert("time".to_string(), json!(event.time));
+    obj.insert(
+        "suite".to_string(),
+        match event.suite {
+            Some(id) => json!(suite_hex(id)),
+            None => Value::Null,
+        },
+    );
+    obj.insert(
+        "binding_verified".to_string(),
+        json!(event.binding_verified),
+    );
     match &event.kind {
         EventKind::Finding { finding, action } => {
             finding_json(&mut obj, finding, *action);
@@ -343,6 +371,46 @@ fn step_json(step: &StepSpec, outcome: &StepOutcome) -> Value {
     Value::Object(obj)
 }
 
+fn expiry_event_key(event: &AuditEvent<String>) -> (String, u64, Option<SuiteId>, bool, u8, bool) {
+    match event.kind {
+        EventKind::Expired { level, binding } => (
+            event.peer.clone(),
+            event.time,
+            event.suite,
+            event.binding_verified,
+            level,
+            binding,
+        ),
+        _ => unreachable!("the run contains only expiry events"),
+    }
+}
+
+/// Purge victims are simultaneous, so their relative order is an artifact
+/// of hash table iteration and differs across the implementations. Keep
+/// every other event in order, but sort each consecutive run of expiry
+/// events by the complete event contents so the recorded order is
+/// deterministic and the replays can canonicalize the same way.
+fn canonical_events(events: &[AuditEvent<String>]) -> Vec<AuditEvent<String>> {
+    let mut result = Vec::with_capacity(events.len());
+    let mut index = 0;
+    while index < events.len() {
+        if !matches!(events[index].kind, EventKind::Expired { .. }) {
+            result.push(events[index].clone());
+            index += 1;
+            continue;
+        }
+        let end = events[index..]
+            .iter()
+            .position(|event| !matches!(event.kind, EventKind::Expired { .. }))
+            .map_or(events.len(), |offset| index + offset);
+        let mut run = events[index..end].to_vec();
+        run.sort_by_key(expiry_event_key);
+        result.extend(run);
+        index = end;
+    }
+    result
+}
+
 fn session_from_spec(spec: &SessionSpec) -> Session {
     Session {
         time: spec.time,
@@ -352,7 +420,7 @@ fn session_from_spec(spec: &SessionSpec) -> Session {
     }
 }
 
-fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Simulation {
+fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
     let mut store =
         PinStore::<String>::new(spec.policy.clone()).expect("generated policy is valid");
     for (peer, level) in &spec.static_pins {
@@ -362,28 +430,21 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Simulation {
     }
 
     let mut outcomes = Vec::with_capacity(spec.steps.len());
-    let mut multi_expired = false;
     for step in &spec.steps {
         match step {
             StepSpec::Observe { peer, session } => {
                 let session = session_from_spec(session);
                 let out = store.observe(peer, &session, reg);
-                let expired = out
-                    .events
-                    .iter()
-                    .filter(|event| matches!(event.kind, EventKind::Expired { .. }))
-                    .count();
-                if expired > 1 {
-                    multi_expired = true;
-                }
                 outcomes.push(StepOutcome::Observe {
                     verdict: out.verdict,
-                    events: out.events,
+                    events: canonical_events(&out.events),
                 });
             }
             StepSpec::Reset { peer, time } => {
                 let events: Vec<_> = store.reset(peer, *time).into_iter().collect();
-                outcomes.push(StepOutcome::Reset { events });
+                outcomes.push(StepOutcome::Reset {
+                    events: canonical_events(&events),
+                });
             }
             StepSpec::Restore { peer, time, pin } => {
                 let ok = store.restore(peer.clone(), *pin, *time);
@@ -405,10 +466,7 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Simulation {
             }
         }
     }
-    Simulation {
-        outcomes,
-        multi_expired,
-    }
+    outcomes
 }
 
 fn case_json(spec: &CaseSpec, outcomes: &[StepOutcome]) -> Value {
@@ -428,21 +486,39 @@ fn case_json(spec: &CaseSpec, outcomes: &[StepOutcome]) -> Value {
     json!({
         "name": spec.name,
         "comment": "randomly generated differential case",
+        "time_mode": time_mode_name(spec.time_mode),
         "policy": policy_json(&spec.policy),
         "static_pins": Value::Object(static_obj),
         "steps": steps,
     })
 }
 
-fn advance_time(rng: &mut Rng, now: &mut u64, max_age: u64) {
-    match rng.below(100) {
-        0..=64 => *now += rng.below(max_age + 1),
-        65..=84 => *now += max_age + rng.below(max_age * 2 + 1),
-        85..=94 => *now += 1 + rng.below(4),
-        _ => {
-            let back = 1 + rng.below(max_age / 2 + 1);
-            *now = now.saturating_sub(back);
-        }
+fn advance_time(rng: &mut Rng, now: &mut u64, max_age: u64, mode: TimeMode) {
+    match mode {
+        TimeMode::NearMax => match rng.below(100) {
+            // Forward, saturating at u64::MAX.
+            0..=49 => *now = now.saturating_add(1 + rng.below(64)),
+            // Backward steps small enough to stay near the boundary.
+            50..=84 => *now = now.saturating_sub(1 + rng.below(64)),
+            _ => *now = now.saturating_sub(1 + rng.below(4096)),
+        },
+        TimeMode::Backward => match rng.below(100) {
+            0..=44 => *now = now.saturating_add(rng.below(max_age + 1)),
+            45..=54 => *now = now.saturating_add(1 + rng.below(4)),
+            _ => {
+                let back = 1 + rng.below(max_age / 2 + 1);
+                *now = now.saturating_sub(back);
+            }
+        },
+        TimeMode::Small => match rng.below(100) {
+            0..=64 => *now += rng.below(max_age + 1),
+            65..=84 => *now += max_age + rng.below(max_age * 2 + 1),
+            85..=94 => *now += 1 + rng.below(4),
+            _ => {
+                let back = 1 + rng.below(max_age / 2 + 1);
+                *now = now.saturating_sub(back);
+            }
+        },
     }
 }
 
@@ -493,37 +569,48 @@ fn random_session(rng: &mut Rng, time: u64) -> SessionSpec {
     }
 }
 
-fn random_valid_pin(rng: &mut Rng, now: u64, max_age: u64) -> Pin {
+fn random_valid_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> Pin {
     let binding = rng.percent(55);
     let mut level = rng.below(6) as u8;
     if level == 0 && !binding {
         level = 1;
     }
+    let age = match mode {
+        // Mostly fresh records close to `now`, but sometimes a deeply
+        // stale or boundary record drawn from the whole u64 range.
+        TimeMode::NearMax => match rng.below(4) {
+            0 => rng.below(64),
+            1 => rng.below(4096),
+            _ => rng.below(max_age.saturating_mul(3).saturating_add(1)),
+        },
+        _ => rng.below(max_age * 3 + 1),
+    };
     Pin {
         level,
         binding,
-        last_refreshed: now.saturating_sub(rng.below(max_age * 3 + 1)),
+        last_refreshed: now.saturating_sub(age),
     }
 }
 
-fn random_restore_pin(rng: &mut Rng, now: u64, max_age: u64) -> Pin {
+fn random_restore_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> Pin {
     if rng.percent(55) {
-        return random_valid_pin(rng, now, max_age);
+        return random_valid_pin(rng, now, max_age, mode);
     }
     match rng.below(3) {
         0 => {
-            let mut pin = random_valid_pin(rng, now, max_age);
+            let mut pin = random_valid_pin(rng, now, max_age, mode);
             pin.level = 6 + rng.below(3) as u8;
             pin
         }
         1 => Pin {
             level: 0,
             binding: false,
-            last_refreshed: now.saturating_sub(rng.below(max_age * 3 + 1)),
+            last_refreshed: now
+                .saturating_sub(rng.below(max_age.saturating_mul(3).saturating_add(1))),
         },
         _ => {
-            let mut pin = random_valid_pin(rng, now, max_age);
-            pin.last_refreshed = now + 1 + rng.below(100);
+            let mut pin = random_valid_pin(rng, now, max_age, mode);
+            pin.last_refreshed = now.saturating_add(1 + rng.below(100));
             pin
         }
     }
@@ -534,12 +621,21 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
     let peers = (0..peer_count)
         .map(|i| format!("peer-{i}"))
         .collect::<Vec<_>>();
+    let time_mode = match rng.below(100) {
+        0..=59 => TimeMode::Small,
+        60..=84 => TimeMode::NearMax,
+        _ => TimeMode::Backward,
+    };
+    let max_age = match time_mode {
+        TimeMode::NearMax if rng.percent(50) => u64::MAX - rng.below(1_000_000),
+        _ => 5 + rng.below(56),
+    };
     let policy = PinPolicy {
         global_min_pq_level: rng.below(4) as u8,
         on_weakened: random_action(rng),
         on_binding_lost: random_action(rng),
         on_unknown_suite: random_action(rng),
-        max_age: 5 + rng.below(56),
+        max_age,
         capacity: 1 + rng.usize_below(4),
     };
 
@@ -556,11 +652,14 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
 
     let step_count = 5 + rng.usize_below(26);
     let ops = op_sequence(rng, step_count);
-    let mut now = rng.below(1_000);
+    let mut now = match time_mode {
+        TimeMode::NearMax => u64::MAX - rng.below(1_000_000),
+        _ => rng.below(1_000),
+    };
     let mut steps = Vec::with_capacity(step_count);
     for (step_index, op) in ops.into_iter().enumerate() {
         if step_index > 0 {
-            advance_time(rng, &mut now, policy.max_age);
+            advance_time(rng, &mut now, policy.max_age, time_mode);
         }
         let mut peer = || peers[rng.usize_below(peer_count)].clone();
         match op {
@@ -575,7 +674,7 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
             Op::Restore => steps.push(StepSpec::Restore {
                 peer: peer(),
                 time: now,
-                pin: random_restore_pin(rng, now, policy.max_age),
+                pin: random_restore_pin(rng, now, policy.max_age, time_mode),
             }),
             Op::Query => steps.push(StepSpec::Query {
                 peer: peer(),
@@ -587,24 +686,17 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
 
     CaseSpec {
         name: format!("s{seed}_c{index}"),
+        time_mode,
         policy,
         static_pins,
         steps,
     }
 }
 
-fn accepted_case_json(rng: &mut Rng, seed: u64, index: usize, reg: &SuiteRegistry) -> Value {
-    loop {
-        let spec = random_case(rng, seed, index);
-        let simulation = simulate_case(&spec, reg);
-        // A capacity purge iterates the Rust HashMap. If it expires two or
-        // more records their relative audit order is unspecified, so those
-        // candidate cases are discarded. Emitted cases can therefore compare
-        // events exactly and in order in both implementations.
-        if !simulation.multi_expired {
-            return case_json(&spec, &simulation.outcomes);
-        }
-    }
+fn generated_case_json(rng: &mut Rng, seed: u64, index: usize, reg: &SuiteRegistry) -> Value {
+    let spec = random_case(rng, seed, index);
+    let outcomes = simulate_case(&spec, reg);
+    case_json(&spec, &outcomes)
 }
 
 fn offer_error_json(error: &OfferError) -> Value {
@@ -919,7 +1011,7 @@ fn try_main() -> Result<(), String> {
     let mut rng = Rng::new(config.seed);
     let mut cases = Vec::with_capacity(config.cases);
     for index in 0..config.cases {
-        cases.push(accepted_case_json(&mut rng, config.seed, index, &registry));
+        cases.push(generated_case_json(&mut rng, config.seed, index, &registry));
     }
     let nego = generate_nego(&mut rng, config.cases, config.seed, &registry);
     let decode = generate_decode(&mut rng, config.cases);

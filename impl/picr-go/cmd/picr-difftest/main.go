@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
@@ -239,7 +240,16 @@ func findingJSON(finding picr.Finding) (map[string]any, error) {
 }
 
 func eventJSON(event picr.AuditEvent[string]) (map[string]any, error) {
-	out := map[string]any{"peer": event.Peer}
+	out := map[string]any{
+		"peer":             event.Peer,
+		"time":             event.Time,
+		"binding_verified": event.BindingVerified,
+	}
+	if event.Suite != nil {
+		out["suite"] = suiteHex(*event.Suite)
+	} else {
+		out["suite"] = nil
+	}
 	switch kind := event.Kind.(type) {
 	case picr.FindingEvent:
 		finding, err := findingJSON(kind.Finding)
@@ -316,6 +326,47 @@ func actualJSON(value any) (any, []byte, error) {
 	return normalized, encoded, nil
 }
 
+// isExpiredEvent reports whether a normalized JSON event object is an
+// Expired audit event.
+func isExpiredEvent(value any) bool {
+	event, ok := value.(map[string]any)
+	return ok && event["kind"] == "Expired"
+}
+
+// canonicalizeExpiredRuns sorts each consecutive run of Expired events
+// inside an "events" array by the complete JSON encoding, a stable key
+// that covers peer, time, suite, binding_verified, level and binding.
+// One capacity purge can expire several records in a single scan; those
+// events are simultaneous and their relative order is unspecified, so
+// both sides are canonicalized before comparing.
+func canonicalizeExpiredRuns(value any) {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return
+	}
+	events, ok := obj["events"].([]any)
+	if !ok {
+		return
+	}
+	index := 0
+	for index < len(events) {
+		if !isExpiredEvent(events[index]) {
+			index++
+			continue
+		}
+		end := index
+		for end < len(events) && isExpiredEvent(events[end]) {
+			end++
+		}
+		sort.Slice(events[index:end], func(a, b int) bool {
+			left, _ := json.Marshal(events[index+a])
+			right, _ := json.Marshal(events[index+b])
+			return string(left) < string(right)
+		})
+		index = end
+	}
+}
+
 func compareJSON(wantRaw json.RawMessage, actual any) error {
 	if len(wantRaw) == 0 {
 		return errors.New("missing expected JSON")
@@ -328,6 +379,8 @@ func compareJSON(wantRaw json.RawMessage, actual any) error {
 	if err != nil {
 		return fmt.Errorf("cannot encode actual JSON: %w", err)
 	}
+	canonicalizeExpiredRuns(got)
+	canonicalizeExpiredRuns(want)
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Errorf("got %s, want %s", gotBytes, wantRaw)
 	}
