@@ -64,11 +64,11 @@
 //! separate from the implementation in `pin.rs`, including its independent
 //! implementation of the restore acceptance rules. After every operation the
 //! two must agree on the verdict or restore result and the complete stored
-//! pin records. Observations must also agree on event kinds in order, except
-//! that a consecutive run of purge expiry events is canonicalized first:
-//! those events are simultaneous victims of one hash table scan, and the spec
-//! does not give them an order. The test also checks these invariants
-//! directly:
+//! pin records. Observations must also agree on complete audit events in
+//! order, except that a consecutive run of purge expiry events is
+//! canonicalized first: those events are simultaneous victims of one hash
+//! table scan, and the spec does not give them an order. The test also checks
+//! these invariants directly:
 //!
 //! - an effectively bound session never yields `SuiteWeakened` or
 //!   `PostExpiryBelowPrior`
@@ -82,7 +82,10 @@
 //!   full, evidence for a peer that receives no record is not counted, because
 //!   spec rule 6 says that the peer is not pinned.
 //! - `len()` never exceeds capacity
-//! - `required_pq_level` is never below the global floor or the static pin
+//! - `required_pq_level` and `binding_expected` exactly match the values the
+//!   reference model computes for every peer in the universe, including
+//!   absent peers, and `required_pq_level` is never below the global floor or
+//!   the static pin
 //!
 //! What this proves: within these finite universes, depth bounds, policy list,
 //! one-step backward clock moves, and restoration from this fixed record set,
@@ -101,7 +104,7 @@ use std::thread;
 use std::time::Instant;
 
 use picr_core::{
-    Action, EventKind, Finding, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo,
+    Action, AuditEvent, EventKind, Finding, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo,
     SuiteRegistry, Time, Verdict,
 };
 
@@ -151,32 +154,39 @@ fn snapshot(store: &PinStore<u8>) -> StoreSnapshot {
     result
 }
 
-fn event_kinds<K>(outcome: &picr_core::Outcome<K>) -> Vec<EventKind> {
-    outcome.events.iter().map(|event| event.kind).collect()
+fn expiry_event_key(event: &AuditEvent<u8>) -> (u8, Time, Option<SuiteId>, bool, u8, bool) {
+    match event.kind {
+        EventKind::Expired { level, binding } => (
+            event.peer,
+            event.time,
+            event.suite,
+            event.binding_verified,
+            level,
+            binding,
+        ),
+        _ => unreachable!("the run contains only expiry events"),
+    }
 }
 
 /// Purge victims are simultaneous, so their relative order is an artifact of
 /// hash table iteration. Keep every other event in order, but sort each
-/// consecutive run of expiry events before comparing observations.
-fn canonical_event_kinds(kinds: &[EventKind]) -> Vec<EventKind> {
-    let mut result = Vec::with_capacity(kinds.len());
+/// consecutive run of complete expiry events before comparing observations.
+fn canonical_events(events: &[AuditEvent<u8>]) -> Vec<AuditEvent<u8>> {
+    let mut result = Vec::with_capacity(events.len());
     let mut index = 0;
-    while index < kinds.len() {
-        if !matches!(kinds[index], EventKind::Expired { .. }) {
-            result.push(kinds[index]);
+    while index < events.len() {
+        if !matches!(events[index].kind, EventKind::Expired { .. }) {
+            result.push(events[index].clone());
             index += 1;
             continue;
         }
 
-        let end = kinds[index..]
+        let end = events[index..]
             .iter()
-            .position(|kind| !matches!(kind, EventKind::Expired { .. }))
-            .map_or(kinds.len(), |offset| index + offset);
-        let mut run = kinds[index..end].to_vec();
-        run.sort_by_key(|kind| match kind {
-            EventKind::Expired { level, binding } => (*level, *binding),
-            _ => unreachable!("the run contains only expiry events"),
-        });
+            .position(|event| !matches!(event.kind, EventKind::Expired { .. }))
+            .map_or(events.len(), |offset| index + offset);
+        let mut run = events[index..end].to_vec();
+        run.sort_by_key(expiry_event_key);
         result.extend(run);
         index = end;
     }
@@ -568,10 +578,30 @@ struct ReferenceModel {
     records: StoreSnapshot,
 }
 
+fn model_session_event(peer: u8, session: &Session, kind: EventKind) -> AuditEvent<u8> {
+    AuditEvent {
+        peer,
+        time: session.time,
+        suite: session.suite,
+        binding_verified: session.binding_verified,
+        kind,
+    }
+}
+
+fn model_maintenance_event(peer: u8, now: Time, kind: EventKind) -> AuditEvent<u8> {
+    AuditEvent {
+        peer,
+        time: now,
+        suite: None,
+        binding_verified: false,
+        kind,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ReferenceOutcome {
     verdict: Verdict,
-    kinds: Vec<EventKind>,
+    events: Vec<AuditEvent<u8>>,
 }
 
 impl ReferenceModel {
@@ -591,16 +621,36 @@ impl ReferenceModel {
         self.records.iter().flatten().count()
     }
 
+    fn live_pin(&self, peer: u8, now: Time) -> Option<Pin> {
+        self.records[peer_index(peer)].filter(|pin| !is_stale(&self.policy, pin, now))
+    }
+
+    fn required_pq_level(&self, peer: u8, now: Time) -> u8 {
+        let learned = self.live_pin(peer, now).map_or(0, |pin| pin.level);
+        let static_pin = self.static_pins[peer_index(peer)].unwrap_or(0);
+        self.policy.global_min_pq_level.max(learned).max(static_pin)
+    }
+
+    fn binding_expected(&self, peer: u8, now: Time) -> bool {
+        self.live_pin(peer, now).is_some_and(|pin| pin.binding)
+    }
+
     fn add_finding(
-        kinds: &mut Vec<EventKind>,
+        events: &mut Vec<AuditEvent<u8>>,
         refuse: &mut bool,
+        peer: u8,
+        session: &Session,
         finding: Finding,
         action: Action,
     ) {
         if action == Action::Refuse {
             *refuse = true;
         }
-        kinds.push(EventKind::Finding { finding, action });
+        events.push(model_session_event(
+            peer,
+            session,
+            EventKind::Finding { finding, action },
+        ));
     }
 
     /// Apply one session according to the numbered rules in spec section 7.2.
@@ -612,13 +662,15 @@ impl ReferenceModel {
         let known_level = model_suite_level(session.suite);
         let level = known_level.unwrap_or(0);
         let bound = session.binding_verified && known_level.is_some();
-        let mut kinds = Vec::new();
+        let mut events = Vec::new();
         let mut refused = false;
 
         if known_level.is_none() {
             Self::add_finding(
-                &mut kinds,
+                &mut events,
                 &mut refused,
+                peer,
+                &session,
                 Finding::SuiteUnknown,
                 self.policy.on_unknown_suite,
             );
@@ -626,8 +678,10 @@ impl ReferenceModel {
 
         if level < self.policy.global_min_pq_level {
             Self::add_finding(
-                &mut kinds,
+                &mut events,
                 &mut refused,
+                peer,
+                &session,
                 Finding::BelowGlobalFloor {
                     floor: self.policy.global_min_pq_level,
                     actual: level,
@@ -637,14 +691,18 @@ impl ReferenceModel {
         }
 
         if !session.identity_authenticated {
-            kinds.push(EventKind::Unauthenticated);
+            events.push(model_session_event(
+                peer,
+                &session,
+                EventKind::Unauthenticated,
+            ));
             return ReferenceOutcome {
                 verdict: if refused {
                     Verdict::Refuse
                 } else {
                     Verdict::Accept
                 },
-                kinds,
+                events,
             };
         }
 
@@ -652,8 +710,10 @@ impl ReferenceModel {
             && level < static_level
         {
             Self::add_finding(
-                &mut kinds,
+                &mut events,
                 &mut refused,
+                peer,
+                &session,
                 Finding::BelowStaticPin {
                     pinned: static_level,
                     actual: level,
@@ -668,14 +728,20 @@ impl ReferenceModel {
         if let Some(pin) = previous {
             if is_stale(&self.policy, &pin, now) {
                 expired_on_contact = true;
-                kinds.push(EventKind::Expired {
-                    level: pin.level,
-                    binding: pin.binding,
-                });
+                events.push(model_session_event(
+                    peer,
+                    &session,
+                    EventKind::Expired {
+                        level: pin.level,
+                        binding: pin.binding,
+                    },
+                ));
                 if !bound && level < pin.level {
                     Self::add_finding(
-                        &mut kinds,
+                        &mut events,
                         &mut refused,
+                        peer,
+                        &session,
                         Finding::PostExpiryBelowPrior {
                             prior: pin.level,
                             actual: level,
@@ -685,8 +751,10 @@ impl ReferenceModel {
                 }
                 if pin.binding && !bound {
                     Self::add_finding(
-                        &mut kinds,
+                        &mut events,
                         &mut refused,
+                        peer,
+                        &session,
                         Finding::PostExpiryBindingLost,
                         Action::Log,
                     );
@@ -694,8 +762,10 @@ impl ReferenceModel {
             } else {
                 if !bound && level < pin.level {
                     Self::add_finding(
-                        &mut kinds,
+                        &mut events,
                         &mut refused,
+                        peer,
+                        &session,
                         Finding::SuiteWeakened {
                             pinned: pin.level,
                             actual: level,
@@ -705,8 +775,10 @@ impl ReferenceModel {
                 }
                 if pin.binding && !bound {
                     Self::add_finding(
-                        &mut kinds,
+                        &mut events,
                         &mut refused,
+                        peer,
+                        &session,
                         Finding::BindingLost,
                         self.policy.on_binding_lost,
                     );
@@ -718,7 +790,7 @@ impl ReferenceModel {
             if expired_on_contact {
                 self.records[record_index] = None;
             }
-            self.record_evidence(peer, now, level, bound, &mut kinds);
+            self.record_evidence(peer, now, level, bound, &session, &mut events);
         }
 
         ReferenceOutcome {
@@ -727,7 +799,7 @@ impl ReferenceModel {
             } else {
                 Verdict::Accept
             },
-            kinds,
+            events,
         }
     }
 
@@ -741,7 +813,8 @@ impl ReferenceModel {
         now: Time,
         level: u8,
         bound: bool,
-        kinds: &mut Vec<EventKind>,
+        session: &Session,
+        events: &mut Vec<AuditEvent<u8>>,
     ) {
         if level == 0 && !bound {
             return;
@@ -755,15 +828,19 @@ impl ReferenceModel {
                         && is_stale(&self.policy, &pin, now)
                     {
                         self.records[victim] = None;
-                        kinds.push(EventKind::Expired {
-                            level: pin.level,
-                            binding: pin.binding,
-                        });
+                        events.push(model_maintenance_event(
+                            PEERS[victim],
+                            now,
+                            EventKind::Expired {
+                                level: pin.level,
+                                binding: pin.binding,
+                            },
+                        ));
                     }
                 }
             }
             if self.len() >= self.policy.capacity {
-                kinds.push(EventKind::StoreFull);
+                events.push(model_session_event(peer, session, EventKind::StoreFull));
                 return;
             }
             self.records[record_index] = Some(Pin {
@@ -777,14 +854,18 @@ impl ReferenceModel {
         let old_watermark = pin.level;
         if level > old_watermark {
             pin.level = level;
-            kinds.push(EventKind::Raised {
-                from: old_watermark,
-                to: level,
-            });
+            events.push(model_session_event(
+                peer,
+                session,
+                EventKind::Raised {
+                    from: old_watermark,
+                    to: level,
+                },
+            ));
         }
         if bound && !pin.binding {
             pin.binding = true;
-            kinds.push(EventKind::BindingPinned);
+            events.push(model_session_event(peer, session, EventKind::BindingPinned));
         }
         if level >= old_watermark {
             pin.last_refreshed = pin.last_refreshed.max(now);
@@ -792,13 +873,17 @@ impl ReferenceModel {
         self.records[record_index] = Some(pin);
     }
 
-    fn reset(&mut self, peer: u8) -> Option<EventKind> {
-        self.records[peer_index(peer)]
-            .take()
-            .map(|pin| EventKind::Reset {
-                level: pin.level,
-                binding: pin.binding,
-            })
+    fn reset(&mut self, peer: u8, now: Time) -> Option<AuditEvent<u8>> {
+        self.records[peer_index(peer)].take().map(|pin| {
+            model_maintenance_event(
+                peer,
+                now,
+                EventKind::Reset {
+                    level: pin.level,
+                    binding: pin.binding,
+                },
+            )
+        })
     }
 
     /// Apply the persistence rules in spec section 7.5. A restore never
@@ -977,6 +1062,27 @@ impl Harness {
 
         for peer in PEERS {
             let required = self.store.required_pq_level(&peer, self.now);
+            let expected_required = self.model.required_pq_level(peer, self.now);
+            check!(
+                required == expected_required,
+                &self.scenario,
+                &self.path,
+                "required pq level equals reference model",
+                "peer {peer}: real required {required}, model required {expected_required}, now {}, model records {:?}",
+                self.now,
+                self.model.records
+            );
+            let binding = self.store.binding_expected(&peer, self.now);
+            let expected_binding = self.model.binding_expected(peer, self.now);
+            check!(
+                binding == expected_binding,
+                &self.scenario,
+                &self.path,
+                "binding expectation equals reference model",
+                "peer {peer}: real binding expectation {binding}, model binding expectation {expected_binding}, now {}, model records {:?}",
+                self.now,
+                self.model.records
+            );
             check!(
                 required >= self.scenario.policy.global_min_pq_level,
                 &self.scenario,
@@ -1050,20 +1156,20 @@ impl Harness {
             "real verdict {:?}, model verdict {:?}\nreal events: {:?}\nmodel events: {:?}",
             actual.verdict,
             expected.verdict,
-            event_kinds(&actual),
-            expected.kinds
+            &actual.events,
+            &expected.events
         );
 
-        let actual_kinds = event_kinds(&actual);
-        let canonical_actual = canonical_event_kinds(&actual_kinds);
-        let canonical_expected = canonical_event_kinds(&expected.kinds);
+        let canonical_actual = canonical_events(&actual.events);
+        let canonical_expected = canonical_events(&expected.events);
         check!(
             canonical_actual == canonical_expected,
             &self.scenario,
             &self.path,
-            "event kinds equal reference model up to simultaneous purge order",
-            "real events: {actual_kinds:?}\nmodel events: {:?}\ncanonical real events: {canonical_actual:?}\ncanonical model events: {canonical_expected:?}",
-            expected.kinds
+            "audit events equal reference model up to simultaneous purge order",
+            "real events: {:?}\nmodel events: {:?}\ncanonical real events: {canonical_actual:?}\ncanonical model events: {canonical_expected:?}",
+            &actual.events,
+            &expected.events
         );
 
         if effectively_bound {
@@ -1082,7 +1188,8 @@ impl Harness {
                 &self.scenario,
                 &self.path,
                 "bound session never yields weakening findings",
-                "bound session produced events {actual_kinds:?}"
+                "bound session produced events {:?}",
+                &actual.events
             );
         }
 
@@ -1125,7 +1232,8 @@ impl Harness {
                 &self.scenario,
                 &self.path,
                 "unbound known suite below live pin yields SuiteWeakened",
-                "live pin {pin:?}, suite level {suite_level}, events {actual_kinds:?}"
+                "live pin {pin:?}, suite level {suite_level}, events {:?}",
+                &actual.events
             );
         }
 
@@ -1142,14 +1250,13 @@ impl Harness {
 
     fn apply_reset(&mut self, peer: u8) -> Result<(), CheckFailure> {
         let actual = self.store.reset(&peer, self.now);
-        let expected = self.model.reset(peer);
-        let actual_kind = actual.as_ref().map(|event| event.kind);
+        let expected = self.model.reset(peer, self.now);
         check!(
-            actual_kind == expected,
+            actual == expected,
             &self.scenario,
             &self.path,
-            "reset event kind equals reference model",
-            "real reset event {actual_kind:?}, model reset event {expected:?}"
+            "reset audit event equals reference model",
+            "real reset event {actual:?}, model reset event {expected:?}"
         );
         self.epochs.clear(peer);
         self.check_state()
