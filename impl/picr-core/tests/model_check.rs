@@ -1,33 +1,74 @@
 //! Bounded exhaustive model checking for the pin store.
 //!
-//! This test enumerates the complete operation tree up to a fixed depth. The
-//! universe is deliberately small enough to enumerate exactly:
+//! This test enumerates the complete operation tree up to a fixed depth for
+//! each policy scenario. The standard universe is deliberately small enough to
+//! enumerate exactly:
 //!
 //! - peers: 0 and 1
 //! - suite inputs: a classical level 0 suite, a hybrid level 3 suite, a PQ
 //!   only level 5 suite, one suite id absent from the registry, and `None`
 //! - sessions: every combination of `identity_authenticated` and
 //!   `binding_verified`
-//! - time: each operation first advances the clock by 0, 1, or `max_age`
-//! - operations: an observation of either peer, or a reset of either peer
+//! - time: each observation or reset first advances the clock by 0, 1, or
+//!   `max_age`; a separate clock operation moves the clock backwards by 1,
+//!   saturating at 0
+//! - operations: an observation of either peer, a reset of either peer, a
+//!   restore of either peer, or the backward clock step
+//! - restore records: level 0 with binding, level 3 without binding, level 5
+//!   with binding, invalid level 6, invalid level 0 without binding, a record
+//!   stamped one tick in the future, and a level 4 record with binding whose
+//!   refresh time is more than two lifetimes in the past when the clock is
+//!   large enough to represent that time
 //!
-//! The registry therefore has three known entries, while the operation
-//! universe has a fourth suite id that is unknown. The test uses `max_age = 2`
-//! so both a single maximum step and repeated unit steps can reach expiry at
-//! the default depth. There are 126 operations at every node: 120 observations
-//! and 6 resets. Depth 3 visits 2,016,379 states per policy including the
-//! root. Since the transition system is deterministic, one depth first
-//! enumeration of this tree covers every operation sequence of length at most
-//! 3 exactly once, while sharing the work of their common prefixes. The driver
+//! Restore operations use the current clock rather than taking a forward time
+//! step of their own. This keeps the branching factor small, while the forward
+//! steps on observations and resets still reach the interesting clock times.
+//! Because time starts at 0 and timestamps cannot be negative, the old restore
+//! record saturates at time 0 early in a sequence. Once the clock has advanced
+//! far enough it is already stale when restored.
+//!
+//! The registry has three known entries, while the standard operation universe
+//! has a fourth suite id that is unknown. The test uses `max_age = 2` so both
+//! a single maximum step and repeated unit steps can reach expiry at the
+//! default depth. The standard universe has 141 operations at every node: 120
+//! observations, 6 resets, 14 restores, and 1 backward clock step. Depth 3
+//! visits 2,823,244 states per standard policy including the root.
+//!
+//! The capacity-2 policy uses a third peer and a reduced operation universe so
+//! depth 4 remains practical. Its observations are authenticated bound
+//! classical sessions and authenticated unbound PQ level 5 sessions for all
+//! three peers and all three forward time steps. It omits resets, but keeps
+//! every restore record for all three peers and the backward clock step. That
+//! universe has 40 operations at every node: 18 observations, 21 restores,
+//! and 1 backward clock step. Depth 4 visits 2,625,641 states including the
+//! root. Depth 4 is needed there because the purge bound defect requires one
+//! purge that leaves a live survivor, then a later insert after that survivor
+//! expires. The same sequences also exercise purges that remove one record
+//! and keep another.
+//!
+//! On this machine in debug, a passing default run took about 11.9 seconds
+//! wall clock. The per-policy iterative deepening times in that run were
+//! about 9.0 to 11.9 seconds for the standard policies and 11.1 seconds for
+//! capacity 2. These times are machine dependent; the state counts above are
+//! exact for the final complete tree at the documented depth.
+//!
+//! Since the transition system is deterministic, one depth first enumeration
+//! of each tree covers every operation sequence up to that tree's depth
+//! exactly once, while sharing the work of their common prefixes. The driver
 //! uses iterative deepening so that the first reported disagreement is a
 //! shortest failing sequence; the repeated prefix work is small beside the
 //! final depth.
 //!
 //! Each run compares the real `PinStore` with a small reference model written
 //! from spec draft v0.2 section 7. The reference model is intentionally
-//! separate from the implementation in `pin.rs`. After every operation the two
-//! must agree on the verdict, the ordered event kinds, and the complete stored
-//! pin records. The test also checks these invariants directly:
+//! separate from the implementation in `pin.rs`, including its independent
+//! implementation of the restore acceptance rules. After every operation the
+//! two must agree on the verdict or restore result and the complete stored
+//! pin records. Observations must also agree on event kinds in order, except
+//! that a consecutive run of purge expiry events is canonicalized first:
+//! those events are simultaneous victims of one hash table scan, and the spec
+//! does not give them an order. The test also checks these invariants
+//! directly:
 //!
 //! - an effectively bound session never yields `SuiteWeakened` or
 //!   `PostExpiryBelowPrior`
@@ -36,21 +77,23 @@
 //! - an unbound authenticated session on a known suite below a live pin always
 //!   yields `SuiteWeakened`
 //! - a live pin level is the maximum level of accepted authenticated evidence
-//!   sessions recorded for that peer in the current epoch. When the store is
+//!   recorded for that peer in the current epoch. A restored record starts a
+//!   new epoch and counts as evidence of its own level. When the store is
 //!   full, evidence for a peer that receives no record is not counted, because
 //!   spec rule 6 says that the peer is not pinned.
 //! - `len()` never exceeds capacity
 //! - `required_pq_level` is never below the global floor or the static pin
 //!
-//! What this proves: within this finite universe, depth bound, policy list,
-//! and monotone clock discipline, the implementation and the specification
-//! model have identical visible behavior, and the listed invariants always
-//! hold. What it does not prove: anything about unbounded sequences, larger
-//! peer or suite universes, backward clocks, restoration from untrusted
-//! persistence, concurrent use, or policy combinations not represented here.
-//! Event ordering is checked because the reference API exposes ordered audit
-//! events; the underlying security rules themselves mostly constrain event
-//! presence and content rather than making ordering a separate security
+//! What this proves: within these finite universes, depth bounds, policy list,
+//! one-step backward clock moves, and restoration from this fixed record set,
+//! the implementation and the specification model have identical visible
+//! behavior, and the listed invariants always hold. What it does not prove:
+//! anything about unbounded sequences, larger peer or suite universes, larger
+//! backward clock jumps, arbitrary restored records, concurrent use, or
+//! policy combinations not represented here. Event ordering apart from
+//! simultaneous purges is checked because the reference API exposes ordered
+//! audit events; the underlying security rules themselves mostly constrain
+//! event presence and content rather than making ordering a separate security
 //! property.
 
 use std::fmt;
@@ -67,10 +110,10 @@ const HYBRID3: SuiteId = 0x3002;
 const PQ5: SuiteId = 0x3003;
 const UNKNOWN: SuiteId = 0x3fff;
 
-const PEERS: [u8; 2] = [0, 1];
+const PEERS: [u8; 3] = [0, 1, 2];
 const MODEL_MAX_AGE: Time = 2;
 const DEFAULT_DEPTH: usize = 3;
-const DEEP_DEPTH: usize = 4;
+const CAPACITY2_DEPTH: usize = 4;
 
 fn registry() -> SuiteRegistry {
     SuiteRegistry::new(vec![
@@ -91,7 +134,7 @@ fn model_suite_level(suite: Option<SuiteId>) -> Option<u8> {
     }
 }
 
-type StoreSnapshot = [Option<Pin>; 2];
+type StoreSnapshot = [Option<Pin>; 3];
 
 fn peer_index(peer: u8) -> usize {
     PEERS
@@ -101,7 +144,7 @@ fn peer_index(peer: u8) -> usize {
 }
 
 fn snapshot(store: &PinStore<u8>) -> StoreSnapshot {
-    let mut result = [None; 2];
+    let mut result = [None; 3];
     for (peer, pin) in store.iter() {
         result[peer_index(*peer)] = Some(*pin);
     }
@@ -110,6 +153,34 @@ fn snapshot(store: &PinStore<u8>) -> StoreSnapshot {
 
 fn event_kinds<K>(outcome: &picr_core::Outcome<K>) -> Vec<EventKind> {
     outcome.events.iter().map(|event| event.kind).collect()
+}
+
+/// Purge victims are simultaneous, so their relative order is an artifact of
+/// hash table iteration. Keep every other event in order, but sort each
+/// consecutive run of expiry events before comparing observations.
+fn canonical_event_kinds(kinds: &[EventKind]) -> Vec<EventKind> {
+    let mut result = Vec::with_capacity(kinds.len());
+    let mut index = 0;
+    while index < kinds.len() {
+        if !matches!(kinds[index], EventKind::Expired { .. }) {
+            result.push(kinds[index]);
+            index += 1;
+            continue;
+        }
+
+        let end = kinds[index..]
+            .iter()
+            .position(|kind| !matches!(kind, EventKind::Expired { .. }))
+            .map_or(kinds.len(), |offset| index + offset);
+        let mut run = kinds[index..end].to_vec();
+        run.sort_by_key(|kind| match kind {
+            EventKind::Expired { level, binding } => (*level, *binding),
+            _ => unreachable!("the run contains only expiry events"),
+        });
+        result.extend(run);
+        index = end;
+    }
+    result
 }
 
 fn is_stale(policy: &PinPolicy, pin: &Pin, now: Time) -> bool {
@@ -189,6 +260,87 @@ impl fmt::Display for TimeStep {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreChoice {
+    BoundClassical,
+    Level3,
+    BoundLevel5,
+    InvalidLevel6,
+    InvalidUnboundLevel0,
+    FutureLevel3,
+    StaleBoundLevel4,
+}
+
+impl RestoreChoice {
+    const ALL: [Self; 7] = [
+        Self::BoundClassical,
+        Self::Level3,
+        Self::BoundLevel5,
+        Self::InvalidLevel6,
+        Self::InvalidUnboundLevel0,
+        Self::FutureLevel3,
+        Self::StaleBoundLevel4,
+    ];
+
+    fn pin(self, now: Time, max_age: Time) -> Pin {
+        match self {
+            Self::BoundClassical => Pin {
+                level: 0,
+                binding: true,
+                last_refreshed: now,
+            },
+            Self::Level3 => Pin {
+                level: 3,
+                binding: false,
+                last_refreshed: now,
+            },
+            Self::BoundLevel5 => Pin {
+                level: 5,
+                binding: true,
+                last_refreshed: now,
+            },
+            Self::InvalidLevel6 => Pin {
+                level: 6,
+                binding: false,
+                last_refreshed: now,
+            },
+            Self::InvalidUnboundLevel0 => Pin {
+                level: 0,
+                binding: false,
+                last_refreshed: now,
+            },
+            Self::FutureLevel3 => Pin {
+                level: 3,
+                binding: false,
+                last_refreshed: now.saturating_add(1),
+            },
+            Self::StaleBoundLevel4 => {
+                let far_past = max_age.saturating_mul(2).saturating_add(1);
+                Pin {
+                    level: 4,
+                    binding: true,
+                    last_refreshed: now.saturating_sub(far_past),
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for RestoreChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::BoundClassical => "level0_binding",
+            Self::Level3 => "level3",
+            Self::BoundLevel5 => "level5_binding",
+            Self::InvalidLevel6 => "invalid_level6",
+            Self::InvalidUnboundLevel0 => "invalid_level0_unbound",
+            Self::FutureLevel3 => "future_level3",
+            Self::StaleBoundLevel4 => "stale_level4_binding",
+        };
+        f.write_str(name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
     Observe {
         peer: u8,
@@ -201,12 +353,18 @@ enum Op {
         peer: u8,
         step: TimeStep,
     },
+    Restore {
+        peer: u8,
+        record: RestoreChoice,
+    },
+    ClockBack,
 }
 
 impl Op {
-    fn step(self) -> TimeStep {
+    fn forward_step(self) -> Option<TimeStep> {
         match self {
-            Self::Observe { step, .. } | Self::Reset { step, .. } => step,
+            Self::Observe { step, .. } | Self::Reset { step, .. } => Some(step),
+            Self::Restore { .. } | Self::ClockBack => None,
         }
     }
 }
@@ -227,21 +385,62 @@ impl fmt::Display for Op {
             Self::Reset { peer, step } => {
                 write!(f, "reset(peer={peer}, dt={step})")
             }
+            Self::Restore { peer, record } => {
+                write!(f, "restore(peer={peer}, record={record})")
+            }
+            Self::ClockBack => f.write_str("clock_back"),
         }
     }
 }
 
-fn operation_universe() -> Vec<Op> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Universe {
+    Standard,
+    Capacity2Reduced,
+}
+
+fn operation_universe(universe: Universe) -> Vec<Op> {
     let mut ops = Vec::new();
-    for peer in PEERS {
-        for step in TimeStep::ALL {
-            for authenticated in [false, true] {
-                for suite in SuiteChoice::ALL {
-                    for binding_verified in [false, true] {
+    let peers: &[u8] = match universe {
+        Universe::Standard => &PEERS[..2],
+        Universe::Capacity2Reduced => &PEERS,
+    };
+
+    match universe {
+        Universe::Standard => {
+            for peer in peers.iter().copied() {
+                for step in TimeStep::ALL {
+                    for authenticated in [false, true] {
+                        for suite in SuiteChoice::ALL {
+                            for binding_verified in [false, true] {
+                                ops.push(Op::Observe {
+                                    peer,
+                                    step,
+                                    authenticated,
+                                    suite,
+                                    binding_verified,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            for peer in peers.iter().copied() {
+                for step in TimeStep::ALL {
+                    ops.push(Op::Reset { peer, step });
+                }
+            }
+        }
+        Universe::Capacity2Reduced => {
+            for peer in peers.iter().copied() {
+                for step in TimeStep::ALL {
+                    for (suite, binding_verified) in
+                        [(SuiteChoice::Classical, true), (SuiteChoice::Pq5, false)]
+                    {
                         ops.push(Op::Observe {
                             peer,
                             step,
-                            authenticated,
+                            authenticated: true,
                             suite,
                             binding_verified,
                         });
@@ -250,11 +449,13 @@ fn operation_universe() -> Vec<Op> {
             }
         }
     }
-    for peer in PEERS {
-        for step in TimeStep::ALL {
-            ops.push(Op::Reset { peer, step });
+
+    for peer in peers.iter().copied() {
+        for record in RestoreChoice::ALL {
+            ops.push(Op::Restore { peer, record });
         }
     }
+    ops.push(Op::ClockBack);
     ops
 }
 
@@ -274,12 +475,28 @@ struct PolicyScenario {
     name: &'static str,
     policy: PinPolicy,
     static_pin: Option<(u8, u8)>,
+    depth: usize,
+    universe: Universe,
 }
 
 fn base_policy() -> PinPolicy {
     PinPolicy {
         max_age: MODEL_MAX_AGE,
         ..PinPolicy::default()
+    }
+}
+
+fn standard_scenario(
+    name: &'static str,
+    policy: PinPolicy,
+    static_pin: Option<(u8, u8)>,
+) -> PolicyScenario {
+    PolicyScenario {
+        name,
+        policy,
+        static_pin,
+        depth: DEFAULT_DEPTH,
+        universe: Universe::Standard,
     }
 }
 
@@ -301,44 +518,31 @@ fn policy_scenarios() -> Vec<PolicyScenario> {
         capacity: 1,
         ..base_policy()
     };
+    let capacity2 = PinPolicy {
+        capacity: 2,
+        ..base_policy()
+    };
 
     vec![
+        standard_scenario("default-log", default_log, None),
+        standard_scenario("weakened-refuse", weakened_refuse, None),
+        standard_scenario("binding-lost-refuse", binding_lost_refuse, None),
+        standard_scenario("global-floor-3", floor3, None),
+        standard_scenario("capacity-1", capacity1, None),
         PolicyScenario {
-            name: "default-log",
-            policy: default_log,
+            name: "capacity-2-mixed-purge",
+            policy: capacity2,
             static_pin: None,
+            depth: CAPACITY2_DEPTH,
+            universe: Universe::Capacity2Reduced,
         },
-        PolicyScenario {
-            name: "weakened-refuse",
-            policy: weakened_refuse,
-            static_pin: None,
-        },
-        PolicyScenario {
-            name: "binding-lost-refuse",
-            policy: binding_lost_refuse,
-            static_pin: None,
-        },
-        PolicyScenario {
-            name: "global-floor-3",
-            policy: floor3,
-            static_pin: None,
-        },
-        PolicyScenario {
-            name: "capacity-1",
-            policy: capacity1,
-            static_pin: None,
-        },
-        PolicyScenario {
-            name: "static-pin-3-peer-0",
-            policy: base_policy(),
-            static_pin: Some((0, 3)),
-        },
+        standard_scenario("static-pin-3-peer-0", base_policy(), Some((0, 3))),
     ]
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct EvidenceEpochs {
-    max_levels: [Option<u8>; 2],
+    max_levels: [Option<u8>; 3],
 }
 
 impl EvidenceEpochs {
@@ -360,7 +564,7 @@ impl EvidenceEpochs {
 #[derive(Clone, Debug)]
 struct ReferenceModel {
     policy: PinPolicy,
-    static_pins: [Option<u8>; 2],
+    static_pins: [Option<u8>; 3],
     records: StoreSnapshot,
 }
 
@@ -372,14 +576,14 @@ struct ReferenceOutcome {
 
 impl ReferenceModel {
     fn new(scenario: &PolicyScenario) -> Self {
-        let mut static_pins = [None; 2];
+        let mut static_pins = [None; 3];
         if let Some((peer, level)) = scenario.static_pin {
             static_pins[peer_index(peer)] = Some(level);
         }
         Self {
             policy: scenario.policy.clone(),
             static_pins,
-            records: [None; 2],
+            records: [None; 3],
         }
     }
 
@@ -596,6 +800,23 @@ impl ReferenceModel {
                 binding: pin.binding,
             })
     }
+
+    /// Apply the persistence rules in spec section 7.5. A restore never
+    /// purges: capacity is a hard acceptance condition here, unlike insertion
+    /// of new evidence during `observe`.
+    fn restore(&mut self, peer: u8, pin: Pin, now: Time) -> bool {
+        let impossible =
+            pin.level > 5 || (pin.level == 0 && !pin.binding) || pin.last_refreshed > now;
+        if impossible {
+            return false;
+        }
+        let index = peer_index(peer);
+        if self.records[index].is_none() && self.len() >= self.policy.capacity {
+            return false;
+        }
+        self.records[index] = Some(pin);
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -645,6 +866,8 @@ struct Stats {
     states_visited: u64,
     observes: u64,
     resets: u64,
+    restores: u64,
+    clock_backs: u64,
 }
 
 impl Stats {
@@ -680,7 +903,11 @@ fn update_evidence_epochs(
         }
     }
 
-    if let Some(old_pin) = before.records[peer_index(peer)]
+    // An accepted authenticated session consumes a stale record before
+    // learning. Unauthenticated and refused sessions leave that record in
+    // place, so its evidence epoch survives a later backward clock step.
+    if session.identity_authenticated
+        && let Some(old_pin) = before.records[peer_index(peer)]
         && is_stale(&after.policy, &old_pin, session.time)
     {
         epochs.clear(peer);
@@ -800,7 +1027,7 @@ impl Harness {
             ..
         } = op
         else {
-            unreachable!("apply_observe received a reset operation")
+            unreachable!("apply_observe received a non-observation operation")
         };
         let session = Session {
             time: self.now,
@@ -828,12 +1055,14 @@ impl Harness {
         );
 
         let actual_kinds = event_kinds(&actual);
+        let canonical_actual = canonical_event_kinds(&actual_kinds);
+        let canonical_expected = canonical_event_kinds(&expected.kinds);
         check!(
-            actual_kinds == expected.kinds,
+            canonical_actual == canonical_expected,
             &self.scenario,
             &self.path,
-            "event kinds equal reference model",
-            "real events: {actual_kinds:?}\nmodel events: {:?}",
+            "event kinds equal reference model up to simultaneous purge order",
+            "real events: {actual_kinds:?}\nmodel events: {:?}\ncanonical real events: {canonical_actual:?}\ncanonical model events: {canonical_expected:?}",
             expected.kinds
         );
 
@@ -926,6 +1155,26 @@ impl Harness {
         self.check_state()
     }
 
+    fn apply_restore(&mut self, peer: u8, choice: RestoreChoice) -> Result<(), CheckFailure> {
+        let pin = choice.pin(self.now, self.scenario.policy.max_age);
+        let actual = self.store.restore(peer, pin, self.now);
+        let expected = self.model.restore(peer, pin, self.now);
+        check!(
+            actual == expected,
+            &self.scenario,
+            &self.path,
+            "restore result equals reference model",
+            "peer {peer}, now {}, pin {pin:?}: real result {actual}, model result {expected}",
+            self.now
+        );
+
+        if expected {
+            self.epochs.clear(peer);
+            self.epochs.record(peer, pin.level);
+        }
+        self.check_state()
+    }
+
     fn explore(
         &mut self,
         depth: usize,
@@ -943,9 +1192,18 @@ impl Harness {
             let before_model = self.model.clone();
             let before_epochs = self.epochs;
             let previous_time = self.now;
-            self.now = self
-                .now
-                .saturating_add(op.step().duration(self.scenario.policy.max_age));
+            match op {
+                Op::ClockBack => {
+                    self.now = self.now.saturating_sub(1);
+                }
+                _ => {
+                    if let Some(step) = op.forward_step() {
+                        self.now = self
+                            .now
+                            .saturating_add(step.duration(self.scenario.policy.max_age));
+                    }
+                }
+            }
             self.path.push(*op);
 
             match op {
@@ -956,6 +1214,14 @@ impl Harness {
                 Op::Reset { peer, .. } => {
                     self.stats.resets += 1;
                     self.apply_reset(*peer)?;
+                }
+                Op::Restore { peer, record } => {
+                    self.stats.restores += 1;
+                    self.apply_restore(*peer, *record)?;
+                }
+                Op::ClockBack => {
+                    self.stats.clock_backs += 1;
+                    self.check_state()?;
                 }
             }
 
@@ -974,16 +1240,25 @@ impl Harness {
     }
 }
 
-fn run_policy(scenario: PolicyScenario, depth: usize) -> Result<PolicyReport, CheckFailure> {
+fn run_policy(scenario: PolicyScenario, extra_depth: usize) -> Result<PolicyReport, CheckFailure> {
     let started = Instant::now();
     let name = scenario.name;
-    let ops = operation_universe();
-    assert_eq!(ops.len(), 126, "the documented branching factor changed");
+    let depth = scenario.depth + extra_depth;
+    let ops = operation_universe(scenario.universe);
+    let expected_branching = match scenario.universe {
+        Universe::Standard => 141,
+        Universe::Capacity2Reduced => 40,
+    };
+    assert_eq!(
+        ops.len(),
+        expected_branching,
+        "the documented branching factor changed"
+    );
     let mut final_stats = Stats::default();
 
     // Iterative deepening makes the first reported failure a shortest failing
-    // sequence. The repeated prefix work is small at this branching factor:
-    // each depth is 126 times larger than the one before it.
+    // sequence. The repeated prefix work is small at these branching factors:
+    // each depth is many times larger than the one before it.
     for current_depth in 0..=depth {
         let mut harness = Harness::new(scenario.clone());
         harness.check_state()?;
@@ -1000,10 +1275,27 @@ fn run_policy(scenario: PolicyScenario, depth: usize) -> Result<PolicyReport, Ch
         .iter()
         .filter(|op| matches!(op, Op::Observe { .. }))
         .count() as u64;
-    let reset_ops = ops.len() as u64 - observe_ops;
+    let reset_ops = ops
+        .iter()
+        .filter(|op| matches!(op, Op::Reset { .. }))
+        .count() as u64;
+    let restore_ops = ops
+        .iter()
+        .filter(|op| matches!(op, Op::Restore { .. }))
+        .count() as u64;
+    let clock_back_ops = ops.iter().filter(|op| matches!(op, Op::ClockBack)).count() as u64;
+    assert_eq!(
+        ops.len() as u64,
+        observe_ops + reset_ops + restore_ops + clock_back_ops
+    );
     assert_eq!(final_stats.states_visited, expected_states);
     assert_eq!(final_stats.observes, observe_ops * prefixes_before_depth);
     assert_eq!(final_stats.resets, reset_ops * prefixes_before_depth);
+    assert_eq!(final_stats.restores, restore_ops * prefixes_before_depth);
+    assert_eq!(
+        final_stats.clock_backs,
+        clock_back_ops * prefixes_before_depth
+    );
 
     Ok(PolicyReport {
         name,
@@ -1013,10 +1305,10 @@ fn run_policy(scenario: PolicyScenario, depth: usize) -> Result<PolicyReport, Ch
     })
 }
 
-fn run_all_policies(depth: usize) -> Result<Vec<PolicyReport>, Vec<CheckFailure>> {
+fn run_all_policies(extra_depth: usize) -> Result<Vec<PolicyReport>, Vec<CheckFailure>> {
     let handles: Vec<_> = policy_scenarios()
         .into_iter()
-        .map(|scenario| thread::spawn(move || run_policy(scenario, depth)))
+        .map(|scenario| thread::spawn(move || run_policy(scenario, extra_depth)))
         .collect();
 
     let mut reports = Vec::new();
@@ -1040,20 +1332,22 @@ fn run_all_policies(depth: usize) -> Result<Vec<PolicyReport>, Vec<CheckFailure>
 fn print_reports(reports: &[PolicyReport]) {
     for report in reports {
         println!(
-            "policy={} depth={} states_visited={} nonempty_sequences={} observes={} resets={} elapsed_ms={}",
+            "policy={} depth={} states_visited={} nonempty_sequences={} observes={} resets={} restores={} clock_backs={} elapsed_ms={}",
             report.name,
             report.depth,
             report.stats.states_visited,
             report.stats.nonempty_sequences(),
             report.stats.observes,
             report.stats.resets,
+            report.stats.restores,
+            report.stats.clock_backs,
             report.elapsed_millis
         );
     }
 }
 
-fn run_or_panic(depth: usize) {
-    match run_all_policies(depth) {
+fn run_or_panic(extra_depth: usize) {
+    match run_all_policies(extra_depth) {
         Ok(reports) => print_reports(&reports),
         Err(failures) => {
             let rendered = failures
@@ -1067,12 +1361,12 @@ fn run_or_panic(depth: usize) {
 }
 
 #[test]
-fn exhaustive_pin_store_depth_3() {
-    run_or_panic(DEFAULT_DEPTH);
+fn exhaustive_pin_store_default_depths() {
+    run_or_panic(0);
 }
 
 #[test]
-#[ignore = "occasional long run: depth 4 visits about 254 million states per policy and can take many minutes in debug"]
-fn exhaustive_pin_store_depth_4() {
-    run_or_panic(DEEP_DEPTH);
+#[ignore = "occasional long run: one extra depth visits about 398 million states per standard policy and about 105 million for capacity 2, taking many minutes in debug"]
+fn exhaustive_pin_store_one_level_deeper() {
+    run_or_panic(1);
 }
