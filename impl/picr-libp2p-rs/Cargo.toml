@@ -1,0 +1,26 @@
+[package]
+name = "picr-libp2p"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "PICR learned-floor wrapper for rust-libp2p security upgrades"
+
+[workspace]
+
+[dependencies]
+picr-core = { path = "../picr-core" }
+libp2p = { version = "=0.57.1", default-features = false, features = [
+    "tcp",
+    "noise",
+    "tls",
+    "yamux",
+    "tokio",
+] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+] }

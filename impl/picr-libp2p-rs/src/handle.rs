@@ -1,0 +1,368 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use libp2p::PeerId;
+use picr_core::{
+    AuditEvent, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteRegistry, Time, group,
+};
+
+use crate::SessionEvidence;
+
+/// How a negotiated libp2p security protocol maps to a PICR suite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolSuite {
+    /// The protocol id itself fixes the key exchange suite.
+    Fixed(SuiteId),
+    /// The suite is the TLS key exchange group negotiated by this session.
+    TlsNegotiatedGroup,
+    /// This mapper does not know the protocol. The store treats it as
+    /// level 0 and reports SuiteUnknown.
+    Unknown,
+}
+
+/// The default libp2p security protocol mapping.
+///
+/// `/noise` is classical X25519. The three hybrid Noise ids all denote
+/// X25519 plus ML-KEM-768. `/tls/1.0.0` is resolved per session because
+/// TLS negotiates a group inside TLS itself.
+pub fn default_protocol_suite(protocol_id: &str) -> ProtocolSuite {
+    match protocol_id {
+        "/noise" => ProtocolSuite::Fixed(group::X25519),
+        "/noise-mlkem768-hfs/0.1.0" | "/noise-mlkem768-hfs/0.2.0" | "/noise-mlkem768-hfs/0.3.0" => {
+            ProtocolSuite::Fixed(group::X25519_MLKEM768)
+        }
+        "/tls/1.0.0" => ProtocolSuite::TlsNegotiatedGroup,
+        _ => ProtocolSuite::Unknown,
+    }
+}
+
+type ProtocolMapper = dyn Fn(&str) -> ProtocolSuite + Send + Sync;
+type Clock = dyn Fn() -> Time + Send + Sync;
+
+struct Shared {
+    store: PinStore<PeerId>,
+    events: Vec<AuditEvent<PeerId>>,
+}
+
+/// What the dialer should know before connecting to a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialAdvice {
+    /// The lowest PQ level this peer may run at without a finding.
+    pub required_pq_level: u8,
+    /// Whether this peer is expected to bind its offers.
+    pub binding_expected: bool,
+}
+
+/// Shared access to the pin store used by every wrapped upgrade.
+///
+/// Clone this handle cheaply and pass one clone to each `PicrSecurity`.
+/// Keep another clone in the application for pre-dial queries, audit
+/// draining, static pins, resets and persistence. Every clone shares the
+/// store and event queue. The registry, protocol mapper and clock are
+/// configuration on each clone, so replace them before passing clones to
+/// upgrades unless divergent evidence is intentional.
+#[derive(Clone)]
+pub struct PicrHandle {
+    shared: Arc<Mutex<Shared>>,
+    registry: Arc<SuiteRegistry>,
+    protocol_mapper: Arc<ProtocolMapper>,
+    clock: Arc<Clock>,
+}
+
+impl PicrHandle {
+    /// Create a handle with the standard suite registry, the default
+    /// libp2p protocol mapping and a system-time clock that does not move
+    /// backwards within this process.
+    pub fn new(policy: PinPolicy) -> Result<Self, ConfigError> {
+        Ok(Self {
+            shared: Arc::new(Mutex::new(Shared {
+                store: PinStore::new(policy)?,
+                events: Vec::new(),
+            })),
+            registry: Arc::new(SuiteRegistry::standard()),
+            protocol_mapper: Arc::new(default_protocol_suite),
+            clock: system_clock(),
+        })
+    }
+
+    /// Use a non-standard suite registry. Configure this before cloning
+    /// the handle into upgrades.
+    pub fn with_registry(mut self, registry: SuiteRegistry) -> Self {
+        self.registry = Arc::new(registry);
+        self
+    }
+
+    /// Use a custom protocol-id mapping. This is primarily for private
+    /// security protocols and tests. It must report the suite that
+    /// actually ran; reporting anything stronger is store poisoning.
+    pub fn with_protocol_mapper(
+        mut self,
+        mapper: impl Fn(&str) -> ProtocolSuite + Send + Sync + 'static,
+    ) -> Self {
+        self.protocol_mapper = Arc::new(mapper);
+        self
+    }
+
+    /// Use a custom clock. The clock must not move backwards, including
+    /// across restarts when pins are persisted.
+    pub fn with_clock(mut self, clock: impl Fn() -> Time + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    /// Query the store before dialing, as in spec section 7.4.
+    pub fn before_dial(&self, peer: &PeerId) -> DialAdvice {
+        let now = self.now();
+        let shared = lock(&self.shared);
+        DialAdvice {
+            required_pq_level: shared.store.required_pq_level(peer, now),
+            binding_expected: shared.store.binding_expected(peer, now),
+        }
+    }
+
+    /// The lowest PQ level this peer may run at without a finding.
+    pub fn required_pq_level(&self, peer: &PeerId) -> u8 {
+        let now = self.now();
+        lock(&self.shared).store.required_pq_level(peer, now)
+    }
+
+    /// Whether this peer is expected to bind its offer.
+    pub fn binding_expected(&self, peer: &PeerId) -> bool {
+        let now = self.now();
+        lock(&self.shared).store.binding_expected(peer, now)
+    }
+
+    /// The live pin for this peer, if any.
+    pub fn pin(&self, peer: &PeerId) -> Option<Pin> {
+        let now = self.now();
+        lock(&self.shared).store.pin(peer, now)
+    }
+
+    /// Operator configuration: this peer must always run at least
+    /// `level`. A violation always refuses.
+    pub fn set_static_pin(&self, peer: PeerId, level: u8) -> Result<(), ConfigError> {
+        lock(&self.shared).store.set_static_pin(peer, level)
+    }
+
+    /// Forget everything learned about this peer. Static pins are
+    /// configuration and are left alone.
+    pub fn reset(&self, peer: &PeerId) -> Option<AuditEvent<PeerId>> {
+        let now = self.now();
+        let mut shared = lock(&self.shared);
+        let event = shared.store.reset(peer, now);
+        if let Some(event) = &event {
+            shared.events.push(event.clone());
+        }
+        event
+    }
+
+    /// Drain audit events in observation order. Draining is how the host
+    /// persists or otherwise processes events before acting on verdicts;
+    /// the wrapper has already queued the events for a refused session
+    /// before it fails the upgrade.
+    pub fn drain_events(&self) -> Vec<AuditEvent<PeerId>> {
+        std::mem::take(&mut lock(&self.shared).events)
+    }
+
+    /// Snapshot all pin records for persistence across restarts.
+    pub fn export_pins(&self) -> Vec<(PeerId, Pin)> {
+        lock(&self.shared)
+            .store
+            .iter()
+            .map(|(peer, pin)| (*peer, *pin))
+            .collect()
+    }
+
+    /// Restore one persisted pin. Restoration trusts the storage it
+    /// reads from, as in spec section 7.5.
+    pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
+        let now = self.now();
+        lock(&self.shared).store.restore(peer, pin, now)
+    }
+
+    /// Resolve the suite for a protocol id and its secured stream.
+    pub fn suite_for<E>(&self, protocol_id: &str, evidence: &E) -> Option<SuiteId>
+    where
+        E: SessionEvidence + ?Sized,
+    {
+        match (self.protocol_mapper)(protocol_id) {
+            ProtocolSuite::Fixed(suite) => Some(suite),
+            ProtocolSuite::TlsNegotiatedGroup => evidence.tls_group(),
+            ProtocolSuite::Unknown => None,
+        }
+    }
+
+    pub(crate) fn observe<E>(
+        &self,
+        peer: &PeerId,
+        protocol_id: &str,
+        evidence: &E,
+    ) -> picr_core::Outcome<PeerId>
+    where
+        E: SessionEvidence + ?Sized,
+    {
+        let session = Session {
+            time: self.now(),
+            identity_authenticated: true,
+            suite: self.suite_for(protocol_id, evidence),
+            // rust-libp2p 0.57.1 does not carry PICR offers in Noise or
+            // TLS and does not surface a verification result. No binding
+            // exists for this wrapper to report.
+            binding_verified: false,
+        };
+        let mut shared = lock(&self.shared);
+        let outcome = shared.store.observe(peer, &session, &self.registry);
+        shared.events.extend(outcome.events.iter().cloned());
+        outcome
+    }
+
+    fn now(&self) -> Time {
+        (self.clock)()
+    }
+}
+
+fn system_clock() -> Arc<Clock> {
+    let last = AtomicU64::new(0);
+    Arc::new(move || {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        last.fetch_max(now, Ordering::Relaxed).max(now)
+    })
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use picr_core::{Action, EventKind, Finding, Verdict};
+
+    use super::*;
+
+    const T0: Time = 1_000_000;
+    const HYBRID_NOISE: &str = "/noise-mlkem768-hfs/0.1.0";
+    const NOISE: &str = "/noise";
+
+    struct NoEvidence;
+    impl SessionEvidence for NoEvidence {}
+
+    fn handle(policy: PinPolicy) -> PicrHandle {
+        PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(|| T0)
+    }
+
+    #[test]
+    fn default_protocol_mapping() {
+        assert_eq!(
+            default_protocol_suite(NOISE),
+            ProtocolSuite::Fixed(group::X25519)
+        );
+        for id in [
+            "/noise-mlkem768-hfs/0.1.0",
+            "/noise-mlkem768-hfs/0.2.0",
+            "/noise-mlkem768-hfs/0.3.0",
+        ] {
+            assert_eq!(
+                default_protocol_suite(id),
+                ProtocolSuite::Fixed(group::X25519_MLKEM768)
+            );
+        }
+        assert_eq!(
+            default_protocol_suite("/tls/1.0.0"),
+            ProtocolSuite::TlsNegotiatedGroup
+        );
+        assert_eq!(
+            default_protocol_suite("/future-security/1.0"),
+            ProtocolSuite::Unknown
+        );
+    }
+
+    #[test]
+    fn learned_floor_and_refuse_decision() {
+        let policy = PinPolicy {
+            on_weakened: Action::Refuse,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let first = handle.observe(&peer, HYBRID_NOISE, &evidence);
+        assert_eq!(first.verdict, Verdict::Accept);
+        let pin = handle.pin(&peer).expect("hybrid session is evidence");
+        assert_eq!(pin.level, 3);
+        assert!(!pin.binding);
+        assert_eq!(handle.before_dial(&peer).required_pq_level, 3);
+        assert!(!handle.before_dial(&peer).binding_expected);
+
+        let lowered = handle.observe(&peer, NOISE, &evidence);
+        assert_eq!(lowered.verdict, Verdict::Refuse);
+        assert!(lowered.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+
+        let drained = handle.drain_events();
+        assert_eq!(
+            drained.len(),
+            first.events.len() + lowered.events.len(),
+            "events are queued before the wrapper acts on a verdict"
+        );
+    }
+
+    #[test]
+    fn plain_noise_is_not_evidence() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let outcome = handle.observe(&peer, NOISE, &evidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(handle.pin(&peer).is_none());
+        assert_eq!(handle.before_dial(&peer).required_pq_level, 0);
+    }
+
+    #[test]
+    fn pin_export_restore_round_trip() {
+        let original = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+        original.observe(&peer, HYBRID_NOISE, &evidence);
+
+        let exported = original.export_pins();
+        assert_eq!(exported.len(), 1);
+        let fresh = handle(PinPolicy::default());
+        assert!(fresh.restore_pin(peer, exported[0].1));
+        assert_eq!(fresh.before_dial(&peer).required_pq_level, 3);
+    }
+
+    #[test]
+    fn unknown_protocol_reports_unknown_suite() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                ..
+            }
+        )));
+        assert!(handle.pin(&peer).is_none());
+    }
+}

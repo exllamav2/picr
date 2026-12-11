@@ -65,3 +65,11 @@ A prototype downgrade guard for py-libp2p built on `picr-py`: it wraps
 py-libp2p's security upgrade and feeds each authenticated session to a
 pin store. Its README lists the hook points py-libp2p has today and
 what is missing. See `picr-libp2p-py/README.md`.
+
+## picr-libp2p-rs
+
+A prototype rust-libp2p security upgrade wrapper (its own Cargo
+workspace, libp2p 0.57.1) that feeds each Noise or TLS session to a pin
+store keyed by `PeerId`. It reads the negotiated TLS group through
+rustls. There is no per handshake binding yet; see
+`picr-libp2p-rs/README.md` and `docs/research/012-rust-libp2p-integration.md`.

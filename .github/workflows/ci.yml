@@ -44,3 +44,20 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s tests -v
         working-directory: impl/picr-libp2p-py
+
+  libp2p-rs:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-libp2p-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: impl/picr-libp2p-rs
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
