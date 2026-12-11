@@ -25,7 +25,15 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p picr-demo
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-go/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
       - run: ../tools/difftest.sh 20 200
+        env:
+          PICR_REQUIRE_ALL_REPLAYS: "1"
       - run: cargo test -p picr-core -- --ignored --list
 
   python:

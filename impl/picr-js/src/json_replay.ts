@@ -209,7 +209,7 @@ class JsonParser {
 
   #object(): { [key: string]: JsonValue } {
     this.#pos++;
-    const out: { [key: string]: JsonValue } = {};
+    const out: { [key: string]: JsonValue } = Object.create(null);
     this.#space();
     if (this.#text[this.#pos] === "}") {
       this.#pos++;
@@ -300,7 +300,7 @@ export function cloneJson(value: JsonValue): JsonValue {
     return value.map((item) => cloneJson(item));
   }
   if (value !== null && typeof value === "object") {
-    const out: { [key: string]: JsonValue } = {};
+    const out: { [key: string]: JsonValue } = Object.create(null);
     for (const [key, item] of Object.entries(value)) {
       out[key] = cloneJson(item);
     }
@@ -317,7 +317,7 @@ export function normalizeJsonNumbers(value: JsonValue): JsonValue {
     return value.map((item) => normalizeJsonNumbers(item));
   }
   if (value !== null && typeof value === "object") {
-    const out: { [key: string]: JsonValue } = {};
+    const out: { [key: string]: JsonValue } = Object.create(null);
     for (const [key, item] of Object.entries(value)) {
       out[key] = normalizeJsonNumbers(item);
     }

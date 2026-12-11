@@ -200,7 +200,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         binding_expected: store.bindingExpected(peer, now),
       };
     } else if (op === "check_pins") {
-      const pins: { [key: string]: JsonValue } = {};
+      const pins: { [key: string]: JsonValue } = Object.create(null);
       for (const [peer, pin] of store.export()) {
         pins[peer] = {
           level: pin.level,

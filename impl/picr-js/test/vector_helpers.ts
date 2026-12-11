@@ -133,7 +133,7 @@ export function eventsToJson(events: AuditEvent[]): JsonValue[] {
 }
 
 export function pinsToJson(store: PinStore): { [key: string]: JsonValue } {
-  const out: { [key: string]: JsonValue } = {};
+  const out: { [key: string]: JsonValue } = Object.create(null);
   for (const [peer, pin] of store.export()) {
     out[peer] = {
       level: pin.level,

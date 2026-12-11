@@ -78,6 +78,13 @@ if command -v node >/dev/null 2>&1; then
     fi
 fi
 
+# CI sets PICR_REQUIRE_ALL_REPLAYS=1 so a missing toolchain fails the
+# run instead of silently dropping that port from the comparison.
+if [[ "${PICR_REQUIRE_ALL_REPLAYS:-0}" == "1" ]] && ((go_replay == 0 || js_replay == 0)); then
+    echo "PICR_REQUIRE_ALL_REPLAYS=1 but go replay=$go_replay js replay=$js_replay" >&2
+    exit 1
+fi
+
 passing_seeds=0
 failing_seeds=0
 failed_seed_list=()
