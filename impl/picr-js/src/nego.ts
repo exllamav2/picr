@@ -117,8 +117,11 @@ export function verify(
   actual: SuiteId,
   registry: SuiteRegistry,
 ): SuiteId {
-  requireU16("actual", actual);
+  // Match Rust verify: malformed offers are reported before the actual
+  // suite is range checked, so an out of domain actual cannot mask an
+  // InitiatorMalformed or ResponderMalformed error.
   const expectedSuite = expected(initiator, responder, registry);
+  requireU16("actual", actual);
   if (expectedSuite === actual) {
     return expectedSuite;
   }

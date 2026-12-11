@@ -66,6 +66,32 @@ test("offer integer fields reject non integers, booleans, and range overflows", 
   assert.equal(bytesToHex(encodeOffer(boundary)), "000200020000ffff");
 });
 
+test("unsigned integer domains reject negative zero", () => {
+  const reg = registry();
+  const store = new PinStore(validPolicy());
+  const valid: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: HYBRID,
+    bindingVerified: true,
+  };
+  assert.throws(() => validateOffer(newOffer(-0, [CLASSICAL])), RangeError);
+  assert.throws(() => validateOffer(newOffer(0, [-0])), RangeError);
+  assert.throws(
+    () => validateOffer({ picrVersion: -0, minPqLevel: 0, suites: [CLASSICAL] }),
+    RangeError,
+  );
+  assert.throws(() => store.observe("peer", { ...valid, suite: -0 }, reg), RangeError);
+  assert.throws(() => store.setStaticPin("peer", -0), RangeError);
+  assert.throws(() => store.restore("peer", { level: -0, binding: true, lastRefreshed: 0n }, 0n), RangeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: -0 }), RangeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), capacity: -0 }), RangeError);
+  assert.throws(() => reg.pqLevel(-0), RangeError);
+  // +0 stays valid in every one of these domains.
+  assert.equal(bytesToHex(encodeOffer(newOffer(0, [0]))), "000200010000");
+  assert.equal(reg.pqLevel(0), undefined);
+});
+
 test("decode accepts only Uint8Array input", () => {
   const encoded = encodeOffer(newOffer(0, [HYBRID]));
   assert.deepStrictEqual(decodeOffer(encoded), newOffer(0, [HYBRID]));

@@ -24,9 +24,13 @@ export function requireUintNumber(
       `${name} must be an integer in the ${integerType} range 0 to ${maximum}, got ${typeName(value)}`,
     );
   }
-  if (value < 0 || value > maximum) {
+  // Object.is catches -0, which passes the range check but has no
+  // counterpart in the unsigned integer domains of the Rust and Python
+  // ports.
+  if (value < 0 || Object.is(value, -0) || value > maximum) {
+    const shown = Object.is(value, -0) ? "-0" : value;
     throw new RangeError(
-      `${name} must be in the ${integerType} range 0 to ${maximum}, got ${value}`,
+      `${name} must be in the ${integerType} range 0 to ${maximum}, got ${shown}`,
     );
   }
 }

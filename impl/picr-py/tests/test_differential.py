@@ -91,7 +91,7 @@ class DifferentialTraces(unittest.TestCase):
 
         for index, case in enumerate(data["decode"]):
             with self.subTest(decode_case=index):
-                _check_decode_result(self, case["result"], bytes.fromhex(case["hex"]))
+                _check_decode_result(self, case["result"], common.hex_bytes(case["hex"]))
 
 
 if __name__ == "__main__":

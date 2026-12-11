@@ -267,29 +267,38 @@ export class PinStore {
 
   observe(peer: string, session: Session, registry: SuiteRegistry): Outcome {
     requirePeer(peer);
-    validateSession(session);
+    requireObject("session", session);
+    // Snapshot the caller's session fields once so a getter cannot give
+    // validateSession and the audit events different values.
+    const snapshot: Session = {
+      time: session.time,
+      identityAuthenticated: session.identityAuthenticated,
+      suite: session.suite,
+      bindingVerified: session.bindingVerified,
+    };
+    validateSession(snapshot);
     requireRegistry(registry);
-    const now = session.time;
+    const now = snapshot.time;
     const out: Outcome = { verdict: Verdict.Accept, events: [] };
-    const known = session.suite === null ? undefined : registry.pqLevel(session.suite);
+    const known = snapshot.suite === null ? undefined : registry.pqLevel(snapshot.suite);
     const level = known ?? 0;
-    const bound = session.bindingVerified && known !== undefined;
+    const bound = snapshot.bindingVerified && known !== undefined;
 
     if (known === undefined) {
-      flag(out, peer, session, { kind: "SuiteUnknown" }, this.#policy.onUnknownSuite);
+      flag(out, peer, snapshot, { kind: "SuiteUnknown" }, this.#policy.onUnknownSuite);
     }
     const floor = this.#policy.globalMinPqLevel;
     if (level < floor) {
-      flag(out, peer, session, { kind: "BelowGlobalFloor", floor, actual: level }, Action.Refuse);
+      flag(out, peer, snapshot, { kind: "BelowGlobalFloor", floor, actual: level }, Action.Refuse);
     }
-    if (!session.identityAuthenticated) {
-      out.events.push(sessionEvent(peer, session, { kind: "Unauthenticated" }));
+    if (!snapshot.identityAuthenticated) {
+      out.events.push(sessionEvent(peer, snapshot, { kind: "Unauthenticated" }));
       return out;
     }
 
     const staticPin = this.#staticPins.get(peer);
     if (staticPin !== undefined && level < staticPin) {
-      flag(out, peer, session, { kind: "BelowStaticPin", pinned: staticPin, actual: level }, Action.Refuse);
+      flag(out, peer, snapshot, { kind: "BelowStaticPin", pinned: staticPin, actual: level }, Action.Refuse);
     }
 
     const existing = this.#pins.get(peer);
@@ -297,31 +306,31 @@ export class PinStore {
     const stale = record !== undefined && isStale(this.#policy, record, now);
     if (record !== undefined) {
       if (stale) {
-        out.events.push(sessionEvent(peer, session, {
+        out.events.push(sessionEvent(peer, snapshot, {
           kind: "Expired",
           level: record.level,
           binding: record.binding,
         }));
         if (!bound && level < record.level) {
-          flag(out, peer, session, {
+          flag(out, peer, snapshot, {
             kind: "PostExpiryBelowPrior",
             prior: record.level,
             actual: level,
           }, Action.Log);
         }
         if (record.binding && !bound) {
-          flag(out, peer, session, { kind: "PostExpiryBindingLost" }, Action.Log);
+          flag(out, peer, snapshot, { kind: "PostExpiryBindingLost" }, Action.Log);
         }
       } else {
         if (!bound && level < record.level) {
-          flag(out, peer, session, {
+          flag(out, peer, snapshot, {
             kind: "SuiteWeakened",
             pinned: record.level,
             actual: level,
           }, this.#policy.onWeakened);
         }
         if (record.binding && !bound) {
-          flag(out, peer, session, { kind: "BindingLost" }, this.#policy.onBindingLost);
+          flag(out, peer, snapshot, { kind: "BindingLost" }, this.#policy.onBindingLost);
         }
       }
     }
@@ -330,7 +339,7 @@ export class PinStore {
       if (stale) {
         this.#pins.delete(peer);
       }
-      this.#learn(peer, session, level, bound, out);
+      this.#learn(peer, snapshot, level, bound, out);
     }
     return out;
   }

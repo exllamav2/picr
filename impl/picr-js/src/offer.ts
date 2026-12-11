@@ -123,14 +123,23 @@ export function validateOffer(offer: Offer): void {
 }
 
 export function encodeOffer(offer: Offer): Uint8Array {
-  validateOffer(offer);
-  const out = new Uint8Array(4 + 2 * offer.suites.length);
-  out[0] = offer.picrVersion >>> 8;
-  out[1] = offer.picrVersion & 0xff;
-  out[2] = offer.minPqLevel;
-  out[3] = offer.suites.length;
-  for (let index = 0; index < offer.suites.length; index++) {
-    const suite = offer.suites[index];
+  requireObject("offer", offer);
+  // Snapshot every caller field once so a getter cannot return one
+  // value to validateOffer and a different value to the encoder.
+  const suites = offer.suites;
+  const snapshot: Offer = {
+    picrVersion: offer.picrVersion,
+    minPqLevel: offer.minPqLevel,
+    suites: Array.isArray(suites) ? [...suites] : suites,
+  };
+  validateOffer(snapshot);
+  const out = new Uint8Array(4 + 2 * snapshot.suites.length);
+  out[0] = snapshot.picrVersion >>> 8;
+  out[1] = snapshot.picrVersion & 0xff;
+  out[2] = snapshot.minPqLevel;
+  out[3] = snapshot.suites.length;
+  for (let index = 0; index < snapshot.suites.length; index++) {
+    const suite = snapshot.suites[index];
     const offset = 4 + 2 * index;
     out[offset] = suite >>> 8;
     out[offset + 1] = suite & 0xff;

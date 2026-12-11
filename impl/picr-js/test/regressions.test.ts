@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  InitiatorMalformedError,
   InvalidRoleError,
   MismatchError,
   PinStore,
+  ResponderMalformedError,
   Role,
   SuiteRegistry,
   classicalSuiteInfo,
@@ -100,6 +102,19 @@ test("purge bound is recomputed after purge", () => {
   const second = store.observe("d", session(150n, HYBRID5, true, true), registry);
   assert.equal(kindNames(second.events).includes("StoreFull"), false);
   assert.notEqual(store.pin("d", 150n), null);
+});
+
+test("verify reports malformed offers before checking the actual suite", () => {
+  const registry = regressionRegistry();
+  const valid = newOffer(0, [HYBRID3]);
+  const malformed = newOffer(6, [HYBRID3]);
+
+  const initiatorError = thrown(() => verify(malformed, valid, 0x10000, registry));
+  assert.ok(initiatorError instanceof InitiatorMalformedError);
+  const responderError = thrown(() => verify(valid, malformed, 0x10000, registry));
+  assert.ok(responderError instanceof ResponderMalformedError);
+  // With both offers valid the actual suite is still range checked.
+  assert.throws(() => verify(valid, valid, 0x10000, registry), RangeError);
 });
 
 test("verifyAs keeps both sides on the same expected suite", () => {

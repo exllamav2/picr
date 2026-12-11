@@ -25,6 +25,8 @@ node bin/difftest.ts TRACE.json
 
 Times and `maxAge` are `bigint` values in the unsigned 64 bit range. Suite ids and PQ levels are integer numbers and are range checked at runtime. Pin stores are keyed by peer identity strings.
 
+`capacity` is capped at `Number.MAX_SAFE_INTEGER`. The Rust `usize` domain allows up to 2^64 - 1 on 64 bit targets; no realistic pin store is that large, so the smaller bound is deliberate.
+
 ```ts
 import {
   GROUP,

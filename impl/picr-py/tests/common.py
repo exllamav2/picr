@@ -24,10 +24,23 @@ def load(name: str) -> Any:
     return json.loads(path.read_text())
 
 
+_LOWER_HEX = frozenset("0123456789abcdef")
+
+
 def suite_id(v: Any) -> picr.SuiteId:
+    """A suite id as the vectors write it: "0x" and 4 lowercase hex
+    digits. Stricter than int(v, 16) so all three replays agree."""
     assert isinstance(v, str)
     assert v.startswith("0x") and len(v) == 6, f"bad suite id {v!r}"
+    assert set(v[2:]) <= _LOWER_HEX, f"suite id must be lowercase hex: {v!r}"
     return int(v[2:], 16)
+
+
+def hex_bytes(v: Any) -> bytes:
+    """Bytes written as even length lowercase hex, as in the vectors."""
+    assert isinstance(v, str) and len(v) % 2 == 0, f"bad hex {v!r}"
+    assert set(v) <= _LOWER_HEX, f"hex must be lowercase: {v!r}"
+    return bytes.fromhex(v)
 
 
 def suite_list(v: Any) -> list:

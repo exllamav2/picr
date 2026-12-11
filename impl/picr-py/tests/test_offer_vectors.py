@@ -25,7 +25,7 @@ class OfferEncodeVectors(unittest.TestCase):
                     suites=common.suite_list(case["suites"]),
                 )
                 if "hex" in case:
-                    want = bytes.fromhex(case["hex"])
+                    want = common.hex_bytes(case["hex"])
                     self.assertEqual(offer.encode(), want)
                     self.assertEqual(picr.Offer.decode(want), offer)
                 if "error" in case:
@@ -38,7 +38,7 @@ class OfferDecodeVectors(unittest.TestCase):
     def test_decode_reject_cases(self) -> None:
         for case in common.load("offer.json")["decode_reject"]:
             with self.subTest(name=case["name"]):
-                buf = bytes.fromhex(case["hex"])
+                buf = common.hex_bytes(case["hex"])
                 with self.assertRaises(picr.OfferError) as cm:
                     picr.Offer.decode(buf)
                 common.check_offer_error(self, case["error"], cm.exception)

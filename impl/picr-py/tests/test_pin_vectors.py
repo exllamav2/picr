@@ -1,7 +1,7 @@
 """Conformance tests for tests/vectors/pin.json.
 
 The format is described in tests/vectors/README.md: a registry, then
-cases with a policy, optional static pins, and steps of observe,
+cases with a policy, static pins (possibly empty), and steps of observe,
 reset, restore, query and check_pins. Event lists are compared
 exactly and in order.
 """
@@ -41,7 +41,7 @@ def _policy(spec) -> picr.PinPolicy:
 
 def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
     store = picr.PinStore(_policy(case["policy"]))
-    for peer, level in case.get("static_pins", {}).items():
+    for peer, level in case["static_pins"].items():
         store.set_static_pin(peer, level)
 
     for index, step in enumerate(case["steps"]):

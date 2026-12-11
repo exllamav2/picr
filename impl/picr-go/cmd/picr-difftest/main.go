@@ -15,78 +15,97 @@ import (
 	picr "github.com/exllamav2/picr/impl/picr-go"
 )
 
+// Input fields decode as pointers so an absent or null key stays nil:
+// encoding/json would otherwise zero fill it, which is exactly the
+// silent defaulting the JS and Python replays reject. Fields that are
+// only read for some step ops are required lazily at the use site, the
+// same way the other replays read them lazily.
 type registryEntry struct {
-	ID      string `json:"id"`
-	PQLevel uint8  `json:"pq_level"`
-	Hybrid  bool   `json:"hybrid"`
+	ID      *string `json:"id"`
+	PQLevel *uint8  `json:"pq_level"`
+	Hybrid  *bool   `json:"hybrid"`
 }
 
 type pinPolicyInput struct {
-	GlobalMinPQLevel uint8  `json:"global_min_pq_level"`
-	OnWeakened       string `json:"on_weakened"`
-	OnBindingLost    string `json:"on_binding_lost"`
-	OnUnknownSuite   string `json:"on_unknown_suite"`
-	MaxAge           uint64 `json:"max_age"`
-	Capacity         int    `json:"capacity"`
+	GlobalMinPQLevel *uint8  `json:"global_min_pq_level"`
+	OnWeakened       *string `json:"on_weakened"`
+	OnBindingLost    *string `json:"on_binding_lost"`
+	OnUnknownSuite   *string `json:"on_unknown_suite"`
+	MaxAge           *uint64 `json:"max_age"`
+	Capacity         *int    `json:"capacity"`
 }
 
+// sessionInput.Suite stays a json.RawMessage because the field is
+// required but may be null: a nil RawMessage means the key was absent,
+// while "null" means a session without a negotiated suite.
 type sessionInput struct {
-	Time                  uint64  `json:"time"`
-	IdentityAuthenticated bool    `json:"identity_authenticated"`
-	Suite                 *string `json:"suite"`
-	BindingVerified       bool    `json:"binding_verified"`
+	Time                  *uint64         `json:"time"`
+	IdentityAuthenticated *bool           `json:"identity_authenticated"`
+	Suite                 json.RawMessage `json:"suite"`
+	BindingVerified       *bool           `json:"binding_verified"`
 }
 
 type pinInput struct {
-	Level         uint8  `json:"level"`
-	Binding       bool   `json:"binding"`
-	LastRefreshed uint64 `json:"last_refreshed"`
+	Level         *uint8  `json:"level"`
+	Binding       *bool   `json:"binding"`
+	LastRefreshed *uint64 `json:"last_refreshed"`
 }
 
 type pinStepInput struct {
-	Op      string          `json:"op"`
-	Peer    string          `json:"peer"`
-	Session sessionInput    `json:"session"`
-	Time    uint64          `json:"time"`
-	Pin     pinInput        `json:"pin"`
+	Op      *string         `json:"op"`
+	Peer    *string         `json:"peer"`
+	Session *sessionInput   `json:"session"`
+	Time    *uint64         `json:"time"`
+	Pin     *pinInput       `json:"pin"`
 	Expect  json.RawMessage `json:"expect"`
 }
 
 type pinCaseInput struct {
-	Name       string           `json:"name"`
-	Policy     pinPolicyInput   `json:"policy"`
-	StaticPins map[string]uint8 `json:"static_pins"`
-	Steps      []pinStepInput   `json:"steps"`
+	Name       *string           `json:"name"`
+	Policy     *pinPolicyInput   `json:"policy"`
+	StaticPins *map[string]uint8 `json:"static_pins"`
+	Steps      *[]pinStepInput   `json:"steps"`
 }
 
 type offerInput struct {
-	MinPQLevel uint8    `json:"min_pq_level"`
-	Suites     []string `json:"suites"`
+	MinPQLevel *uint8    `json:"min_pq_level"`
+	Suites     *[]string `json:"suites"`
 }
 
 type negoCaseInput struct {
-	Name      string          `json:"name"`
-	Initiator offerInput      `json:"initiator"`
-	Responder offerInput      `json:"responder"`
-	Actual    string          `json:"actual"`
+	Name      *string         `json:"name"`
+	Initiator *offerInput     `json:"initiator"`
+	Responder *offerInput     `json:"responder"`
+	Actual    *string         `json:"actual"`
 	Result    json.RawMessage `json:"result"`
 }
 
 type negoInput struct {
-	Expected []negoCaseInput `json:"expected"`
-	Verify   []negoCaseInput `json:"verify"`
+	Expected *[]negoCaseInput `json:"expected"`
+	Verify   *[]negoCaseInput `json:"verify"`
 }
 
 type decodeCaseInput struct {
-	Hex    string          `json:"hex"`
+	Hex    *string         `json:"hex"`
 	Result json.RawMessage `json:"result"`
 }
 
 type traceInput struct {
-	Registry []registryEntry   `json:"registry"`
-	Cases    []pinCaseInput    `json:"cases"`
-	Nego     negoInput         `json:"nego"`
-	Decode   []decodeCaseInput `json:"decode"`
+	Registry *[]registryEntry   `json:"registry"`
+	Cases    *[]pinCaseInput    `json:"cases"`
+	Nego     *negoInput         `json:"nego"`
+	Decode   *[]decodeCaseInput `json:"decode"`
+}
+
+// required unwraps a field decoded as a pointer. A nil pointer means the
+// key was absent or null, which the JS and Python replays reject rather
+// than treating as a zero value.
+func required[T any](context, field string, value *T) (T, error) {
+	if value == nil {
+		var zero T
+		return zero, fmt.Errorf("%s: missing field %s", context, field)
+	}
+	return *value, nil
 }
 
 type runCounts struct {
@@ -129,16 +148,44 @@ func suiteHex(suite picr.SuiteID) string {
 	return fmt.Sprintf("0x%04x", suite)
 }
 
+// parseHexBytes decodes the lowercase hex byte strings the trace format
+// documents in tests/vectors/README.md; the JS replay's hexToBytes is
+// just as strict, so this is too.
+func parseHexBytes(value string) ([]byte, error) {
+	if len(value)%2 != 0 {
+		return nil, errors.New("bad lowercase hex byte string")
+	}
+	for _, c := range value {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return nil, errors.New("bad lowercase hex byte string")
+		}
+	}
+	return hex.DecodeString(value)
+}
+
 func buildRegistry(entries []registryEntry) (*picr.SuiteRegistry, error) {
 	suites := make([]picr.SuiteEntry, len(entries))
 	for i, entry := range entries {
-		id, err := parseSuiteID(entry.ID)
+		context := fmt.Sprintf("registry entry %d", i)
+		idText, err := required(context, "id", entry.ID)
 		if err != nil {
-			return nil, fmt.Errorf("registry entry %d: %w", i, err)
+			return nil, err
 		}
-		info := picr.PQOnlySuiteInfo(entry.PQLevel)
-		if entry.Hybrid {
-			info = picr.HybridSuiteInfo(entry.PQLevel)
+		id, err := parseSuiteID(idText)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", context, err)
+		}
+		pqLevel, err := required(context, "pq_level", entry.PQLevel)
+		if err != nil {
+			return nil, err
+		}
+		hybrid, err := required(context, "hybrid", entry.Hybrid)
+		if err != nil {
+			return nil, err
+		}
+		info := picr.PQOnlySuiteInfo(pqLevel)
+		if hybrid {
+			info = picr.HybridSuiteInfo(pqLevel)
 		}
 		suites[i] = picr.SuiteEntry{ID: id, Info: info}
 	}
@@ -161,51 +208,102 @@ func parseAction(value string) (picr.Action, error) {
 }
 
 func makePolicy(input pinPolicyInput) (picr.PinPolicy, error) {
-	weakened, err := parseAction(input.OnWeakened)
+	globalMin, err := required("policy", "global_min_pq_level", input.GlobalMinPQLevel)
 	if err != nil {
 		return picr.PinPolicy{}, err
 	}
-	bindingLost, err := parseAction(input.OnBindingLost)
+	onWeakened, err := required("policy", "on_weakened", input.OnWeakened)
 	if err != nil {
 		return picr.PinPolicy{}, err
 	}
-	unknownSuite, err := parseAction(input.OnUnknownSuite)
+	onBindingLost, err := required("policy", "on_binding_lost", input.OnBindingLost)
+	if err != nil {
+		return picr.PinPolicy{}, err
+	}
+	onUnknownSuite, err := required("policy", "on_unknown_suite", input.OnUnknownSuite)
+	if err != nil {
+		return picr.PinPolicy{}, err
+	}
+	maxAge, err := required("policy", "max_age", input.MaxAge)
+	if err != nil {
+		return picr.PinPolicy{}, err
+	}
+	capacity, err := required("policy", "capacity", input.Capacity)
+	if err != nil {
+		return picr.PinPolicy{}, err
+	}
+	weakened, err := parseAction(onWeakened)
+	if err != nil {
+		return picr.PinPolicy{}, err
+	}
+	bindingLost, err := parseAction(onBindingLost)
+	if err != nil {
+		return picr.PinPolicy{}, err
+	}
+	unknownSuite, err := parseAction(onUnknownSuite)
 	if err != nil {
 		return picr.PinPolicy{}, err
 	}
 	return picr.PinPolicy{
-		GlobalMinPQLevel: input.GlobalMinPQLevel,
+		GlobalMinPQLevel: globalMin,
 		OnWeakened:       weakened,
 		OnBindingLost:    bindingLost,
 		OnUnknownSuite:   unknownSuite,
-		MaxAge:           input.MaxAge,
-		Capacity:         input.Capacity,
+		MaxAge:           maxAge,
+		Capacity:         capacity,
 	}, nil
 }
 
 func makeSession(input sessionInput) (picr.Session, error) {
+	time, err := required("session", "time", input.Time)
+	if err != nil {
+		return picr.Session{}, err
+	}
+	authenticated, err := required("session", "identity_authenticated", input.IdentityAuthenticated)
+	if err != nil {
+		return picr.Session{}, err
+	}
+	if input.Suite == nil {
+		return picr.Session{}, errors.New("session: missing field suite")
+	}
+	var suiteText *string
+	if err := json.Unmarshal(input.Suite, &suiteText); err != nil {
+		return picr.Session{}, fmt.Errorf("session: bad suite: %w", err)
+	}
 	var suite *picr.SuiteID
-	if input.Suite != nil {
-		id, err := parseSuiteID(*input.Suite)
+	if suiteText != nil {
+		id, err := parseSuiteID(*suiteText)
 		if err != nil {
 			return picr.Session{}, err
 		}
 		suite = &id
 	}
+	binding, err := required("session", "binding_verified", input.BindingVerified)
+	if err != nil {
+		return picr.Session{}, err
+	}
 	return picr.Session{
-		Time:                  input.Time,
-		IdentityAuthenticated: input.IdentityAuthenticated,
+		Time:                  time,
+		IdentityAuthenticated: authenticated,
 		Suite:                 suite,
-		BindingVerified:       input.BindingVerified,
+		BindingVerified:       binding,
 	}, nil
 }
 
 func makeOffer(input offerInput) (picr.Offer, error) {
-	suites, err := parseSuiteList(input.Suites)
+	minPQLevel, err := required("offer", "min_pq_level", input.MinPQLevel)
 	if err != nil {
 		return picr.Offer{}, err
 	}
-	return picr.NewOffer(input.MinPQLevel, suites), nil
+	suiteTexts, err := required("offer", "suites", input.Suites)
+	if err != nil {
+		return picr.Offer{}, err
+	}
+	suites, err := parseSuiteList(suiteTexts)
+	if err != nil {
+		return picr.Offer{}, err
+	}
+	return picr.NewOffer(minPQLevel, suites), nil
 }
 
 func findingJSON(finding picr.Finding) (map[string]any, error) {
@@ -388,7 +486,16 @@ func compareJSON(wantRaw json.RawMessage, actual any) error {
 }
 
 func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
-	policy, err := makePolicy(input.Policy)
+	name, err := required("pin case", "name", input.Name)
+	if err != nil {
+		return err
+	}
+	caseContext := fmt.Sprintf("pin case %s", name)
+	policyInput, err := required(caseContext, "policy", input.Policy)
+	if err != nil {
+		return err
+	}
+	policy, err := makePolicy(policyInput)
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
@@ -396,22 +503,43 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	for peer, level := range input.StaticPins {
+	staticPins, err := required(caseContext, "static_pins", input.StaticPins)
+	if err != nil {
+		return err
+	}
+	for peer, level := range staticPins {
 		if err := store.SetStaticPin(peer, level); err != nil {
 			return fmt.Errorf("static pin for %q: %w", peer, err)
 		}
 	}
+	steps, err := required(caseContext, "steps", input.Steps)
+	if err != nil {
+		return err
+	}
 
-	for index, step := range input.Steps {
-		context := fmt.Sprintf("pin case %s step %d (%s)", input.Name, index, step.Op)
+	for index, step := range steps {
+		stepContext := fmt.Sprintf("%s step %d", caseContext, index)
+		op, err := required(stepContext, "op", step.Op)
+		if err != nil {
+			return err
+		}
+		context := fmt.Sprintf("%s (%s)", stepContext, op)
 		var actual any
-		switch step.Op {
+		switch op {
 		case "observe":
-			session, err := makeSession(step.Session)
+			peer, err := required(context, "peer", step.Peer)
+			if err != nil {
+				return err
+			}
+			sessionInput, err := required(context, "session", step.Session)
+			if err != nil {
+				return err
+			}
+			session, err := makeSession(sessionInput)
 			if err != nil {
 				return fmt.Errorf("%s: session: %w", context, err)
 			}
-			outcome := store.Observe(step.Peer, session, registry)
+			outcome := store.Observe(peer, session, registry)
 			events, err := eventsJSON(outcome.Events)
 			if err != nil {
 				return fmt.Errorf("%s: %w", context, err)
@@ -421,8 +549,16 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 				"events":  events,
 			}
 		case "reset":
+			peer, err := required(context, "peer", step.Peer)
+			if err != nil {
+				return err
+			}
+			now, err := required(context, "time", step.Time)
+			if err != nil {
+				return err
+			}
 			events := make([]map[string]any, 0, 1)
-			if event, ok := store.Reset(step.Peer, step.Time); ok {
+			if event, ok := store.Reset(peer, now); ok {
 				encoded, err := eventJSON(event)
 				if err != nil {
 					return fmt.Errorf("%s: %w", context, err)
@@ -431,16 +567,48 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			}
 			actual = map[string]any{"events": events}
 		case "restore":
-			ok := store.Restore(step.Peer, picr.Pin{
-				Level:         step.Pin.Level,
-				Binding:       step.Pin.Binding,
-				LastRefreshed: step.Pin.LastRefreshed,
-			}, step.Time)
+			peer, err := required(context, "peer", step.Peer)
+			if err != nil {
+				return err
+			}
+			pin, err := required(context, "pin", step.Pin)
+			if err != nil {
+				return err
+			}
+			level, err := required(context, "pin.level", pin.Level)
+			if err != nil {
+				return err
+			}
+			binding, err := required(context, "pin.binding", pin.Binding)
+			if err != nil {
+				return err
+			}
+			lastRefreshed, err := required(context, "pin.last_refreshed", pin.LastRefreshed)
+			if err != nil {
+				return err
+			}
+			now, err := required(context, "time", step.Time)
+			if err != nil {
+				return err
+			}
+			ok := store.Restore(peer, picr.Pin{
+				Level:         level,
+				Binding:       binding,
+				LastRefreshed: lastRefreshed,
+			}, now)
 			actual = map[string]any{"ok": ok}
 		case "query":
+			peer, err := required(context, "peer", step.Peer)
+			if err != nil {
+				return err
+			}
+			now, err := required(context, "time", step.Time)
+			if err != nil {
+				return err
+			}
 			actual = map[string]any{
-				"required_pq_level": store.RequiredPQLevel(step.Peer, step.Time),
-				"binding_expected":  store.BindingExpected(step.Peer, step.Time),
+				"required_pq_level": store.RequiredPQLevel(peer, now),
+				"binding_expected":  store.BindingExpected(peer, now),
 			}
 		case "check_pins":
 			pins := make(map[string]any)
@@ -541,22 +709,41 @@ func negoResultJSON(suite picr.SuiteID, err error) (map[string]any, error) {
 }
 
 func replayNegoCase(input negoCaseInput, verify bool, registry *picr.SuiteRegistry) error {
-	initiator, err := makeOffer(input.Initiator)
-	if err != nil {
-		return fmt.Errorf("initiator offer: %w", err)
-	}
-	responder, err := makeOffer(input.Responder)
-	if err != nil {
-		return fmt.Errorf("responder offer: %w", err)
-	}
-	var suite picr.SuiteID
-	var resultErr error
 	operation := "expected"
 	if verify {
 		operation = "verify"
-		actual, err := parseSuiteID(input.Actual)
+	}
+	name, err := required("nego case", "name", input.Name)
+	if err != nil {
+		return err
+	}
+	context := fmt.Sprintf("nego case %s %s", name, operation)
+	initiatorInput, err := required(context, "initiator", input.Initiator)
+	if err != nil {
+		return err
+	}
+	initiator, err := makeOffer(initiatorInput)
+	if err != nil {
+		return fmt.Errorf("%s: initiator offer: %w", context, err)
+	}
+	responderInput, err := required(context, "responder", input.Responder)
+	if err != nil {
+		return err
+	}
+	responder, err := makeOffer(responderInput)
+	if err != nil {
+		return fmt.Errorf("%s: responder offer: %w", context, err)
+	}
+	var suite picr.SuiteID
+	var resultErr error
+	if verify {
+		actualText, err := required(context, "actual", input.Actual)
 		if err != nil {
-			return fmt.Errorf("actual suite: %w", err)
+			return err
+		}
+		actual, err := parseSuiteID(actualText)
+		if err != nil {
+			return fmt.Errorf("%s: actual suite: %w", context, err)
 		}
 		suite, resultErr = picr.Verify(initiator, responder, actual, registry)
 	} else {
@@ -564,18 +751,23 @@ func replayNegoCase(input negoCaseInput, verify bool, registry *picr.SuiteRegist
 	}
 	actualJSONValue, err := negoResultJSON(suite, resultErr)
 	if err != nil {
-		return fmt.Errorf("nego case %s %s: %w", input.Name, operation, err)
+		return fmt.Errorf("%s: %w", context, err)
 	}
 	if err := compareJSON(input.Result, actualJSONValue); err != nil {
-		return fmt.Errorf("nego case %s %s: %w", input.Name, operation, err)
+		return fmt.Errorf("%s: %w", context, err)
 	}
 	return nil
 }
 
 func replayDecodeCase(index int, input decodeCaseInput) error {
-	buf, err := hex.DecodeString(input.Hex)
+	context := fmt.Sprintf("decode case %d", index)
+	hexText, err := required(context, "hex", input.Hex)
 	if err != nil {
-		return fmt.Errorf("decode case %d has invalid hex: %w", index, err)
+		return err
+	}
+	buf, err := parseHexBytes(hexText)
+	if err != nil {
+		return fmt.Errorf("%s: %w", context, err)
 	}
 	offer, decodeErr := picr.DecodeOffer(buf)
 	var actual any
@@ -611,36 +803,62 @@ func replay(path string) (runCounts, error) {
 	if err := json.Unmarshal(data, &trace); err != nil {
 		return runCounts{}, fmt.Errorf("invalid trace JSON: %w", err)
 	}
-	registry, err := buildRegistry(trace.Registry)
+	registryEntries, err := required("trace", "registry", trace.Registry)
+	if err != nil {
+		return runCounts{}, err
+	}
+	registry, err := buildRegistry(registryEntries)
+	if err != nil {
+		return runCounts{}, err
+	}
+	pinCases, err := required("trace", "cases", trace.Cases)
+	if err != nil {
+		return runCounts{}, err
+	}
+	nego, err := required("trace", "nego", trace.Nego)
+	if err != nil {
+		return runCounts{}, err
+	}
+	expectedCases, err := required("trace nego", "expected", nego.Expected)
+	if err != nil {
+		return runCounts{}, err
+	}
+	verifyCases, err := required("trace nego", "verify", nego.Verify)
+	if err != nil {
+		return runCounts{}, err
+	}
+	decodeCases, err := required("trace", "decode", trace.Decode)
 	if err != nil {
 		return runCounts{}, err
 	}
 	counts := runCounts{
-		pinCases:     len(trace.Cases),
-		negoExpected: len(trace.Nego.Expected),
-		negoVerify:   len(trace.Nego.Verify),
-		decodeCases:  len(trace.Decode),
+		pinCases:     len(pinCases),
+		negoExpected: len(expectedCases),
+		negoVerify:   len(verifyCases),
+		decodeCases:  len(decodeCases),
 	}
 	if counts.pinCases == 0 || counts.negoExpected == 0 || counts.negoVerify == 0 || counts.decodeCases == 0 {
 		return counts, fmt.Errorf("trace has an empty section: pin %d, nego expected %d, nego verify %d, decode %d", counts.pinCases, counts.negoExpected, counts.negoVerify, counts.decodeCases)
 	}
-	for _, pinCase := range trace.Cases {
-		counts.pinSteps += len(pinCase.Steps)
+	for _, pinCase := range pinCases {
+		if pinCase.Steps != nil {
+			counts.pinSteps += len(*pinCase.Steps)
+		}
 		if err := replayPinCase(pinCase, registry); err != nil {
 			return counts, err
 		}
 	}
-	for _, negoCase := range trace.Nego.Expected {
+	for _, negoCase := range expectedCases {
 		if err := replayNegoCase(negoCase, false, registry); err != nil {
 			return counts, err
 		}
 	}
-	for _, negoCase := range trace.Nego.Verify {
+	for _, negoCase := range verifyCases {
 		if err := replayNegoCase(negoCase, true, registry); err != nil {
 			return counts, err
 		}
 	}
-	for index, decodeCase := range trace.Decode {
+	for index, decodeCase := range decodeCases {
 		if err := replayDecodeCase(index, decodeCase); err != nil {
 			return counts, err
 		}
