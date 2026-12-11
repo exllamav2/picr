@@ -32,7 +32,7 @@
           "peer": "peer-a",
           "session": { "time": 0, "identity_authenticated": false, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-a", "kind": "Unauthenticated" }
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Unauthenticated" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {} } },
@@ -41,7 +41,7 @@
           "peer": "peer-a",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-a", "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" }
+            { "peer": "peer-a", "time": 1, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" }
           ] }
         },
         {
@@ -49,9 +49,9 @@
           "peer": "peer-a",
           "session": { "time": 2, "identity_authenticated": false, "suite": null, "binding_verified": true },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-a", "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
-            { "peer": "peer-a", "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
-            { "peer": "peer-a", "kind": "Unauthenticated" }
+            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": true, "kind": "Unauthenticated" }
           ] }
         },
         { "op": "check_pins", "time": 3, "expect": { "pins": {} } }
@@ -81,7 +81,7 @@
           "peer": "peer-a",
           "session": { "time": 1, "identity_authenticated": true, "suite": null, "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-a", "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {} } },
@@ -90,7 +90,7 @@
           "peer": "peer-a",
           "session": { "time": 2, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-a", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-a", "time": 2, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
@@ -101,7 +101,7 @@
           "peer": "peer-a",
           "session": { "time": 5, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-a", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" }
+            { "peer": "peer-a", "time": 5, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
@@ -127,7 +127,7 @@
           "peer": "peer-b",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x001d", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-b", "kind": "BindingPinned" }
+            { "peer": "peer-b", "time": 0, "suite": "0x001d", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
@@ -142,7 +142,7 @@
           "peer": "peer-b",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-b", "kind": "Finding", "finding": "BindingLost", "action": "Log" }
+            { "peer": "peer-b", "time": 1, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
@@ -177,7 +177,7 @@
           "peer": "peer-c",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-c", "kind": "Raised", "from": 0, "to": 1 }
+            { "peer": "peer-c", "time": 0, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
@@ -188,7 +188,7 @@
           "peer": "peer-c",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-c", "kind": "Raised", "from": 1, "to": 3 }
+            { "peer": "peer-c", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 1, "to": 3 }
           ] }
         },
         {
@@ -205,7 +205,7 @@
           "peer": "peer-c",
           "session": { "time": 30, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-c", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 1, "action": "Log" }
+            { "peer": "peer-c", "time": 30, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 1, "action": "Log" }
           ] }
         },
         {
@@ -213,7 +213,7 @@
           "peer": "peer-c",
           "session": { "time": 40, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-c", "kind": "Raised", "from": 3, "to": 5 }
+            { "peer": "peer-c", "time": 40, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 3, "to": 5 }
           ] }
         },
         { "op": "check_pins", "time": 40, "expect": { "pins": {
@@ -239,7 +239,7 @@
           "peer": "peer-d",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-d", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-d", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -247,7 +247,7 @@
           "peer": "peer-d",
           "session": { "time": 4, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-d", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 1, "action": "Log" }
+            { "peer": "peer-d", "time": 4, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 1, "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 4, "expect": { "pins": {
@@ -258,7 +258,7 @@
           "peer": "peer-d",
           "session": { "time": 6, "identity_authenticated": true, "suite": "0x001d", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-d", "kind": "BindingPinned" }
+            { "peer": "peer-d", "time": 6, "suite": "0x001d", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "check_pins", "time": 6, "expect": { "pins": {
@@ -287,7 +287,7 @@
           "peer": "peer-d",
           "session": { "time": 9, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-d", "kind": "Finding", "finding": "BindingLost", "action": "Log" }
+            { "peer": "peer-d", "time": 9, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 9, "expect": { "pins": {
@@ -313,8 +313,8 @@
           "peer": "peer-e",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-e", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-e", "kind": "BindingPinned" }
+            { "peer": "peer-e", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-e", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
@@ -334,8 +334,8 @@
           "peer": "peer-e",
           "session": { "time": 6, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-e", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Refuse" },
-            { "peer": "peer-e", "kind": "Finding", "finding": "BindingLost", "action": "Log" }
+            { "peer": "peer-e", "time": 6, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-e", "time": 6, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 6, "expect": { "pins": {
@@ -361,8 +361,8 @@
           "peer": "peer-f",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-f", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-f", "kind": "BindingPinned" }
+            { "peer": "peer-f", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-f", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -370,7 +370,7 @@
           "peer": "peer-f",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-f", "kind": "Finding", "finding": "BindingLost", "action": "Refuse" }
+            { "peer": "peer-f", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Refuse" }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -405,7 +405,7 @@
           "peer": "peer-g",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-g", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-g", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -413,9 +413,9 @@
           "peer": "peer-g",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-g", "kind": "Expired", "level": 3, "binding": false },
-            { "peer": "peer-g", "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 1, "action": "Log" },
-            { "peer": "peer-g", "kind": "Raised", "from": 0, "to": 1 }
+            { "peer": "peer-g", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "peer-g", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 1, "action": "Log" },
+            { "peer": "peer-g", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -441,8 +441,8 @@
           "peer": "peer-h",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x0202", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-h", "kind": "Raised", "from": 0, "to": 5 },
-            { "peer": "peer-h", "kind": "BindingPinned" }
+            { "peer": "peer-h", "time": 0, "suite": "0x0202", "binding_verified": true, "kind": "Raised", "from": 0, "to": 5 },
+            { "peer": "peer-h", "time": 0, "suite": "0x0202", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -450,10 +450,10 @@
           "peer": "peer-h",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-h", "kind": "Expired", "level": 5, "binding": true },
-            { "peer": "peer-h", "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 5, "actual": 1, "action": "Log" },
-            { "peer": "peer-h", "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
-            { "peer": "peer-h", "kind": "Raised", "from": 0, "to": 1 }
+            { "peer": "peer-h", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Expired", "level": 5, "binding": true },
+            { "peer": "peer-h", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 5, "actual": 1, "action": "Log" },
+            { "peer": "peer-h", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
+            { "peer": "peer-h", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -479,7 +479,7 @@
           "peer": "peer-i",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-i", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-i", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -487,9 +487,9 @@
           "peer": "peer-i",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-i", "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
-            { "peer": "peer-i", "kind": "Expired", "level": 3, "binding": false },
-            { "peer": "peer-i", "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 0, "action": "Log" }
+            { "peer": "peer-i", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-i", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "peer-i", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 0, "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -523,7 +523,7 @@
           "peer": "peer-j",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-j", "kind": "Finding", "finding": "BelowStaticPin", "pinned": 2, "actual": 1, "action": "Refuse" }
+            { "peer": "peer-j", "time": 0, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 2, "actual": 1, "action": "Refuse" }
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {} } },
@@ -532,8 +532,8 @@
           "peer": "peer-j",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-j", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-j", "kind": "BindingPinned" }
+            { "peer": "peer-j", "time": 1, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-j", "time": 1, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
@@ -548,7 +548,7 @@
           "peer": "peer-j",
           "time": 5,
           "expect": { "events": [
-            { "peer": "peer-j", "kind": "Reset", "level": 3, "binding": true }
+            { "peer": "peer-j", "time": 5, "suite": null, "binding_verified": false, "kind": "Reset", "level": 3, "binding": true }
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {} } },
@@ -561,7 +561,7 @@
           "peer": "peer-j",
           "session": { "time": 7, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-j", "kind": "Finding", "finding": "BelowStaticPin", "pinned": 2, "actual": 0, "action": "Refuse" }
+            { "peer": "peer-j", "time": 7, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 2, "actual": 0, "action": "Refuse" }
           ] }
         },
         { "op": "check_pins", "time": 7, "expect": { "pins": {} } }
@@ -585,7 +585,7 @@
           "peer": "peer-k",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-k", "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 2, "actual": 0, "action": "Refuse" }
+            { "peer": "peer-k", "time": 0, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 2, "actual": 0, "action": "Refuse" }
           ] }
         },
         {
@@ -593,7 +593,7 @@
           "peer": "peer-k",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-k", "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 2, "actual": 1, "action": "Refuse" }
+            { "peer": "peer-k", "time": 1, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 2, "actual": 1, "action": "Refuse" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {} } },
@@ -602,7 +602,7 @@
           "peer": "peer-k",
           "session": { "time": 2, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-k", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-k", "time": 2, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
@@ -632,7 +632,7 @@
           "peer": "peer-l",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x9999", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-l", "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
+            { "peer": "peer-l", "time": 0, "suite": "0x9999", "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
           ] }
         },
         {
@@ -640,7 +640,7 @@
           "peer": "peer-m",
           "session": { "time": 1, "identity_authenticated": true, "suite": null, "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-m", "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
+            { "peer": "peer-m", "time": 1, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
           ] }
         },
         {
@@ -648,7 +648,7 @@
           "peer": "peer-n",
           "session": { "time": 2, "identity_authenticated": true, "suite": null, "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-n", "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
+            { "peer": "peer-n", "time": 2, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {} } }
@@ -672,8 +672,8 @@
           "peer": "peer-o",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-o", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-o", "kind": "BindingPinned" }
+            { "peer": "peer-o", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-o", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -681,9 +681,9 @@
           "peer": "peer-o",
           "session": { "time": 5, "identity_authenticated": true, "suite": null, "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-o", "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
-            { "peer": "peer-o", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" },
-            { "peer": "peer-o", "kind": "Finding", "finding": "BindingLost", "action": "Log" }
+            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" },
+            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
@@ -709,7 +709,7 @@
           "peer": "peer-p",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-p", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-p", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -717,8 +717,8 @@
           "peer": "peer-p",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x9999", "binding_verified": true },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-p", "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse" },
-            { "peer": "peer-p", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" }
+            { "peer": "peer-p", "time": 1, "suite": "0x9999", "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse" },
+            { "peer": "peer-p", "time": 1, "suite": "0x9999", "binding_verified": true, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
@@ -744,7 +744,7 @@
           "peer": "old",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "old", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "old", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -752,7 +752,7 @@
           "peer": "live",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "live", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "live", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -770,8 +770,8 @@
           "peer": "new",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "old", "kind": "Expired", "level": 3, "binding": false },
-            { "peer": "new", "kind": "Raised", "from": 0, "to": 5 }
+            { "peer": "old", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "new", "time": 10, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 0, "to": 5 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -798,7 +798,7 @@
           "peer": "first",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "first", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "first", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -806,7 +806,7 @@
           "peer": "new",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "new", "kind": "StoreFull" }
+            { "peer": "new", "time": 1, "suite": "0x11ec", "binding_verified": false, "kind": "StoreFull" }
           ] }
         },
         {
@@ -838,8 +838,8 @@
           "peer": "peer-r",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-r", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-r", "kind": "BindingPinned" }
+            { "peer": "peer-r", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-r", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
@@ -850,7 +850,7 @@
           "peer": "peer-r",
           "time": 5,
           "expect": { "events": [
-            { "peer": "peer-r", "kind": "Reset", "level": 3, "binding": true }
+            { "peer": "peer-r", "time": 5, "suite": null, "binding_verified": false, "kind": "Reset", "level": 3, "binding": true }
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {} } },
@@ -1001,8 +1001,8 @@
           "peer": "peer-q",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-q", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-q", "kind": "BindingPinned" }
+            { "peer": "peer-q", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-q", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "query", "peer": "peer-q", "time": 1, "expect": {
@@ -1021,10 +1021,10 @@
           "peer": "peer-q",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-q", "kind": "Expired", "level": 3, "binding": true },
-            { "peer": "peer-q", "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 1, "action": "Log" },
-            { "peer": "peer-q", "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
-            { "peer": "peer-q", "kind": "Raised", "from": 0, "to": 1 }
+            { "peer": "peer-q", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-q", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 1, "action": "Log" },
+            { "peer": "peer-q", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
+            { "peer": "peer-q", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1054,7 +1054,7 @@
           "peer": "peer-a",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-a", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -1062,7 +1062,7 @@
           "peer": "peer-b",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x001d", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-b", "kind": "BindingPinned" }
+            { "peer": "peer-b", "time": 0, "suite": "0x001d", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1070,8 +1070,8 @@
           "peer": "peer-a",
           "session": { "time": 5, "identity_authenticated": true, "suite": "0x0202", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-a", "kind": "Raised", "from": 3, "to": 5 },
-            { "peer": "peer-a", "kind": "BindingPinned" }
+            { "peer": "peer-a", "time": 5, "suite": "0x0202", "binding_verified": true, "kind": "Raised", "from": 3, "to": 5 },
+            { "peer": "peer-a", "time": 5, "suite": "0x0202", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1101,7 +1101,7 @@
           "peer": "peer-b",
           "time": 17,
           "expect": { "events": [
-            { "peer": "peer-b", "kind": "Reset", "level": 0, "binding": true }
+            { "peer": "peer-b", "time": 17, "suite": null, "binding_verified": false, "kind": "Reset", "level": 0, "binding": true }
           ] }
         },
         { "op": "check_pins", "time": 17, "expect": { "pins": {
@@ -1127,8 +1127,8 @@
           "peer": "peer-u",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-u", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-u", "kind": "BindingPinned" }
+            { "peer": "peer-u", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-u", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1136,7 +1136,7 @@
           "peer": "peer-u",
           "session": { "time": 10, "identity_authenticated": false, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-u", "kind": "Unauthenticated" }
+            { "peer": "peer-u", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Unauthenticated" }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1147,9 +1147,9 @@
           "peer": "peer-u",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-u", "kind": "Expired", "level": 3, "binding": true },
-            { "peer": "peer-u", "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 0, "action": "Log" },
-            { "peer": "peer-u", "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" }
+            { "peer": "peer-u", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-u", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 0, "action": "Log" },
+            { "peer": "peer-u", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {} } }
@@ -1173,8 +1173,8 @@
           "peer": "peer-v",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-v", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-v", "kind": "BindingPinned" }
+            { "peer": "peer-v", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-v", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1182,8 +1182,8 @@
           "peer": "peer-v",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-v", "kind": "Expired", "level": 3, "binding": true },
-            { "peer": "peer-v", "kind": "BindingPinned" }
+            { "peer": "peer-v", "time": 10, "suite": "0x001d", "binding_verified": true, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-v", "time": 10, "suite": "0x001d", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1209,8 +1209,8 @@
           "peer": "peer-w",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-w", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-w", "kind": "BindingPinned" }
+            { "peer": "peer-w", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-w", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1218,9 +1218,9 @@
           "peer": "peer-w",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-w", "kind": "Expired", "level": 3, "binding": true },
-            { "peer": "peer-w", "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
-            { "peer": "peer-w", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-w", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-w", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
+            { "peer": "peer-w", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1246,7 +1246,7 @@
           "peer": "peer-x",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x001d", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-x", "kind": "BindingPinned" }
+            { "peer": "peer-x", "time": 0, "suite": "0x001d", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1254,8 +1254,8 @@
           "peer": "peer-x",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-x", "kind": "Expired", "level": 0, "binding": true },
-            { "peer": "peer-x", "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" }
+            { "peer": "peer-x", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Expired", "level": 0, "binding": true },
+            { "peer": "peer-x", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {} } }
@@ -1279,7 +1279,7 @@
           "peer": "peer-y",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-y", "kind": "Raised", "from": 0, "to": 1 }
+            { "peer": "peer-y", "time": 0, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
           ] }
         },
         {
@@ -1287,8 +1287,8 @@
           "peer": "peer-y",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-y", "kind": "Expired", "level": 1, "binding": false },
-            { "peer": "peer-y", "kind": "Raised", "from": 0, "to": 1 }
+            { "peer": "peer-y", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Expired", "level": 1, "binding": false },
+            { "peer": "peer-y", "time": 10, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1314,8 +1314,8 @@
           "peer": "peer-z",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-z", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-z", "kind": "BindingPinned" }
+            { "peer": "peer-z", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-z", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         { "op": "query", "peer": "peer-z", "time": 10, "expect": {
@@ -1330,9 +1330,9 @@
           "peer": "peer-z",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-z", "kind": "Expired", "level": 3, "binding": true },
-            { "peer": "peer-z", "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
-            { "peer": "peer-z", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "peer-z", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-z", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
+            { "peer": "peer-z", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1362,7 +1362,7 @@
           "peer": "first",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "first", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "first", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -1370,7 +1370,7 @@
           "peer": "new",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "new", "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" }
+            { "peer": "new", "time": 1, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
@@ -1396,8 +1396,8 @@
           "peer": "victim",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "victim", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "victim", "kind": "BindingPinned" }
+            { "peer": "victim", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "victim", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1405,7 +1405,7 @@
           "peer": "other",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "other", "kind": "Raised", "from": 0, "to": 3 }
+            { "peer": "other", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
           ] }
         },
         {
@@ -1419,8 +1419,8 @@
           "peer": "new",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "victim", "kind": "Expired", "level": 3, "binding": true },
-            { "peer": "new", "kind": "Raised", "from": 0, "to": 5 }
+            { "peer": "victim", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "new", "time": 10, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 0, "to": 5 }
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
@@ -1457,7 +1457,7 @@
           "peer": "peer-aa",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-aa", "kind": "Raised", "from": 0, "to": 5 }
+            { "peer": "peer-aa", "time": 0, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 0, "to": 5 }
           ] }
         },
         {
@@ -1465,7 +1465,7 @@
           "peer": "peer-aa",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x0201", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-aa", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 5, "actual": 3, "action": "Log" }
+            { "peer": "peer-aa", "time": 1, "suite": "0x0201", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 5, "actual": 3, "action": "Log" }
           ] }
         },
         {
@@ -1473,7 +1473,7 @@
           "peer": "peer-aa",
           "session": { "time": 2, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-aa", "kind": "Finding", "finding": "SuiteWeakened", "pinned": 5, "actual": 3, "action": "Log" }
+            { "peer": "peer-aa", "time": 2, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 5, "actual": 3, "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
@@ -1499,8 +1499,8 @@
           "peer": "peer-ab",
           "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-ab", "kind": "Raised", "from": 0, "to": 3 },
-            { "peer": "peer-ab", "kind": "BindingPinned" }
+            { "peer": "peer-ab", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-ab", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
           ] }
         },
         {
@@ -1508,7 +1508,7 @@
           "peer": "peer-ab",
           "session": { "time": 1, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-ab", "kind": "Finding", "finding": "BindingLost", "action": "Log" }
+            { "peer": "peer-ab", "time": 1, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
@@ -1522,6 +1522,213 @@
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
           "peer-ab": { "level": 3, "binding": true, "last_refreshed": 1 }
+        } } }
+      ]
+    },
+    {
+      "name": "capacity_purge_expires_two_records_at_once",
+      "comment": "One purge expires two stale records in a single scan; both Expired events carry the maintenance time, null suite, and binding_verified false.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 10,
+        "capacity": 2
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "old-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "old-b",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x0200", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-b", "time": 0, "suite": "0x0200", "binding_verified": true, "kind": "Raised", "from": 0, "to": 1 },
+            { "peer": "old-b", "time": 0, "suite": "0x0200", "binding_verified": true, "kind": "BindingPinned" }
+          ] }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {
+          "old-a": { "level": 3, "binding": false, "last_refreshed": 0 },
+          "old-b": { "level": 1, "binding": true, "last_refreshed": 0 }
+        } } },
+        {
+          "op": "observe",
+          "peer": "new",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-a", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "old-b", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 1, "binding": true },
+            { "peer": "new", "time": 10, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 0, "to": 5 }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "new": { "level": 5, "binding": false, "last_refreshed": 10 }
+        } } }
+      ]
+    },
+    {
+      "name": "capacity_purge_expires_three_records_at_once",
+      "comment": "One purge expires three stale records in a single scan; the simultaneous Expired events are recorded in canonical order.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 10,
+        "capacity": 3
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "old-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-a", "time": 0, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "old-b",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-b", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "old-b", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "old-c",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-c", "time": 0, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 0, "to": 5 }
+          ] }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {
+          "old-a": { "level": 1, "binding": false, "last_refreshed": 0 },
+          "old-b": { "level": 3, "binding": true, "last_refreshed": 0 },
+          "old-c": { "level": 5, "binding": false, "last_refreshed": 0 }
+        } } },
+        {
+          "op": "observe",
+          "peer": "new",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "old-a", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 1, "binding": false },
+            { "peer": "old-b", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "old-c", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 5, "binding": false },
+            { "peer": "new", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "new": { "level": 3, "binding": false, "last_refreshed": 10 }
+        } } }
+      ]
+    },
+    {
+      "name": "expired_metadata_differs_on_contact_and_purge",
+      "comment": "A lazy expiry on contact copies the session's time, suite, and binding flag while a capacity purge Expired carries the maintenance time, null suite, and binding_verified false; one observe cannot produce both so they sit in adjacent steps.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 10,
+        "capacity": 2
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-b",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-b", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-b", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "peer-a", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 10 },
+          "peer-b": { "level": 3, "binding": true, "last_refreshed": 0 }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-c",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-b", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-c", "time": 10, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 0, "to": 5 }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 10 },
+          "peer-c": { "level": 5, "binding": false, "last_refreshed": 10 }
+        } } }
+      ]
+    },
+    {
+      "name": "events_carry_time_near_u64_max",
+      "comment": "Audit event times near u64 max are recorded exactly and the saturating stale check still expires the record.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 3,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-t",
+          "session": { "time": 18446744073709551610, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-t", "time": 18446744073709551610, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-t", "time": 18446744073709551610, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
+          ] }
+        },
+        { "op": "check_pins", "time": 18446744073709551610, "expect": { "pins": {
+          "peer-t": { "level": 3, "binding": true, "last_refreshed": 18446744073709551610 }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-t",
+          "session": { "time": 18446744073709551614, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-t", "time": 18446744073709551614, "suite": "0x0200", "binding_verified": false, "kind": "Expired", "level": 3, "binding": true },
+            { "peer": "peer-t", "time": 18446744073709551614, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 1, "action": "Log" },
+            { "peer": "peer-t", "time": 18446744073709551614, "suite": "0x0200", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log" },
+            { "peer": "peer-t", "time": 18446744073709551614, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1 }
+          ] }
+        },
+        { "op": "check_pins", "time": 18446744073709551614, "expect": { "pins": {
+          "peer-t": { "level": 1, "binding": false, "last_refreshed": 18446744073709551614 }
         } } }
       ]
     }

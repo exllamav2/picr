@@ -307,6 +307,18 @@ fn finding_json(obj: &mut Map<String, Value>, finding: &Finding, action: Action)
 fn event_json(event: &AuditEvent<String>) -> Value {
     let mut obj = Map::new();
     obj.insert("peer".to_string(), json!(event.peer));
+    obj.insert("time".to_string(), json!(event.time));
+    obj.insert(
+        "suite".to_string(),
+        match event.suite {
+            Some(id) => json!(format!("0x{id:04x}")),
+            None => Value::Null,
+        },
+    );
+    obj.insert(
+        "binding_verified".to_string(),
+        json!(event.binding_verified),
+    );
     match &event.kind {
         EventKind::Finding { finding, action } => {
             finding_json(&mut obj, finding, *action);
@@ -342,8 +354,102 @@ fn events_json(events: &[AuditEvent<String>]) -> Value {
     Value::Array(events.iter().map(event_json).collect())
 }
 
+/// Sort key for one `Expired` event: (peer, time, suite,
+/// binding_verified, level, binding), the order the README gives for
+/// canonicalizing a simultaneous purge run.
+type ExpiredKey = (String, u64, Option<SuiteId>, bool, u8, bool);
+
+fn expired_key_event(event: &AuditEvent<String>) -> ExpiredKey {
+    match event.kind {
+        EventKind::Expired { level, binding } => (
+            event.peer.clone(),
+            event.time,
+            event.suite,
+            event.binding_verified,
+            level,
+            binding,
+        ),
+        _ => unreachable!("the run contains only expiry events"),
+    }
+}
+
+fn expired_key_json(event: &Value) -> ExpiredKey {
+    (
+        event["peer"]
+            .as_str()
+            .expect("expired event needs a peer")
+            .to_string(),
+        event.get("time").and_then(Value::as_u64).unwrap_or(0),
+        event
+            .get("suite")
+            .filter(|suite| !suite.is_null())
+            .map(suite_id),
+        event
+            .get("binding_verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        event["level"]
+            .as_u64()
+            .expect("expired event needs a level") as u8,
+        event["binding"]
+            .as_bool()
+            .expect("expired event needs a binding"),
+    )
+}
+
+/// One capacity purge can expire several records in a single scan. Those
+/// `Expired` events are simultaneous victims of one hash table scan and
+/// the spec does not give them an order, so before comparing, each
+/// consecutive run of `Expired` events in a step's list is sorted on
+/// (peer, time, suite, binding_verified, level, binding).
+fn canonicalize_expired<T: Clone>(
+    items: &[T],
+    is_expired: impl Fn(&T) -> bool,
+    key: impl Fn(&T) -> ExpiredKey,
+) -> Vec<T> {
+    let mut result = Vec::with_capacity(items.len());
+    let mut index = 0;
+    while index < items.len() {
+        if !is_expired(&items[index]) {
+            result.push(items[index].clone());
+            index += 1;
+            continue;
+        }
+        let end = items[index..]
+            .iter()
+            .position(|item| !is_expired(item))
+            .map_or(items.len(), |offset| index + offset);
+        let mut run = items[index..end].to_vec();
+        run.sort_by_key(&key);
+        result.extend(run);
+        index = end;
+    }
+    result
+}
+
 fn assert_events(got: &[AuditEvent<String>], want: &Value, context: &str) {
-    assert_eq!(&events_json(got), want, "{context}");
+    let want = want.as_array().expect("expect.events must be an array");
+    // pin.json carries the full audit metadata on every event, so the
+    // vectors cannot silently regress to not checking it.
+    for event in want {
+        for field in ["time", "suite", "binding_verified"] {
+            assert!(
+                event.get(field).is_some(),
+                "{context}: event is missing required audit field {field:?}: {event}"
+            );
+        }
+    }
+    let got = canonicalize_expired(
+        got,
+        |event| matches!(event.kind, EventKind::Expired { .. }),
+        expired_key_event,
+    );
+    let want = canonicalize_expired(
+        want,
+        |event| event["kind"].as_str() == Some("Expired"),
+        expired_key_json,
+    );
+    assert_eq!(&events_json(&got), &Value::Array(want), "{context}");
 }
 
 #[test]

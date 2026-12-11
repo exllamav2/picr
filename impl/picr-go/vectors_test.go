@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"testing"
 )
@@ -461,18 +462,21 @@ type pinJSON struct {
 }
 
 type eventJSON struct {
-	Peer    string `json:"peer"`
-	Kind    string `json:"kind"`
-	Finding string `json:"finding"`
-	Action  string `json:"action"`
-	Floor   *uint8 `json:"floor"`
-	Actual  *uint8 `json:"actual"`
-	Pinned  *uint8 `json:"pinned"`
-	Prior   *uint8 `json:"prior"`
-	From    *uint8 `json:"from"`
-	To      *uint8 `json:"to"`
-	Level   *uint8 `json:"level"`
-	Binding *bool  `json:"binding"`
+	Peer            string          `json:"peer"`
+	Kind            string          `json:"kind"`
+	Time            *Time           `json:"time"`
+	Suite           json.RawMessage `json:"suite"`
+	BindingVerified *bool           `json:"binding_verified"`
+	Finding         string          `json:"finding"`
+	Action          string          `json:"action"`
+	Floor           *uint8          `json:"floor"`
+	Actual          *uint8          `json:"actual"`
+	Pinned          *uint8          `json:"pinned"`
+	Prior           *uint8          `json:"prior"`
+	From            *uint8          `json:"from"`
+	To              *uint8          `json:"to"`
+	Level           *uint8          `json:"level"`
+	Binding         *bool           `json:"binding"`
 }
 
 type pinExpectJSON struct {
@@ -607,6 +611,33 @@ func checkEvent(t *testing.T, spec eventJSON, event AuditEvent[string]) {
 	if event.Peer != spec.Peer {
 		t.Fatalf("event peer = %q, want %q", event.Peer, spec.Peer)
 	}
+	// The AuditEvent time, suite and binding_verified fields are compared
+	// whenever the spec event carries them. pin.json and the generated
+	// traces record them on every event.
+	if spec.Time != nil && event.Time != *spec.Time {
+		t.Fatalf("event time = %d, want %d", event.Time, *spec.Time)
+	}
+	if spec.Suite != nil {
+		var suiteName string
+		if string(spec.Suite) != "null" {
+			if err := json.Unmarshal(spec.Suite, &suiteName); err != nil {
+				t.Fatalf("bad event suite %s: %v", spec.Suite, err)
+			}
+		}
+		if suiteName == "" {
+			if event.Suite != nil {
+				t.Fatalf("event suite = %#06x, want none", *event.Suite)
+			}
+		} else {
+			want := parseSuiteID(t, suiteName)
+			if event.Suite == nil || *event.Suite != want {
+				t.Fatalf("event suite = %v, want %s", event.Suite, suiteName)
+			}
+		}
+	}
+	if spec.BindingVerified != nil && event.BindingVerified != *spec.BindingVerified {
+		t.Fatalf("event binding_verified = %v, want %v", event.BindingVerified, *spec.BindingVerified)
+	}
 	switch kind := event.Kind.(type) {
 	case FindingEvent:
 		if spec.Kind != "Finding" {
@@ -652,8 +683,141 @@ func checkEvent(t *testing.T, spec eventJSON, event AuditEvent[string]) {
 	}
 }
 
+// expiredKey is the canonical sort key for one Expired event: (peer,
+// time, suite, binding_verified, level, binding). One capacity purge can
+// expire several records in a single scan; those events are simultaneous
+// and their relative order is unspecified, so both sides are sorted
+// before comparing.
+type expiredKey struct {
+	peer            string
+	time            uint64
+	suiteSet        bool
+	suite           uint64
+	bindingVerified bool
+	level           uint8
+	binding         bool
+}
+
+func (k expiredKey) less(o expiredKey) bool {
+	if k.peer != o.peer {
+		return k.peer < o.peer
+	}
+	if k.time != o.time {
+		return k.time < o.time
+	}
+	if k.suiteSet != o.suiteSet {
+		return o.suiteSet
+	}
+	if k.suite != o.suite {
+		return k.suite < o.suite
+	}
+	if k.bindingVerified != o.bindingVerified {
+		return o.bindingVerified
+	}
+	if k.level != o.level {
+		return k.level < o.level
+	}
+	return !k.binding && o.binding
+}
+
+func specExpiredKey(t *testing.T, spec eventJSON) expiredKey {
+	t.Helper()
+	key := expiredKey{peer: spec.Peer}
+	if spec.Time != nil {
+		key.time = *spec.Time
+	}
+	if spec.Suite != nil && string(spec.Suite) != "null" {
+		var suiteName string
+		if err := json.Unmarshal(spec.Suite, &suiteName); err != nil {
+			t.Fatalf("bad expired event suite %s: %v", spec.Suite, err)
+		}
+		key.suiteSet = true
+		key.suite = uint64(parseSuiteID(t, suiteName))
+	}
+	if spec.BindingVerified != nil {
+		key.bindingVerified = *spec.BindingVerified
+	}
+	if spec.Level == nil || spec.Binding == nil {
+		t.Fatal("expired vector event is missing level or binding")
+	}
+	key.level = *spec.Level
+	key.binding = *spec.Binding
+	return key
+}
+
+func eventExpiredKey(event AuditEvent[string]) expiredKey {
+	expired, ok := event.Kind.(Expired)
+	if !ok {
+		panic("eventExpiredKey on a non-Expired event")
+	}
+	key := expiredKey{
+		peer:            event.Peer,
+		time:            event.Time,
+		bindingVerified: event.BindingVerified,
+		level:           expired.Level,
+		binding:         expired.Binding,
+	}
+	if event.Suite != nil {
+		key.suiteSet = true
+		key.suite = uint64(*event.Suite)
+	}
+	return key
+}
+
+func canonicalizeExpiredSpecs(t *testing.T, specs []eventJSON) []eventJSON {
+	t.Helper()
+	out := make([]eventJSON, 0, len(specs))
+	index := 0
+	for index < len(specs) {
+		if specs[index].Kind != "Expired" {
+			out = append(out, specs[index])
+			index++
+			continue
+		}
+		end := index
+		for end < len(specs) && specs[end].Kind == "Expired" {
+			end++
+		}
+		run := append([]eventJSON(nil), specs[index:end]...)
+		sort.Slice(run, func(a, b int) bool {
+			return specExpiredKey(t, run[a]).less(specExpiredKey(t, run[b]))
+		})
+		out = append(out, run...)
+		index = end
+	}
+	return out
+}
+
+func canonicalizeExpiredEvents(events []AuditEvent[string]) []AuditEvent[string] {
+	out := make([]AuditEvent[string], 0, len(events))
+	index := 0
+	for index < len(events) {
+		if _, ok := events[index].Kind.(Expired); !ok {
+			out = append(out, events[index])
+			index++
+			continue
+		}
+		end := index
+		for end < len(events) {
+			if _, ok := events[end].Kind.(Expired); !ok {
+				break
+			}
+			end++
+		}
+		run := append([]AuditEvent[string](nil), events[index:end]...)
+		sort.Slice(run, func(a, b int) bool {
+			return eventExpiredKey(run[a]).less(eventExpiredKey(run[b]))
+		})
+		out = append(out, run...)
+		index = end
+	}
+	return out
+}
+
 func checkEvents(t *testing.T, specs []eventJSON, events []AuditEvent[string]) {
 	t.Helper()
+	specs = canonicalizeExpiredSpecs(t, specs)
+	events = canonicalizeExpiredEvents(events)
 	if len(events) != len(specs) {
 		t.Fatalf("got %d events, want %d: %#v", len(events), len(specs), events)
 	}

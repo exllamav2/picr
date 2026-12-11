@@ -74,16 +74,16 @@ Finding events also carry `finding` and `action`, plus `floor` and
 `actual`, `pinned` and `actual`, or `prior` and `actual` when the
 finding has them. Other kinds are `Raised` (`from`, `to`),
 `BindingPinned`, `Expired` (`level`, `binding`), `Reset` (`level`,
-`binding`), `StoreFull`, and `Unauthenticated`. An event object may
-also carry `time`, `suite` (a suite id or `null`), and
-`binding_verified`, matching the remaining audit event fields; when a
-spec event carries them, replays compare them. Session triggered
-events copy the session's time, suite, and binding flag; store
-maintenance events (capacity purge expiry, reset) carry the
-maintenance time, `null` suite, and `binding_verified` false. The
-hand written vectors in `pin.json` omit these fields, so they are not
-compared there; the generated differential traces record them, so the
-Python and Go replays compare them.
+`binding`), `StoreFull`, and `Unauthenticated`. Every event also
+carries `time`, `suite` (a suite id or `null`), and
+`binding_verified`, matching the remaining audit event fields, and
+replays compare them. Session triggered events copy the session's
+time, suite, and binding flag; store maintenance events (capacity
+purge expiry, reset) carry the maintenance time, `null` suite, and
+`binding_verified` false. In `pin.json` the metadata fields are
+required on every event: the Rust runner rejects an event that lacks
+them, so the file cannot regress. The generated differential traces
+also record them.
 
 One capacity purge can expire several records in a single scan. Those
 `Expired` events are simultaneous victims of one hash table scan and

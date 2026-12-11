@@ -100,8 +100,8 @@ def check_event(
     """Compare one audit event against its JSON form. peer, kind and
     the kind's own fields are always compared; the AuditEvent time,
     suite and binding_verified fields are compared whenever the spec
-    carries them. Generated differential traces record them; the hand
-    written vectors do not."""
+    carries them. pin.json and the generated differential traces
+    record them on every event."""
     tc.assertEqual(ev.peer, spec["peer"])
     if "time" in spec:
         tc.assertEqual(ev.time, spec["time"])
