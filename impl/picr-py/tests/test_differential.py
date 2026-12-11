@@ -22,6 +22,21 @@ from test_pin_vectors import _run_case
 TRACE_PATH = os.environ.get("PICR_DIFF_TRACES")
 
 
+def _check_decode_result(tc: unittest.TestCase, result: dict, buf: bytes) -> None:
+    try:
+        offer = picr.Offer.decode(buf)
+    except picr.OfferError as exc:
+        tc.assertIn("kind", result)
+        common.check_offer_error(tc, result, exc)
+    else:
+        tc.assertNotIn("kind", result)
+        tc.assertEqual(offer.picr_version, result["version"])
+        tc.assertEqual(offer.min_pq_level, result["min_pq_level"])
+        tc.assertEqual(
+            offer.suites, [common.suite_id(suite) for suite in result["suites"]]
+        )
+
+
 class DifferentialTraces(unittest.TestCase):
     @unittest.skipIf(
         TRACE_PATH is None,
@@ -57,6 +72,10 @@ class DifferentialTraces(unittest.TestCase):
                     case["result"],
                     lambda: picr.verify(initiator, responder, actual, reg),
                 )
+
+        for index, case in enumerate(data.get("decode", [])):
+            with self.subTest(decode_case=index):
+                _check_decode_result(self, case["result"], bytes.fromhex(case["hex"]))
 
 
 if __name__ == "__main__":

@@ -816,6 +816,38 @@ class PinStoreTests(unittest.TestCase):
         self.assertIsNone(reset.suite)
         self.assertFalse(reset.binding_verified)
 
+    def test_purge_bound_covers_restored_stale_record(self) -> None:
+        reg = registry()
+        store = new_store(policy(capacity=1, max_age=10))
+        old = Pin(level=5, binding=True, last_refreshed=0)
+        self.assertTrue(store.restore("old", old, 20))
+
+        out = store.observe("new", session(20, HYBRID5, True, True), reg)
+        self.assertIn(picr.Expired(level=5, binding=True), kinds(out))
+        self.assertNotIn(picr.StoreFull(), kinds(out))
+        self.assertIsNotNone(store.pin("new", 20))
+
+    def test_purge_bound_is_recomputed_after_a_purge(self) -> None:
+        reg = registry()
+        store = new_store(policy(capacity=2, max_age=100))
+        store.observe("a", session(0, HYBRID5, True, True), reg)
+        store.observe("b", session(50, HYBRID5, True, True), reg)
+
+        early = store.observe("x", session(99, HYBRID5, True, True), reg)
+        self.assertEqual(kinds(early), [picr.StoreFull()])
+
+        first = store.observe("c", session(100, HYBRID5, True, True), reg)
+        self.assertIsNone(store.pin("a", 100))
+        self.assertIsNotNone(store.pin("c", 100))
+        self.assertNotIn(picr.StoreFull(), kinds(first))
+
+        mid = store.observe("y", session(149, HYBRID5, True, True), reg)
+        self.assertEqual(kinds(mid), [picr.StoreFull()])
+
+        second = store.observe("d", session(150, HYBRID5, True, True), reg)
+        self.assertNotIn(picr.StoreFull(), kinds(second))
+        self.assertIsNotNone(store.pin("d", 150))
+
 
 class PolicyTests(unittest.TestCase):
     def test_pin_policy_validation_reports_each_config_error(self) -> None:

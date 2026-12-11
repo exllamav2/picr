@@ -6,8 +6,8 @@ use std::env;
 use std::io::{self, Write};
 
 use picr_core::{
-    Action, AuditEvent, EventKind, Finding, NegoError, Offer, OfferError, Pin, PinPolicy, PinStore,
-    Session, SuiteId, SuiteInfo, SuiteRegistry, Verdict, expected, verify,
+    Action, AuditEvent, EventKind, Finding, NegoError, Offer, OfferError, PICR_VERSION, Pin,
+    PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry, Verdict, expected, verify,
 };
 use serde_json::{Map, Value, json};
 
@@ -664,6 +664,139 @@ fn offer_json(offer: &Offer) -> Value {
     })
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_result_json(bytes: &[u8]) -> Value {
+    match Offer::decode(bytes) {
+        Ok(offer) => json!({
+            "version": offer.picr_version,
+            "min_pq_level": offer.min_pq_level,
+            "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
+        }),
+        Err(error) => offer_error_json(&error),
+    }
+}
+
+fn decode_case_json(bytes: &[u8]) -> Value {
+    json!({
+        "hex": hex_encode(bytes),
+        "result": decode_result_json(bytes),
+    })
+}
+
+fn random_valid_offer_bytes(rng: &mut Rng) -> Vec<u8> {
+    let count = 1 + rng.usize_below(24);
+    let mut suites = Vec::with_capacity(count);
+    while suites.len() < count {
+        let id = if rng.percent(75) {
+            match rng.below(3) {
+                0 => KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())],
+                1 => UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())],
+                _ => NEGO_POOL[rng.usize_below(NEGO_POOL.len())],
+            }
+        } else {
+            (rng.next_u64() & 0xffff) as SuiteId
+        };
+        if !suites.contains(&id) {
+            suites.push(id);
+        }
+    }
+    let min_pq_level = rng.below(6) as u8;
+    Offer::new(min_pq_level, suites)
+        .encode()
+        .expect("generated decode base offer is valid")
+}
+
+fn random_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let len = rng.usize_below(141);
+    (0..len).map(|_| rng.below(256) as u8).collect()
+}
+
+fn flipped_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let pos = rng.usize_below(bytes.len());
+    let bit = 1u8 << rng.usize_below(8);
+    bytes[pos] ^= bit;
+    bytes
+}
+
+fn truncated_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let len = rng.usize_below(bytes.len());
+    bytes.truncate(len);
+    bytes
+}
+
+fn trailing_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let extra = 1 + rng.usize_below(8);
+    for _ in 0..extra {
+        bytes.push(rng.below(256) as u8);
+    }
+    bytes
+}
+
+fn wrong_version_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    const VERSIONS: &[u16] = &[0, 1, 3, 4, 255, 256, 65535];
+    let mut bytes = random_valid_offer_bytes(rng);
+    let version = VERSIONS[rng.usize_below(VERSIONS.len())];
+    bytes[..2].copy_from_slice(&version.to_be_bytes());
+    bytes
+}
+
+fn count_prefixed_decode_bytes(rng: &mut Rng, count: u8) -> Vec<u8> {
+    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
+    bytes.push(rng.below(6) as u8);
+    bytes.push(count);
+    bytes
+}
+
+fn duplicate_suite_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let count = 2 + rng.usize_below(4);
+    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
+    bytes.push(rng.below(6) as u8);
+    bytes.push(count as u8);
+    let suite = rng.next_u64() as SuiteId;
+    for _ in 0..count {
+        bytes.extend_from_slice(&suite.to_be_bytes());
+    }
+    bytes
+}
+
+fn min_pq_level_decode_bytes(rng: &mut Rng, level: u8) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    bytes[2] = level;
+    bytes
+}
+
+fn generate_decode(rng: &mut Rng, count: usize) -> Value {
+    let mut cases = Vec::with_capacity(count);
+    for index in 0..count {
+        let bytes = match index % 10 {
+            0 => random_decode_bytes(rng),
+            1 => flipped_decode_bytes(rng),
+            2 => truncated_decode_bytes(rng),
+            3 => trailing_decode_bytes(rng),
+            4 => wrong_version_decode_bytes(rng),
+            5 => count_prefixed_decode_bytes(rng, 0),
+            6 => count_prefixed_decode_bytes(rng, 65),
+            7 => duplicate_suite_decode_bytes(rng),
+            8 => min_pq_level_decode_bytes(rng, 6),
+            _ => min_pq_level_decode_bytes(rng, 255),
+        };
+        cases.push(decode_case_json(&bytes));
+    }
+    Value::Array(cases)
+}
+
 fn random_offer(rng: &mut Rng) -> Offer {
     let count = 1 + rng.usize_below(5);
     let mut pool = NEGO_POOL.to_vec();
@@ -789,10 +922,12 @@ fn try_main() -> Result<(), String> {
         cases.push(accepted_case_json(&mut rng, config.seed, index, &registry));
     }
     let nego = generate_nego(&mut rng, config.cases, config.seed, &registry);
+    let decode = generate_decode(&mut rng, config.cases);
     let document = json!({
         "registry": registry_json(),
         "cases": cases,
         "nego": nego,
+        "decode": decode,
     });
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());

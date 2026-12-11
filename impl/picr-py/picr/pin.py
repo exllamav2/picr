@@ -362,6 +362,10 @@ def _is_stale(policy: PinPolicy, p: Pin, now: Time) -> bool:
     return max(0, now - p.last_refreshed) >= policy.max_age
 
 
+def _stale_at(policy: PinPolicy, p: Pin) -> Time:
+    return min(U64_MAX, p.last_refreshed + policy.max_age)
+
+
 def _event(peer: K, s: Session, kind: EventKind) -> AuditEvent[K]:
     return AuditEvent(
         peer=peer,
@@ -406,6 +410,7 @@ class PinStore(Generic[K]):
         self._policy = copied
         self._pins: Dict[K, Pin] = {}
         self._static_pins: Dict[K, int] = {}
+        self._no_stale_before = U64_MAX
 
     def policy(self) -> PinPolicy:
         return replace(self._policy)
@@ -534,7 +539,11 @@ class PinStore(Generic[K]):
             if len(self._pins) >= self._policy.capacity:
                 out.events.append(_event(peer, s, StoreFull()))
                 return
-            self._pins[peer] = Pin(level=0, binding=False, last_refreshed=now)
+            fresh = Pin(level=0, binding=False, last_refreshed=now)
+            self._no_stale_before = min(
+                self._no_stale_before, _stale_at(self._policy, fresh)
+            )
+            self._pins[peer] = fresh
 
         pin = self._pins[peer]
         if level > pin.level:
@@ -551,20 +560,24 @@ class PinStore(Generic[K]):
 
     def _purge(self, now: Time, events: List[AuditEvent[K]]) -> int:
         """Remove every stale record. Returns how many were removed."""
-        stale_keys = [
-            k
-            for k, p in self._pins.items()
-            if _is_stale(self._policy, p, now)
-        ]
-        for k in stale_keys:
-            p = self._pins[k]
+        if now < self._no_stale_before:
+            return 0
+        stale: List[Tuple[K, Pin]] = []
+        next_stale = U64_MAX
+        for peer, pin in self._pins.items():
+            if _is_stale(self._policy, pin, now):
+                stale.append((peer, pin))
+            else:
+                next_stale = min(next_stale, _stale_at(self._policy, pin))
+        for peer, pin in stale:
             events.append(
                 _maintenance(
-                    k, now, Expired(level=p.level, binding=p.binding)
+                    peer, now, Expired(level=pin.level, binding=pin.binding)
                 )
             )
-            del self._pins[k]
-        return len(stale_keys)
+            del self._pins[peer]
+        self._no_stale_before = next_stale
+        return len(stale)
 
     def reset(self, peer: K, now: Time) -> Optional[AuditEvent[K]]:
         """Operator action: forget everything learned about this peer.
@@ -638,5 +651,8 @@ class PinStore(Generic[K]):
             and len(self._pins) >= self._policy.capacity
         ):
             return False
+        self._no_stale_before = min(
+            self._no_stale_before, _stale_at(self._policy, pin)
+        )
         self._pins[peer] = pin
         return True

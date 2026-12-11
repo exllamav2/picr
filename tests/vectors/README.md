@@ -92,9 +92,14 @@ expire more than one record, because purge order is unspecified.
 ## Randomized differential test
 
 `tools/difftest.sh [seeds] [cases] [first-seed]` generates random pin
-store and negotiation cases in the formats above with
+store, negotiation, and offer decode cases in the formats above with
 `impl/picr-core/examples/gen_traces.rs`, records what the Rust code
 does, and replays them through the Python port
-(`impl/picr-py/tests/test_differential.py`). Cases where one purge
-expires more than one record are skipped, as above. CI runs 20 seeds of
-200 cases.
+(`impl/picr-py/tests/test_differential.py`). Pin cases where one purge
+expires more than one record are skipped, as above. Each `decode` entry
+has `hex` and `result`; `result` is either the decoded offer fields
+(`version`, `min_pq_level`, and `suites`) or an `OfferError` object.
+The decode inputs cycle through fully random byte strings, single bit
+flips in valid encodings, truncations, trailing bytes, wrong versions,
+zero and oversized suite counts, duplicate suites, and out of range
+minimum PQ levels. CI runs 20 seeds of 200 cases.

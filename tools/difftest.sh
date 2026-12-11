@@ -65,6 +65,7 @@ total_pin_cases=0
 total_pin_steps=0
 total_nego_expected=0
 total_nego_verify=0
+total_decode_cases=0
 SECONDS=0
 
 for ((offset = 0; offset < seed_count; offset++)); do
@@ -75,13 +76,14 @@ for ((offset = 0; offset < seed_count; offset++)); do
     "$bin" --seed "$seed" --cases "$cases_per_seed" >"$trace"
     counts=$(python3 -c 'import json, sys
 d = json.load(open(sys.argv[1]))
-print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["expected"]), len(d["nego"]["verify"]))' "$trace")
-    read -r pin_cases pin_steps nego_expected nego_verify <<<"$counts"
+print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["expected"]), len(d["nego"]["verify"]), len(d.get("decode", [])))' "$trace")
+    read -r pin_cases pin_steps nego_expected nego_verify decode_cases <<<"$counts"
 
     total_pin_cases=$((total_pin_cases + pin_cases))
     total_pin_steps=$((total_pin_steps + pin_steps))
     total_nego_expected=$((total_nego_expected + nego_expected))
     total_nego_verify=$((total_nego_verify + nego_verify))
+    total_decode_cases=$((total_decode_cases + decode_cases))
 
     if (cd "$pyroot" && PICR_DIFF_TRACES="$trace" python3 tests/test_differential.py >"$log" 2>&1); then
         echo "seed $seed: ok ($pin_cases cases, $pin_steps steps)"
@@ -102,6 +104,7 @@ echo "  pin cases: $total_pin_cases"
 echo "  pin steps: $total_pin_steps"
 echo "  nego expected cases: $total_nego_expected"
 echo "  nego verify cases: $total_nego_verify"
+echo "  offer decode cases: $total_decode_cases"
 echo "  elapsed: ${SECONDS}s"
 
 if ((failing_seeds > 0)); then
