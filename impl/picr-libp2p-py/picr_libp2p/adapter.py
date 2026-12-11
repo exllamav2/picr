@@ -13,22 +13,36 @@ What the secure connection reports, and where it comes from:
   SecurityMultistream.secure_inbound/secure_outbound on py-libp2p main.
 - ``get_remote_peer()``: the peer ID the security transport
   authenticated. Noise XX derives it from the verified handshake
-  payload; TLS derives it from the libp2p certificate extension.
-- ``picr_offers`` (optional attribute): a tuple
+  payload; TLS derives it from the libp2p certificate extension when
+  that extension is present, but py-libp2p AutoTLS also returns
+  /tls/1.0.0 sessions keyed by the unauthenticated pre-TLS primitive
+  key exchange or by a placeholder identity for broker registration.
+  The adapter checks which path actually ran instead of trusting the
+  protocol id.
+- ``picr_offers`` (optional attribute): exactly a tuple
   ``(role, local_offer, remote_offer)`` carrying both PICR offers as
   authenticated by the transport's binding profile, with role a
-  picr.Role or the string "initiator"/"responder". When present, the
-  adapter runs verify_as() itself and derives binding_verified from
-  the result; a failed verify aborts with OfferVerificationFailed.
+  picr.Role or the string "initiator"/"responder" and both offers
+  picr.Offer instances. Anything else is malformed carriage metadata
+  and aborts with OfferVerificationFailed (spec section 5 R4): a
+  malformed record is never coerced into a verified binding. On a
+  transport with no defined binding profile (today: /tls/1.0.0) the
+  offers cannot be verified and the session is recorded unbound.
 - ``picr_binding_verified`` (optional attribute): a transport that ran
-  verify() itself reports the boolean directly.
+  verify() itself reports the boolean directly. A claim on a transport
+  with no defined binding profile is ignored: nothing there can have
+  run a spec verify.
 - ``picr_tls_group`` (optional attribute): the negotiated TLS group as
   an IANA codepoint, for /tls/1.0.0. Python's ssl module cannot report
   it today.
 - ``picr_identity_authenticated`` (optional attribute): explicit
-  override for the identity assertion. Without it the adapter assumes
-  the transports in AUTHENTICATING_PROTOCOLS authenticate the peer
-  identity and everything else does not.
+  boolean override for the identity assertion. Without it the adapter
+  assumes the transports in AUTHENTICATING_PROTOCOLS authenticate the
+  peer identity and everything else does not. /tls/1.0.0 is kept out of
+  the default set; a TLS session counts as authenticated only when the
+  peer certificate carrying the libp2p extension can be found on the
+  connection, and an operator can still force the old blanket
+  assumption by passing a custom ``authenticating`` set containing it.
 
 None of the picr_* attributes exist on py-libp2p main; they name the
 hooks the upstream change would provide. The module only duck-types
@@ -49,22 +63,32 @@ from .guard import DowngradeGuard
 
 logger = logging.getLogger(__name__)
 
-# Security transports that prove the remote peer identity inside the
-# handshake. Noise XX verifies the handshake payload signature and
-# derives the peer ID from it; secio verifies the proposal signature;
-# TLS verifies the libp2p certificate extension. /plaintext/2.0.0 is
-# absent: it checks only that the announced key matches the announced
-# peer ID, which is a self-description, not authentication.
+# Security transports that always prove the remote peer identity inside
+# the handshake. Noise XX verifies the handshake payload signature and
+# derives the peer ID from it; secio verifies the proposal signature.
+# /plaintext/2.0.0 is absent: it checks only that the announced key
+# matches the announced peer ID, which is a self-description, not
+# authentication. /tls/1.0.0 is absent too: on py-libp2p the same
+# protocol id covers both certificate-extension sessions that do prove
+# the peer ID and AutoTLS sessions that do not, so TLS gets a
+# per-session check in _tls_peer_authenticated instead.
 AUTHENTICATING_PROTOCOLS = frozenset(
     {
         "/noise",
         "/noise-mlkem768-hfs/0.1.0",
         "/noise-mlkem768-hfs/0.2.0",
         "/noise-mlkem768-hfs/0.3.0",
-        "/tls/1.0.0",
         "/secio/1.0.0",
     }
 )
+
+# Dotted string form of the libp2p TLS certificate extension OID
+# (libp2p/security/tls/certificate.py LIBP2P_EXTENSION_OID). Its presence
+# on the peer certificate means py-libp2p derived and verified the peer
+# ID from the certificate inside the handshake; its absence means the
+# session identity came from the unauthenticated primitive key exchange
+# or a placeholder, if it came from anywhere at all.
+LIBP2P_TLS_EXTENSION_OID = "1.3.6.1.4.1.53594.1.1"
 
 
 class DowngradeRefused(Exception):
@@ -158,20 +182,46 @@ class GuardedUpgrader:
         remote_peer = secure_conn.get_remote_peer()
         peer_str = str(remote_peer)
 
-        authenticated = getattr(
-            secure_conn,
-            "picr_identity_authenticated",
-            protocol_id in self._authenticating,
-        )
+        authenticated = self._identity_authenticated(secure_conn, protocol_id)
 
         binding_verified = getattr(secure_conn, "picr_binding_verified", False)
+        if not isinstance(binding_verified, bool):
+            if binding_verified:
+                logger.warning(
+                    "ignoring non-boolean picr_binding_verified %r from %s",
+                    binding_verified,
+                    peer_str,
+                )
+            binding_verified = False
+
+        tls_group = getattr(secure_conn, "picr_tls_group", None)
+        if tls_group is not None and not (
+            isinstance(tls_group, int)
+            and not isinstance(tls_group, bool)
+            and 0 <= tls_group <= 0xFFFF
+        ):
+            logger.warning(
+                "ignoring malformed picr_tls_group %r from %s",
+                tls_group,
+                peer_str,
+            )
+            tls_group = None
+
         offers = getattr(secure_conn, "picr_offers", None)
         if offers is not None:
             binding_verified = self._verify_offers(
-                peer_str, secure_conn, protocol_id, offers
+                peer_str, protocol_id, offers, tls_group
             )
-
-        tls_group = getattr(secure_conn, "picr_tls_group", None)
+        if binding_verified and not self.guard.has_binding_profile(protocol_id):
+            # No binding profile is defined for this transport, so no
+            # spec verify can have produced the claim (spec section 6).
+            logger.warning(
+                "ignoring picr_binding_verified on %s: no binding "
+                "profile is defined for %r",
+                peer_str,
+                protocol_id,
+            )
+            binding_verified = False
 
         outcome = self.guard.after_handshake(
             peer_str,
@@ -186,24 +236,124 @@ class GuardedUpgrader:
             raise DowngradeRefused(peer_str, outcome)
         return outcome
 
+    def _identity_authenticated(
+        self, secure_conn: Any, protocol_id: Optional[str]
+    ) -> bool:
+        """Derive the identity assertion from the transport's own
+        verification result (spec section 7.6).
+
+        An explicit boolean picr_identity_authenticated wins; any other
+        value there is ignored and the default inference runs. Protocol
+        ids in self._authenticating count as identity-proving. For
+        /tls/1.0.0 the protocol id alone is not proof (see
+        _tls_peer_authenticated), so TLS sessions go through the deeper
+        check unless the operator put /tls/1.0.0 into a custom
+        authenticating set on purpose.
+        """
+        override = getattr(secure_conn, "picr_identity_authenticated", None)
+        if isinstance(override, bool):
+            return override
+        if (
+            protocol_id == "/tls/1.0.0"
+            and protocol_id not in self._authenticating
+        ):
+            return self._tls_peer_authenticated(secure_conn)
+        return protocol_id in self._authenticating
+
+    def _tls_peer_authenticated(self, secure_conn: Any) -> bool:
+        """Whether a /tls/1.0.0 session authenticated get_remote_peer().
+
+        py-libp2p proves the peer ID only through a peer certificate
+        carrying the libp2p extension (OID 1.3.6.1.4.1.53594.1.1), whose
+        signature it verifies inside the handshake
+        (security/tls/transport.py secure_inbound and secure_outbound).
+        With enable_autotls the same protocol id also covers sessions
+        whose identity came from the primitive key exchange, which
+        swaps raw public keys on the unauthenticated raw connection
+        before TLS starts, or from a placeholder identity minted for
+        broker registration (security/tls/io.py and transport.py). A
+        peer certificate without the extension reaches the same
+        primitive path on outbound.
+
+        So the session counts as authenticated only when a peer
+        certificate carrying the extension is reachable on the
+        connection: it is looked up through get_peer_certificate() on
+        the secure conn itself or on its .conn, matching SecureSession
+        wrapping TLSReadWriter. Anything the adapter cannot check,
+        including a conn shape it does not recognize, is reported
+        unauthenticated. Unauthenticated sessions write no per-peer
+        state (spec section 7.2 rule 1), so failing closed is safe.
+        """
+        get_cert = getattr(secure_conn, "get_peer_certificate", None)
+        if not callable(get_cert):
+            get_cert = getattr(
+                getattr(secure_conn, "conn", None), "get_peer_certificate", None
+            )
+        if not callable(get_cert):
+            return False
+        cert = get_cert()
+        if cert is None:
+            return False
+        for ext in getattr(cert, "extensions", ()):
+            oid = getattr(ext, "oid", None)
+            if getattr(oid, "dotted_string", None) == LIBP2P_TLS_EXTENSION_OID:
+                return True
+        return False
+
     def _verify_offers(
         self,
         peer_str: str,
-        secure_conn: Any,
         protocol_id: Optional[str],
         offers: Tuple[Any, Offer, Offer],
+        tls_group: Optional[int],
     ) -> bool:
+        # picr_offers must be exactly (role, local_offer, remote_offer)
+        # with role a picr.Role or the strings "initiator"/"responder"
+        # and both offers picr.Offer instances. Anything else is
+        # malformed carriage metadata: it raises
+        # OfferVerificationFailed and aborts the connection, because
+        # spec section 5 R4 says a present-but-malformed binding aborts
+        # in every policy mode. In particular a role that is not a real
+        # Role is never coerced into the responder branch: without a
+        # valid role the adapter cannot know which offer is the
+        # initiator's, so no correct verification is possible.
+        if not (isinstance(offers, tuple) and len(offers) == 3):
+            raise OfferVerificationFailed(
+                peer_str,
+                picr.NegoError(
+                    f"malformed picr_offers {offers!r}: expected "
+                    "(role, local_offer, remote_offer)"
+                ),
+            )
         role, local_offer, remote_offer = offers
         if isinstance(role, str):
             if role == "initiator":
                 role = Role.Initiator
             elif role == "responder":
                 role = Role.Responder
-            else:
-                raise OfferVerificationFailed(
-                    peer_str, picr.NegoError(f"bad role {role!r} in picr_offers")
-                )
-        tls_group = getattr(secure_conn, "picr_tls_group", None)
+        if not isinstance(role, Role):
+            raise OfferVerificationFailed(
+                peer_str, picr.NegoError(f"bad role {role!r} in picr_offers")
+            )
+        if not isinstance(local_offer, Offer) or not isinstance(
+            remote_offer, Offer
+        ):
+            raise OfferVerificationFailed(
+                peer_str,
+                picr.NegoError("picr_offers entries are not picr.Offer"),
+            )
+        if not self.guard.has_binding_profile(protocol_id):
+            # Well formed, but no binding profile defines verify() for
+            # this transport (today: /tls/1.0.0, where group selection
+            # is not initiator-ordered). Not a malformed-offer abort:
+            # the session is recorded unbound instead.
+            logger.warning(
+                "picr_offers on %s cannot be verified: no binding "
+                "profile is defined for %r; session recorded unbound",
+                peer_str,
+                protocol_id,
+            )
+            return False
         try:
             self.guard.check_offers(
                 role, local_offer, remote_offer, protocol_id or "", tls_group

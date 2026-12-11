@@ -190,6 +190,35 @@ class GuardTest(unittest.TestCase):
                 picr.Role.Initiator, initiator, responder, HYBRID
             )
 
+    def test_check_offers_tls_has_no_profile(self) -> None:
+        """Spec sections 5 and 6: TLS 1.3 group selection is not
+        initiator-ordered and no TLS BP-T profile exists, so
+        check_offers refuses to run the generic predicate on
+        /tls/1.0.0 even with a reported group."""
+        guard = self.make_guard()
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        with self.assertRaises(picr.NegoError):
+            guard.check_offers(
+                picr.Role.Initiator,
+                initiator,
+                responder,
+                TLS,
+                tls_group=X25519_MLKEM768,
+            )
+        self.assertFalse(guard.has_binding_profile(TLS))
+        self.assertTrue(guard.has_binding_profile(NOISE))
+
+    def test_check_offers_bad_role(self) -> None:
+        """A role that is not a picr.Role is rejected instead of being
+        coerced into the responder branch."""
+        guard = self.make_guard()
+        offer = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        for bad_role in ("initiator", "responder", None, 0):
+            with self.subTest(role=bad_role):
+                with self.assertRaises(picr.NegoError):
+                    guard.check_offers(bad_role, offer, offer, HYBRID)
+
     def test_pin_round_trip(self) -> None:
         guard = self.make_guard()
         peer = "peer-persist"

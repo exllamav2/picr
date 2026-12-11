@@ -127,6 +127,23 @@ class DowngradeGuard:
             binding_expected=self.store.binding_expected(peer_id, t),
         )
 
+    def has_binding_profile(self, protocol_id: Optional[str]) -> bool:
+        """Whether a PICR binding profile exists for this transport.
+
+        True only for protocols whose suite the mapping fixes up front:
+        their selection follows initiator preference order, which is
+        the only selection rule the generic expected() predicate models
+        (spec section 5). /tls/1.0.0 reports its suite per session and
+        TLS 1.3 group selection may follow server preference and key
+        share availability, so no BP-T style check is defined for it; a
+        TLS profile would have to define its own expected and none
+        exists yet (spec sections 5 and 6). Protocols the mapping does
+        not know have no suite and so nothing to verify.
+        """
+        if protocol_id is None:
+            return False
+        return self.protocol_suites.get(protocol_id) is not None
+
     def check_offers(
         self,
         role: Role,
@@ -140,10 +157,25 @@ class DowngradeGuard:
         The per-handshake half of PICR (spec section 5): both peers
         recompute what the negotiation should have produced and compare
         it against the suite that actually ran. Raises picr.NegoError on
-        a mismatch, a malformed offer, or when no mutual suite exists;
-        the caller must abort the connection before application data.
-        Returns the verified suite.
+        a mismatch, a malformed offer, when no mutual suite exists, when
+        the role is not a real picr.Role, or when no binding profile is
+        defined for the transport (today: /tls/1.0.0, where group
+        selection is not initiator-ordered). A caller whose transport
+        lacks a profile must record the session unbound rather than run
+        this predicate; a caller facing a mismatch or malformed offer
+        must abort before application data. Returns the verified suite.
         """
+        if not isinstance(role, Role):
+            raise picr.NegoError(
+                f"bad role {role!r}: expected picr.Role, cannot order "
+                "the offers"
+            )
+        if not self.has_binding_profile(protocol_id):
+            raise picr.NegoError(
+                f"no binding profile defines expected() for "
+                f"{protocol_id!r}: the generic initiator-order predicate "
+                "does not apply to this transport"
+            )
         actual = self.suite_for(protocol_id, tls_group)
         if actual is None:
             raise picr.NegoError(

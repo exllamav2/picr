@@ -17,7 +17,7 @@ its own.
 
 | Path | What |
 |---|---|
-| `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns `(required_pq_level, binding_expected)`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers. |
+| `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns `(required_pq_level, binding_expected)`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
 | `tests/` | `unittest`, stdlib only. `test_guard.py` and `test_adapter.py` need nothing but `picr`. `test_integration.py` spins up two real in-process py-libp2p hosts and is skipped when libp2p cannot be imported. |
 
@@ -53,11 +53,48 @@ The adapter reads these from the secure connection:
 | Attribute | Source |
 |---|---|
 | `negotiated_security_protocol` | Set by `SecurityMultistream` on py-libp2p main today. |
-| `get_remote_peer()` | Authenticated peer ID on Noise, secio and TLS. |
-| `picr_offers` | `(role, local_offer, remote_offer)` a binding profile authenticated. Does not exist upstream; the adapter runs `verify_as` on it when present. |
-| `picr_binding_verified` | Direct boolean for a transport that ran `verify` itself. Does not exist upstream. |
+| `get_remote_peer()` | Authenticated peer ID on Noise and secio. On TLS only when the peer certificate carried the libp2p extension; see the TLS note below. |
+| `picr_offers` | Exactly `(role, local_offer, remote_offer)` with role a `picr.Role` or `"initiator"`/`"responder"` and both offers `picr.Offer`. Does not exist upstream. The adapter runs `verify_as` on it when present. Anything malformed aborts with `OfferVerificationFailed`; on a transport with no defined binding profile (today: `/tls/1.0.0`) the offers cannot be verified and the session is recorded unbound. |
+| `picr_binding_verified` | Direct boolean for a transport that ran `verify` itself. Does not exist upstream. Ignored when no binding profile is defined for the negotiated protocol, since nothing there can have run a spec `verify`. |
 | `picr_tls_group` | The negotiated TLS group as an IANA codepoint. Does not exist upstream, and cannot on the stdlib `ssl` module. |
-| `picr_identity_authenticated` | Explicit override. Without it the adapter assumes the transport authenticates identity iff its protocol id is in `AUTHENTICATING_PROTOCOLS` (`/noise`, the hybrid ids, `/tls/1.0.0`, `/secio/1.0.0`; not `/plaintext/2.0.0`, which only checks that the announced key matches the announced peer id). |
+| `picr_identity_authenticated` | Explicit boolean override. Without it the adapter assumes the transport authenticates identity iff its protocol id is in `AUTHENTICATING_PROTOCOLS` (`/noise`, the hybrid ids, `/secio/1.0.0`; not `/plaintext/2.0.0`, which only checks that the announced key matches the announced peer id). `/tls/1.0.0` is deliberately absent; see below. |
+
+### TLS authentication is checked, not assumed
+
+py-libp2p's TLS transport returns `/tls/1.0.0` sessions that do not
+always authenticate the peer ID. The certificate path does: the peer
+certificate carries a libp2p extension (OID `1.3.6.1.4.1.53594.1.1`)
+whose signature the handshake verifies, and the peer ID is derived from
+it. But with `enable_autotls`, `secure_inbound` also accepts sessions
+with no peer certificate at all, keying them by the primitive key
+exchange that swaps raw public keys on the raw connection before TLS
+starts, or by a randomly generated placeholder identity for broker
+registration; `secure_outbound` falls back to that same unauthenticated
+primitive identity when the peer certificate lacks the extension
+(`libp2p/security/tls/io.py` and `transport.py`).
+
+So a `/tls/1.0.0` session counts as authenticated only when a peer
+certificate carrying the libp2p extension can be found on the
+connection, through `get_peer_certificate()` on the secure conn or on
+its `.conn` (matching `SecureSession` wrapping `TLSReadWriter`).
+Anything the adapter cannot check is reported unauthenticated.
+Unauthenticated sessions write no per-peer state (spec section 7.2
+rule 1), so failing closed is safe. An explicit boolean
+`picr_identity_authenticated` on the conn overrides this, and an
+operator can restore the old blanket assumption by passing a custom
+`authenticating` set containing `/tls/1.0.0` to `GuardedUpgrader`.
+
+### TLS has no binding profile
+
+Spec section 5 says the generic `expected` predicate matches
+initiator-order selection (multistream-select, SSH), not TLS 1.3 group
+selection, where a server may choose by its own preference and key
+share availability. No BP-T or BP-C profile exists for TLS, so
+`check_offers` raises `NegoError` for `/tls/1.0.0`, carried
+`picr_offers` on TLS are recorded unbound rather than verified or
+aborted, and a direct `picr_binding_verified` claim on TLS is masked.
+A future TLS profile would need its own `expected` rule and explicit
+adapter support before TLS `binding_verified` can be true.
 
 ## What py-libp2p would need
 
