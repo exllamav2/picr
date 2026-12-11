@@ -6,8 +6,9 @@ use std::env;
 use std::io::{self, Write};
 
 use picr_core::{
-    Action, AuditEvent, EventKind, Finding, NegoError, Offer, OfferError, PICR_VERSION, Pin,
-    PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry, Verdict, expected, verify,
+    Action, AuditEvent, AuthenticatedPeer, EventKind, Finding, NegoError, Offer, OfferError,
+    PICR_VERSION, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry, Verdict,
+    expected, verify, verify_binding,
 };
 use serde_json::{Map, Value, json};
 
@@ -419,13 +420,20 @@ fn canonical_events(events: &[AuditEvent<String>]) -> Vec<AuditEvent<String>> {
     result
 }
 
-fn session_from_spec(spec: &SessionSpec) -> Session {
-    Session {
-        time: spec.time,
-        identity_authenticated: spec.identity_authenticated,
-        suite: spec.suite,
-        binding_verified: spec.binding_verified,
+fn session_from_spec(spec: &SessionSpec, reg: &SuiteRegistry) -> Session {
+    if spec.binding_verified
+        && let Some(suite) = spec.suite
+        && reg.pq_level(suite).is_some()
+    {
+        let offer = Offer::new(0, vec![suite]);
+        let binding = verify_binding(&offer, &offer, suite, reg)
+            .expect("a known suite in a matching offer must verify");
+        return Session::bound(spec.time, binding);
     }
+    // random_session does not emit a binding claim without a known suite.
+    // This fallback is defensive: such a legacy claim was already treated
+    // as unbound for decisions, but its audit metadata has no typed form.
+    Session::unbound(spec.time, spec.suite)
 }
 
 fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
@@ -440,9 +448,18 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
     let mut outcomes = Vec::with_capacity(spec.steps.len());
     for step in &spec.steps {
         match step {
-            StepSpec::Observe { peer, session } => {
-                let session = session_from_spec(session);
-                let out = store.observe(peer, &session, reg);
+            StepSpec::Observe {
+                peer,
+                session: session_spec,
+            } => {
+                let session = session_from_spec(session_spec, reg);
+                let out = if session_spec.identity_authenticated {
+                    let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+                        .expect("generated peer is authenticated");
+                    store.observe(&authenticated, &session, reg)
+                } else {
+                    store.observe_unauthenticated(peer, &session, reg)
+                };
                 outcomes.push(StepOutcome::Observe {
                     verdict: out.verdict,
                     events: canonical_events(&out.events),
@@ -569,11 +586,16 @@ fn random_session(rng: &mut Rng, time: u64) -> SessionSpec {
         70..=84 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
         _ => None,
     };
+    // Keep every true claim inside the typed Rust evidence universe. Python
+    // and Go echo the legacy claim in audit metadata, so emitting an
+    // inconsistent claim would make exact cross-language replay impossible.
+    let binding_verified =
+        rng.percent(55) && suite.is_some_and(|suite| KNOWN_SUITES.contains(&suite));
     SessionSpec {
         time,
         identity_authenticated: rng.percent(85),
         suite,
-        binding_verified: rng.percent(55),
+        binding_verified,
     }
 }
 

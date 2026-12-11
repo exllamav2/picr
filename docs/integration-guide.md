@@ -12,7 +12,10 @@ Where a port disagrees with the Rust reference, Rust is correct.
 
 PICR adds two calls to a transport's handshake path.
 
-- `verify_as` is per handshake. It runs after both peers' offers are
+- The binding check is per handshake. In Rust, call
+  `verify_binding_as` when the result will become pin store evidence;
+  `verify_as` remains for callers that need only the suite. Python and
+  Go call `verify_as`. The check runs after both peers' offers are
   authenticated and before the first application byte in either
   direction (spec §5). On the initiator it runs as soon as the
   responder's offer arrives, before the initiator sends anything it
@@ -22,8 +25,11 @@ PICR adds two calls to a transport's handshake path.
   what the transport ran.
 - `PinStore::observe` is once per completed handshake, in the same
   window before application data. It is keyed by the authenticated
-  peer identity and returns a verdict plus audit events. On `Refuse`
-  the host closes the connection.
+  peer identity and returns a verdict plus audit events. Rust passes
+  that identity in an `AuthenticatedPeer` token; when identity was not
+  authenticated, `observe_unauthenticated` applies only the global
+  checks and touches no per-peer state. On `Refuse` the host closes
+  the connection.
 
 In the demo's Noise profile (binding profile BP-T, spec §6) the
 responder's offer rides in message 2 and the initiator's in message 3,
@@ -51,20 +57,20 @@ let my_offer = Offer::new(0, my_suites);
 // sent inside the authenticated transcript. `actual` is the suite the
 // transport negotiated, not the one you offered.
 let peer_offer = Offer::decode(&peer_bytes).map_err(|e| abort(e))?;
-let suite = verify_as(Role::Initiator, &my_offer, &peer_offer, actual, &reg)
+let binding = verify_binding_as(Role::Initiator, &my_offer, &peer_offer, actual, &reg)
     .map_err(|e| abort(e))?;   // abort the handshake on any error
-let binding_verified = true;   // set only because verify_as returned Ok
 
 // After the handshake completes and identity is known, still before
 // application data. `peer_id` is the identity the transport
-// authenticated (in libp2p, the peer ID).
-let session = Session {
-    time: now(),
-    identity_authenticated: peer_authenticated, // from the transport
-    suite: Some(suite),
-    binding_verified,
+// authenticated (in libp2p, the peer ID). The authentication closure
+// stands for the transport's own verification result.
+let session = Session::bound(now(), binding);
+let authenticated =
+    AuthenticatedPeer::authenticate_with(&peer_id, |key| transport_authenticated(key));
+let out = match authenticated {
+    Some(peer) => pins.observe(&peer, &session, &reg),
+    None => pins.observe_unauthenticated(&peer_id, &session, &reg),
 };
-let out = pins.observe(&peer_id, &session, &reg);
 for ev in &out.events {
     persist_audit_event(ev);   // process events before acting (§7.6)
 }
@@ -197,17 +203,30 @@ if out.Verdict == picr.VerdictRefuse {
   wire (R2). Build it from the same list the transport proposes, not
   from a separate config that can drift.
 
-## 3. Filling `Session` correctly
+## 3. Filling session evidence correctly
 
-Every field is a host security assertion, not a transport claim
-(spec §7.6).
+Every session fact is a host security assertion, not a transport claim
+(spec §7.6). Rust makes the two sensitive facts typed evidence. The
+Python and Go ports still expose them as boolean fields, with the same
+meaning.
 
-- `identity_authenticated`: set only from the transport's
-  authentication result for the peer identity. In libp2p this is the
-  peer ID check inside the handshake, never "we dialed this peer".
-- `binding_verified`: set only from `verify_as` returning `Ok`. It
-  means both offers rode inside the authenticated transcript and the
-  recomputed selection matched what ran.
+- Peer identity authentication: in Rust, transport adapter code calls
+  `AuthenticatedPeer::authenticate_with` only with the transport's own
+  identity verification result, and `observe` consumes the resulting
+  token. In libp2p this is the peer ID check inside the handshake,
+  never "we dialed this peer". If the identity was not authenticated,
+  call `observe_unauthenticated`; it reads and writes no per-peer
+  state. In Python and Go, set `identity_authenticated` only from the
+  same transport result.
+- Offer binding: in Rust, `verify_binding` and `verify_binding_as`
+  return the only `VerifiedBinding` values. Use the token returned by
+  this handshake in `Session::bound`; do not save one connection's
+  token and present it as evidence for another. If verification did
+  not run or did not pass, use `Session::unbound`. In Python and Go,
+  set `binding_verified` only when `verify_as` returned success. In
+  every implementation the fact means both offers rode inside the
+  authenticated transcript and the recomputed selection matched what
+  ran.
 - `suite`: `Some(id)` only for the suite the transport reports
   actually negotiated. If the transport cannot say, pass `None`; the
   store treats it as level 0 and emits `SuiteUnknown`.
@@ -216,23 +235,28 @@ Every field is a host security assertion, not a transport claim
 
 Common mistakes, each a real failure mode:
 
-- **Setting `binding_verified` because an offer was present.**
-  Presence is not verification. A malformed offer aborts (R4), a
-  mismatched one aborts, and an unattacked session still has to pass
-  `verify_as`. Marking presence as verified records binding evidence
-  the store then trusts, and a later honest peer that never binds
-  reports `BindingLost` forever.
+- **Treating offer presence as verification.** Presence is not
+  verification. A malformed offer aborts (R4), a mismatched one
+  aborts, and an unattacked session still has to pass the binding
+  check. In Rust, bound evidence comes only from the token that check
+  returned for this handshake. In Python and Go, setting
+  `binding_verified` from presence records binding evidence the store
+  then trusts, and a later honest peer that never binds reports
+  `BindingLost` forever.
 - **Calling `verify` with own offer first on the responder.**
   `verify` takes `(initiator, responder)` on both sides, because the
   initiator's order decides the selection. Passing `(mine, theirs)` on
   both sides makes the two peers compute different `expected` values
-  and abort honest handshakes (spec §5). Use `verify_as` with your
-  role.
-- **Reporting unauthenticated sessions as authenticated.** The store
-  skips all per-peer state only when `identity_authenticated` is
-  false (spec §7.2 rule 1). Reporting true lets an impostor who
-  completed a handshake under the wrong key write into the victim's
-  pin, which is exactly the store poisoning T10 rules out.
+  and abort honest handshakes (spec §5). Use `verify_binding_as` in
+  Rust, or `verify_as` in the ports, with your role.
+- **Reporting unauthenticated sessions as authenticated.** In Rust,
+  do not construct `AuthenticatedPeer` unless the transport identity
+  check passed; use `observe_unauthenticated` otherwise. In Python
+  and Go, `identity_authenticated` must be false in that case. The
+  unauthenticated path skips all per-peer state (spec §7.2 rule 1).
+  Reporting authenticated lets an impostor who completed a handshake
+  under the wrong key write into the victim's pin, which is exactly
+  the store poisoning T10 rules out.
 - **Reporting the offered suite instead of the negotiated one.**
   Evidence is what ran, not what was offered. Reporting the offer
   inflates the watermark on a session that never ran the stronger
@@ -307,14 +331,16 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
 - A present-but-malformed offer aborts in every policy mode; an absent
   binding is a named policy state, never silent (§5, R4).
 - The negotiated suite is an input to session key derivation (§5, R5).
-- Evaluate `verify` and act on it before the first application byte;
-  abort on `NoMutualSuite`, malformed, or mismatch (§5).
+- Evaluate the binding check and act on it before the first
+  application byte; abort on `NoMutualSuite`, malformed, or mismatch
+  (§5).
 - Never offer a suite your registry does not know; check with
   `check_own_offer` (§5).
 - Ship registry updates no later than the transport support they
   describe (§5, §3).
 - Pass offers to `verify` in (initiator, responder) order; use
-  `verify_as` with your role (§5).
+  `verify_binding_as` in Rust, or `verify_as` in the ports, with your
+  role (§5).
 - Under BP-C: authenticate role-labeled byte strings of both the offer
   you sent and the offer you received inside the channel, and compare
   them bitwise before recomputing `expected` (§6).
@@ -324,7 +350,9 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
 - Keep suite ids committed to their parameter sizes; never reuse an id
   for different parameters (§8, T5).
 - Call `observe` once per completed handshake, before application
-  data; close the connection on `Refuse` (§7.2).
+  data; close the connection on `Refuse`. In Rust the authenticated
+  call takes an `AuthenticatedPeer`; otherwise use
+  `observe_unauthenticated` (§7.2).
 - Serialize `observe` calls per peer; the store is not internally
   synchronized (§7.6).
 - Supply a clock that does not go backwards, including across
@@ -333,8 +361,10 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   verdict (§7.6).
 - Report what actually ran; report `None` when the transport cannot
   say (§7.6).
-- Set `identity_authenticated` and `binding_verified` only from the
-  transport's and `verify`'s own results (§7.6).
+- Create authenticated peer and bound session evidence only from the
+  transport's and binding check's own results. In Python and Go the
+  same rule applies to the `identity_authenticated` and
+  `binding_verified` fields (§7.6).
 - Persist pins through `iter` and `restore` if protection should
   survive a restart (§7.6).
 
@@ -356,11 +386,11 @@ From `docs/research/012-rust-libp2p-integration.md` (rust-libp2p),
 
 | Stack | Offer carriage (binding profile) | Suite for `Session` | Where the pin store hooks | Main gap |
 |---|---|---|---|---|
-| rust-libp2p Noise | New `NoiseExtensions` field in `NoiseHandshakePayload`; payload bytes are inside the transcript and AEAD, bound to the static key and through `identity_sig` to the peer ID (note 012 §2) | Negotiated protocol id: `/noise` is 0x001d, `/noise-mlkem768-hfs/0.1.0` is 0x11ec | Upgrade wrapper around `SelectSecurityUpgrade`; sees `info` and `(PeerId, stream)`, runs before the muxer | Dialer `verify_as` must run between `recv_identity` and `send_identity` inside `noise::Config`, not at `finish()`; remote extensions and a `binding_verified` flag are not surfaced today; ML-KEM-768 in snow is still upstream work (note 012 §2) |
-| rust-libp2p TLS | None defined. TLS 1.3 group selection is server-preferred and key-share-weighted, so generic `expected` does not apply; a BP-C profile for TLS needs its own selection check and a capability signal negotiated before any confirm bytes (note 012 §3, note 013 §3, spec §5) | rustls `CommonState::negotiated_key_exchange_group()`; `u16::from(g.name())` is the IANA codepoint, hence the `SuiteId` | Same upgrade wrapper; the group is readable off the output stream | No BP-T or BP-C profile for TLS yet, so `binding_verified` stays false. `require_post_quantum` strict mode is on rust-libp2p main, not in 0.57.1. The TLS transcript already covers `supported_groups`; PICR's value here is the pin store |
-| rust-libp2p QUIC | No transport parameter path through quinn's public API; BP-C inside the channel is the option (note 012 §4) | Always none in picr-libp2p-rs today: quinn exposes no stable negotiated group and libp2p-quic hides the inner connection, so the guard must not infer one from configuration or offers | QUIC bypasses the security upgrade. `picr_libp2p::quic_transport` uses `Transport::and_then` after QUIC authentication and before swarm registration; `PicrHandle::with_observe_unguarded_transports(true)` is required and is off by default | With the setting off QUIC is unguarded and floors, static pins and learned pins do not apply. With it on, sessions are exactly once `suite: None`: nonzero floors/static pins refuse them, learned pins produce `SuiteUnknown` plus `SuiteWeakened`, and they never create or refresh pins. Refusal is before normal swarm registration/protocol dispatch but cannot stop QUIC wire bytes reaching the local stack. Positive evidence needs a stable quinn/rustls group accessor; `Config::require_post_quantum` on rust-libp2p main is handshake enforcement once released (note 012 §3, §4) |
+| rust-libp2p Noise | New `NoiseExtensions` field in `NoiseHandshakePayload`; payload bytes are inside the transcript and AEAD, bound to the static key and through `identity_sig` to the peer ID (note 012 §2) | Negotiated protocol id: `/noise` is 0x001d, `/noise-mlkem768-hfs/0.1.0` is 0x11ec | Upgrade wrapper around `SelectSecurityUpgrade`; sees `info` and `(PeerId, stream)`, runs before the muxer | Dialer `verify_binding_as` must run between `recv_identity` and `send_identity` inside `noise::Config`, not at `finish()`; remote extensions and a verification result are not surfaced today; ML-KEM-768 in snow is still upstream work (note 012 §2) |
+| rust-libp2p TLS | None defined. TLS 1.3 group selection is server-preferred and key-share-weighted, so generic `expected` does not apply; a BP-C profile for TLS needs its own selection check and a capability signal negotiated before any confirm bytes (note 012 §3, note 013 §3, spec §5) | rustls `CommonState::negotiated_key_exchange_group()`; `u16::from(g.name())` is the IANA codepoint, hence the `SuiteId` | Same upgrade wrapper; the group is readable off the output stream | No BP-T or BP-C profile for TLS yet, so sessions stay `Session::unbound`. `require_post_quantum` strict mode is on rust-libp2p main, not in 0.57.1. The TLS transcript already covers `supported_groups`; PICR's value here is the pin store |
+| rust-libp2p QUIC | No transport parameter path through quinn's public API; BP-C inside the channel is the option (note 012 §4) | Always none in picr-libp2p-rs today: quinn exposes no stable negotiated group and libp2p-quic hides the inner connection, so the guard must not infer one from configuration or offers | QUIC bypasses the security upgrade. `picr_libp2p::quic_transport` uses `Transport::and_then` after QUIC authentication and before swarm registration; `PicrHandle::with_observe_unguarded_transports(true)` is required and is off by default | With the setting off QUIC is unguarded and floors, static pins and learned pins do not apply. With it on, sessions are exactly once `Session::unbound` with no suite: nonzero floors/static pins refuse them, learned pins produce `SuiteUnknown` plus `SuiteWeakened`, and they never create or refresh pins. Refusal is before normal swarm registration/protocol dispatch but cannot stop QUIC wire bytes reaching the local stack. Positive evidence needs a stable quinn/rustls group accessor; `Config::require_post_quantum` on rust-libp2p main is handshake enforcement once released (note 012 §3, §4) |
 | py-libp2p | None on main. PR 1310 adds `security_protocols` and `transcript_sig` to `NoiseExtensions` for the Noise family | `negotiated_security_protocol` maps `/noise` to 0x001d and only `/noise-mlkem768-hfs/0.1.0` to 0x11ec; the unsettled 0.2.0/0.3.0 draft ids are unknown. `/tls/1.0.0` reports none because stdlib `ssl` cannot expose the negotiated group | Wrap `TransportUpgrader.upgrade_security` (`GuardedUpgrader` in picr-libp2p-py); runs after the security upgrade, before the muxer | TLS counts as authenticated only when the peer certificate carries the libp2p extension (OID 1.3.6.1.4.1.53594.1.1), its SignedKey signature verifies and the peer ID it derives equals `get_remote_peer()`; AutoTLS sessions without it do not. QUIC, WebTransport and WebRTC skip the security upgrader entirely. The guard covers QUIC by wrapping `Swarm.add_conn` and reading the group aioquic selected through its private key exchange methods (prototype grade, aioquic 1.9.3 only; note 016). WebTransport and WebRTC are not covered |
-| go-libp2p Noise | None on main. `NoiseExtensions` has no PICR field; remote extensions are already handed to the public `EarlyDataHandler.Received` inside the handshake, at exactly the `verify_as` point, so BP-T needs only a proto field or a zero-change proto2 unknown-field carrier (note 014 §3) | `/noise` reports 0x001d. Only `/noise-mlkem768-hfs/0.1.0` maps to 0x11ec; the unsettled 0.2.0/0.3.0 draft ids are unknown. No go-libp2p release implements them; flynn/noise v1.1.0 has no HFS pattern | A `sec.SecureTransport` wrapper sees the authenticated peer and the protocol id and runs before the muxer. For Noise, a `SessionTransport` with a PICR `EarlyDataHandler` is where `verify_as` and `binding_verified` would live (note 014 §5) | No hybrid Noise exists to protect: the noiseHFS request was closed pending a spec. A custom `SessionTransport` replaces the muxer handler and silently loses early muxer negotiation unless it reimplements `stream_muxers`, and `Received` gets the `net.Conn`, not the peer (note 014 §3) |
+| go-libp2p Noise | None on main. `NoiseExtensions` has no PICR field; remote extensions are already handed to the public `EarlyDataHandler.Received` inside the handshake, at exactly the `verify_as` point, so BP-T needs only a proto field or a zero-change proto2 unknown-field carrier (note 014 §3) | `/noise` reports 0x001d. Only `/noise-mlkem768-hfs/0.1.0` maps to 0x11ec; the unsettled 0.2.0/0.3.0 draft ids are unknown. No go-libp2p release implements them; flynn/noise v1.1.0 has no HFS pattern | A `sec.SecureTransport` wrapper sees the authenticated peer and the protocol id and runs before the muxer. For Noise, a `SessionTransport` with a PICR `EarlyDataHandler` is where `verify_binding_as` and bound evidence would live (note 014 §5) | No hybrid Noise exists to protect: the noiseHFS request was closed pending a spec. A custom `SessionTransport` replaces the muxer handler and silently loses early muxer negotiation unless it reimplements `stream_muxers`, and `Received` gets the `net.Conn`, not the peer (note 014 §3) |
 | go-libp2p TLS | None. TLS 1.3 group selection follows an internal preference order, so the initiator-ordered `expected` cannot be reused; a BP-C profile needs its own selection check and a capability signal negotiated before any confirm bytes (note 014 §2, spec §5) | `crypto/tls` `ConnectionState().CurveID` is the IANA codepoint, hence the `SuiteId`. Read it by asserting the secure conn to `interface{ ConnectionState() tls.ConnectionState }`, which `libp2ptls.conn` satisfies by embedding `*tls.Conn` | Same `SecureTransport` wrapper as Noise, installed with `libp2p.Security`; runs after `SecureInbound`/`SecureOutbound`, before the muxer setup | No BP-T or BP-C profile for TLS, so `binding_verified` stays false. The wrapper sees only the negotiated outcome, not which proposals were sent or `na`'d. `GODEBUG=tlsmlkem=0` or `tlssecpmlkem=0` disables the default hybrids and changes what a session reports (note 014 §2) |
 | go-libp2p QUIC | No public API for custom QUIC transport parameters; BP-C inside the channel is the option, or report the suite and skip binding evidence (note 014 §4) | Readable with zero upstream change: quic-go `ConnectionState().TLS.CurveID` is the IANA codepoint, reached through `conn.As` to `**quic.Conn` on QUIC and WebTransport conns. The `SecureTransport` wrapper never sees the QUIC family | `ConnectionGater.InterceptUpgraded` gets the full `network.Conn`; `As` reaches the `*quic.Conn` and its `CurveID`. The gater slot is single-tenant, so the pin gater must compose with the application's own `ConnectionGater` (note 014 §4, §5) | QUIC, WebTransport and WebRTC bypass the security upgrader entirely; `ConnState().Security` is empty for QUIC conns, so the wrapper covers only TCP-style transports. picr-libp2p-go adds `NewGater`, which observes QUIC and WebTransport at `InterceptUpgraded` and composes with one application gater. Bytes can reach the listener's quic-go connection before the gater refuses, but no protocol handler sees them (note 014 §1, §4, OQ-G3). WebRTC is not covered |
 | js-libp2p Noise | Remote extensions are authenticated inside the handshake and exposed as `SecuredConnection.remoteExtensions` (Noise `extensions` field 4), but the stock upgrader destructures only `connection`, `remotePeer`, `protocol` and `streamMuxer`, so extensions are invisible after the upgrade. The `NoiseExtensions` interface names only `webtransportCerthashes`, so a PICR field needs a widening or an opaque carrier, and the proto decoder drops unknown fields (note 015 §3) | The negotiated protocol id survives on `Connection.encryption`: `/noise` is 0x001d and only `/noise-mlkem768-hfs/0.1.0` is 0x11ec. The 0.2.0/0.3.0 implementation draft ids are unknown until the draft and id settle. No hybrid implementation is merged; draft PRs 3761 and 3762 use the pattern `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` (note 015 §1, §3) | A `ConnectionEncrypter` wrapper installed in the `connectionEncrypters` array wraps `noise()` in place, runs before muxer negotiation, and sees the authenticated remote peer plus `remoteExtensions`. The security gater hooks `denyInboundEncryptedConnection` and `denyOutboundEncryptedConnection` also run after the handshake and before the muxer but receive only the `MultiaddrConnection` (note 015 §5) | No clean BP-T timing: the simple wrapper sees remote extensions only after `secureOutbound` returns, by which point message 3 is already written to the stream; the transactional-send shim is an unverified hack. No PQ Noise on main. The wrapper never covers the browser transports (note 015 §3, §5) |

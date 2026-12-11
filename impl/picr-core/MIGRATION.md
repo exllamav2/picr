@@ -1,0 +1,83 @@
+# Migrating to the typed evidence API
+
+This crate now represents two pin store security facts as values that
+only the relevant check can produce.
+
+## Negotiation check
+
+Old:
+
+```rust
+let suite = verify(&initiator, &responder, actual, &registry)?;
+let suite = verify_as(role, &local, &remote, actual, &registry)?;
+```
+
+New, when the result feeds a pin store:
+
+```rust
+let binding = verify_binding(&initiator, &responder, actual, &registry)?;
+let binding = verify_binding_as(role, &local, &remote, actual, &registry)?;
+let suite = binding.suite();
+```
+
+`verify` and `verify_as` still exist for callers that need only the
+suite. They cannot produce evidence for `Session::bound`.
+
+## Session construction
+
+Old:
+
+```rust
+let session = Session {
+    time,
+    identity_authenticated,
+    suite,
+    binding_verified,
+};
+```
+
+New:
+
+```rust
+let bound = Session::bound(time, binding);
+let unbound = Session::unbound(time, suite);
+```
+
+A legacy `binding_verified = true` input with no known suite has no
+typed equivalent because verification cannot succeed in that state.
+The old store treated it as unbound for findings and pin state, so the
+decision preserving migration is `Session::unbound(time, suite)`.
+
+## Authenticated observation
+
+Old:
+
+```rust
+pins.observe(&peer, &session, &registry);
+```
+
+New, when the transport authenticated the peer identity:
+
+```rust
+let authenticated =
+    AuthenticatedPeer::authenticate_with(&peer, |key| transport_authenticated(key))
+        .expect("the transport authenticated this peer");
+pins.observe(&authenticated, &session, &registry);
+```
+
+The closure must run or report the transport's identity verification,
+not the fact that the peer was dialed.
+
+New, when the identity was not authenticated:
+
+```rust
+pins.observe_unauthenticated(&peer, &session, &registry);
+```
+
+The unauthenticated path applies global findings and neither reads nor
+writes per-peer state.
+
+Use the `AuthenticatedPeer` and `VerifiedBinding` values produced for
+the connection being observed. The types prevent accidentally writing
+the flags without running the checks; they do not prove freshness if a
+host deliberately reuses a token across connections.

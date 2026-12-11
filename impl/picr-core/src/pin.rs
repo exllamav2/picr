@@ -45,6 +45,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use crate::nego::VerifiedBinding;
 use crate::suite::{MAX_PQ_LEVEL, SuiteId, SuiteRegistry};
 
 /// Seconds on the host's clock.
@@ -139,23 +140,123 @@ impl PinPolicy {
     }
 }
 
-/// What the transport reports about one completed handshake. Every field
-/// is a security assertion by the host; see spec v0.2 §7.6.
+/// Evidence that the transport authenticated a peer identity when this
+/// token was produced.
+///
+/// The key is private, and construction is explicit about the check.
+/// Transport adapter code produces this token with
+/// [`AuthenticatedPeer::authenticate_with`] after checking the identity in
+/// the transport. The check itself is outside this crate: an adapter that
+/// returns true without checking is still a bad adapter. The token keeps
+/// the rest of the host from mistaking a dialed peer name for an
+/// authenticated identity.
+///
+/// The token does not carry a transcript or connection freshness marker.
+/// It cannot prevent deliberate reuse across connections, so transport
+/// adapters should produce it for each connection after authentication.
+///
+/// ```compile_fail
+/// use picr_core::AuthenticatedPeer;
+/// // This does not compile outside the crate: the key is private.
+/// let peer = AuthenticatedPeer { key: "peer-a" };
+/// ```
+pub struct AuthenticatedPeer<K> {
+    key: K,
+}
+
+impl<K> AuthenticatedPeer<K> {
+    /// The authenticated peer identity key.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+}
+
+impl<K: Clone> AuthenticatedPeer<K> {
+    /// Construct the token when `check` authenticates `key`. The check
+    /// should be the transport's own identity verification, such as the
+    /// libp2p peer ID to key check. The key is cloned into the token only
+    /// after the check passes, so the caller keeps it on both paths.
+    pub fn authenticate_with(key: &K, check: impl FnOnce(&K) -> bool) -> Option<Self> {
+        if check(key) {
+            Some(Self { key: key.clone() })
+        } else {
+            None
+        }
+    }
+}
+
+/// What the transport and the binding check can prove about one session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEvidence {
+    /// The offers were not bound and verified. `suite` is what the
+    /// transport reported, or `None` when it cannot report one.
+    Unbound { suite: Option<SuiteId> },
+    /// The recompute-and-compare check passed when the token was
+    /// produced. The token carries the suite it confirmed, so this state
+    /// cannot pair a binding claim with a missing or unrelated suite.
+    Bound(VerifiedBinding),
+}
+
+impl SessionEvidence {
+    /// The suite this evidence reports, if any.
+    pub fn suite(&self) -> Option<SuiteId> {
+        match self {
+            Self::Unbound { suite } => *suite,
+            Self::Bound(binding) => Some(binding.suite()),
+        }
+    }
+
+    /// The verified binding, when this session has one.
+    pub fn binding(&self) -> Option<&VerifiedBinding> {
+        match self {
+            Self::Unbound { .. } => None,
+            Self::Bound(binding) => Some(binding),
+        }
+    }
+}
+
+/// What the host observed about one completed handshake.
+///
+/// `Session` no longer carries an identity flag. Use [`PinStore::observe`]
+/// with an [`AuthenticatedPeer`] when the transport authenticated the
+/// identity, or [`PinStore::observe_unauthenticated`] when it did not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Session {
     pub time: Time,
-    /// The transport proved the peer identity this session is keyed under
-    /// (for libp2p: the peer ID, which Noise and TLS both verify). Set it
-    /// from the transport's verification result, never from which peer
-    /// was dialed.
-    pub identity_authenticated: bool,
-    /// The suite that actually ran, if the transport can report it.
-    pub suite: Option<SuiteId>,
-    /// Both offers were carried in the authenticated transcript and
-    /// [`crate::verify`] passed. Set it from the result of `verify`, never
-    /// from the mere presence of an offer. A present but malformed or
-    /// mismatched offer must abort the connection before this point.
-    pub binding_verified: bool,
+    pub evidence: SessionEvidence,
+}
+
+impl Session {
+    /// Construct a session whose offers were not bound and verified.
+    pub fn unbound(time: Time, suite: Option<SuiteId>) -> Self {
+        Session {
+            time,
+            evidence: SessionEvidence::Unbound { suite },
+        }
+    }
+
+    /// Construct a session from a verified binding token.
+    pub fn bound(time: Time, binding: VerifiedBinding) -> Self {
+        Session {
+            time,
+            evidence: SessionEvidence::Bound(binding),
+        }
+    }
+
+    /// The suite this session reports, if any.
+    pub fn suite(&self) -> Option<SuiteId> {
+        self.evidence.suite()
+    }
+
+    /// The verified binding, when this session has one.
+    pub fn binding(&self) -> Option<&VerifiedBinding> {
+        self.evidence.binding()
+    }
+
+    /// Whether this session carries a verified binding.
+    pub fn binding_verified(&self) -> bool {
+        self.binding().is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,8 +384,8 @@ fn event<K: Clone>(peer: &K, s: &Session, kind: EventKind) -> AuditEvent<K> {
     AuditEvent {
         peer: peer.clone(),
         time: s.time,
-        suite: s.suite,
-        binding_verified: s.binding_verified,
+        suite: s.suite(),
+        binding_verified: s.binding_verified(),
         kind,
     }
 }
@@ -337,19 +438,49 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
         self.static_pins.remove(peer);
     }
 
-    /// Process one completed handshake. Call before any application data
-    /// is sent or accepted, and close the connection on `Refuse`.
-    pub fn observe(&mut self, peer: &K, s: &Session, reg: &SuiteRegistry) -> Outcome<K> {
+    /// Process one completed handshake whose peer identity the transport
+    /// authenticated. Call before any application data is sent or
+    /// accepted, and close the connection on `Refuse`.
+    pub fn observe(
+        &mut self,
+        peer: &AuthenticatedPeer<K>,
+        s: &Session,
+        reg: &SuiteRegistry,
+    ) -> Outcome<K> {
+        self.observe_inner(peer.key(), true, s, reg)
+    }
+
+    /// Process one completed handshake whose peer identity was not
+    /// authenticated. `peer` is only a label for audit events, normally
+    /// the identity the host tried to reach. This path applies global
+    /// findings and neither reads nor writes per-peer state.
+    pub fn observe_unauthenticated(
+        &mut self,
+        peer: &K,
+        s: &Session,
+        reg: &SuiteRegistry,
+    ) -> Outcome<K> {
+        self.observe_inner(peer, false, s, reg)
+    }
+
+    fn observe_inner(
+        &mut self,
+        peer: &K,
+        authenticated: bool,
+        s: &Session,
+        reg: &SuiteRegistry,
+    ) -> Outcome<K> {
         let now = s.time;
         let mut out = Outcome {
             verdict: Verdict::Accept,
             events: Vec::new(),
         };
-        let known = s.suite.and_then(|id| reg.pq_level(id));
+        let known = s.suite().and_then(|id| reg.pq_level(id));
         let level = known.unwrap_or(0);
-        // verify() only succeeds on a suite the registry knows, so a claimed
-        // binding without one is a host bug; treat it as unbound.
-        let bound = s.binding_verified && known.is_some();
+        // A token can only be minted for a suite known to the registry
+        // that verified it. Keep the registry check here as well so
+        // observing it under a different registry has the old behavior.
+        let bound = s.binding_verified() && known.is_some();
 
         if known.is_none() {
             let action = self.policy.on_unknown_suite;
@@ -363,7 +494,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             };
             flag(&mut out, peer, s, f, Action::Refuse);
         }
-        if !s.identity_authenticated {
+        if !authenticated {
             out.events.push(event(peer, s, EventKind::Unauthenticated));
             return out;
         }
@@ -453,7 +584,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                 level: 0,
                 binding: false,
                 last_refreshed: now,
-                last_suite: s.suite,
+                last_suite: s.suite(),
             };
             self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &fresh));
             self.pins.insert(peer.clone(), fresh);
@@ -471,14 +602,14 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             out.events.push(event(peer, s, EventKind::BindingPinned));
         }
         if level >= pin.level {
-            if pin.last_suite != s.suite {
+            if pin.last_suite != s.suite() {
                 // A pin restored without a last_suite adopts one
                 // silently; only a change between known suites is news.
                 if let Some(from) = pin.last_suite {
                     out.events
                         .push(event(peer, s, EventKind::SuiteChanged { from }));
                 }
-                pin.last_suite = s.suite;
+                pin.last_suite = s.suite();
             }
             pin.last_refreshed = pin.last_refreshed.max(now);
         }

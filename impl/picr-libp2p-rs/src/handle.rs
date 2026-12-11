@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libp2p::PeerId;
 use picr_core::{
-    AuditEvent, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteRegistry, Time, group,
+    AuditEvent, AuthenticatedPeer, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId,
+    SuiteRegistry, Time, group,
 };
 
 use crate::SessionEvidence;
@@ -249,17 +250,18 @@ impl PicrHandle {
     }
 
     fn observe_suite(&self, peer: &PeerId, suite: Option<SuiteId>) -> picr_core::Outcome<PeerId> {
-        let session = Session {
-            time: self.now(),
-            identity_authenticated: true,
-            suite,
-            // rust-libp2p 0.57.1 does not carry PICR offers in Noise,
-            // TLS or QUIC and does not surface a verification result. No
-            // binding exists for this wrapper to report.
-            binding_verified: false,
-        };
+        // The inner Noise, TLS or QUIC upgrade returned this peer identity
+        // only after authenticating it. rust-libp2p 0.57.1 does not carry
+        // PICR offers in those handshakes and does not surface a
+        // verification result, so the session evidence is necessarily
+        // unbound.
+        let session = Session::unbound(self.now(), suite);
+        let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+            .expect("the inner libp2p security upgrade authenticated this peer");
         let mut shared = lock(&self.shared);
-        let outcome = shared.store.observe(peer, &session, &self.registry);
+        let outcome = shared
+            .store
+            .observe(&authenticated, &session, &self.registry);
         shared.events.extend(outcome.events.iter().cloned());
         outcome
     }

@@ -7,8 +7,10 @@
 //! - peers: 0 and 1
 //! - suite inputs: a classical level 0 suite, a hybrid level 3 suite, a PQ
 //!   only level 5 suite, one suite id absent from the registry, and `None`
-//! - sessions: every combination of `identity_authenticated` and
-//!   `binding_verified`
+//! - authentication: authenticated and unauthenticated observations
+//! - evidence: unbound evidence for every suite input, plus bound evidence
+//!   for each known suite. Bound unknown and bound missing suite inputs are
+//!   not in the universe because the typed API cannot represent them
 //! - time: each observation or reset first advances the clock by 0, 1, or
 //!   `max_age`; a separate clock operation moves the clock backwards by 1,
 //!   saturating at 0
@@ -30,9 +32,9 @@
 //! The registry has three known entries, while the standard operation universe
 //! has a fourth suite id that is unknown. The test uses `max_age = 2` so both
 //! a single maximum step and repeated unit steps can reach expiry at the
-//! default depth. The standard universe has 147 operations at every node: 120
+//! default depth. The standard universe has 123 operations at every node: 96
 //! observations, 6 resets, 20 restores, and 1 backward clock step. Depth 3
-//! visits 3,198,280 states per standard policy including the root.
+//! visits 1,876,120 states per standard policy including the root.
 //!
 //! The capacity-2 policy uses a third peer and a reduced operation universe so
 //! depth 4 remains practical. Its observations are authenticated bound
@@ -46,11 +48,8 @@
 //! expires. The same sequences also exercise purges that remove one record
 //! and keep another.
 //!
-//! On this machine in debug, a passing default run took about 11.9 seconds
-//! wall clock. The per-policy iterative deepening times in that run were
-//! about 9.0 to 11.9 seconds for the standard policies and 11.1 seconds for
-//! capacity 2. These times are machine dependent; the state counts above are
-//! exact for the final complete tree at the documented depth.
+//! Run times are machine dependent. The state counts above are exact for the
+//! final complete tree at the documented depth.
 //!
 //! Since the transition system is deterministic, one depth first enumeration
 //! of each tree covers every operation sequence up to that tree's depth
@@ -106,8 +105,8 @@ use std::thread;
 use std::time::Instant;
 
 use picr_core::{
-    Action, AuditEvent, EventKind, Finding, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo,
-    SuiteRegistry, Time, Verdict,
+    Action, AuditEvent, AuthenticatedPeer, EventKind, Finding, Offer, Pin, PinPolicy, PinStore,
+    Session, SuiteId, SuiteInfo, SuiteRegistry, Time, Verdict, verify_binding,
 };
 
 const CLASSICAL: SuiteId = 0x001d;
@@ -209,14 +208,6 @@ enum SuiteChoice {
 }
 
 impl SuiteChoice {
-    const ALL: [Self; 5] = [
-        Self::Classical,
-        Self::Hybrid3,
-        Self::Pq3,
-        Self::Unknown,
-        Self::None,
-    ];
-
     fn id(self) -> Option<SuiteId> {
         match self {
             Self::Classical => Some(CLASSICAL),
@@ -238,6 +229,74 @@ impl fmt::Display for SuiteChoice {
             Self::None => "none",
         };
         f.write_str(name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KnownSuiteChoice {
+    Classical,
+    Hybrid3,
+    Pq3,
+}
+
+impl KnownSuiteChoice {
+    fn id(self) -> SuiteId {
+        match self {
+            Self::Classical => CLASSICAL,
+            Self::Hybrid3 => HYBRID3,
+            Self::Pq3 => PQ3,
+        }
+    }
+
+    fn choice(self) -> SuiteChoice {
+        match self {
+            Self::Classical => SuiteChoice::Classical,
+            Self::Hybrid3 => SuiteChoice::Hybrid3,
+            Self::Pq3 => SuiteChoice::Pq3,
+        }
+    }
+}
+
+/// Every evidence shape the typed API can represent in this universe.
+/// Bound evidence exists only for a suite the registry knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvidenceChoice {
+    Unbound(SuiteChoice),
+    Bound(KnownSuiteChoice),
+}
+
+impl EvidenceChoice {
+    const ALL: [Self; 8] = [
+        Self::Unbound(SuiteChoice::Classical),
+        Self::Unbound(SuiteChoice::Hybrid3),
+        Self::Unbound(SuiteChoice::Pq3),
+        Self::Unbound(SuiteChoice::Unknown),
+        Self::Unbound(SuiteChoice::None),
+        Self::Bound(KnownSuiteChoice::Classical),
+        Self::Bound(KnownSuiteChoice::Hybrid3),
+        Self::Bound(KnownSuiteChoice::Pq3),
+    ];
+
+    fn session(self, time: Time, registry: &SuiteRegistry) -> Session {
+        match self {
+            Self::Unbound(choice) => Session::unbound(time, choice.id()),
+            Self::Bound(choice) => {
+                let suite = choice.id();
+                let offer = Offer::new(0, vec![suite]);
+                let binding = verify_binding(&offer, &offer, suite, registry)
+                    .expect("a known suite in a matching offer must verify");
+                Session::bound(time, binding)
+            }
+        }
+    }
+}
+
+impl fmt::Display for EvidenceChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unbound(choice) => write!(f, "unbound({choice})"),
+            Self::Bound(choice) => write!(f, "bound({})", choice.choice()),
+        }
     }
 }
 
@@ -397,8 +456,7 @@ enum Op {
         peer: u8,
         step: TimeStep,
         authenticated: bool,
-        suite: SuiteChoice,
-        binding_verified: bool,
+        evidence: EvidenceChoice,
     },
     Reset {
         peer: u8,
@@ -427,11 +485,10 @@ impl fmt::Display for Op {
                 peer,
                 step,
                 authenticated,
-                suite,
-                binding_verified,
+                evidence,
             } => write!(
                 f,
-                "observe(peer={peer}, dt={step}, authenticated={authenticated}, suite={suite}, binding_verified={binding_verified})"
+                "observe(peer={peer}, dt={step}, authenticated={authenticated}, evidence={evidence})"
             ),
             Self::Reset { peer, step } => {
                 write!(f, "reset(peer={peer}, dt={step})")
@@ -462,16 +519,13 @@ fn operation_universe(universe: Universe) -> Vec<Op> {
             for peer in peers.iter().copied() {
                 for step in TimeStep::ALL {
                     for authenticated in [false, true] {
-                        for suite in SuiteChoice::ALL {
-                            for binding_verified in [false, true] {
-                                ops.push(Op::Observe {
-                                    peer,
-                                    step,
-                                    authenticated,
-                                    suite,
-                                    binding_verified,
-                                });
-                            }
+                        for evidence in EvidenceChoice::ALL {
+                            ops.push(Op::Observe {
+                                peer,
+                                step,
+                                authenticated,
+                                evidence,
+                            });
                         }
                     }
                 }
@@ -485,15 +539,15 @@ fn operation_universe(universe: Universe) -> Vec<Op> {
         Universe::Capacity2Reduced => {
             for peer in peers.iter().copied() {
                 for step in TimeStep::ALL {
-                    for (suite, binding_verified) in
-                        [(SuiteChoice::Classical, true), (SuiteChoice::Pq3, false)]
-                    {
+                    for evidence in [
+                        EvidenceChoice::Bound(KnownSuiteChoice::Classical),
+                        EvidenceChoice::Unbound(SuiteChoice::Pq3),
+                    ] {
                         ops.push(Op::Observe {
                             peer,
                             step,
                             authenticated: true,
-                            suite,
-                            binding_verified,
+                            evidence,
                         });
                     }
                 }
@@ -623,8 +677,8 @@ fn model_session_event(peer: u8, session: &Session, kind: EventKind) -> AuditEve
     AuditEvent {
         peer,
         time: session.time,
-        suite: session.suite,
-        binding_verified: session.binding_verified,
+        suite: session.suite(),
+        binding_verified: session.binding_verified(),
         kind,
     }
 }
@@ -702,11 +756,11 @@ impl ReferenceModel {
     /// The structure here is declarative: compute the session's security
     /// facts, collect every applicable finding, then mutate state only after
     /// the accept decision is known.
-    fn observe(&mut self, peer: u8, session: Session) -> ReferenceOutcome {
+    fn observe(&mut self, peer: u8, session: Session, authenticated: bool) -> ReferenceOutcome {
         let now = session.time;
-        let known_level = model_suite_level(session.suite);
+        let known_level = model_suite_level(session.suite());
         let level = known_level.unwrap_or(0);
-        let bound = session.binding_verified && known_level.is_some();
+        let bound = session.binding_verified() && known_level.is_some();
         let mut events = Vec::new();
         let mut refused = false;
 
@@ -735,7 +789,7 @@ impl ReferenceModel {
             );
         }
 
-        if !session.identity_authenticated {
+        if !authenticated {
             events.push(model_session_event(
                 peer,
                 &session,
@@ -1033,6 +1087,7 @@ fn update_evidence_epochs(
     after: &ReferenceModel,
     peer: u8,
     session: Session,
+    authenticated: bool,
     verdict: Verdict,
 ) {
     if verdict != Verdict::Accept {
@@ -1049,17 +1104,17 @@ fn update_evidence_epochs(
     // An accepted authenticated session consumes a stale record before
     // learning. Unauthenticated and refused sessions leave that record in
     // place, so its evidence epoch survives a later backward clock step.
-    if session.identity_authenticated
+    if authenticated
         && let Some(old_pin) = before.records[peer_index(peer)]
         && is_stale(&after.policy, &old_pin, session.time)
     {
         epochs.clear(peer);
     }
 
-    let level = model_suite_level(session.suite).unwrap_or(0);
-    let bound = session.binding_verified && model_suite_level(session.suite).is_some();
+    let level = model_suite_level(session.suite()).unwrap_or(0);
+    let bound = session.binding_verified() && model_suite_level(session.suite()).is_some();
     let evidence = level > 0 || bound;
-    if session.identity_authenticated && evidence && after.records[peer_index(peer)].is_some() {
+    if authenticated && evidence && after.records[peer_index(peer)].is_some() {
         epochs.record(peer, level);
     }
 }
@@ -1215,25 +1270,27 @@ impl Harness {
         let Op::Observe {
             peer,
             authenticated,
-            suite: suite_choice,
-            binding_verified,
+            evidence,
             ..
         } = op
         else {
             unreachable!("apply_observe received a non-observation operation")
         };
-        let session = Session {
-            time: self.now,
-            identity_authenticated: authenticated,
-            suite: suite_choice.id(),
-            binding_verified,
-        };
-        let known_level = model_suite_level(session.suite);
-        let effectively_bound = session.binding_verified && known_level.is_some();
+        let session = evidence.session(self.now, &self.registry);
+        let known_level = model_suite_level(session.suite());
+        let effectively_bound = session.binding_verified() && known_level.is_some();
         let live_pin_before = self.store.pin(&peer, self.now);
 
-        let actual = self.store.observe(&peer, &session, &self.registry);
-        let expected = self.model.observe(peer, session);
+        let actual = if authenticated {
+            let authenticated_peer = AuthenticatedPeer::authenticate_with(&peer, |_| true)
+                .expect("model check peer is authenticated");
+            self.store
+                .observe(&authenticated_peer, &session, &self.registry)
+        } else {
+            self.store
+                .observe_unauthenticated(&peer, &session, &self.registry)
+        };
+        let expected = self.model.observe(peer, session, authenticated);
 
         check!(
             actual.verdict == expected.verdict,
@@ -1301,7 +1358,7 @@ impl Harness {
         }
 
         if authenticated
-            && !binding_verified
+            && !session.binding_verified()
             && let (Some(suite_level), Some(pin)) = (known_level, live_pin_before)
             && suite_level < pin.level
         {
@@ -1330,6 +1387,7 @@ impl Harness {
             &self.model,
             peer,
             session,
+            authenticated,
             expected.verdict,
         );
         self.check_state()
@@ -1440,7 +1498,7 @@ fn run_policy(scenario: PolicyScenario, extra_depth: usize) -> Result<PolicyRepo
     let depth = scenario.depth + extra_depth;
     let ops = operation_universe(scenario.universe);
     let expected_branching = match scenario.universe {
-        Universe::Standard => 147,
+        Universe::Standard => 123,
         Universe::Capacity2Reduced => 49,
     };
     assert_eq!(
