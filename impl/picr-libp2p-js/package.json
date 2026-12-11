@@ -1,0 +1,30 @@
+{
+  "name": "picr-libp2p-js",
+  "version": "0.1.0",
+  "description": "PICR learned-floor prototype for js-libp2p connection encrypters",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@libp2p/interface": "3.4.0",
+    "@libp2p/noise": "17.0.12",
+    "@libp2p/tls": "3.1.17",
+    "picr-js": "file:../picr-js"
+  },
+  "devDependencies": {
+    "@libp2p/crypto": "5.2.1",
+    "@libp2p/tcp": "11.0.34",
+    "@libp2p/yamux": "8.0.12",
+    "@multiformats/multiaddr": "13.0.3",
+    "libp2p": "3.5.6"
+  }
+}
