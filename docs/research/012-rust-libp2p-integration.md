@@ -170,9 +170,10 @@ protocol id directly (per spec section 3: `/noise` = 0x001d,
   `&CommonState` (upgrade.rs:107, :138, :146-153), so after the upgrade
   a caller can do
   `stream.get_ref().1.negotiated_key_exchange_group().map(|g| g.name())`
-  and get `NamedGroup::X25519MLKEM768` or `NamedGroup::X25519`. The
-  `NamedGroup` discriminant is the IANA codepoint, which maps one to
-  one onto `SuiteId`. No upstream change is needed for suite
+  and get `NamedGroup::X25519MLKEM768` or `NamedGroup::X25519`.
+  `u16::from(named_group)` gives the IANA codepoint, which maps one to
+  one onto `SuiteId` (an `as u16` cast does not compile, because
+  `NamedGroup` has an `Unknown(u16)` variant). No upstream change is needed for suite
   reporting on TLS.
 - Offer carrier: the self-signed libp2p certificate already carries a
   signed extension (`P2P_EXT_OID` 1.3.6.1.4.1.53594.1.1,
@@ -279,7 +280,7 @@ impl<T> SessionEvidence for libp2p_tls::TlsStream<T> {
         self.get_ref()
             .1
             .negotiated_key_exchange_group()
-            .map(|g| g.name() as u16)
+            .map(|g| u16::from(g.name()))
     }
     fn binding_verified(&self) -> bool {
         false // no BP-T or BP-C profile for TLS yet

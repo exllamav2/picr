@@ -69,9 +69,12 @@ path.
 
 Each sample is a single `observe`, not a batch. When the store is full,
 `learn` runs `purge` before deciding whether the new peer can be
-pinned. The store keeps a lower bound on the earliest time any record
-can go stale, so the O(n) scan only runs when at least one record may
-be stale.
+pinned. The store keeps a conservative lower bound on the earliest
+time any record can go stale and skips the O(n) scan before that time.
+The bound is not raised when a record is refreshed, so a scan can still
+run and find nothing. Each scan recomputes the bound exactly from the
+records that remain, so after a scan that finds nothing, the next one
+cannot run before the earliest real expiry.
 
 | store state | ns per observe |
 |-------------|---------------:|

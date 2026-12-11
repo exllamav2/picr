@@ -9,14 +9,15 @@ who want post quantum key exchange without quietly losing it later.
 ## The problem
 
 libp2p picks its security protocol with multistream-select, in
-plaintext, before the handshake starts. The initiator sends an ordered
-list of protocol ids, the responder picks one, and only then does the
-authenticated handshake run. Today a peer might announce
+plaintext, before the handshake starts. The dialer proposes protocol
+ids one at a time, in its order of preference, and the listener
+answers `na` ("not available") until it accepts one. Only then does
+the authenticated handshake run. Today a dialer might propose
 `/noise-mlkem768-hfs/0.1.0` (the draft post quantum Noise in PR 727)
-ahead of plain `/noise`. An active man in the middle can simply delete
-the hybrid entry from the announcement. Both sides then fall back to
-classical X25519 and neither one notices, because nothing in the
-handshake covers the list. The attacker records the traffic now and,
+before plain `/noise`. An active man in the middle can answer `na` to
+the hybrid proposal on the listener's behalf. Both sides then fall
+back to classical X25519 and neither one notices, because nothing in
+the handshake covers the negotiation. The attacker records the traffic now and,
 if a large quantum computer ever exists, decrypts it later. This is
 the harvest now, decrypt later attack, and it applies to any protocol
 that picks its suite in plaintext and never authenticates the choice.
@@ -48,8 +49,10 @@ them, and compare the result against the suite that actually ran.
 `expected` walks the initiator's offer in order and picks the first
 suite the responder also offered, that the shared registry knows, and
 whose post quantum level meets the larger of the two `min_pq_level`
-values. If `verify` does not match, the handshake aborts before any
-application data. Nothing is transmitted as a claim; the selection is
+values. `verify` takes the offers in (initiator, responder) order on
+both sides, so hosts call `verify_as` with their own role and it puts
+them in that order. If the result does not match, the handshake aborts
+before any application data. Nothing is transmitted as a claim; the selection is
 recomputed, never signalled.
 
 ```mermaid
@@ -58,15 +61,16 @@ sequenceDiagram
     participant M as MITM
     participant B as Responder
     Note over A,B: today: plaintext announcement, attacker strips hybrid
-    A->>M: offer list (plaintext)
-    M->>B: stripped list
-    B-->>A: classical suite negotiated, no alarm
+    A->>M: propose hybrid (plaintext)
+    M-->>A: forged na
+    A->>B: propose /noise
+    B-->>A: accept, classical runs, no alarm
     Note over A,B: with PICR: offers bound into the Noise transcript
     A->>B: Noise msg 1
     B->>A: msg 2 + responder offer (authenticated)
     A->>B: msg 3 + initiator offer (authenticated)
-    A->>A: verify(own offer, peer offer, actual)
-    B->>B: verify(own offer, peer offer, actual)
+    A->>A: verify_as(Initiator, own offer, peer offer, actual)
+    B->>B: verify_as(Responder, own offer, peer offer, actual)
     alt offers match what ran
         A->>B: application data
     else stripped or tampered
