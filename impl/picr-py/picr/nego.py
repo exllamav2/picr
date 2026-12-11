@@ -113,6 +113,8 @@ def verify_as(
     passing (mine, theirs) to verify on both sides makes the two peers
     check different things.
     """
+    if not isinstance(role, Role):
+        raise TypeError(f"role must be a Role, got {type(role).__name__}")
     if role is Role.Initiator:
         return verify(local, remote, actual, reg)
     return verify(remote, local, actual, reg)

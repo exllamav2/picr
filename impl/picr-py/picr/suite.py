@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-from ._validation import require_u8, require_u16
+from ._validation import require_bool, require_u8, require_u16
 
 # Opaque suite identifier (Rust u16). Per threat T5 a suite id commits
 # to its parameter sizes, so two strengths never share an id.
@@ -91,6 +91,7 @@ class SuiteRegistry:
                     f"suite info must be a SuiteInfo, got {type(info).__name__}"
                 )
             require_u8("pq_level", info.pq_level)
+            require_bool("is_hybrid", info.is_hybrid)
             if any(t == s for t, _ in entries[:i]):
                 raise DuplicateSuite(s)
             if info.pq_level > MAX_PQ_LEVEL:

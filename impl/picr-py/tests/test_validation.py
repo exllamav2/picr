@@ -218,6 +218,20 @@ class OfferValidationTests(unittest.TestCase):
         self.assertEqual(encoded.hex(), "00020502ffff11ec")
         self.assertEqual(picr.Offer.decode(encoded), offer)
 
+    def test_decode_rejects_non_bytes_like_input(self) -> None:
+        # bytes(4) would be four zero bytes, so ints must not be coerced.
+        for bad in (4, 5, "0002", None, [0, 2, 0, 0]):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.Offer.decode(bad)
+
+    def test_decode_accepts_bytes_like_input(self) -> None:
+        offer = picr.Offer.new(0, [HYBRID])
+        encoded = offer.encode()
+        for buf in (encoded, bytearray(encoded), memoryview(encoded)):
+            with self.subTest(kind=type(buf).__name__):
+                self.assertEqual(picr.Offer.decode(buf), offer)
+
 
 class SuiteRegistryValidationTests(unittest.TestCase):
     def test_constructor_rejects_non_integer_and_bool_suite_ids(self) -> None:
@@ -245,6 +259,12 @@ class SuiteRegistryValidationTests(unittest.TestCase):
     def test_constructor_rejects_non_suite_info_values(self) -> None:
         with self.assertRaises(TypeError):
             picr.SuiteRegistry([(CLASSICAL, object())])
+
+    def test_constructor_rejects_non_bool_is_hybrid(self) -> None:
+        for bad in (1, 0, "yes", None):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.SuiteRegistry([(CLASSICAL, picr.SuiteInfo(1, bad))])
 
     def test_constructor_rejects_non_integer_and_bool_pq_levels(self) -> None:
         for bad in (1.5, "1", None, True, False):
@@ -313,6 +333,19 @@ class NegoValidationTests(unittest.TestCase):
             with self.subTest(value=bad):
                 with self.assertRaises(ValueError):
                     picr.verify(offer, offer, bad, reg)
+
+    def test_verify_as_rejects_invalid_role(self) -> None:
+        # Review 4 F1: a non Role used to fall through to the responder
+        # branch, accepting the responder preferred classical suite.
+        reg = registry()
+        local = picr.Offer.new(0, [HYBRID, CLASSICAL])
+        remote = picr.Offer.new(0, [CLASSICAL, HYBRID])
+        with self.assertRaises(picr.Mismatch):
+            picr.verify_as(picr.Role.Initiator, local, remote, CLASSICAL, reg)
+        for bad in ("initiator", "Initiator", None, 0, 1, True):
+            with self.subTest(role=bad):
+                with self.assertRaises(TypeError):
+                    picr.verify_as(bad, local, remote, CLASSICAL, reg)
 
     def test_verify_as_rejects_invalid_actual_suite(self) -> None:
         reg = registry()

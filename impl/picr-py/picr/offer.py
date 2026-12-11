@@ -107,7 +107,12 @@ class Offer:
         """Strict decode followed by validate. A failure here is a
         present-but-malformed binding and aborts in every policy mode
         (R4)."""
-        r = _Reader(bytes(buf))
+        if not isinstance(buf, (bytes, bytearray, memoryview)):
+            raise TypeError(
+                f"offer bytes must be bytes-like, got {type(buf).__name__}"
+            )
+        buf = bytes(buf)
+        r = _Reader(buf)
         picr_version = r.u16()
         min_pq_level = r.u8()
         n = r.u8()
