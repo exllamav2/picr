@@ -75,6 +75,16 @@ traces through it when `go` is on PATH. Rust stays the reference. See
 cd picr-go && go test ./...
 ```
 
+## picr-libp2p-go
+
+A prototype go-libp2p security transport wrapper (its own Go module,
+go-libp2p v0.52.0) built on `picr-go`. It reads the negotiated TLS
+group from `crypto/tls` and feeds each Noise or TLS session to one
+mutex guarded pin store keyed by peer ID. QUIC bypasses this wrapper
+and there is no per handshake binding yet; see
+`picr-libp2p-go/README.md` and
+`docs/research/014-go-libp2p-integration.md`.
+
 ## picr-libp2p-py
 
 A prototype downgrade guard for py-libp2p built on `picr-py`: it wraps

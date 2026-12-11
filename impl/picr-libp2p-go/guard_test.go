@@ -1,0 +1,276 @@
+package picrlibp2p
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/core/sec"
+)
+
+const testTime picr.Time = 1_000_000
+
+const (
+	hybridNoiseProtocol = "/noise-mlkem768-hfs/0.1.0"
+	plainNoiseProtocol  = "/noise"
+)
+
+func newTestGuard(t *testing.T, policy picr.PinPolicy, options ...GuardOption) *Guard {
+	t.Helper()
+	options = append([]GuardOption{WithClock(func() picr.Time { return testTime })}, options...)
+	guard, err := NewGuard(policy, options...)
+	if err != nil {
+		t.Fatalf("new guard: %v", err)
+	}
+	return guard
+}
+
+func observeForTest(guard *Guard, peerID peer.ID, protocolID string) picr.Outcome[peer.ID] {
+	return guard.observe(newFakeSecureConn(peerID), protocol.ID(protocolID))
+}
+
+func hasFinding(events []picr.AuditEvent[peer.ID], peerID peer.ID, match func(picr.FindingEvent) bool) bool {
+	for _, event := range events {
+		if event.Peer != peerID {
+			continue
+		}
+		finding, ok := event.Kind.(picr.FindingEvent)
+		if ok && match(finding) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestLearnedFloorAndRefuseDecision(t *testing.T) {
+	// The hybrid Noise protocol id is unit-test plumbing here. The real
+	// cryptographic evidence test uses TLS in integration_test.go.
+	policy := picr.DefaultPinPolicy()
+	policy.OnWeakened = picr.ActionRefuse
+	guard := newTestGuard(t, policy)
+	peerID := randomPeerID(t)
+
+	first := observeForTest(guard, peerID, hybridNoiseProtocol)
+	if first.Verdict != picr.VerdictAccept {
+		t.Fatalf("first verdict %s; want Accept", first.Verdict)
+	}
+	pin, ok := guard.Pin(peerID)
+	if !ok {
+		t.Fatal("hybrid session did not create a pin")
+	}
+	if pin.Level != 3 || pin.Binding {
+		t.Fatalf("pin is level %d binding %t; want level 3 binding false", pin.Level, pin.Binding)
+	}
+	advice := guard.BeforeDial(peerID)
+	if advice.RequiredPQLevel != 3 || advice.BindingExpected {
+		t.Fatalf("advice is level %d binding %t; want level 3 binding false", advice.RequiredPQLevel, advice.BindingExpected)
+	}
+
+	lowered := observeForTest(guard, peerID, plainNoiseProtocol)
+	if lowered.Verdict != picr.VerdictRefuse {
+		t.Fatalf("lowered verdict %s; want Refuse", lowered.Verdict)
+	}
+	want := func(event picr.FindingEvent) bool {
+		finding, ok := event.Finding.(picr.SuiteWeakened)
+		return ok && finding.Pinned == 3 && finding.Actual == 0 && event.Action == picr.ActionRefuse
+	}
+	if !hasFinding(lowered.Events, peerID, want) {
+		t.Fatalf("lowered outcome lacks refused SuiteWeakened finding: %#v", lowered.Events)
+	}
+
+	drained := guard.DrainEvents()
+	if len(drained) != len(first.Events)+len(lowered.Events) {
+		t.Fatalf("drained %d events; want %d", len(drained), len(first.Events)+len(lowered.Events))
+	}
+}
+
+func TestPlainNoiseIsNotEvidence(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+
+	outcome := observeForTest(guard, peerID, plainNoiseProtocol)
+	if outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("verdict %s; want Accept", outcome.Verdict)
+	}
+	if _, ok := guard.Pin(peerID); ok {
+		t.Fatal("plain Noise created a pin")
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 0 {
+		t.Fatalf("required level %d; want 0", got)
+	}
+}
+
+func TestStaticPinRefusesBelowFloor(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	if err := guard.SetStaticPin(peerID, 3); err != nil {
+		t.Fatalf("set static pin: %v", err)
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("required level %d; want 3", got)
+	}
+
+	outcome := observeForTest(guard, peerID, plainNoiseProtocol)
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("verdict %s; want Refuse", outcome.Verdict)
+	}
+	want := func(event picr.FindingEvent) bool {
+		finding, ok := event.Finding.(picr.BelowStaticPin)
+		return ok && finding.Pinned == 3 && finding.Actual == 0 && event.Action == picr.ActionRefuse
+	}
+	if !hasFinding(outcome.Events, peerID, want) {
+		t.Fatalf("outcome lacks refused BelowStaticPin finding: %#v", outcome.Events)
+	}
+}
+
+func TestExportRestoreRoundTrip(t *testing.T) {
+	original := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	observeForTest(original, peerID, hybridNoiseProtocol)
+
+	exported := original.ExportPins()
+	if len(exported) != 1 {
+		t.Fatalf("exported %d pins; want 1", len(exported))
+	}
+	fresh := newTestGuard(t, picr.DefaultPinPolicy())
+	if !fresh.RestorePin(peerID, exported[peerID]) {
+		t.Fatal("restore rejected an exported pin")
+	}
+	if got := fresh.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("restored required level %d; want 3", got)
+	}
+}
+
+func TestBindingExpectedPassthrough(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	if guard.BindingExpected(peerID) {
+		t.Fatal("empty store unexpectedly expects binding")
+	}
+	pin := picr.Pin{Level: 0, Binding: true, LastRefreshed: testTime}
+	if !guard.RestorePin(peerID, pin) {
+		t.Fatal("restore rejected a binding pin")
+	}
+	if !guard.BindingExpected(peerID) {
+		t.Fatal("restored binding pin is not expected")
+	}
+	advice := guard.BeforeDial(peerID)
+	if !advice.BindingExpected {
+		t.Fatal("dial advice is not expecting binding")
+	}
+}
+
+func TestCustomSuiteMapperIsUsed(t *testing.T) {
+	// This label is unit-test plumbing only. No hybrid cryptography runs here.
+	mapper := func(protocolID protocol.ID, _ sec.SecureConn) (picr.SuiteID, bool) {
+		if protocolID != "/private-security/1.0" {
+			return 0, false
+		}
+		return picr.GroupX25519MLKEM768, true
+	}
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(mapper))
+	peerID := randomPeerID(t)
+
+	outcome := observeForTest(guard, peerID, "/private-security/1.0")
+	if outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("verdict %s; want Accept", outcome.Verdict)
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("required level %d; want 3", got)
+	}
+}
+
+func TestUnknownProtocolReportsUnknownSuite(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+
+	outcome := observeForTest(guard, peerID, "/future-security/1.0")
+	want := func(event picr.FindingEvent) bool {
+		_, ok := event.Finding.(picr.SuiteUnknown)
+		return ok
+	}
+	if !hasFinding(outcome.Events, peerID, want) {
+		t.Fatalf("outcome lacks SuiteUnknown: %#v", outcome.Events)
+	}
+	if _, ok := guard.Pin(peerID); ok {
+		t.Fatal("unknown suite created a pin")
+	}
+}
+
+func TestResetQueuesAuditEvent(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	observeForTest(guard, peerID, hybridNoiseProtocol)
+	_ = guard.DrainEvents()
+
+	event, ok := guard.Reset(peerID)
+	if !ok {
+		t.Fatal("reset did not find the pin")
+	}
+	if _, ok := event.Kind.(picr.Reset); !ok {
+		t.Fatalf("reset event kind %T; want picr.Reset", event.Kind)
+	}
+	drained := guard.DrainEvents()
+	if len(drained) != 1 {
+		t.Fatalf("drained %d reset events; want 1", len(drained))
+	}
+	if _, ok := guard.Pin(peerID); ok {
+		t.Fatal("pin survived reset")
+	}
+}
+
+func TestAuditChannelFullDropsNewEvents(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(1))
+	firstPeer := randomPeerID(t)
+	secondPeer := randomPeerID(t)
+
+	observeForTest(guard, firstPeer, "/future-security/1.0")
+	observeForTest(guard, secondPeer, "/future-security/1.0")
+
+	if got := guard.DroppedEvents(); got != 1 {
+		t.Fatalf("dropped event count %d; want 1", got)
+	}
+	drained := guard.DrainEvents()
+	if len(drained) != 1 {
+		t.Fatalf("drained %d events; want bounded capacity 1", len(drained))
+	}
+	if drained[0].Peer != firstPeer {
+		t.Fatal("the queued event was not the first audit event")
+	}
+	if got := guard.DroppedEvents(); got != 1 {
+		t.Fatalf("dropped event count changed after drain to %d", got)
+	}
+}
+
+func TestRefusedErrorNamesFindings(t *testing.T) {
+	peerID := randomPeerID(t)
+	suite := picr.SuiteID(picr.GroupX25519)
+	outcome := picr.Outcome[peer.ID]{
+		Verdict: picr.VerdictRefuse,
+		Events: []picr.AuditEvent[peer.ID]{
+			{
+				Peer:            peerID,
+				Time:            10,
+				Suite:           &suite,
+				BindingVerified: false,
+				Kind: picr.FindingEvent{
+					Finding: picr.SuiteWeakened{Pinned: 3, Actual: 0},
+					Action:  picr.ActionRefuse,
+				},
+			},
+		},
+	}
+	err := &RefusedError{Peer: peerID, Protocol: plainNoiseProtocol, Outcome: outcome}
+	if !errors.Is(err, ErrRefused) {
+		t.Fatal("RefusedError does not match ErrRefused")
+	}
+	text := err.Error()
+	for _, part := range []string{"picr pin store refused session", "/noise", "SuiteWeakened", "Refuse"} {
+		if !strings.Contains(text, part) {
+			t.Fatalf("refusal error %q does not contain %q", text, part)
+		}
+	}
+}

@@ -60,6 +60,21 @@ jobs:
       - run: go test ./...
       - run: go test -run='^$' -fuzz=FuzzDecodeOffer -fuzztime=30s
 
+  libp2p-go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-libp2p-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+
   libp2p-rs:
     runs-on: ubuntu-latest
     defaults:
