@@ -1,7 +1,8 @@
 """Prototype PICR downgrade guard for py-libp2p.
 
 picr_libp2p.guard is the libp2p-free core; picr_libp2p.adapter wraps a
-py-libp2p TransportUpgrader. Both run on the picr package
+py-libp2p TransportUpgrader and installs the QUIC swarm hook in
+picr_libp2p.quic. The implementation is built on the picr package
 (impl/picr-py).
 """
 

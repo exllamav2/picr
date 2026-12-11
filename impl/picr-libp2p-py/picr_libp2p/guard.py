@@ -36,12 +36,14 @@ from picr import (
     verify_as,
 )
 
-# libp2p security protocol ids to PICR suite ids (spec draft v0.2
-# section 3, the normative libp2p mapping table). A value of None means
-# the suite is reported per session: for /tls/1.0.0 the suite is the TLS
-# group the TLS stack negotiated, passed to after_handshake() as
-# tls_group. A protocol id absent from the map is an unknown suite,
-# level 0, which the store reports as SuiteUnknown.
+# libp2p security protocol ids to PICR suite ids. The Noise and TLS
+# entries are the normative libp2p mapping in spec draft v0.2 section 3.
+# The two QUIC entries are prototype-local transport keys: draft v0.2
+# does not define QUIC rows yet, but QUIC uses TLS 1.3 for key exchange,
+# so they reuse the same per-session negotiated-group rule. A value of
+# None means the suite is reported per session as tls_group. A protocol
+# id absent from the map is an unknown suite, level 0, which the store
+# reports as SuiteUnknown.
 DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = {
     # X25519 only.
     "/noise": group.X25519,
@@ -53,6 +55,10 @@ DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = {
     "/noise-mlkem768-hfs/0.3.0": group.X25519_MLKEM768,
     # The suite is the negotiated TLS group, supplied per session.
     "/tls/1.0.0": None,
+    # QUIC runs TLS 1.3 inside the transport. The suite is likewise the
+    # negotiated TLS group, supplied per session.
+    "/quic-v1": None,
+    "/quic": None,
 }
 
 
@@ -107,14 +113,15 @@ class DowngradeGuard:
         """Map a negotiated libp2p security protocol id to a PICR suite.
 
         Returns None when the protocol is unknown to this guard, or when
-        it is /tls/1.0.0 and no negotiated group was reported. Both are
-        level 0 and produce a SuiteUnknown finding.
+        the protocol reports its suite per session and no negotiated
+        group was reported. Both are level 0 and produce a SuiteUnknown
+        finding.
         """
-        suite = self.protocol_suites.get(protocol_id)
-        if suite is None:
-            if protocol_id == "/tls/1.0.0":
-                return tls_group
+        if protocol_id not in self.protocol_suites:
             return None
+        suite = self.protocol_suites[protocol_id]
+        if suite is None:
+            return tls_group
         return suite
 
     def before_dial(
@@ -133,12 +140,13 @@ class DowngradeGuard:
         True only for protocols whose suite the mapping fixes up front:
         their selection follows initiator preference order, which is
         the only selection rule the generic expected() predicate models
-        (spec section 5). /tls/1.0.0 reports its suite per session and
-        TLS 1.3 group selection may follow server preference and key
-        share availability, so no BP-T style check is defined for it; a
-        TLS profile would have to define its own expected and none
-        exists yet (spec sections 5 and 6). Protocols the mapping does
-        not know have no suite and so nothing to verify.
+        (spec section 5). /tls/1.0.0 and QUIC report their suites per
+        session, and TLS 1.3 group selection may follow server
+        preference and key share availability, so no BP-T style check is
+        defined for them; a TLS profile would have to define its own
+        expected and none exists yet (spec sections 5 and 6). Protocols
+        the mapping does not know have no suite and so nothing to
+        verify.
         """
         if protocol_id is None:
             return False
@@ -159,11 +167,12 @@ class DowngradeGuard:
         it against the suite that actually ran. Raises picr.NegoError on
         a mismatch, a malformed offer, when no mutual suite exists, when
         the role is not a real picr.Role, or when no binding profile is
-        defined for the transport (today: /tls/1.0.0, where group
-        selection is not initiator-ordered). A caller whose transport
-        lacks a profile must record the session unbound rather than run
-        this predicate; a caller facing a mismatch or malformed offer
-        must abort before application data. Returns the verified suite.
+        defined for the transport (today: /tls/1.0.0 and QUIC, where
+        group selection is not initiator-ordered). A caller whose
+        transport lacks a profile must record the session unbound rather
+        than run this predicate; a caller facing a mismatch or malformed
+        offer must abort before application data. Returns the verified
+        suite.
         """
         if not isinstance(role, Role):
             raise picr.NegoError(

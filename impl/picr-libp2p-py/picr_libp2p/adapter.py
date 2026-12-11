@@ -50,6 +50,10 @@ hooks the upstream change would provide. The module only duck-types
 them, so no libp2p import is needed for the wrapper itself. The one
 place a real libp2p symbol is wanted, install() checking for a Swarm,
 imports it lazily.
+
+QUIC bypasses this upgrader path entirely. install() delegates that
+transport-specific work to picr_libp2p.quic, which wraps Swarm.add_conn
+after certificate peer verification and before swarm registration.
 """
 
 from __future__ import annotations
@@ -61,6 +65,7 @@ import picr
 from picr import Offer, Outcome, Role, Verdict
 
 from .guard import DowngradeGuard
+from .quic import install_add_conn_hook as install_quic_add_conn_hook
 
 logger = logging.getLogger(__name__)
 
@@ -431,4 +436,7 @@ def install(network: Any, guard: DowngradeGuard) -> GuardedUpgrader:
         raise TypeError(f"expected a Swarm, got {type(network)!r}")
     wrapped = GuardedUpgrader(network.upgrader, guard)
     network.upgrader = wrapped
+    wrapped.quic_transports = install_quic_add_conn_hook(
+        network, guard, DowngradeRefused
+    )
     return wrapped

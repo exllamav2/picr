@@ -1,0 +1,337 @@
+"""QUIC observation hooks for the py-libp2p downgrade guard.
+
+QUIC does not pass through TransportUpgrader.upgrade_security in
+py-libp2p: the transport is already authenticated and multiplexed. Both
+QUIC paths instead converge in Swarm.add_conn after py-libp2p has
+verified the peer identity on the QUIC certificate. This module wraps
+that single point, before SwarmConn starts the stream accept loop that
+dispatches application streams.
+
+aioquic 1.9.3 computes the negotiated TLS group but does not retain it
+in public post-handshake state. The capture below is prototype surgery:
+it records the group whose key exchange computation succeeds, on the
+TLS context performing that handshake. It never reads the offered group
+list. If these private methods are absent, capture degrades to an
+unreadable suite (None), which the pin store treats as unknown. Other
+changes to their behavior are unsupported prototype risk.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import logging
+import threading
+import weakref
+from typing import Any, Optional
+
+from picr import Outcome, Verdict
+
+from .guard import DowngradeGuard
+
+logger = logging.getLogger(__name__)
+
+QUIC_V1_PROTOCOL_ID = "/quic-v1"
+QUIC_DRAFT29_PROTOCOL_ID = "/quic"
+QUIC_PROTOCOL_NAMES = frozenset(
+    {"quic-v1", "quic", QUIC_V1_PROTOCOL_ID, QUIC_DRAFT29_PROTOCOL_ID}
+)
+
+_GROUP_ATTRIBUTE = "picr_negotiated_group"
+_capture_lock = threading.Lock()
+_capture_local = threading.local()
+_capture_installed = False
+_observed_outcomes: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _group_value(value: Any) -> Optional[int]:
+    """Coerce an IANA TLS group codepoint, or return None."""
+    try:
+        group_value = int(value)
+    except (TypeError, ValueError):
+        return None
+    if 0 <= group_value <= 0xFFFF:
+        return group_value
+    return None
+
+
+def _remember_group(context: Any, value: Any) -> None:
+    group_value = _group_value(value)
+    if group_value is not None:
+        setattr(context, _GROUP_ATTRIBUTE, group_value)
+
+
+def _install_aioquic_group_capture() -> bool:
+    """Install the process-wide aioquic group capture once.
+
+    Returns False when this aioquic version lacks the private methods
+    the capture relies on. In that case QUIC sessions still run, but the
+    guard sees an unknown suite rather than an offered group.
+    """
+    global _capture_installed
+    if _capture_installed:
+        return True
+    with _capture_lock:
+        if _capture_installed:
+            return True
+        try:
+            from aioquic import tls
+        except Exception as exc:
+            logger.warning(
+                "aioquic is not importable; QUIC suite unreadable: %s", exc
+            )
+            return False
+
+        try:
+            original_handle_message = tls.Context.handle_message
+            original_complete = tls.KeyExchange.complete
+            raw_respond = tls.KeyExchange.__dict__["respond"]
+            if not isinstance(raw_respond, classmethod):
+                raise AttributeError(
+                    "aioquic KeyExchange.respond is not a classmethod"
+                )
+            original_respond = raw_respond.__func__
+        except (AttributeError, KeyError) as exc:
+            logger.warning(
+                "aioquic TLS internals changed; QUIC suite unreadable: %s", exc
+            )
+            return False
+
+        @functools.wraps(original_handle_message)
+        def handle_message_with_capture(
+            self: Any, input_data: bytes, output_buf: Any
+        ) -> Any:
+            # KeyExchange.complete and KeyExchange.respond run
+            # synchronously inside handle_message. A thread-local marks
+            # which TLS context is performing that handshake.
+            had_prior = hasattr(_capture_local, "context")
+            prior = getattr(_capture_local, "context", None)
+            _capture_local.context = self
+            try:
+                return original_handle_message(self, input_data, output_buf)
+            finally:
+                if had_prior:
+                    _capture_local.context = prior
+                else:
+                    try:
+                        del _capture_local.context
+                    except AttributeError:
+                        pass
+
+        @functools.wraps(original_complete)
+        def complete_with_capture(self: Any, peer_key_share: bytes) -> bytes:
+            # Client side: complete runs only for the group the server
+            # selected in ServerHello. Record it only after the key
+            # exchange computation itself succeeds.
+            shared_secret = original_complete(self, peer_key_share)
+            context = getattr(_capture_local, "context", None)
+            key_share = getattr(self, "key_share", None)
+            if context is not None and key_share:
+                _remember_group(context, key_share[0])
+            return shared_secret
+
+        def respond_with_capture(
+            cls: type, group: int, peer_key_share: bytes
+        ) -> tuple[bytes, tuple[int, bytes]]:
+            # Server side: respond runs for the selected group. The
+            # hybrid implementation recursively runs its classical
+            # component, so only the outermost call is the negotiated
+            # group; the recursive X25519 call is a component, not the
+            # TLS group codepoint.
+            depth = getattr(_capture_local, "respond_depth", 0)
+            _capture_local.respond_depth = depth + 1
+            try:
+                result = original_respond(cls, group, peer_key_share)
+            finally:
+                _capture_local.respond_depth = depth
+            if depth == 0:
+                context = getattr(_capture_local, "context", None)
+                if context is not None:
+                    _remember_group(context, group)
+            return result
+
+        tls.Context.handle_message = handle_message_with_capture
+        tls.KeyExchange.complete = complete_with_capture
+        tls.KeyExchange.respond = classmethod(respond_with_capture)
+        _capture_installed = True
+        logger.debug("installed aioquic negotiated group capture")
+        return True
+
+
+def negotiated_group(connection: Any) -> Optional[int]:
+    """The negotiated QUIC TLS group, or None when unreadable."""
+    native = getattr(connection, "_quic", None)
+    tls_context = getattr(native, "tls", None)
+    return _group_value(getattr(tls_context, _GROUP_ATTRIBUTE, None))
+
+
+def protocol_id_for(connection: Any) -> str:
+    """Map the negotiated QUIC wire version to the guard protocol id."""
+    native = getattr(connection, "_quic", None)
+    wire_version = getattr(native, "_version", None)
+    if wire_version == 0x00000001:
+        return QUIC_V1_PROTOCOL_ID
+    return QUIC_DRAFT29_PROTOCOL_ID
+
+
+def verified_remote_peer_id(connection: Any) -> Any:
+    """The canonical authenticated peer ID accessor, without fallback."""
+    getter = getattr(connection, "remote_peer_id", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter()
+    except Exception:
+        return None
+
+
+def remote_peer_id(connection: Any) -> Any:
+    peer = verified_remote_peer_id(connection)
+    if peer is not None:
+        return peer
+    return getattr(connection, "peer_id", None)
+
+
+def observe_connection(connection: Any, guard: DowngradeGuard) -> Outcome[str]:
+    """Feed one post-verification QUIC connection into the pin store.
+
+    identity_authenticated is true only when py-libp2p's QUIC connection
+    reports that certificate peer verification succeeded and a remote
+    peer ID exists. QUIC carries no PICR offer binding in py-libp2p, so
+    binding_verified is always false.
+    """
+    authenticated_peer = verified_remote_peer_id(connection)
+    peer = authenticated_peer
+    if peer is None:
+        peer = getattr(connection, "peer_id", None)
+    peer_str = str(peer) if peer is not None else "unknown"
+    verified = getattr(connection, "is_peer_verified", False) is True
+    authenticated = verified and authenticated_peer is not None
+    return guard.after_handshake(
+        peer_str,
+        protocol_id_for(connection),
+        authenticated,
+        False,
+        tls_group=negotiated_group(connection),
+    )
+
+
+async def close_connection(connection: Any) -> None:
+    close = getattr(connection, "close", None)
+    if not callable(close):
+        return
+    result = close()
+    if inspect.isawaitable(result):
+        await result
+
+
+async def enforce_connection(
+    connection: Any,
+    guard: DowngradeGuard,
+    refused_error: type,
+) -> Outcome[str]:
+    """Observe and close a QUIC connection when the verdict is Refuse."""
+    peer = remote_peer_id(connection)
+    peer_str = str(peer) if peer is not None else "unknown"
+    try:
+        outcomes = _observed_outcomes.get(connection)
+    except TypeError:
+        outcomes = None
+    outcome = outcomes.get(id(guard)) if outcomes is not None else None
+    new_observation = outcome is None
+    if outcome is None:
+        try:
+            outcome = observe_connection(connection, guard)
+        except BaseException:
+            await close_connection(connection)
+            raise
+        # Concurrent duplicate add_conn calls for the same object must not
+        # turn one handshake into two pin-store observations. If the
+        # connection cannot be weakly referenced it is simply not memoized.
+        if outcomes is None:
+            outcomes = {}
+            try:
+                _observed_outcomes[connection] = outcomes
+            except TypeError:
+                outcomes = None
+        if outcomes is not None:
+            outcomes[id(guard)] = outcome
+    if new_observation:
+        for event in outcome.events:
+            logger.info("picr audit %s", event)
+    if outcome.verdict is Verdict.Refuse:
+        await close_connection(connection)
+        raise refused_error(peer_str, outcome)
+    return outcome
+
+
+def is_quic_transport(transport: Any) -> bool:
+    """Duck-type check for py-libp2p's QUICTransport shape."""
+    protocols = getattr(transport, "protocols", None)
+    if not callable(protocols):
+        return False
+    try:
+        names = {str(name) for name in protocols()}
+    except Exception:
+        return False
+    return bool(names.intersection(QUIC_PROTOCOL_NAMES))
+
+
+def is_quic_connection(connection: Any) -> bool:
+    """Whether a muxed connection is py-libp2p's QUIC connection shape."""
+    if getattr(connection, "_quic", None) is None:
+        return False
+    return is_quic_transport(getattr(connection, "_transport", None))
+
+
+def _registered_quic_transports(network: Any) -> int:
+    manager = getattr(network, "transport_manager", None)
+    get_transports = getattr(manager, "get_transports", None)
+    if not callable(get_transports):
+        return 0
+    return sum(
+        1 for transport in get_transports() if is_quic_transport(transport)
+    )
+
+
+def install_add_conn_hook(
+    network: Any,
+    guard: DowngradeGuard,
+    refused_error: type,
+) -> int:
+    """Wrap Swarm.add_conn as the single QUIC observation point.
+
+    py-libp2p verifies the QUIC certificate peer identity before either
+    dial returns or the listener invokes the swarm inbound handler. Both
+    paths then converge in add_conn, before SwarmConn starts accepting
+    application streams. Returns the number of registered transports that
+    look like QUIC, which is also a signal that group capture had a
+    reason to be installed.
+    """
+    quic_transports = _registered_quic_transports(network)
+    if quic_transports == 0:
+        return 0
+
+    capture_installed = _install_aioquic_group_capture()
+    if not capture_installed:
+        logger.warning(
+            "QUIC sessions will be observed with an unreadable suite"
+        )
+
+    original_add_conn = getattr(network, "add_conn", None)
+    if not callable(original_add_conn):
+        return quic_transports
+    if getattr(original_add_conn, "_picr_quic_wrapped", False):
+        return quic_transports
+
+    @functools.wraps(original_add_conn)
+    async def guarded_add_conn(
+        muxed_conn: Any, direction: str = "unknown"
+    ) -> Any:
+        if is_quic_connection(muxed_conn):
+            await enforce_connection(muxed_conn, guard, refused_error)
+        return await original_add_conn(muxed_conn, direction)
+
+    guarded_add_conn._picr_quic_wrapped = True  # type: ignore[attr-defined]
+    network.add_conn = guarded_add_conn
+    return quic_transports

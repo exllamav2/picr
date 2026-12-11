@@ -92,7 +92,7 @@ class GuardTest(unittest.TestCase):
         an unknown suite: level 0, SuiteUnknown."""
         guard = self.make_guard()
         out = guard.after_handshake(
-            "peer-unknown", "/quic-v1", True, False, now=T0
+            "peer-unknown", "/future-sec/1.0", True, False, now=T0
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         kinds = {type(f) for f in findings(out)}
@@ -171,6 +171,31 @@ class GuardTest(unittest.TestCase):
         """Without a reported group /tls/1.0.0 is an unknown suite."""
         guard = self.make_guard()
         out = guard.after_handshake("peer-tls2", TLS, True, False, now=T0)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.SuiteUnknown, kinds)
+
+    def test_quic_group_reported(self) -> None:
+        """QUIC takes its suite from the negotiated TLS group."""
+        guard = self.make_guard()
+        out = guard.after_handshake(
+            "peer-quic-map",
+            "/quic-v1",
+            True,
+            False,
+            tls_group=X25519_MLKEM768,
+            now=T0,
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        pin = guard.pin("peer-quic-map", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_quic_group_unreported(self) -> None:
+        """Without a reported group QUIC is an unknown suite."""
+        guard = self.make_guard()
+        out = guard.after_handshake(
+            "peer-quic-unknown", "/quic-v1", True, False, now=T0
+        )
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteUnknown, kinds)
 
