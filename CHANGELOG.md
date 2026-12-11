@@ -27,6 +27,7 @@ The typed evidence API is not part of this branch. It lives on branch
 - JavaScript: `impl/picr-libp2p-js`, a prototype `ConnectionEncrypter` wrapper for js-libp2p 3.5.6 Noise and TLS; a real TLS dial pins 0x11ec at level 3 and a later Noise session is refused with `SuiteWeakened` before the muxer; inbound TLS reports no suite on Node 26 (2268c72)
 - Python: `impl/picr-libp2p-py`, a prototype py-libp2p downgrade guard with a `DowngradeGuard` pin store and a `GuardedUpgrader` that checks each upgraded connection before the muxer runs (020d5ae)
 - Python: the guard adapter fails closed on malformed offers and TLS identity, and verifies the TLS `SignedKey` and cross checks the peer ID (00c54d2, 5485f88)
+- Python: the guard observes py-libp2p QUIC sessions before stream dispatch, reading the group aioquic selected from its private key exchange methods; real hosts pin 0x11ec and refuse a server forced to X25519 (0b61a90)
 - Interop harness: `tools/interop` connects the Go and Rust guards to each other over real TLS in both directions; stock Go and Rust TLS agree on X25519MLKEM768 and a later Noise only session is refused with `SuiteWeakened` (04b1a5d)
 
 ### Testing and verification
@@ -41,7 +42,7 @@ The typed evidence API is not part of this branch. It lives on branch
 
 - Explainer: a five minute `docs/explainer.md` for readers coming from libp2p/specs#727, linked from the README (f958b75, cc7f7e8)
 - Integration guide: `docs/integration-guide.md` with Rust and Python examples, common mistakes, a host checklist, and per stack rows for py-libp2p, go-libp2p, and js-libp2p (c1c2bb2, f1ae8b8, d21c6b1)
-- Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907)
+- Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907), 016 py-libp2p QUIC (0b61a90)
 - Spec: section 10 points at the JSON vectors and both ports (8642baf); section 9 gains a SHOULD for skipping the stale scan (58d0e9f); ports listed in section 10 (9fb0368, 0aebe99)
 - Benchmarks: `docs/benchmarks.md` records Rust numbers (58d0e9f) and Go numbers beside a same session Rust rerun (66289fe)
 
