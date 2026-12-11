@@ -73,6 +73,7 @@ libp2p stack, no production use. Expect the design to change.
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
 | `impl/picr-py` | Python port of the core, checked against the same vectors. |
+| `impl/picr-go` | Go port of the core (standard library only), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
 | `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
 | `tests/vectors/` | Language neutral JSON test vectors both implementations run. |

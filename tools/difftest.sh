@@ -58,6 +58,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+go_replay=0
+gobin="$traces/picr-difftest"
+if command -v go >/dev/null 2>&1; then
+    echo "building picr-difftest"
+    (cd "$root/impl/picr-go" && go build -o "$gobin" ./cmd/picr-difftest)
+    go_replay=1
+fi
+
 passing_seeds=0
 failing_seeds=0
 failed_seed_list=()
@@ -85,13 +93,34 @@ print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["
     total_nego_verify=$((total_nego_verify + nego_verify))
     total_decode_cases=$((total_decode_cases + decode_cases))
 
+    python_ok=0
+    go_ok=1
     if (cd "$pyroot" && PICR_DIFF_TRACES="$trace" python3 tests/test_differential.py >"$log" 2>&1); then
+        python_ok=1
+    fi
+    go_log="$traces/seed-$seed.go.log"
+    if ((go_replay)); then
+        go_ok=0
+        if "$gobin" "$trace" >"$go_log" 2>&1; then
+            go_ok=1
+        fi
+    fi
+
+    if ((python_ok && go_ok)); then
         echo "seed $seed: ok ($pin_cases cases, $pin_steps steps)"
         passing_seeds=$((passing_seeds + 1))
     else
         echo "seed $seed: FAILED" >&2
-        sed -n '1,120p' "$log" >&2
-        echo "seed $seed: full log is $log" >&2
+        if ((python_ok == 0)); then
+            echo "python replay log:" >&2
+            sed -n '1,120p' "$log" >&2
+            echo "seed $seed: full python log is $log" >&2
+        fi
+        if ((go_replay && go_ok == 0)); then
+            echo "go replay log:" >&2
+            sed -n '1,120p' "$go_log" >&2
+            echo "seed $seed: full go log is $go_log" >&2
+        fi
         failing_seeds=$((failing_seeds + 1))
         failed_seed_list+=("$seed")
     fi
@@ -105,6 +134,9 @@ echo "  pin steps: $total_pin_steps"
 echo "  nego expected cases: $total_nego_expected"
 echo "  nego verify cases: $total_nego_verify"
 echo "  offer decode cases: $total_decode_cases"
+if ((go_replay)); then
+    echo "  go replay: enabled"
+fi
 echo "  elapsed: ${SECONDS}s"
 
 if ((failing_seeds > 0)); then

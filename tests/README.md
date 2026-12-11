@@ -24,8 +24,8 @@ each one makes at least one test fail.
 
 `vectors/` holds language neutral JSON cases for the offer encoding,
 negotiation (`expected` and `verify`), the pin store, and the standard
-suite table, so a second implementation can run them; the Python port
-in `impl/picr-py` does. `json_vectors.rs` checks every case against the
+suite table, so other implementations can run them; the Python port
+in `impl/picr-py` and the Go port in `impl/picr-go` do. `json_vectors.rs` checks every case against the
 Rust code so the files cannot drift. `model_check.rs` is a bounded
 exhaustive check of the pin store against an independent reference
 model; its deeper run is `#[ignore]`d and run by hand.

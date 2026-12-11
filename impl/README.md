@@ -62,6 +62,19 @@ reference: if the two disagree, Rust is right. See `picr-py/README.md`.
 cd picr-py && python3 -m unittest discover -s tests
 ```
 
+## picr-go
+
+A Go port of `picr-core` (standard library only, Go 1.22 or newer) for
+Go hosts such as go-libp2p, whose TLS already negotiates
+X25519MLKEM768 by default. It runs the same JSON vectors, has a fuzz
+test for offer decoding, and `tools/difftest.sh` replays the Rust
+traces through it when `go` is on PATH. Rust stays the reference. See
+`picr-go/README.md` and `docs/research/014-go-libp2p-integration.md`.
+
+```
+cd picr-go && go test ./...
+```
+
 ## picr-libp2p-py
 
 A prototype downgrade guard for py-libp2p built on `picr-py`: it wraps
