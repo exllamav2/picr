@@ -161,8 +161,8 @@ protocol id directly (per spec section 3: `/noise` = 0x001d,
   (`transports/tls/Cargo.toml`). `crypto_provider(require_post_quantum)`
   (`transports/tls/src/lib.rs:45-52`) restricts `kx_groups` to
   `X25519MLKEM768` when set, surfaced as `Config::require_post_quantum`
-  (`transports/tls/src/upgrade.rs:72-80`). Strict mode for TLS already
-  exists and is merged.
+  (`transports/tls/src/upgrade.rs:72-80`). Strict mode for TLS is
+  merged on `main` but not in the libp2p 0.57.1 release.
 - The negotiated group is reachable today. rustls exposes
   `CommonState::negotiated_key_exchange_group() -> Option<&'static dyn
   SupportedKxGroup>` (confirmed on docs.rs for 0.23.46, and used by the
@@ -207,6 +207,9 @@ protocol id directly (per spec section 3: `/noise` = 0x001d,
   (`transports/quic/src/config.rs:80-89`), so the same crypto provider,
   the same X25519MLKEM768 preference, and the same
   `require_post_quantum` switch (config.rs:113-127) apply to QUIC.
+  This is on `main`; the released libp2p 0.57.1 (libp2p-tls 0.7.0,
+  libp2p-quic 0.14.0) has the X25519MLKEM768 preference but no
+  `require_post_quantum`, and keeps the QUIC TLS configs private.
 - Peer identity: `remote_peer_id`
   (`transports/quic/src/connection/connecting.rs:55-78`) downcasts
   `quinn::Connection::peer_identity()` to `Box<Vec<CertificateDer>>`

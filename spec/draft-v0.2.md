@@ -630,6 +630,14 @@ pins (see §9).
   which is level 0 and is never evidence. Set `identity_authenticated`
   and `binding_verified` only from the transport's and `verify`'s own
   results, never from offer contents.
+- Pass every authenticated session on every enabled transport to
+  `observe`, with the suite reported as `None` when the transport
+  cannot say which one ran. A transport whose sessions never reach
+  `observe` MUST be treated as unguarded: the global floor, static
+  pins and learned pins do not apply to it, and the host MUST NOT
+  describe it as protected. A host that needs those guarantees
+  disables such a transport or observes its sessions as unknown,
+  which refuses them wherever a floor or static pin applies.
 
 ## 8. Threat model
 

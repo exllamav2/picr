@@ -227,7 +227,10 @@ WebTransport has no negotiated-group API. WebRTC has only the very new
 `RTCTransportStats.tlsGroup` specification field, it was absent in the
 Firefox probe in research note 015, and js-libp2p does not read it. Do
 not read protection for TCP-style connections as protection for browser
-transports.
+transports. Treat them as unguarded: the global floor, static pins and
+learned pins do not apply to them (spec section 7.6). js-libp2p in Node
+has no QUIC transport, so on Node the unguarded transports are
+WebTransport and WebRTC only.
 
 ### The wrapper sees only the outcome
 

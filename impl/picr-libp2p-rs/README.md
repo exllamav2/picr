@@ -154,14 +154,33 @@ weakening. Whether pins should be keyed by `PeerId` alone or by
 This crate keys by `PeerId`, choosing the stronger cross-transport
 model; the spec also allows per-transport keys.
 
-### QUIC bypasses this hook
+### QUIC is unguarded
 
 QUIC is a complete libp2p transport and does not pass through the
 security upgrade authenticate step. This wrapper never observes QUIC
-sessions. WebRTC also bypasses this wrapper. Note 012 explains that
-quinn also does not expose the negotiated key exchange group through
-its public API, so even a separate QUIC observer could only report
-`suite: None` today.
+sessions, and WebRTC bypasses it too. Treat both as unguarded
+transports: the global floor, static pins and learned pins do not
+apply to them, so a peer pinned at level 3 over TCP can still run a
+classical QUIC session without any finding (spec section 7.6).
+
+In practice the gap is smaller than it sounds. libp2p-quic builds its
+TLS config with the same rustls provider as libp2p-tls, which prefers
+X25519MLKEM768, and TLS 1.3 authenticates both sides' group lists, so
+an on-path attacker cannot push two current rust-libp2p peers onto
+classical QUIC. The exposure is a peer whose QUIC stack is classical
+only, or a host whose floor or static pin silently does not cover
+QUIC.
+
+Note 012 explains that quinn does not expose the negotiated key
+exchange group through its public API, so even a separate QUIC
+observer could only report `suite: None` today, and an unknown suite
+is refused wherever a floor or static pin applies. A host that needs
+level 3 on every session should, with libp2p 0.57.1, disable the QUIC
+transport: `libp2p-quic` 0.14.0 keeps its TLS configs private and has
+no setting that restricts key exchange groups. rust-libp2p `main`
+(commit d27588fd, note 012) adds `Config::require_post_quantum`, which
+restricts TLS, and therefore QUIC, to X25519MLKEM768; once a release
+ships it, enabling it enforces level 3 inside the handshake itself.
 
 ### Other limits
 
