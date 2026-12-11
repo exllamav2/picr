@@ -745,7 +745,7 @@ store sequences (`pin.json`) and the standard table of §3
 `tests/vectors/`. A conforming implementation should run all of them.
 Two implementations do today: `impl/picr-core` (Rust, the reference)
 and `impl/picr-py` (Python). `tools/difftest.sh` replays random pin
-store and negotiation cases recorded from the Rust code through the
+store, negotiation and offer decode cases recorded from the Rust code through the
 Python port. If the JSON and this text ever disagree, this text wins
 and the JSON is a bug.
 
@@ -853,9 +853,11 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
   are covered by §10.2), V10 (no `policy_epoch`), V19 (no
   `rank_policy_id`; offer order is preference and any order is
   valid).
-- **Replaced by the pin store**: V5, V9, V18, V20, V21 and V22 map to
-  `SuiteWeakened`, `BindingLost`, `PostExpiryBelowPrior`, first
-  contact and pin expiry respectively;
+- **Replaced by the pin store**: V5, V9 and V18 (a peer running below
+  what it ran before) map to `SuiteWeakened`; V20 (classical first
+  contact) is accepted with no finding, since nothing is pinned yet;
+  V21 maps to `PostExpiryBelowPrior`; V22 holds because the pin only
+  moves on evidence, never with the clock;
   conformance tests for them belong in `tests/` against `PinStore`.
 - **Still conceptually valid, restated**: V1 (strip the strongest
   suite; `expected` selects the next mutual suite, see N-series), V6

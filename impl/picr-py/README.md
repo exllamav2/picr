@@ -15,7 +15,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests replay every case in `tests/vectors/` at the repo root
-(`offer.json`, `nego.json`, `pin.json` and `standard_registry.json`,
+(`offer.json`, `registry.json`, `nego.json`, `pin.json` and
+`standard_registry.json`,
 the same files the Rust crate is checked against), plus handwritten
 ports of the important Rust regression tests.
 

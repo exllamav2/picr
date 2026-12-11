@@ -8,7 +8,7 @@ The PICR specification.
   machine. The reasons are in `../docs/research/011-v0.2-redesign.md`;
   the draft opens with a list of changes from v0.1.
 - `draft-v0.1.md`: previous draft, superseded, kept for history. Backed
-  by research notes 003 to 009 in `../docs/research/`.
+  by research notes 003 to 010 in `../docs/research/`.
 
 Key changes from v0 to v0.1:
 

@@ -35,8 +35,11 @@ cargo test -p picr-core
 ```
 
 Tests live in `picr-core/tests/`: `vectors.rs` (conformance cases from
-the spec), `regressions.rs` (one test per bug found in v0.1 review, so
-they stay fixed) and `properties.rs` (property tests with proptest).
+the spec), `json_vectors.rs` (keeps `tests/vectors/*.json` in sync with
+the code), `regressions.rs` (one test per bug found in review, so they
+stay fixed), `properties.rs` (property tests with proptest) and
+`model_check.rs` (bounded exhaustive check of the pin store against an
+independent reference model).
 
 ## picr-demo
 
