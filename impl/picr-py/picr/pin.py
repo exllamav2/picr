@@ -46,6 +46,16 @@ import enum
 from dataclasses import dataclass, replace
 from typing import Dict, Generic, Iterator, List, Optional, Tuple, TypeVar
 
+from ._validation import (
+    U8_MAX,
+    U64_MAX,
+    USIZE_MAX,
+    is_int,
+    require_bool,
+    require_u8,
+    require_u16,
+    require_u64,
+)
 from .suite import MAX_PQ_LEVEL, SuiteId, SuiteRegistry
 
 # Seconds on the host's clock (Rust u64).
@@ -68,6 +78,63 @@ class Verdict(enum.Enum):
 
 class ConfigError(Exception):
     """Base class for pin configuration errors."""
+
+
+class InvalidConfigIntegerType(ConfigError, TypeError):
+    """A configuration field that is an integer in Rust was not one."""
+
+    def __init__(
+        self, field: str, value: object, maximum: int, type_name: str
+    ) -> None:
+        super().__init__(
+            f"{field} must be an integer in the {type_name} range "
+            f"0 to {maximum}, got {type(value).__name__}"
+        )
+        self.field = field
+        self.value = value
+        self.maximum = maximum
+        self.type_name = type_name
+
+
+class ConfigIntegerOutOfRange(ConfigError, ValueError):
+    """A configuration integer is outside its fixed width Rust domain."""
+
+    def __init__(
+        self, field: str, value: int, maximum: int, type_name: str
+    ) -> None:
+        super().__init__(
+            f"{field} must be in the {type_name} range 0 to {maximum}, "
+            f"got {value}"
+        )
+        self.field = field
+        self.value = value
+        self.maximum = maximum
+        self.type_name = type_name
+
+
+class InvalidActionType(ConfigError, TypeError):
+    """An action field was not a member of the Action enum."""
+
+    def __init__(self, field: str, value: object) -> None:
+        super().__init__(
+            f"{field} must be an Action member, got {value!r}"
+        )
+        self.field = field
+        self.value = value
+
+
+def _require_config_uint(
+    field: str, value: object, maximum: int, type_name: str
+) -> None:
+    if not is_int(value):
+        raise InvalidConfigIntegerType(field, value, maximum, type_name)
+    if value < 0 or value > maximum:
+        raise ConfigIntegerOutOfRange(field, value, maximum, type_name)
+
+
+def _require_action(field: str, value: object) -> None:
+    if not isinstance(value, Action):
+        raise InvalidActionType(field, value)
 
 
 class GlobalMinAboveMax(ConfigError):
@@ -114,6 +181,14 @@ class PinPolicy:
     capacity: int = 100_000
 
     def validate(self) -> None:
+        _require_config_uint(
+            "global_min_pq_level", self.global_min_pq_level, U8_MAX, "u8"
+        )
+        _require_action("on_weakened", self.on_weakened)
+        _require_action("on_binding_lost", self.on_binding_lost)
+        _require_action("on_unknown_suite", self.on_unknown_suite)
+        _require_config_uint("max_age", self.max_age, U64_MAX, "u64")
+        _require_config_uint("capacity", self.capacity, USIZE_MAX, "usize")
         if self.global_min_pq_level > MAX_PQ_LEVEL:
             raise GlobalMinAboveMax(self.global_min_pq_level)
         if self.max_age == 0:
@@ -140,6 +215,13 @@ class Session:
     # mere presence of an offer. A present but malformed or mismatched
     # offer must abort the connection before this point.
     binding_verified: bool
+
+    def __post_init__(self) -> None:
+        require_u64("time", self.time)
+        require_bool("identity_authenticated", self.identity_authenticated)
+        if self.suite is not None:
+            require_u16("suite", self.suite)
+        require_bool("binding_verified", self.binding_verified)
 
 
 class Finding:
@@ -315,18 +397,24 @@ class PinStore(Generic[K]):
     transport authenticates (in libp2p, the peer ID)."""
 
     def __init__(self, policy: PinPolicy) -> None:
-        policy.validate()
-        self._policy = policy
+        if not isinstance(policy, PinPolicy):
+            raise TypeError(
+                f"policy must be a PinPolicy, got {type(policy).__name__}"
+            )
+        copied = replace(policy)
+        copied.validate()
+        self._policy = copied
         self._pins: Dict[K, Pin] = {}
         self._static_pins: Dict[K, int] = {}
 
     def policy(self) -> PinPolicy:
-        return self._policy
+        return replace(self._policy)
 
     def set_static_pin(self, peer: K, level: int) -> None:
         """Operator configuration: this peer must always run at least
         `level`. Static pins never expire, are not affected by reset,
         and a violation always refuses."""
+        _require_config_uint("static pin level", level, U8_MAX, "u8")
         if level > MAX_PQ_LEVEL:
             raise StaticPinAboveMax(level)
         self._static_pins[peer] = level
@@ -481,6 +569,7 @@ class PinStore(Generic[K]):
     def reset(self, peer: K, now: Time) -> Optional[AuditEvent[K]]:
         """Operator action: forget everything learned about this peer.
         Static pins are configuration and are left alone."""
+        require_u64("now", now)
         p = self._pins.pop(peer, None)
         if p is None:
             return None
@@ -490,6 +579,7 @@ class PinStore(Generic[K]):
 
     def pin(self, peer: K, now: Time) -> Optional[Pin]:
         """The live pin for this peer, if any."""
+        require_u64("now", now)
         p = self._pins.get(peer)
         if p is None or _is_stale(self._policy, p, now):
             return None
@@ -530,6 +620,12 @@ class PinStore(Generic[K]):
         binding, refreshed in the future relative to `now`) or one that
         would exceed capacity. Beyond that, restoring trusts the storage
         it reads from: anyone who can write it can lower pins."""
+        if not isinstance(pin, Pin):
+            raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
+        require_u8("pin.level", pin.level)
+        require_bool("pin.binding", pin.binding)
+        require_u64("pin.last_refreshed", pin.last_refreshed)
+        require_u64("now", now)
         impossible = (
             pin.level > MAX_PQ_LEVEL
             or (pin.level == 0 and not pin.binding)

@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
+from ._validation import require_u8, require_u16
 from .suite import MAX_PQ_LEVEL, SuiteId
 
 PICR_VERSION = 2
@@ -126,7 +127,11 @@ class Offer:
     def validate(self) -> None:
         """Structural checks. Unknown suite ids are allowed: a newer
         peer may offer suites an older one has never heard of, and those
-        simply never match (spec v0.2 section 5)."""
+        simply never match (spec v0.2 section 5). Values outside the
+        fixed width integer domains Rust uses are type errors or value
+        errors before the structural checks."""
+        require_u16("picr_version", self.picr_version)
+        require_u8("min_pq_level", self.min_pq_level)
         if self.picr_version != PICR_VERSION:
             raise UnsupportedVersion(self.picr_version)
         if self.min_pq_level > MAX_PQ_LEVEL:
@@ -136,7 +141,8 @@ class Offer:
         if len(self.suites) > MAX_SUITES:
             raise TooManySuites(len(self.suites))
         seen = set()
-        for s in self.suites:
+        for index, s in enumerate(self.suites):
+            require_u16(f"suites[{index}]", s)
             if s in seen:
                 raise DuplicateSuite(s)
             seen.add(s)

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import enum
 
+from ._validation import require_u16
 from .offer import Offer, OfferError
 from .suite import SuiteId, SuiteRegistry
 
@@ -91,6 +92,7 @@ def verify(i: Offer, r: Offer, actual: SuiteId, reg: SuiteRegistry) -> SuiteId:
     whichever side calls it. Hosts should normally call verify_as,
     which takes the local role and orders them correctly.
     """
+    require_u16("actual", actual)
     e = expected(i, r, reg)
     if e == actual:
         return e

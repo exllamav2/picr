@@ -19,6 +19,23 @@ The tests replay every case in `tests/vectors/` at the repo root
 the same files the Rust crate is checked against), plus handwritten
 ports of the important Rust regression tests.
 
+## Input validation
+
+Python cannot rely on Rust's static types, so the port checks numeric,
+boolean, and enum domains at runtime. Suite ids must be integers in
+the u16 range, PQ levels in the u8 range, times in the u64 range, and
+capacity in the usize range. `bool` is not accepted as an integer,
+security flags must be real bools, and policy actions must be `Action`
+members.
+
+Well typed values that violate PICR rules keep the existing error types,
+such as `MinPqLevelOutOfRange` and `LevelAboveMax`. Values Rust could
+not represent raise `TypeError` or `ValueError`; for pin configuration
+those exceptions are `ConfigError` subclasses that also inherit from the
+builtin type. `PinStore` copies its policy on construction, and
+`policy()` returns a copy, so later mutation of a caller owned policy
+object cannot change store behavior.
+
 ## Layout
 
 Module by module, mirroring `impl/picr-core/src`:

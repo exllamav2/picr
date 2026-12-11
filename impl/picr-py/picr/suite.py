@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple
 
+from ._validation import require_u8, require_u16
+
 # Opaque suite identifier (Rust u16). Per threat T5 a suite id commits
 # to its parameter sizes, so two strengths never share an id.
 SuiteId = int
@@ -83,6 +85,12 @@ class SuiteRegistry:
     ) -> None:
         entries = list(suites)
         for i, (s, info) in enumerate(entries):
+            require_u16("suite id", s)
+            if not isinstance(info, SuiteInfo):
+                raise TypeError(
+                    f"suite info must be a SuiteInfo, got {type(info).__name__}"
+                )
+            require_u8("pq_level", info.pq_level)
             if any(t == s for t, _ in entries[:i]):
                 raise DuplicateSuite(s)
             if info.pq_level > MAX_PQ_LEVEL:
@@ -104,6 +112,7 @@ class SuiteRegistry:
         return cls(suites)
 
     def get(self, s: SuiteId) -> Optional[SuiteInfo]:
+        require_u16("suite id", s)
         for t, info in self._suites:
             if t == s:
                 return info
