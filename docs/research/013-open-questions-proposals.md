@@ -375,15 +375,41 @@ go-libp2p prepends muxers by default, so go to go TLS sessions would
 mostly fall in the uncovered case. That makes the cert extension
 option worth keeping open as the second signal.
 
+Second caveat, on the responder side (review 4, final pass). The
+responder cannot run a listener that knows only `/picr/bpc/1`. A
+legacy initiator proposes its muxer, for example `/yamux/1.0.0`, as
+the first post TLS proposal; a listener offering only `/picr/bpc/1`
+answers `na`, and multistream-select gives no way to hand that
+proposal back to the real muxer negotiation, so the responder ends up
+rejecting a muxer it supports. The responder therefore needs one
+listener that offers `/picr/bpc/1` and the real muxer ids together:
+if the initiator selects `/picr/bpc/1`, the confirm exchange runs and
+an ordinary muxer round follows; if it selects a muxer directly, the
+peer is legacy and the session continues unbound with that muxer
+already chosen. Muxer negotiation happens in the upgrader after the
+security wrapper returns (note 012 section 5, note 014 section 5), so
+a wrapper alone cannot own that listener. Two ways out: an upstream
+upgrader hook that lets the wrapper add a protocol to the muxer
+listener, or a wrapper that reads the first proposal itself and, if it
+is not `/picr/bpc/1`, hands the upgrader a connection that replays the
+consumed bytes (a prefix reader over the secured stream). The second
+needs no upstream change but makes the wrapper parse multistream
+framing, and it must be tested against each stack's lazy dialer
+behaviour, where the header and first proposal arrive together. The
+initiator side has no such problem: it proposes `/picr/bpc/1` first
+and moves on after `na` as any multistream dialer does.
+
 ### The profile
 
 - **Where it runs**: on the secured stream after the security upgrade
   returns and before the muxer or any application data. In
   rust-libp2p, inside the `PicrSecurity` wrapper from note 012 section
   5. In py-libp2p, inside `GuardedUpgrader.upgrade_security`. Both are
-  confirmed hook points. The first use of the stream is the
-  `/picr/bpc/1` negotiation above; only a peer that selected it ever
-  sees a frame.
+  confirmed hook points for the initiator. The first use of the
+  stream is the `/picr/bpc/1` negotiation above; only a peer that
+  selected it ever sees a frame. The responder half needs the combined
+  listener described in the second caveat above, which these hooks do
+  not provide on their own.
 - **Who**: both sides, once each. The role byte names the TLS role:
   0 = initiator (TLS client), 1 = responder (TLS server). These are
   TLS roles, not the section 5 initiator-order roles, because the

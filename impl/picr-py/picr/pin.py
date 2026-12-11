@@ -559,7 +559,16 @@ class PinStore(Generic[K]):
         self._pins[peer] = pin
 
     def _purge(self, now: Time, events: List[AuditEvent[K]]) -> int:
-        """Remove every stale record. Returns how many were removed."""
+        """Remove every stale record. Returns how many were removed.
+
+        _no_stale_before is a lower bound on the earliest time any
+        record can be stale, so the scan is skipped while now is below
+        it. The bound is conservative: inserts and restores only lower
+        it, and refreshes and removals (resets, purges, records replaced
+        on refresh) never raise it until the next full scan recomputes
+        it. It may therefore cause a scan that finds nothing, but must
+        never skip a scan that would find a stale record.
+        """
         if now < self._no_stale_before:
             return 0
         stale: List[Tuple[K, Pin]] = []
