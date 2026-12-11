@@ -262,7 +262,13 @@ Detection is the default: learned findings are logged, not refused
 (`PinPolicy(on_weakened=Refuse)` or a static pin turns that into
 prevention). First contact is unprotected by construction. Pins live in
 memory; persist them with `export_pins`/`restore_pin` or protection
-ends at restart. Keying by peer ID alone makes a proof on one
+ends at restart. The default clock clamps backwards steps of the system
+clock within one process; a host that persists pins must also supply a
+clock that does not go backwards across restarts. Audit events are not
+queued: each `after_handshake` outcome and each `reset` return value
+carries them, and the installed adapter only logs them at INFO, so a
+host that needs a durable audit trail must record them itself. Keying
+by peer ID alone makes a proof on one
 transport a requirement on all of them, which is the point and also an
 availability risk under `Refuse` for peers whose transports differ.
 

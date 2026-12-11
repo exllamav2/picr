@@ -17,12 +17,14 @@ py-libp2p specific wrapper lives in picr_libp2p.adapter.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
 import picr
 from picr import (
+    AuditEvent,
     Offer,
     Outcome,
     Pin,
@@ -81,6 +83,25 @@ class DialAdvice:
     binding_expected: bool
 
 
+
+def _monotonic_wall_clock() -> Callable[[], int]:
+    """Whole seconds of wall time that never go backwards within this
+    process: a backwards step of the system clock returns the largest
+    value already returned."""
+    lock = threading.Lock()
+    latest = 0
+
+    def now() -> int:
+        nonlocal latest
+        current = max(0, int(time.time()))
+        with lock:
+            if current > latest:
+                latest = current
+            return latest
+
+    return now
+
+
 class DowngradeGuard:
     """Per-peer downgrade detection for libp2p security sessions.
 
@@ -103,9 +124,11 @@ class DowngradeGuard:
         self.protocol_suites: Dict[str, Optional[SuiteId]] = dict(
             DEFAULT_PROTOCOL_SUITES if protocol_suites is None else protocol_suites
         )
-        # Seconds; the pin store treats backwards time as no time
-        # passing (spec section 7.6).
-        self._clock: Callable[[], int] = clock or (lambda: int(time.time()))
+        # Seconds. The default clamps backwards steps of the system
+        # clock within this process, like the Rust, Go and JS guards.
+        # It cannot keep time monotonic across restarts; a host that
+        # persists pins must supply a clock that does (spec section 7.6).
+        self._clock: Callable[[], int] = clock or _monotonic_wall_clock()
 
     def suite_for(
         self, protocol_id: str, tls_group: Optional[int] = None
@@ -239,11 +262,15 @@ class DowngradeGuard:
         `level`. A violation always refuses."""
         self.store.set_static_pin(peer_id, level)
 
-    def reset(self, peer_id: str, now: Optional[int] = None) -> None:
+    def reset(
+        self, peer_id: str, now: Optional[int] = None
+    ) -> Optional[AuditEvent[str]]:
         """Operator action: forget everything learned about this peer.
-        Static pins are configuration and are left alone."""
+        Static pins are configuration and are left alone. Returns the
+        Reset audit event, or None when there was no record; the host
+        should persist it like the events in an observe outcome."""
         t = self._clock() if now is None else now
-        self.store.reset(peer_id, t)
+        return self.store.reset(peer_id, t)
 
     def export_pins(self) -> Tuple[Tuple[str, Pin], ...]:
         """All pin records, for persistence across restarts."""

@@ -9,7 +9,8 @@ description = "Prototype PICR learned floor guard for py-libp2p"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 # Needs impl/picr-py installed from this repository. It is not listed
-# as a dependency because a different project may own the name on PyPI.
+# as a dependency because picr is not published on PyPI yet, so pip
+# could not resolve it.
 dependencies = []
 
 [project.optional-dependencies]

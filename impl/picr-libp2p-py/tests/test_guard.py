@@ -253,6 +253,32 @@ class GuardTest(unittest.TestCase):
         self.assertTrue(fresh.restore_pin(peer, pins[peer], now=T0 + 1))
         self.assertEqual(fresh.before_dial(peer, now=T0 + 1).required_pq_level, 3)
 
+    def test_reset_returns_audit_event(self) -> None:
+        """reset hands back the Reset event, like the other guards'
+        audit queues, instead of dropping it."""
+        guard = self.make_guard()
+        peer = "peer-reset"
+        self.assertIsNone(guard.reset(peer, now=T0))
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        event = guard.reset(peer, now=T0 + 1)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.peer, peer)
+        self.assertEqual(event.time, T0 + 1)
+        self.assertEqual(event.kind, picr.Reset(level=3, binding=True))
+        self.assertIsNone(guard.store.pin(peer, T0 + 1))
+
+    def test_default_clock_never_goes_backwards(self) -> None:
+        """A backwards step of the system clock is clamped within the
+        process, as in the Rust, Go and JS guards."""
+        from unittest import mock
+
+        guard = DowngradeGuard()
+        readings = iter([1_100_000.0, 900_000.0, 1_100_005.5])
+        with mock.patch("picr_libp2p.guard.time.time", lambda: next(readings)):
+            self.assertEqual(guard._clock(), 1_100_000)
+            self.assertEqual(guard._clock(), 1_100_000)
+            self.assertEqual(guard._clock(), 1_100_005)
+
 
 if __name__ == "__main__":
     unittest.main()
