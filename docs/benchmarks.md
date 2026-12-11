@@ -131,3 +131,93 @@ beside the rest of a libp2p host's per-peer state.
   state after warmup is closer to the accept path plus an insert.
 - Memory figures are Linux `/proc` RSS on this machine; other platforms
   and allocators will differ.
+
+## Go port
+
+`impl/picr-go` is a Go port of `picr-core`. Its benchmarks are Go
+tests in [bench_test.go](../impl/picr-go/bench_test.go) and mirror the
+scenarios above. Two mechanical differences: Go benchmarks have no
+fixed iteration count, so the new peer case `Reset`s each batch of
+inserted keys outside the timed region to hold the store at its
+starting size, and the "full, all stale" case reports the median of 9
+timed reps like the Rust bench while "full, none stale" runs as a
+normal benchmark because the store state never changes. Reported
+values are medians of 5 `-count` runs.
+
+### How to run
+
+From the `impl/picr-go` directory:
+
+```text
+go test -run '^$' -bench . -benchmem -count 5
+```
+
+Source: [bench_test.go](../impl/picr-go/bench_test.go)
+
+Measured on 2026-12-11 on the same machine with the load average
+under 1, with the Rust numbers in each table rerun in the same session
+(`cargo run --release -p picr-core --example bench`) so both columns
+share conditions. An earlier Go run taken while other builds were
+running read several times slower; these numbers replace it.
+
+- CPU: AMD Ryzen 5 5600X 6-Core Processor
+- go: go1.27.4 linux/amd64; rustc 1.100.1
+- Timer: the `testing` package clock, `-benchmem` for allocations.
+
+### Offer encode and decode
+
+| suites per offer | encode (ns/op, Rust / Go) | decode (ns/op, Rust / Go) | Go allocs/op, encode and decode |
+|-----------------:|--------------------------:|--------------------------:|--------------------------------:|
+| 1                |               16.9 / 12.4 |               16.4 / 14.7 |                               1 |
+| 4                |               18.9 / 19.4 |               21.8 / 23.8 |                               1 |
+| 16               |               75.5 / 77.0 |               87.4 / 88.1 |                               1 |
+
+### Negotiation check
+
+| operation | ns/op (Rust / Go) | Go allocs/op |
+|-----------|------------------:|-------------:|
+| `Verify`, 3 suites per offer, `StandardRegistry()` | 19.0 / 16.1 | 0 |
+
+### PinStore.Observe
+
+Same store setup as the Rust bench: pins at PQ level 3 with binding
+set, sessions authenticated and reporting a known suite.
+
+| scenario | 1k peers (ns/op, Rust / Go) | 100k peers (ns/op, Rust / Go) | Go allocs/op |
+|----------|-----------------------------:|-------------------------------:|-------------:|
+| new peer (insert + Raised/BindingPinned events) | 115.2 / 196.6 | 107.6 / 235.0 | 5 |
+| known peer, live pin (accept, no events) | 60.6 / 60.5 | 59.5 / 61.3 | 0 |
+| known peer, SuiteWeakened + BindingLost events | 39.4 / 156.5 | 38.3 / 144.6 | 7 |
+
+### Capacity edge (default capacity 100,000)
+
+| store state | ns per observe (Rust / Go) | Go allocs/op |
+|-------------|---------------------------:|-------------:|
+| full, all records stale (purge removes all, then insert) | 1,516,655 / 10,988,551 | 100,032 |
+| full, none stale (no scan, StoreFull event) | 381 / 61 | 2 |
+
+The Rust figure for the none stale row times one observe per rep with
+`Instant`, so it includes the timer's own cost; the Go figure is an
+amortized benchmark loop. Both show the same thing: a full store with
+nothing stale no longer pays an O(n) scan.
+
+### Memory per stored pin
+
+Rust reports VmRSS growth of about 65 bytes per peer over 100k pins.
+The Go benchmark reports `runtime.MemStats` HeapAlloc growth after a
+GC on each side, which measures live heap rather than resident pages.
+
+- Go heap growth filling 100k peers: about 73.5 bytes per peer.
+
+### Go versus Rust
+
+On the paths that run on every handshake the two are level: offer
+encode and decode, `Verify`, and the accept path for a known peer are
+within a few nanoseconds of each other, and Go allocates once per
+encode or decode and not at all for `Verify` or accept. The gap is in
+the paths that emit audit events. Go builds each event as an
+allocated value, so a new peer costs about 2x the Rust time, the
+weakened path about 4x, and the all stale purge about 7x (11 ms versus
+1.5 ms for 100k expired records, one event per removed record). Every
+per handshake figure stays well under a microsecond, which is
+negligible next to the key exchange itself.
