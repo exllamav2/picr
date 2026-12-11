@@ -1,0 +1,301 @@
+# PICR integration guide
+
+For an engineer adding PICR to a transport or a libp2p implementation.
+Read `spec/draft-v0.2.md` first; this guide is the practical half. It
+covers where the two PICR calls sit in a handshake, how to build an
+offer, how to fill a `Session`, policy choices, a conformance
+checklist, and per-stack notes. The reference code is `impl/picr-core`
+(Rust) and `impl/picr-py` (Python). Where the two disagree, Rust is
+correct.
+
+## 1. The two calls and where they go
+
+PICR adds two calls to a transport's handshake path.
+
+- `verify_as` is per handshake. It runs after both peers' offers are
+  authenticated and before the first application byte in either
+  direction (spec §5). On the initiator it runs as soon as the
+  responder's offer arrives, before the initiator sends anything it
+  would regret (R3). On the responder it runs when the initiator's
+  offer arrives. Any error aborts the session: a malformed offer, no
+  mutual suite, or a mismatch between the recomputed selection and
+  what the transport ran.
+- `PinStore::observe` is once per completed handshake, in the same
+  window before application data. It is keyed by the authenticated
+  peer identity and returns a verdict plus audit events. On `Refuse`
+  the host closes the connection.
+
+In the demo's Noise profile (binding profile BP-T, spec §6) the
+responder's offer rides in message 2 and the initiator's in message 3,
+each covered by the handshake transcript and that peer's static key.
+The initiator verifies between message 2 and message 3; the responder
+verifies after message 3.
+
+Annotated Rust, adapted from `impl/picr-demo/src/main.rs`:
+
+```rust
+use picr_core::*;
+
+// Startup, once: the shared suite table. SuiteRegistry::standard_with
+// adds private use entries for experiments.
+let reg = SuiteRegistry::standard();
+let mut pins = PinStore::new(PinPolicy::default()).expect("valid policy");
+
+// The local offer: the suites this transport actually proposes on the
+// wire, most preferred first.
+let my_suites = vec![group::X25519_MLKEM768, group::X25519];
+reg.check_own_offer(&my_suites).expect("only known suites");
+let my_offer = Offer::new(0, my_suites);
+
+// Inside the handshake. `peer_bytes` is the offer payload the peer
+// sent inside the authenticated transcript. `actual` is the suite the
+// transport negotiated, not the one you offered.
+let peer_offer = Offer::decode(&peer_bytes).map_err(|e| abort(e))?;
+let suite = verify_as(Role::Initiator, &my_offer, &peer_offer, actual, &reg)
+    .map_err(|e| abort(e))?;   // abort the handshake on any error
+let binding_verified = true;   // set only because verify_as returned Ok
+
+// After the handshake completes and identity is known, still before
+// application data. `peer_id` is the identity the transport
+// authenticated (in libp2p, the peer ID).
+let session = Session {
+    time: now(),
+    identity_authenticated: peer_authenticated, // from the transport
+    suite: Some(suite),
+    binding_verified,
+};
+let out = pins.observe(&peer_id, &session, &reg);
+for ev in &out.events {
+    persist_audit_event(ev);   // process events before acting (§7.6)
+}
+if out.verdict == Verdict::Refuse {
+    close_connection();
+}
+```
+
+The equivalent Python (`impl/picr-py`, which validates types strictly:
+`Session` flags must be real bools, `suite` an int in the u16 range or
+`None`, `time` in the u64 range, and `bool` is not accepted as an
+integer):
+
+```python
+import picr
+from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group, verify_as
+
+reg = picr.SuiteRegistry.standard()
+pins = PinStore(PinPolicy())
+
+my_suites = [group.X25519_MLKEM768, group.X25519]
+assert reg.check_own_offer(my_suites) is None
+my_offer = Offer.new(0, my_suites)
+
+# Inside the handshake, before application data.
+peer_offer = Offer.decode(peer_bytes)      # OfferError aborts
+try:
+    suite = verify_as(Role.Initiator, my_offer, peer_offer, actual, reg)
+except picr.NegoError:
+    abort()                                # abort the handshake
+binding_verified = True                    # only because verify_as returned
+
+# Once per completed handshake.
+out = pins.observe(peer_id, Session(
+    time=now(),
+    identity_authenticated=peer_authenticated,
+    suite=suite,
+    binding_verified=binding_verified,
+), reg)
+for ev in out.events:
+    persist_audit_event(ev)
+if out.verdict is Verdict.Refuse:
+    close_connection()
+```
+
+## 2. Building offers
+
+- Start from `SuiteRegistry::standard()`. It is the shared table every
+  deployment agrees on (spec §3). Add entries only with
+  `SuiteRegistry::standard_with`, and only for private use codepoints
+  in `group::PRIVATE_USE_START` to `group::PRIVATE_USE_END` or for
+  newly assigned public groups. Private use ids are never used between
+  organisations.
+- Run `check_own_offer(&suites)` at startup against the exact list you
+  will advertise. A host MUST NOT offer a suite its own registry does
+  not know (spec §5): the skip rule in `expected` only works when both
+  registries know every suite in the intersection, and a host that
+  breaks the rule aborts honest handshakes. Ship registry updates no
+  later than the transport support they describe.
+- `min_pq_level` is your floor. 0 means the offer itself never refuses
+  a suite. For prevention on the dialer side, set it from
+  `pins.required_pq_level(&peer, now)` before dialing (spec §7.4);
+  `expected` then cannot settle below what this peer has run before,
+  and the handshake aborts instead of downgrading.
+- `suites` is 1 to 64 ids, no duplicates, in preference order, most
+  preferred first. The order is the preference: any permutation is a
+  different offer, and the initiator's order picks among mutually
+  acceptable suites. Order by descending `pq_level` where you can
+  (spec §5): an unbound session below a pin is flagged regardless of
+  whose preference caused it, so do not make your own ordering the
+  reason a weaker suite ran.
+- The advertised offer MUST equal what was actually offered on the
+  wire (R2). Build it from the same list the transport proposes, not
+  from a separate config that can drift.
+
+## 3. Filling `Session` correctly
+
+Every field is a host security assertion, not a transport claim
+(spec §7.6).
+
+- `identity_authenticated`: set only from the transport's
+  authentication result for the peer identity. In libp2p this is the
+  peer ID check inside the handshake, never "we dialed this peer".
+- `binding_verified`: set only from `verify_as` returning `Ok`. It
+  means both offers rode inside the authenticated transcript and the
+  recomputed selection matched what ran.
+- `suite`: `Some(id)` only for the suite the transport reports
+  actually negotiated. If the transport cannot say, pass `None`; the
+  store treats it as level 0 and emits `SuiteUnknown`.
+- `time`: a clock that does not go backwards, including across
+  restarts.
+
+Common mistakes, each a real failure mode:
+
+- **Setting `binding_verified` because an offer was present.**
+  Presence is not verification. A malformed offer aborts (R4), a
+  mismatched one aborts, and an unattacked session still has to pass
+  `verify_as`. Marking presence as verified records binding evidence
+  the store then trusts, and a later honest peer that never binds
+  reports `BindingLost` forever.
+- **Calling `verify` with own offer first on the responder.**
+  `verify` takes `(initiator, responder)` on both sides, because the
+  initiator's order decides the selection. Passing `(mine, theirs)` on
+  both sides makes the two peers compute different `expected` values
+  and abort honest handshakes (spec §5). Use `verify_as` with your
+  role.
+- **Reporting unauthenticated sessions as authenticated.** The store
+  skips all per-peer state only when `identity_authenticated` is
+  false (spec §7.2 rule 1). Reporting true lets an impostor who
+  completed a handshake under the wrong key write into the victim's
+  pin, which is exactly the store poisoning T10 rules out.
+- **Reporting the offered suite instead of the negotiated one.**
+  Evidence is what ran, not what was offered. Reporting the offer
+  inflates the watermark on a session that never ran the stronger
+  suite, and hides the downgrade the pin exists to catch.
+- **Using a wall clock that can jump.** Backwards time is treated as
+  no time passing, so pins stop refreshing. A forward jump expires
+  pins early, and a far future timestamp makes a pin last until the
+  clock catches up; the store cannot detect either (spec §7.6, §9).
+
+## 4. Policy choices
+
+`PinPolicy` defaults to detection: `global_min_pq_level` 0, all three
+learned actions `Log`, `max_age` 180 days, `capacity` 100,000. Only
+`BelowGlobalFloor` and `BelowStaticPin` always refuse; learned
+findings log by default because refusing on a learned pin breaks
+connections when a peer legitimately rolls back (go-libp2p issue 142,
+spec §7.1).
+
+- `on_weakened = Refuse`: enforce the learned watermark. Refuses a
+  peer that honestly rolled back, so pair it with `reset` as the
+  operator escape.
+- `on_binding_lost = Refuse`: refuse a peer that stops binding its
+  offer. Locks out peers whose transports differ in binding support
+  unless you key by `(peer, transport)`; see below.
+- `on_unknown_suite = Refuse`: refuse every session whose suite the
+  transport cannot report. On stacks where some transports cannot
+  report a suite (QUIC today, stdlib-ssl TLS in py-libp2p), this
+  refuses them all.
+- `global_min_pq_level`: a hard floor for everyone, always enforced.
+  A nonzero value refuses all classical peers.
+- `set_static_pin(peer, level)`: operator configuration, applies from
+  first contact, never expires, survives `reset`, and a violation
+  always refuses. This is the answer for peers that matter before any
+  history exists; first contact is otherwise unprotected (spec §9).
+- `max_age` and `capacity`: pins expire lazily after `max_age`
+  unrefreshed; a longer value protects longer and also keeps lockout
+  risk longer. Identities are cheap, so an attacker can fill the
+  store: capacity bounds memory, live pins are never evicted, and a
+  full store just stops pinning new peers (`StoreFull`, spec §7.2
+  rule 6).
+- Persistence: `pins.iter()` yields every `(&peer, &Pin)` record and
+  `pins.restore(peer, pin, now)` loads them back. `restore` rejects
+  records the store could never produce (level above 5, level 0 with
+  no binding, `last_refreshed` in the future, over capacity) and
+  otherwise trusts the storage: anyone who can write it can lower
+  pins (spec §7.5, §9). Without persistence, protection ends at
+  restart.
+- Pin key: keying by peer identity alone makes a proof on one
+  transport a requirement on all of them, which is the point (an
+  attacker cannot escape to a weaker transport) and the risk (a peer
+  whose transports differ gets findings, and under `Refuse` that is
+  the cross transport lockout of spec §9). Keying by
+  `(peer, transport)` is allowed; the key type `K` is your choice.
+
+## 5. Conformance checklist
+
+Host obligations, one line each. Section numbers are spec draft v0.2.
+
+- Reject any offer whose `picr_version` is not 2 (§4).
+- Enforce the offer domain: `min_pq_level` 0 to 5, 1 to 64 suites, no
+  duplicate ids (§4).
+- Fail encoding on an out-of-domain offer instead of truncating or
+  clamping (§4).
+- Reject truncated input, trailing bytes, and invalid offers on
+  decode; check `n_suites` before allocating (§4).
+- Put each peer's full offer inside an authenticated message, both
+  directions, before any application data (§5, R1).
+- The advertised offer equals what was actually offered on the wire
+  (§5, R2).
+- Initiator checks before sending anything it would regret; responder
+  checks when both offers are in hand (§5, R3).
+- A present-but-malformed offer aborts in every policy mode; an absent
+  binding is a named policy state, never silent (§5, R4).
+- The negotiated suite is an input to session key derivation (§5, R5).
+- Evaluate `verify` and act on it before the first application byte;
+  abort on `NoMutualSuite`, malformed, or mismatch (§5).
+- Never offer a suite your registry does not know; check with
+  `check_own_offer` (§5).
+- Ship registry updates no later than the transport support they
+  describe (§5, §3).
+- Pass offers to `verify` in (initiator, responder) order; use
+  `verify_as` with your role (§5).
+- Under BP-C: authenticate role-labeled byte strings of both the offer
+  you sent and the offer you received inside the channel, and compare
+  them bitwise before recomputing `expected` (§6).
+- Under BP-C: document handshake metadata leakage and abort-loop
+  denial of service per transport (§6).
+- Never use private use codepoints between organisations (§3).
+- Keep suite ids committed to their parameter sizes; never reuse an id
+  for different parameters (§8, T5).
+- Call `observe` once per completed handshake, before application
+  data; close the connection on `Refuse` (§7.2).
+- Serialize `observe` calls per peer; the store is not internally
+  synchronized (§7.6).
+- Supply a clock that does not go backwards, including across
+  restarts (§7.6).
+- Persist or otherwise process the audit events before acting on the
+  verdict (§7.6).
+- Report what actually ran; report `None` when the transport cannot
+  say (§7.6).
+- Set `identity_authenticated` and `binding_verified` only from the
+  transport's and `verify`'s own results (§7.6).
+- Persist pins through `iter` and `restore` if protection should
+  survive a restart (§7.6).
+
+Then run the conformance vectors in `tests/vectors/` (`offer.json`,
+`nego.json`, `pin.json`, `registry.json`, `standard_registry.json`;
+the §10 tables are the normative text). `cargo test -p picr-core` runs
+them against the reference. If you port the core to another language,
+run `tools/difftest.sh` to replay recorded Rust pin store and
+negotiation traces through the port.
+
+## 6. Per-stack notes
+
+From `docs/research/012-rust-libp2p-integration.md` (rust-libp2p) and
+`impl/picr-libp2p-py/README.md` (py-libp2p).
+
+| Stack | Offer carriage (binding profile) | Suite for `Session` | Where the pin store hooks | Main gap |
+|---|---|---|---|---|
+| rust-libp2p Noise | New `NoiseExtensions` field in `NoiseHandshakePayload`; payload bytes are inside the transcript and AEAD, bound to the static key and through `identity_sig` to the peer ID (note 012 §2) | Negotiated protocol id: `/noise` is 0x001d, `/noise-mlkem768-hfs/0.1.0` is 0x11ec | Upgrade wrapper around `SelectSecurityUpgrade`; sees `info` and `(PeerId, stream)`, runs before the muxer | Dialer `verify_as` must run between `recv_identity` and `send_identity` inside `noise::Config`, not at `finish()`; remote extensions and a `binding_verified` flag are not surfaced today; ML-KEM-768 in snow is still upstream work (note 012 §2) |
+| rust-libp2p TLS | None defined. TLS 1.3 group selection is not initiator-ordered, so generic `expected` does not apply; BP-C inside the channel is the option (note 012 §3, spec §5) | rustls `CommonState::negotiated_key_exchange_group()`; `u16::from(g.name())` is the IANA codepoint, hence the `SuiteId` | Same upgrade wrapper; the group is readable off the output stream | No BP-T or BP-C profile for TLS yet, so `binding_verified` stays false. `require_post_quantum` strict mode already exists. The TLS transcript already covers `supported_groups`; PICR's value here is the pin store |
+| rust-libp2p QUIC | No transport parameter path through quinn's public API; BP-C inside the channel is the option (note 012 §4) | None. quinn exposes no negotiated group; sessions report `suite: None` and produce `SuiteUnknown` | QUIC bypasses the security upgrade; observe via a `Transport` wrapper | A quinn-proto change is needed before QUIC sessions are evidence (note 012 §4) |
+| py-libp2p | None on main. PR 1310 adds `security_protocols` and `transcript_sig` to `NoiseExtensions` for the Noise family | `negotiated_security_protocol` maps `/noise` to 0x001d and the hybrid ids to 0x11ec; `/tls/1.0.0` reports none because stdlib `ssl` cannot expose the negotiated group | Wrap `TransportUpgrader.upgrade_security` (`GuardedUpgrader` in picr-libp2p-py); runs after the security upgrade, before the muxer | TLS counts as authenticated only when the peer certificate carries the libp2p extension (OID 1.3.6.1.4.1.53594.1.1); AutoTLS sessions do not. QUIC, WebTransport and WebRTC skip the security upgrader entirely, so they are not covered (guard README) |

@@ -68,6 +68,7 @@ libp2p stack, no production use. Expect the design to change.
 | Path | What |
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
+| `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
