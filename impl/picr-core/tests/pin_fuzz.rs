@@ -8,12 +8,20 @@
 //!   the record actually held. The expected-event model is computed from
 //!   a snapshot of the store taken before each `observe`, so a forged or
 //!   suppressed audit event is a counterexample, not a silent pass;
+//! - the maintenance audit events are counted exactly: one lazy `Expired`
+//!   for the observed peer iff its record was stale and the session was
+//!   authenticated, `stale_others` purge `Expired` events iff the insert
+//!   path ran the capacity purge, and one `StoreFull` iff the post-purge
+//!   store was still full. A record that disappears without a matching
+//!   `Expired`/`Reset` signal fails the run;
 //! - a record's `level` never decreases during its lifetime. The only
 //!   ways a level can drop are expiry-delete, `reset`, `restore`
-//!   overwrite, or capacity purge; every one surfaces as an `Expired`,
-//!   `Reset` or `StoreFull`-adjacent signal this harness observes or an
-//!   operation it issued itself;
-//! - `restore` accepts exactly the records spec 7.5 says it must accept;
+//!   overwrite, or capacity purge; every one surfaces as an `Expired` or
+//!   `Reset` event this harness observes or an operation it issued
+//!   itself;
+//! - `restore` accepts exactly the records spec 7.5 says it must accept,
+//!   and a successful restore leaves the store holding exactly the
+//!   restored `Pin` while a rejected restore leaves the map untouched;
 //! - `iter()` -> `restore()` round-trips losslessly.
 //!
 //! The clock is a random walk that may move backwards. Spec 7.6 makes a
@@ -105,7 +113,8 @@ fn policy_strategy() -> impl Strategy<Value = PinPolicy> {
         any::<bool>(),
         any::<bool>(),
         1u64..=100u64,
-        1usize..=8usize,
+        // Capped at the peer count so a full store is reachable.
+        1usize..=N_PEERS,
     )
         .prop_map(|(floor, w, bl, u, age, cap)| PinPolicy {
             global_min_pq_level: floor,
@@ -148,7 +157,18 @@ fn resync(
                 }
                 floor[peer as usize] = Some(pin.level);
             }
-            None => floor[peer as usize] = None,
+            None => {
+                // A record may only be absent after a death signal
+                // (Expired/Reset) already cleared its floor. Anything
+                // else is an unaudited deletion.
+                prop_assert!(
+                    floor[peer as usize].is_none(),
+                    "{}: peer {} record vanished without an Expired/Reset signal",
+                    ctx,
+                    peer
+                );
+                floor[peer as usize] = None;
+            }
         }
     }
     Ok(())
@@ -167,10 +187,27 @@ proptest! {
 
     #[test]
     fn pin_store_invariants(
-        (policy, ops) in (policy_strategy(), prop::collection::vec(op_strategy(), 1..60))
+        (policy, statics, ops) in (
+            policy_strategy(),
+            // 0 means no static pin; 1..=MAX_PQ_LEVEL pins that minimum.
+            prop::collection::vec(0u8..=MAX_PQ_LEVEL, N_PEERS)
+                .prop_map(|v| {
+                    let mut a = [0u8; N_PEERS];
+                    a.copy_from_slice(&v);
+                    a
+                }),
+            prop::collection::vec(op_strategy(), 1..60),
+        )
     ) {
         let reg = registry();
         let mut store = PinStore::<u8>::new(policy.clone()).expect("strategy yields valid policies");
+        for (peer, &level) in statics.iter().enumerate() {
+            if level > 0 {
+                store
+                    .set_static_pin(peer as u8, level)
+                    .expect("strategy yields valid static pins");
+            }
+        }
         let mut floor = [None::<u8>; N_PEERS];
         let mut now: i64 = 0;
 
@@ -218,17 +255,22 @@ proptest! {
                     let known = suite.and_then(|id| reg.pq_level(id));
                     let level = known.unwrap_or(0);
                     let bound = session.binding_verified && known.is_some();
-                    let learn_prior = if outcome.verdict == Verdict::Accept && stale {
-                        None
-                    } else {
-                        prior
-                    };
+                    // observe() returns before the stale-delete/learn block
+                    // for unauthenticated sessions, so nothing is deleted
+                    // and learn() never runs for them.
+                    let reached_learn =
+                        outcome.verdict == Verdict::Accept && session.identity_authenticated;
+                    let self_deleted = reached_learn && stale;
+                    let learn_prior = if self_deleted { None } else { prior };
                     // learn() early-returns for level 0 unbound sessions,
-                    // and refuses a fresh record when the post-purge store
-                    // is still full.
+                    // before any capacity check or purge.
                     let evidence = level > 0 || bound;
                     let absent_in_learn = learn_prior.is_none();
-                    let len_now = before.len() - usize::from(stale && prior.is_some());
+                    let len_at_learn = before.len() - usize::from(self_deleted);
+                    // purge() removes every record stale at `time`; the
+                    // observed peer's own record, if any, was already
+                    // deleted above, so the purge set is exactly the other
+                    // stale records.
                     let stale_others = before
                         .iter()
                         .filter(|(k, p)| {
@@ -236,17 +278,16 @@ proptest! {
                                 && time.saturating_sub(p.last_refreshed) >= policy.max_age
                         })
                         .count();
-                    let store_full = outcome.verdict == Verdict::Accept
+                    // learn() purges only when inserting a record for an
+                    // absent peer into a full store, then refuses with
+                    // StoreFull if still full afterwards.
+                    let purge_ran = reached_learn
                         && evidence
                         && absent_in_learn
-                        && len_now.saturating_sub(stale_others) >= policy.capacity;
-                    // observe() returns before learn() for
-                    // unauthenticated sessions, so they emit findings and
-                    // Unauthenticated but never learn events.
-                    let learn_ran = outcome.verdict == Verdict::Accept
-                        && session.identity_authenticated
-                        && evidence
-                        && !store_full;
+                        && len_at_learn >= policy.capacity;
+                    let store_full = purge_ran
+                        && len_at_learn.saturating_sub(stale_others) >= policy.capacity;
+                    let learn_ran = reached_learn && evidence && !store_full;
                     let prior_level = learn_prior.map_or(0, |p| p.level);
 
                     let raised: Vec<_> = outcome
@@ -300,6 +341,53 @@ proptest! {
                         );
                     }
 
+                    // Exact counts for the audit events emitted outside
+                    // learn()'s level events: a missing one is as much a
+                    // violation as a forged one.
+                    let expired_self: Vec<_> = outcome
+                        .events
+                        .iter()
+                        .filter(|e| {
+                            e.peer == peer && matches!(e.kind, EventKind::Expired { .. })
+                        })
+                        .collect();
+                    prop_assert_eq!(
+                        expired_self.len(),
+                        usize::from(stale && session.identity_authenticated),
+                        "{}: lazy Expired count", ctx
+                    );
+                    if let (Some(p), Some(e)) = (prior, expired_self.first())
+                        && let EventKind::Expired { level: el, binding: eb } = e.kind
+                    {
+                        prop_assert_eq!(el, p.level, "{}: Expired.level", ctx);
+                        prop_assert_eq!(eb, p.binding, "{}: Expired.binding", ctx);
+                    }
+
+                    let expired_others = outcome
+                        .events
+                        .iter()
+                        .filter(|e| {
+                            e.peer != peer && matches!(e.kind, EventKind::Expired { .. })
+                        })
+                        .count();
+                    prop_assert_eq!(
+                        expired_others,
+                        if purge_ran { stale_others } else { 0 },
+                        "{}: purge Expired count (purge_ran={} stale_others={})",
+                        ctx, purge_ran, stale_others
+                    );
+
+                    let store_full_events = outcome
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e.kind, EventKind::StoreFull))
+                        .count();
+                    prop_assert_eq!(
+                        store_full_events,
+                        usize::from(store_full),
+                        "{}: StoreFull count", ctx
+                    );
+
                     clear_floors(&outcome.events, &mut floor);
                     resync(&store, &mut floor, &ctx)?;
                     prop_assert!(
@@ -330,9 +418,25 @@ proptest! {
                         "{}: restore acceptance diverges from spec 7.5", ctx
                     );
                     if ok {
-                        // A successful restore replaces the record
-                        // wholesale: the floor becomes the restored level.
+                        // A successful restore writes the record
+                        // wholesale: the store must now hold exactly the
+                        // Pin that was passed in, nothing else.
+                        prop_assert_eq!(
+                            pin_map(&store).get(&peer).copied(),
+                            Some(pin),
+                            "{}: restore reported ok but stored a different record",
+                            ctx
+                        );
+                        // The floor becomes the restored level.
                         floor[peer as usize] = Some(level);
+                    } else {
+                        // A rejected restore must not touch the store.
+                        prop_assert_eq!(
+                            pin_map(&store),
+                            before,
+                            "{}: rejected restore changed the pin map",
+                            ctx
+                        );
                     }
                     resync(&store, &mut floor, &ctx)?;
                     prop_assert!(
