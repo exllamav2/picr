@@ -1736,6 +1736,169 @@
           "peer-t": { "level": 1, "binding": false, "last_refreshed": 18446744073709551614, "last_suite": "0x0200" }
         } } }
       ]
+    },
+    {
+      "name": "suite_changed_audits_cross_suite_refresh",
+      "comment": "A refreshing session with a different known suite updates last_suite and audits the change; the same suite again is silent.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-d",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-d", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-d",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x0201", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-d", "time": 10, "suite": "0x0201", "binding_verified": false, "kind": "SuiteChanged", "from": "0x11ec" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-d",
+          "session": { "time": 20, "identity_authenticated": true, "suite": "0x0201", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [] }
+        },
+        { "op": "check_pins", "time": 20, "expect": { "pins": {
+          "peer-d": { "level": 3, "binding": false, "last_refreshed": 20, "last_suite": "0x0201" }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-d",
+          "session": { "time": 30, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-d", "time": 30, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 3, "to": 5 },
+            { "peer": "peer-d", "time": 30, "suite": "0x0202", "binding_verified": false, "kind": "SuiteChanged", "from": "0x0201" }
+          ] }
+        },
+        { "op": "check_pins", "time": 30, "expect": { "pins": {
+          "peer-d": { "level": 5, "binding": false, "last_refreshed": 30, "last_suite": "0x0202" }
+        } } }
+      ]
+    },
+    {
+      "name": "bound_classical_below_pin_leaves_last_suite",
+      "comment": "A bound session below the pin is accepted but does not refresh it, so last_suite and last_refreshed are unchanged and nothing is emitted.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-e",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x0202", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-e", "time": 0, "suite": "0x0202", "binding_verified": true, "kind": "Raised", "from": 0, "to": 5 },
+            { "peer": "peer-e", "time": 0, "suite": "0x0202", "binding_verified": true, "kind": "BindingPinned" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-e",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-e": { "level": 5, "binding": true, "last_refreshed": 0, "last_suite": "0x0202" }
+        } } }
+      ]
+    },
+    {
+      "name": "restored_pin_without_last_suite_adopts_silently",
+      "comment": "A pin restored in the old export shape has no last_suite; the next refresh adopts one without emitting SuiteChanged.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "restore",
+          "peer": "peer-r",
+          "time": 0,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 0 },
+          "expect": { "ok": true }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {
+          "peer-r": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": null }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-r",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x0201", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-r": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x0201" }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-r",
+          "session": { "time": 20, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-r", "time": 20, "suite": "0x11ec", "binding_verified": false, "kind": "SuiteChanged", "from": "0x0201" }
+          ] }
+        }
+      ]
+    },
+    {
+      "name": "restored_unknown_last_suite_kept_until_refresh",
+      "comment": "restore takes no registry, so an unknown last_suite is kept as stored and is the from side of the next suite change.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "restore",
+          "peer": "peer-u",
+          "time": 0,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x9999" },
+          "expect": { "ok": true }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {
+          "peer-u": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x9999" }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-u",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-u", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "SuiteChanged", "from": "0x9999" }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-u": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" }
+        } } }
+      ]
     }
   ]
 }
