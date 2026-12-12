@@ -644,4 +644,26 @@ mod tests {
         )));
         assert!(handle.pin(&peer).is_none());
     }
+
+    #[test]
+    fn unknown_suite_action_refuses_session() {
+        let policy = PinPolicy {
+            on_unknown_suite: Action::Refuse,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Refuse
+            }
+        )));
+        assert!(handle.pin(&peer).is_none());
+    }
 }
