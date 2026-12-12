@@ -38,8 +38,9 @@ inputs:
 | 4 | `research/pin-adversarial` | `973950e` | `06d03bc` | clean merge |
 | 5 | semantic integration fix | n/a | `2e7d430` | synchronized stale vector/note wording and indexed note 018 |
 
-The five rehearsal-created commits are authored by
-`exllamav2 <224149905+exllamav2@users.noreply.github.com>` and carry
+The seven first-parent commits created in this rehearsal (four merges,
+the semantic integration fix, and two documentation commits) are authored
+by `exllamav2 <224149905+exllamav2@users.noreply.github.com>` and carry
 `gpgsig`. Their commit messages have no co-authorship or generation
 trailers.
 
