@@ -38,9 +38,8 @@ inputs:
 | 4 | `research/pin-adversarial` | `973950e` | `06d03bc` | clean merge |
 | 5 | semantic integration fix | n/a | `2e7d430` | synchronized stale vector/note wording and indexed note 018 |
 
-The seven first-parent commits created in this rehearsal (four merges,
-the semantic integration fix, and two documentation commits) are authored
-by `exllamav2 <224149905+exllamav2@users.noreply.github.com>` and carry
+The first-parent commits created in this rehearsal are authored by
+`exllamav2 <224149905+exllamav2@users.noreply.github.com>` and carry
 `gpgsig`. Their commit messages have no co-authorship or generation
 trailers.
 
@@ -155,8 +154,11 @@ Recommended content order, assuming merge commits are acceptable:
 3. Merge `feat/spec-pin-wording` at `fc402c3`.
 4. Merge `research/pin-adversarial` at `973950e`.
 5. Apply the small synchronization commit equivalent to rehearsal commit
-   `2e7d430` (or have the researcher make that cleanup on
-   `research/pin-adversarial` before step 4).
+   `2e7d430`, or have the researcher split the equivalent comment cleanup
+   onto `research/pin-adversarial` before step 4. During this rehearsal,
+   `research/pin-fuzz` advanced to `2451748` with an equivalent wording
+   cleanup nested inside the fuzz-harness commit; that branch is not an
+   input here and its harness changes must not be pulled in accidentally.
 
 If linear history is required instead, cherry-pick or rebase the same
 content in the same order. This rehearsal used merge commits because its
@@ -189,8 +191,8 @@ purpose was to test merge behavior, not to prescribe the graph shape.
 
 ## Remaining non-blockers
 
-- `research/pin-fuzz` is not part of this rehearsal and currently has open
-  review findings about audit-death completeness and restore effects.
+- `research/pin-fuzz` is not part of this rehearsal. Its F1/F2 fixes are
+  claimed at `2451748`, but that new head was not re-reviewed here.
 - Python's generated-trace unit fixture is naturally skipped outside the
   differential harness; the differential harness itself passed with all
   replays enabled.
