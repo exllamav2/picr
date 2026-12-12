@@ -4,7 +4,7 @@ Scope: Track B's merged pin-store changes in `impl/picr-core/src/pin.rs`
 (`last_suite` field, `SuiteChanged { from }` event, old-export-shape
 acceptance) and spec sections 7.3, 7.5, 7.6, 9. Review only; no `src`
 changes. New coverage lives in `tests/vectors/pin_adversarial.json`
-(13 cases, same step format as `pin.json`, loaded by a thin per-port
+(14 cases, same step format as `pin.json`, loaded by a thin per-port
 runner: `impl/picr-core/tests/pin_adversarial.rs`,
 `impl/picr-go/pin_adversarial_test.go`,
 `impl/picr-js/test/pin_adversarial.test.ts`,
@@ -86,6 +86,18 @@ which spec 7.5 states explicitly. No port diverges.
 
 All are Log-only surfaces per spec 7.5; no verdict impact.
 
+### F3b (documented): `restore` accepts already-stale records and bypasses capacity for existing peers
+
+`adv_restore_stale_record_expires_on_next_observe`: `restore`
+validates `last_refreshed <= now` but not freshness, so an
+already-expired record is stored until the next `observe` lazily
+expires it (`Expired` then fresh `Raised`, no `SuiteChanged`).
+
+`adv_restore_capacity_only_blocks_new_peers`: at capacity, `restore`
+refuses a record for an unknown peer (pin.rs:574-576) but still
+silently overwrites an existing one, so a hostile export can rewrite
+any live pin even when the store is full.
+
 ### F4 (documented): expiry and reset erase the suite trail
 
 `adv_expiry_erases_suite_trail`, `adv_reset_erases_suite_trail`: lazy
@@ -121,7 +133,7 @@ across pin death.
 
 ## Cross-port result
 
-All 13 cases pass identically on Rust (`cargo test -p picr-core
+All 14 cases pass identically on Rust (`cargo test -p picr-core
 --test pin_adversarial`), Go (`go test -run TestPinAdversarialVectors`),
 JS (`node --test`, 389 tests total) and Python
 (`python3 -m unittest tests.test_pin_adversarial`). No vector-level
