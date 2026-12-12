@@ -195,6 +195,39 @@ test("accepted unknown session consumes an expired pin", () => {
   assert.equal(guard.exportPins().length, 0);
 });
 
+
+test("refused unknown session preserves an expired pin", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("expiry-refused");
+  guard.setStaticPin(peer, 3);
+
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-refused"
+      && event.kind.kind === "Expired"
+      && event.kind.level === 3
+      && event.kind.binding === false,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-refused"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowStaticPin"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(guard.exportPins().some(([storedPeer, pin]) =>
+    storedPeer === "expiry-refused" && pin.level === 3,
+  ));
+});
+
 test("wrapper aborts the secured stream when session observation fails", async () => {
   const peer = fakePeer("peer");
   const failure = new Error("mapper failed");
