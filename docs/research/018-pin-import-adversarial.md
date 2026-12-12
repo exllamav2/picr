@@ -17,13 +17,11 @@ runner: `impl/picr-core/tests/pin_adversarial.rs`,
 record's `level`, or whether the record is self-consistent. It validates
 only what it can check without a registry (level <= `MAX_PQ_LEVEL`,
 `level == 0` requires `binding`, `last_refreshed <= now`, capacity) and
-otherwise trusts the storage it reads. Spec 7.5 already accepts that a
-forged `last_suite` can mint a `SuiteChanged` Log event and, as F2b
-below shows, can also suppress one; it can never mint a verdict.
-Spec draft-v0.2 §7.5/§9 now says exactly that ("mint or suppress audit,
-never a verdict"; feat/spec-pin-wording). Spec 9 accepts that any accepted session
-at the pin's level can
-rewrite `last_suite` (bound or not). Spec 7.6 makes a non-decreasing
+otherwise trusts the storage it reads. Spec 7.5 treats `last_suite`
+as audit-only, and spec 9 now states that a forged `last_suite` can
+mint or suppress `SuiteChanged` audit entries but cannot itself change
+a verdict. Spec 9 accepts that any accepted session at the pin's level
+can rewrite `last_suite` (bound or not). Spec 7.6 makes a non-decreasing
 clock a host obligation; the store does not defend it.
 
 Everything below is consistent with that model. The cases document the
@@ -100,8 +98,8 @@ peer-q arm observes 0x11ec then restores `last_suite=0x0201` then runs
 a real level-3 0x0201 session and gets zero events, while the peer-q2
 control with a truthful `last_suite` emits `SuiteChanged{from:0x11ec}`
 for the identical transition. Still inside the trusted-storage model
-(spec draft-v0.2 §7.5/§9, which now pins "mint or suppress audit,
-never a verdict"); the impact is audit suppression, never a verdict.
+(spec 7.5); the impact is audit suppression, never a verdict. The
+merged spec wording now states this explicitly.
 
 ### F3b (documented): `restore` accepts already-stale records and bypasses capacity for existing peers
 
@@ -122,11 +120,10 @@ on insert and emits their `Expired` maintenance events
 (pin.rs:441-447, 488-503). At capacity with a stale occupant, restore
 of a new peer is refused and the dead record stays; the next observe
 of a new peer purges it (`Expired` for the old peer, then `Raised`
-for the new) and inserts. Spec draft-v0.2 now pins this: the §7.2
-capacity purge belongs only to `observe`'s insertion path, and §7.5
-says `restore` never purges stale records, counts them toward
-capacity, and rejects only new-peer overflow while allowing
-same-peer replacement (feat/spec-pin-wording).
+for the new) and inserts. Spec 7.2 and 7.5 now pin this behaviour:
+the capacity purge belongs only to `observe`'s insertion path, while
+`restore` never purges, counts stale occupants, refuses new-peer
+overflow, and permits same-peer replacement.
 
 ### F3c (documented): export/import round trip preserves the suite trail
 
