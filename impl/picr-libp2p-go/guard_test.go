@@ -200,6 +200,28 @@ func TestUnknownProtocolReportsUnknownSuite(t *testing.T) {
 	}
 }
 
+func TestUnknownSuiteActionRefusesSession(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.OnUnknownSuite = picr.ActionRefuse
+	guard := newTestGuard(t, policy)
+	peerID := randomPeerID(t)
+
+	outcome := observeForTest(guard, peerID, "/future-security/1.0")
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("verdict %s; want Refuse", outcome.Verdict)
+	}
+	want := func(event picr.FindingEvent) bool {
+		_, ok := event.Finding.(picr.SuiteUnknown)
+		return ok && event.Action == picr.ActionRefuse
+	}
+	if !hasFinding(outcome.Events, peerID, want) {
+		t.Fatalf("outcome lacks refused SuiteUnknown finding: %#v", outcome.Events)
+	}
+	if _, ok := guard.Pin(peerID); ok {
+		t.Fatal("unknown suite created a pin")
+	}
+}
+
 func TestGlobalFloorRefusesUnknownSuite(t *testing.T) {
 	policy := picr.DefaultPinPolicy()
 	policy.GlobalMinPQLevel = 1
