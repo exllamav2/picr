@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8be9c406dee6119734d5f9a77c51d3083f9b56115751c6a91a3a2ec298999ee7 # shrinks to (policy, ops) = (PinPolicy { global_min_pq_level: 0, on_weakened: Log, on_binding_lost: Log, on_unknown_suite: Log, max_age: 1, capacity: 1 }, [Observe(0, 1, false, true, 0)])
+cc 37504333835bc2aab45f92a29ed2f9f7e9db487a1e40f37496330377c60a5f48 # shrinks to (policy, ops) = (PinPolicy { global_min_pq_level: 0, on_weakened: Log, on_binding_lost: Log, on_unknown_suite: Log, max_age: 1, capacity: 1 }, [Observe(3, 1, true, true, 0), Observe(3, 2, true, true, 0)])
+cc 6c9c5a68897e5a1420eb9ee5171975cf8af44415fd941426a9dcbf161746af05 # shrinks to (policy, ops) = (PinPolicy { global_min_pq_level: 0, on_weakened: Log, on_binding_lost: Log, on_unknown_suite: Log, max_age: 1, capacity: 1 }, [Observe(1, 4, true, false, 0), Observe(1, 1, true, true, 0)])
