@@ -12,6 +12,7 @@ The typed evidence API is not part of this branch. It lives on branch
 
 - Rust core: pin store keeps a lower bound on the earliest possible expiry and skips the stale record scan when nothing can be stale; benchmark example and `docs/benchmarks.md` record the numbers (58d0e9f)
 - Rust core: `PinStore` derives `Clone` so the model check can backtrack without going through `restore()` (83a14ec)
+- All four ports: pins keep a `last_suite` recording the suite that last vouched for the pin's level, and a `SuiteChanged` audit event fires when a refreshing session brings a different known suite; a record restored without the field adopts one silently (b0d6a86, 294ae0d, 5b6be13, 6786464)
 - Python port: `impl/picr-py`, standard library only, Python 3.11 or newer; runs every JSON vector plus the Rust regression tests (a47420a)
 - Python port: input validation matching Rust's types, then stricter role, bool, and bytes checks from review (9ba4301, 9ae3f82)
 - Python port: same `no_stale_before` purge bound as the Rust store, with regression tests (f422d46)
