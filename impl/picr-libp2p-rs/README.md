@@ -49,10 +49,18 @@ The default protocol mapping is:
 |---|---|
 | `/noise` | `0x001d` (X25519, PQ level 0) |
 | `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
-| `/noise-mlkem768-hfs/0.2.0` | `0x11ec` |
-| `/noise-mlkem768-hfs/0.3.0` | `0x11ec` |
+| `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
+| `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
 | `/tls/1.0.0` | the negotiated TLS group reported by rustls |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
+
+The shared conformance oracle for this table is
+`../../tests/vectors/guard_mapping.json`. The Rust unit tests check the
+production mapping in both directions against that file: every vector row
+must behave as listed, every production row must be present, and unlisted
+protocols and TLS group names must remain unknown. The vector also records
+whether a row is per-session observed evidence or an identifier/assertion
+mapping.
 
 ## Use
 
@@ -106,6 +114,62 @@ rust-libp2p 0.57.1 has no offer on the wire in which to place
 `required_pq_level`. The query is still useful for local policy, address
 selection and future offer support.
 
+### Optional unknown-suite QUIC observation
+
+QUIC does not use the security-upgrade wrapper: libp2p-quic authenticates
+the peer and multiplexes inside the transport itself. `quic_transport`
+wraps that transport with `Transport::and_then`. The observation happens
+after QUIC authentication and before the swarm can register the
+connection; a refusal is a transport error and the connection object is
+dropped rather than registered.
+
+The setting is off by default. Enable it before cloning the handle into
+transports:
+
+```rust
+use picr_libp2p::quic_transport;
+
+let quic_handle = handle.clone().with_observe_unguarded_transports(true);
+let swarm = SwarmBuilder::with_new_identity()
+    .with_tokio()
+    .with_other_transport(move |key: &libp2p::identity::Keypair| {
+        quic_transport(libp2p::quic::Config::new(key), quic_handle.clone())
+    })?
+    .with_behaviour(|_| my_behaviour)?
+    .build();
+```
+
+The same constructor can be added with `.with_other_transport` after a
+TCP builder stage when a host enables both. Wrap only the QUIC transport;
+do not wrap a combined transport containing TCP, or TCP sessions would be
+observed twice.
+
+quinn 0.11 has no stable public accessor for the negotiated key-exchange
+group, and libp2p-quic does not expose the inner quinn connection. This
+observer therefore never infers a suite from configuration or from the
+offered group list. With the setting on it reports every QUIC session as
+`suite: None`, exactly once per endpoint. That is a policy change:
+
+- any nonzero global floor, or a static pin above level 0, refuses the
+  session (`BelowGlobalFloor` or `BelowStaticPin`);
+- against a learned pin it produces both `SuiteUnknown` and
+  `SuiteWeakened` findings;
+- because unknown unbound evidence is level 0, the session never creates
+  or refreshes a learned pin.
+
+A peer reached only over observed-as-unknown QUIC therefore cannot keep a
+learned pin alive. The pin expires after `max_age`; the first accepted
+post-expiry session is reported once (for example with
+`PostExpiryBelowPrior`) and deletes the expired record, so the finding
+stops because no pin remains. If policy keeps refusing those sessions,
+the record is not consumed and the report can repeat.
+
+QUIC packets and stream bytes can reach the local QUIC stack before this
+decision. The guarantee is no normal libp2p swarm registration or
+protocol-handler dispatch after refusal, not prevention of wire input.
+When the setting is off the pin store is not called at all and QUIC is
+unguarded in the spec section 7.6 sense.
+
 ## What it cannot do yet
 
 These are protocol and upstream API limits, not implementation choices
@@ -142,9 +206,10 @@ purpose. This crate deliberately does not pretend otherwise.
 
 `libp2p-noise` 0.47.0 offers only `/noise`, classical X25519. That is PQ
 level 0. With no binding, it is not evidence, so a Noise-only deployment
-never creates a learned pin. The hybrid `/noise-mlkem768-hfs` protocol
-ids are mapped for when an upstream implementation exists, but they are
-not present in this release.
+never creates a learned pin. Only `/noise-mlkem768-hfs/0.1.0` receives
+hybrid suite credit, because that is the id named by the spec draft. The
+0.2.0 and 0.3.0 implementation draft ids are unknown until the draft and
+id settle; none of these hybrid protocols is present in this release.
 
 The real protection can be exercised today through libp2p TLS when
 rustls negotiates X25519MLKEM768. That session is level 3 evidence. A
@@ -154,33 +219,31 @@ weakening. Whether pins should be keyed by `PeerId` alone or by
 This crate keys by `PeerId`, choosing the stronger cross-transport
 model; the spec also allows per-transport keys.
 
-### QUIC is unguarded
+### QUIC has no positive suite evidence
 
 QUIC is a complete libp2p transport and does not pass through the
-security upgrade authenticate step. This wrapper never observes QUIC
-sessions, and WebRTC bypasses it too. Treat both as unguarded
-transports: the global floor, static pins and learned pins do not
-apply to them, so a peer pinned at level 3 over TCP can still run a
-classical QUIC session without any finding (spec section 7.6).
+security upgrade authenticate step. The optional `quic_transport` hook
+above can observe it only as an unknown suite. It cannot prove that
+X25519MLKEM768 or any other group actually ran: quinn does not expose the
+negotiated key-exchange group through a stable public API, libp2p-quic
+keeps the inner connection private, and enabling quinn's test-only
+post-quantum feature would also change the negotiation being measured.
+This crate chooses evidence over wishful labeling.
 
-In practice the gap is smaller than it sounds. libp2p-quic builds its
-TLS config with the same rustls provider as libp2p-tls, which prefers
-X25519MLKEM768, and TLS 1.3 authenticates both sides' group lists, so
-an on-path attacker cannot push two current rust-libp2p peers onto
-classical QUIC. The exposure is a peer whose QUIC stack is classical
-only, or a host whose floor or static pin silently does not cover
-QUIC.
+In practice current libp2p-quic builds its TLS configuration with a
+rustls provider that prefers X25519MLKEM768, and TLS 1.3 authenticates
+both sides' group lists, so an on-path attacker cannot push two current
+rust-libp2p peers onto classical QUIC. That is a statement about the
+current implementation, not evidence available to the pin store. A
+classical-only peer, a different QUIC stack, or a future implementation
+change is indistinguishable here from the honest current case.
 
-Note 012 explains that quinn does not expose the negotiated key
-exchange group through its public API, so even a separate QUIC
-observer could only report `suite: None` today, and an unknown suite
-is refused wherever a floor or static pin applies. A host that needs
-level 3 on every session should, with libp2p 0.57.1, disable the QUIC
-transport: `libp2p-quic` 0.14.0 keeps its TLS configs private and has
-no setting that restricts key exchange groups. rust-libp2p `main`
-(commit d27588fd, note 012) adds `Config::require_post_quantum`, which
-restricts TLS, and therefore QUIC, to X25519MLKEM768; once a release
-ships it, enabling it enforces level 3 inside the handshake itself.
+A host that needs level 3 on every session should not rely on
+observe-as-unknown alone: with a floor or static pin it refuses all QUIC
+sessions, even honest hybrid ones. With libp2p 0.57.1 the stronger
+choices are to disable QUIC or use a rust-libp2p release containing
+`Config::require_post_quantum`, which restricts the QUIC handshake itself
+(note 012). rust-libp2p WebRTC remains unguarded by this crate.
 
 ### Other limits
 
@@ -223,6 +286,9 @@ Test coverage:
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
+| `setting_on_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts; a static pin at level 3 refuses the unknown-suite session before dialer swarm registration | Nothing |
+| `setting_on_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts connect with floor 0 and log exactly one `SuiteUnknown` per endpoint | Nothing |
+| `setting_off_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts connect while observation is off and both audit queues stay empty | Nothing |
 
 The Noise test with simulated mapping exists because the requested
 Noise-only strong-to-weak sequence cannot be real in this release: there
@@ -247,7 +313,9 @@ Important versions in the committed `Cargo.lock`:
 | `libp2p-tls` | 0.7.0 |
 | `libp2p-swarm` | 0.48.0 |
 | `libp2p-tcp` | 0.45.0 |
+| `libp2p-quic` | 0.14.0 |
 | `libp2p-yamux` | 0.48.0 |
+| `quinn` | 0.11.12 |
 | `rustls` | 0.23.48 |
 | `futures-rustls` | 0.26.0 |
 | `snow` | 0.10.3 |

@@ -46,15 +46,24 @@ The default protocol mapping is:
 |---|---|
 | `/noise` | `0x001d` (X25519, PQ level 0) |
 | `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
-| `/noise-mlkem768-hfs/0.2.0` | `0x11ec` |
-| `/noise-mlkem768-hfs/0.3.0` | `0x11ec` |
+| `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
+| `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
 | `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768 |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
-The hybrid Noise ids are mapped for completeness. Released
+Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
+is the id named by the spec draft. The 0.2.0 and 0.3.0 implementation
+draft ids are unknown until the draft and id settle. Released
 `@libp2p/noise` 17.0.12 implements only classical X25519 Noise. Plain
 `/noise` really is level 0 evidence and, because it is unbound, cannot
 create a learned pin.
+
+The shared conformance oracle for the protocol rows and TLS group-name
+aliases is `../../tests/vectors/guard_mapping.json`. The tests compare
+the production mapping and the vector in both directions. In particular,
+every production TLS-name alias must be in the vector, every vector alias
+must map to the same suite in production, and unlisted names map to null
+rather than failing the handshake by themselves.
 
 ## Use
 
@@ -220,7 +229,11 @@ WebTransport and WebRTC do not use the configured connection encrypter
 for the transport that protects application data. They either instantiate
 their own Noise object for authentication over one stream or bypass this
 path entirely, then upgrade with native security. This wrapper never
-observes those sessions.
+observes those sessions, and this package intentionally provides no
+observe-as-unknown setting for them yet: the pre-muxer gater hook and
+transport classification are unproven for these browser transports, the
+authentication shape differs by path, and CI cannot drive the browser
+WebTransport stack.
 
 The browsers also do not provide the needed key exchange evidence today.
 WebTransport has no negotiated-group API. WebRTC has only the very new

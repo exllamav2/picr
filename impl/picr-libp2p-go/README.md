@@ -86,17 +86,24 @@ The default protocol mapping is:
 |---|---|
 | `/noise` | `0x001d` (X25519, PQ level 0) |
 | `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
-| `/noise-mlkem768-hfs/0.2.0` | `0x11ec` |
-| `/noise-mlkem768-hfs/0.3.0` | `0x11ec` |
+| `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
+| `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
 | `/tls/1.0.0` | the negotiated TLS group, such as `0x11ec` for X25519MLKEM768 |
 | QUIC v1 or WebTransport | the negotiated outer QUIC TLS group, such as `0x11ec` for X25519MLKEM768 |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
-The hybrid Noise ids are mapped for completeness. No go-libp2p release
-implements them today. Plain `/noise` really is classical X25519.
+Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
+is the id named by the spec draft. The 0.2.0 and 0.3.0 implementation
+draft ids are unknown until the draft and id settle. No go-libp2p release
+implements any of them today. Plain `/noise` really is classical X25519.
 `WithQUICSuiteMapper` can replace the QUIC-family mapping for private TLS
 groups or tests. It must report the group that actually ran, never the
 strongest group that was configured or offered.
+
+The shared conformance oracle for these rows is
+`../../tests/vectors/guard_mapping.json`. The Go tests check vector rows
+against the production mapper and production rows against the vector in
+both directions, including unknown rows and the Go QUIC support state.
 
 ## Use
 

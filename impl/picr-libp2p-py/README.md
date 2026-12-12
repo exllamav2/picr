@@ -81,6 +81,24 @@ rows yet. `identity_authenticated` is true only when py-libp2p's
 `binding_verified` is always false because py-libp2p QUIC has no PICR
 offer carriage and no binding profile.
 
+### Suite mapping
+
+`DEFAULT_PROTOCOL_SUITES` maps `/noise` to X25519 (`0x001d`) and only
+`/noise-mlkem768-hfs/0.1.0` to X25519MLKEM768 (`0x11ec`), because 0.1.0
+is the hybrid Noise id named by the spec draft. `/tls/1.0.0`, `/quic-v1`
+and `/quic` use the per-session negotiated TLS group when the runtime or
+prototype capture reports one. `/noise-mlkem768-hfs/0.2.0` and
+`/noise-mlkem768-hfs/0.3.0` are deliberately absent and therefore unknown:
+those implementation draft ids still authenticate peer identity in the
+adapter where the transport does so, but they receive no suite credit
+until the draft and id settle. Any other absent protocol is likewise
+unknown, level 0, and never positive evidence.
+
+The shared conformance oracle is `../../tests/vectors/guard_mapping.json`.
+`tests/test_mapping_conformance.py` checks vector rows against the
+production mapping and production rows against the vector in both
+directions, including the Python QUIC rows and unknown-input cases.
+
 For the TransportUpgrader path, the adapter reads these from the secure
 connection:
 
@@ -228,10 +246,15 @@ Noise family, plus the `TransportPQ` transport
 things it explicitly does not do are the guard's job: a downgrade out
 of Noise to `/tls` (it checks inside one encrypter) and an attacker who
 strips the extension itself (indistinguishable from an older peer on
-one handshake). Both need the cross-session record. On the PR branch,
-even with binding off, a `/noise-mlkem768-hfs` session pins at level 3
-as evidence, and a later plain `/noise` session reports `SuiteWeakened`
-and `BindingLost`.
+one handshake). Both need the cross-session record.
+
+Under the default mapping those PR-draft 0.2.0 and 0.3.0 sessions are
+now reported as unknown suites, not level 3 evidence, because the spec
+names only 0.1.0 and the implementation draft has not settled. Their
+identity proof still counts where the transport supplies it; only suite
+credit changes. A deployment that deliberately opts into the draft can
+supply a custom `protocol_suites` mapping, but it then owns the risk that
+the id or cryptography changes before standardization.
 
 ### The smallest upstream change
 
@@ -252,9 +275,9 @@ and `BindingLost`.
    the group accessor first; without it py-libp2p cannot report the
    group without private surgery.
 
-With (1) and (2) alone, the guard becomes real for the Noise family:
-hybrid sessions pin, and later classical or unbound sessions to the
-same peer are findings.
+With (1) and (2) alone, the guard becomes real for the Noise family once
+the settled hybrid id is mapped: hybrid sessions pin, and later classical
+or unbound sessions to the same peer are findings.
 
 ## Limits
 
