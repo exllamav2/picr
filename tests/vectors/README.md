@@ -1,21 +1,28 @@
 # Conformance vectors
 
 Language neutral test vectors for PICR, exported from spec draft v0.2
-section 10. A second implementation (for example the planned Python
-port) can run the same cases. `impl/picr-core/tests/json_vectors.rs`
-checks every case here against the Rust reference code, so the JSON
-cannot drift from `impl/picr-core/src`.
+section 10. The Python, Go and TypeScript ports run the same cases.
+`impl/picr-core/tests/json_vectors.rs` checks every case here against
+the Rust reference code, so the JSON cannot drift from
+`impl/picr-core/src`.
 
-These vectors cover the offer record only: encoding, decode
-rejections, and the `expected`/`verify` negotiation check. Pin store
-vectors are not exported yet; that part of the spec is still under
-security review.
+These vectors cover the offer record and the pin store: encoding,
+decode rejections, the `expected`/`verify` negotiation check, and the
+per peer learned floor rules from spec section 7.
 
 ## registry.json
 
 The example suite registry used by the negotiation vectors: a JSON
 array of `{"id", "pq_level", "hybrid"}` objects, matching the table in
 spec section 10.1.
+
+## standard_registry.json
+
+The standard suite table from spec section 3: `version` (the
+`STANDARD_REGISTRY_VERSION`) and `suites`, an array of `{"id", "name",
+"pq_level", "hybrid"}` objects. A second implementation should load
+its built in table from this file or check against it. The Rust test
+checks it against `SuiteRegistry::standard()` for every 16 bit id.
 
 ## offer.json
 
@@ -36,6 +43,60 @@ Each case has `name`, `initiator` and `responder` objects of
 (the suite id the transport claims to have negotiated). `result` is
 either `{"ok": "<suite id>"}` or `{"error": {...}}`.
 
+## pin.json
+
+Pin store vectors have a top level `registry` array and a `cases`
+array. The registry uses the standard suite table plus private use
+suite `0xfe00`. Each case has `name`, `comment`, `policy`,
+`static_pins`, and `steps`.
+
+`policy` always has `global_min_pq_level`, `on_weakened`,
+`on_binding_lost`, `on_unknown_suite`, `max_age`, and `capacity`.
+The three action fields are `"Log"` or `"Refuse"`. `static_pins`
+maps a peer name to a required PQ level.
+
+Each step is one operation:
+
+- `observe` has `peer`, `session`, and `expect`. A session has `time`,
+  `identity_authenticated`, `suite` (a suite id string or `null`), and
+  `binding_verified`. `expect` has `verdict` (`"Accept"` or `"Refuse"`)
+  and the exact ordered `events` list.
+- `reset` has `peer`, `time`, and `expect.events`.
+- `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
+  `level`, `binding`, `last_refreshed`, and optionally `last_suite`
+  (a suite id string, absent meaning none).
+- `query` has `peer`, `time`, and `expect` with `required_pq_level`
+  and `binding_expected`.
+- `check_pins` has `time` and `expect.pins`, the exact set of stored
+  records, including records that are stale but not yet deleted. Each
+  record carries `level`, `binding`, `last_refreshed`, and
+  `last_suite` (a suite id or `null`).
+
+Event objects carry `peer`, `kind`, and the fields for that kind.
+Finding events also carry `finding` and `action`, plus `floor` and
+`actual`, `pinned` and `actual`, or `prior` and `actual` when the
+finding has them. Other kinds are `Raised` (`from`, `to`),
+`BindingPinned`, `SuiteChanged` (`from`, a suite id), `Expired`
+(`level`, `binding`), `Reset` (`level`, `binding`), `StoreFull`, and
+`Unauthenticated`. Every event also
+carries `time`, `suite` (a suite id or `null`), and
+`binding_verified`, matching the remaining audit event fields, and
+replays compare them. Session triggered events copy the session's
+time, suite, and binding flag; store maintenance events (capacity
+purge expiry, reset) carry the maintenance time, `null` suite, and
+`binding_verified` false. In `pin.json` the metadata fields are
+required on every event: the Rust runner rejects an event that lacks
+them, so the file cannot regress. The generated differential traces
+also record them.
+
+One capacity purge can expire several records in a single scan. Those
+`Expired` events are simultaneous victims of one hash table scan and
+the spec does not give them an order, so before comparing, each
+consecutive run of `Expired` events in one step's list is
+canonicalized by sorting on (peer, time, suite, binding_verified,
+level, binding). The trace generator records the run in canonical
+order and each replay canonicalizes its own events the same way.
+
 ## Formats
 
 - Suite ids are strings of the form `"0x"` followed by exactly 4
@@ -45,3 +106,25 @@ either `{"ok": "<suite id>"}` or `{"error": {...}}`.
   field when it has one: `version`, `level`, `count`, or `suite` for
   `OfferError`; `expected` and `actual` for `Mismatch`; and a nested
   `error` object for `InitiatorMalformed` and `ResponderMalformed`.
+
+## Randomized differential test
+
+`tools/difftest.sh [seeds] [cases] [first-seed]` generates random pin
+store, negotiation, and offer decode cases in the formats above with
+`impl/picr-core/examples/gen_traces.rs`, records what the Rust code
+does, and replays them through the Python port
+(`impl/picr-py/tests/test_differential.py`) and the Go port
+(`impl/picr-go/cmd/picr-difftest`). Pin cases where one purge expires
+several records are kept; the simultaneous `Expired` run is
+canonicalized as described above. Each case also records a
+`time_mode`: `small` keeps times below a few thousand,
+`near_u64_max` places `now`, `max_age`, and `last_refreshed` near
+2^64 - 1 to exercise the saturating arithmetic and the purge bound,
+and `backward` makes the clock step backwards much more often. Each
+`decode` entry has `hex` and `result`; `result` is either the decoded
+offer fields
+(`version`, `min_pq_level`, and `suites`) or an `OfferError` object.
+The decode inputs cycle through fully random byte strings, single bit
+flips in valid encodings, truncations, trailing bytes, wrong versions,
+zero and oversized suite counts, duplicate suites, and out of range
+minimum PQ levels. CI runs 20 seeds of 200 cases.

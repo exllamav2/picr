@@ -1,0 +1,442 @@
+"""py-libp2p adapter for DowngradeGuard.
+
+libp2p specifics live here so picr_libp2p.guard stays free of any
+libp2p import. The adapter wraps a TransportUpgrader: after the
+security upgrade completes and before the muxer upgrade (and so before
+any application data) it feeds the negotiated protocol and the
+authenticated remote peer into the guard, and closes the connection
+with DowngradeRefused when the pin store verdicts Refuse.
+
+What the secure connection reports, and where it comes from:
+
+- ``negotiated_security_protocol``: str, set by
+  SecurityMultistream.secure_inbound/secure_outbound on py-libp2p main.
+- ``get_remote_peer()``: the peer ID the security transport
+  authenticated. Noise XX derives it from the verified handshake
+  payload; TLS derives it from the libp2p certificate extension when
+  that extension is present, but py-libp2p AutoTLS also returns
+  /tls/1.0.0 sessions keyed by the unauthenticated pre-TLS primitive
+  key exchange or by a placeholder identity for broker registration.
+  The adapter checks which path actually ran instead of trusting the
+  protocol id.
+- ``picr_offers`` (optional attribute): exactly a tuple
+  ``(role, local_offer, remote_offer)`` carrying both PICR offers as
+  authenticated by the transport's binding profile, with role a
+  picr.Role or the string "initiator"/"responder" and both offers
+  picr.Offer instances. Anything else is malformed carriage metadata
+  and aborts with OfferVerificationFailed (spec section 5 R4): a
+  malformed record is never coerced into a verified binding. On a
+  transport with no defined binding profile (today: /tls/1.0.0) the
+  offers cannot be verified and the session is recorded unbound.
+- ``picr_binding_verified`` (optional attribute): a transport that ran
+  verify() itself reports the boolean directly. A claim on a transport
+  with no defined binding profile is ignored: nothing there can have
+  run a spec verify.
+- ``picr_tls_group`` (optional attribute): the negotiated TLS group as
+  an IANA codepoint, for /tls/1.0.0. Python's ssl module cannot report
+  it today.
+- ``picr_identity_authenticated`` (optional attribute): explicit
+  boolean override for the identity assertion. Without it the adapter
+  assumes the transports in AUTHENTICATING_PROTOCOLS authenticate the
+  peer identity and everything else does not. /tls/1.0.0 is kept out of
+  the default set; a TLS session counts as authenticated only when the
+  peer certificate carries a libp2p extension whose SignedKey verifies
+  and whose derived peer ID equals get_remote_peer(), and an operator
+  can still force the old blanket assumption by passing a custom
+  ``authenticating`` set containing it.
+
+None of the picr_* attributes exist on py-libp2p main; they name the
+hooks the upstream change would provide. The module only duck-types
+them, so no libp2p import is needed for the wrapper itself. The one
+place a real libp2p symbol is wanted, install() checking for a Swarm,
+imports it lazily.
+
+QUIC bypasses this upgrader path entirely. install() delegates that
+transport-specific work to picr_libp2p.quic, which wraps Swarm.add_conn
+after certificate peer verification and before swarm registration.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional, Tuple
+
+import picr
+from picr import Offer, Outcome, Role, Verdict
+
+from .guard import DowngradeGuard
+from .quic import install_add_conn_hook as install_quic_add_conn_hook
+
+logger = logging.getLogger(__name__)
+
+# Security transports that always prove the remote peer identity inside
+# the handshake. Noise XX verifies the handshake payload signature and
+# derives the peer ID from it; secio verifies the proposal signature.
+# /plaintext/2.0.0 is absent: it checks only that the announced key
+# matches the announced peer ID, which is a self-description, not
+# authentication. /tls/1.0.0 is absent too: on py-libp2p the same
+# protocol id covers both certificate-extension sessions that do prove
+# the peer ID and AutoTLS sessions that do not, so TLS gets a
+# per-session check in _tls_peer_authenticated instead.
+AUTHENTICATING_PROTOCOLS = frozenset(
+    {
+        "/noise",
+        "/noise-mlkem768-hfs/0.1.0",
+        "/noise-mlkem768-hfs/0.2.0",
+        "/noise-mlkem768-hfs/0.3.0",
+        "/secio/1.0.0",
+    }
+)
+
+# Dotted string form of the libp2p TLS certificate extension OID
+# (libp2p/security/tls/certificate.py LIBP2P_EXTENSION_OID). The
+# extension carries a SignedKey: the peer's serialized host public key
+# and that key's signature over b"libp2p-tls-handshake:" plus the
+# certificate's SubjectPublicKeyInfo DER. Its presence is necessary but
+# not sufficient for an authenticated session; the adapter re-parses
+# and re-verifies it and cross checks the derived peer ID against
+# get_remote_peer() before crediting authentication.
+LIBP2P_TLS_EXTENSION_OID = "1.3.6.1.4.1.53594.1.1"
+
+
+class DowngradeRefused(Exception):
+    """The pin store refused this session; the connection was closed.
+
+    Raised where py-libp2p would otherwise hand a downgraded secure
+    connection to the muxer upgrade and on to the application.
+    """
+
+    def __init__(self, peer_id: str, outcome: Outcome[str]) -> None:
+        findings = [
+            e.kind.finding
+            for e in outcome.events
+            if isinstance(e.kind, picr.FindingEvent)
+        ]
+        super().__init__(
+            f"downgrade guard refused session with {peer_id}: "
+            f"{[type(f).__name__ for f in findings]}"
+        )
+        self.peer_id = peer_id
+        self.outcome = outcome
+
+
+class OfferVerificationFailed(Exception):
+    """picr.verify_as() rejected the carried offers.
+
+    The transport negotiated something other than what the two
+    authenticated offers imply, or an offer was malformed or no mutual
+    suite exists. This aborts before application data in every policy
+    mode (spec sections 5 R4 and 7.2), so the exception is raised
+    regardless of the pin policy.
+    """
+
+    def __init__(self, peer_id: str, error: picr.NegoError) -> None:
+        super().__init__(f"offer verification failed for {peer_id}: {error}")
+        self.peer_id = peer_id
+        self.error = error
+
+
+class GuardedUpgrader:
+    """Drop-in wrapper around a py-libp2p TransportUpgrader.
+
+    Assign it over swarm.upgrader (host.get_network().upgrader); Swarm
+    only calls upgrade_security() and upgrade_connection() on it.
+    """
+
+    def __init__(
+        self,
+        upgrader: Any,
+        guard: DowngradeGuard,
+        *,
+        authenticating: Optional[frozenset] = None,
+    ) -> None:
+        self._upgrader = upgrader
+        self.guard = guard
+        self._authenticating = (
+            AUTHENTICATING_PROTOCOLS
+            if authenticating is None
+            else frozenset(authenticating)
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        # Swarm and callers may reach for other TransportUpgrader
+        # attributes (security_multistream, muxer_multistream); forward
+        # everything this wrapper does not define.
+        return getattr(self._upgrader, name)
+
+    async def upgrade_security(
+        self, raw_conn: Any, is_initiator: bool, peer_id: Any = None
+    ) -> Any:
+        """upgrade_security plus one pin-store observation, before the
+        muxer upgrade."""
+        if is_initiator:
+            secure_conn = await self._upgrader.upgrade_security(
+                raw_conn, True, peer_id
+            )
+        else:
+            secure_conn = await self._upgrader.upgrade_security(raw_conn, False)
+        try:
+            self._observe(secure_conn)
+        except BaseException:
+            await secure_conn.close()
+            raise
+        return secure_conn
+
+    async def upgrade_connection(self, conn: Any, peer_id: Any) -> Any:
+        return await self._upgrader.upgrade_connection(conn, peer_id)
+
+    def _observe(self, secure_conn: Any) -> Outcome[str]:
+        protocol_id = getattr(secure_conn, "negotiated_security_protocol", None)
+        remote_peer = secure_conn.get_remote_peer()
+        peer_str = str(remote_peer)
+
+        authenticated = self._identity_authenticated(secure_conn, protocol_id)
+
+        binding_verified = getattr(secure_conn, "picr_binding_verified", False)
+        if not isinstance(binding_verified, bool):
+            if binding_verified:
+                logger.warning(
+                    "ignoring non-boolean picr_binding_verified %r from %s",
+                    binding_verified,
+                    peer_str,
+                )
+            binding_verified = False
+
+        tls_group = getattr(secure_conn, "picr_tls_group", None)
+        if tls_group is not None and not (
+            isinstance(tls_group, int)
+            and not isinstance(tls_group, bool)
+            and 0 <= tls_group <= 0xFFFF
+        ):
+            logger.warning(
+                "ignoring malformed picr_tls_group %r from %s",
+                tls_group,
+                peer_str,
+            )
+            tls_group = None
+
+        offers = getattr(secure_conn, "picr_offers", None)
+        if offers is not None:
+            binding_verified = self._verify_offers(
+                peer_str, protocol_id, offers, tls_group
+            )
+        if binding_verified and not self.guard.has_binding_profile(protocol_id):
+            # No binding profile is defined for this transport, so no
+            # spec verify can have produced the claim (spec section 6).
+            logger.warning(
+                "ignoring picr_binding_verified on %s: no binding "
+                "profile is defined for %r",
+                peer_str,
+                protocol_id,
+            )
+            binding_verified = False
+
+        outcome = self.guard.after_handshake(
+            peer_str,
+            protocol_id,
+            authenticated,
+            binding_verified,
+            tls_group=tls_group,
+        )
+        for event in outcome.events:
+            logger.info("picr audit %s", event)
+        if outcome.verdict is Verdict.Refuse:
+            raise DowngradeRefused(peer_str, outcome)
+        return outcome
+
+    def _identity_authenticated(
+        self, secure_conn: Any, protocol_id: Optional[str]
+    ) -> bool:
+        """Derive the identity assertion from the transport's own
+        verification result (spec section 7.6).
+
+        An explicit boolean picr_identity_authenticated wins; any other
+        value there is ignored and the default inference runs. Protocol
+        ids in self._authenticating count as identity-proving. For
+        /tls/1.0.0 the protocol id alone is not proof (see
+        _tls_peer_authenticated), so TLS sessions go through the deeper
+        check unless the operator put /tls/1.0.0 into a custom
+        authenticating set on purpose.
+        """
+        override = getattr(secure_conn, "picr_identity_authenticated", None)
+        if isinstance(override, bool):
+            return override
+        if (
+            protocol_id == "/tls/1.0.0"
+            and protocol_id not in self._authenticating
+        ):
+            return self._tls_peer_authenticated(secure_conn)
+        return protocol_id in self._authenticating
+
+    def _tls_peer_authenticated(self, secure_conn: Any) -> bool:
+        """Whether a /tls/1.0.0 session authenticated get_remote_peer().
+
+        py-libp2p proves the peer ID only through a peer certificate
+        carrying the libp2p extension (OID 1.3.6.1.4.1.53594.1.1), whose
+        signature it verifies inside the handshake
+        (security/tls/transport.py secure_inbound and secure_outbound).
+        With enable_autotls the same protocol id also covers sessions
+        whose identity came from the primitive key exchange, which
+        swaps raw public keys on the unauthenticated raw connection
+        before TLS starts, or from a placeholder identity minted for
+        broker registration (security/tls/io.py and transport.py). A
+        peer certificate without the extension reaches the same
+        primitive path on outbound.
+
+        Presence of the extension alone is also not proof: the
+        certificate could carry a SignedKey whose embedded host key
+        derives a different peer ID than the one get_remote_peer()
+        reports (an AutoTLS session keyed by a pre-TLS primitive, or a
+        buggy transport), and the pin would be recorded under the wrong
+        peer. So the session counts as authenticated only when a peer
+        certificate is reachable through get_peer_certificate() on the
+        secure conn itself or on its .conn (matching SecureSession
+        wrapping TLSReadWriter), its libp2p extension parses as a
+        SignedKey, the embedded host key's signature verifies over
+        b"libp2p-tls-handshake:" plus the certificate's
+        SubjectPublicKeyInfo DER, and the peer ID derived from that key
+        equals get_remote_peer(). This re-runs the same checks
+        py-libp2p's verify_certificate_chain applies to the extension
+        (security/tls/certificate.py); the helpers are imported lazily,
+        and anything the adapter cannot check, including a missing
+        libp2p install, a malformed certificate, or a conn shape it
+        does not recognize, is reported unauthenticated.
+        Unauthenticated sessions write no per-peer state (spec section
+        7.2 rule 1), so failing closed is safe.
+        """
+        get_cert = getattr(secure_conn, "get_peer_certificate", None)
+        if not callable(get_cert):
+            get_cert = getattr(
+                getattr(secure_conn, "conn", None), "get_peer_certificate", None
+            )
+        if not callable(get_cert):
+            return False
+        try:
+            cert = get_cert()
+        except Exception:
+            return False
+        if cert is None:
+            return False
+        try:
+            ext_value = None
+            for ext in cert.extensions:
+                oid = getattr(ext, "oid", None)
+                if (
+                    getattr(oid, "dotted_string", None)
+                    == LIBP2P_TLS_EXTENSION_OID
+                ):
+                    ext_value = getattr(
+                        getattr(ext, "value", None), "value", None
+                    )
+                    break
+            if not isinstance(ext_value, bytes):
+                return False
+            # Lazy imports: the module must stay importable without
+            # py-libp2p, and a missing library fails closed.
+            from cryptography.hazmat.primitives import serialization
+            from libp2p.crypto.serialization import deserialize_public_key
+            from libp2p.peer.id import ID
+            from libp2p.security.tls.certificate import (
+                LIBP2P_CERT_PREFIX,
+                decode_signed_key,
+            )
+
+            signed = decode_signed_key(ext_value)
+            host_pub = deserialize_public_key(signed.public_key_bytes)
+            spki_der = cert.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            if not host_pub.verify(
+                LIBP2P_CERT_PREFIX + spki_der, signed.signature
+            ):
+                return False
+            derived_peer = ID.from_pubkey(host_pub)
+            # get_remote_peer() returns a libp2p ID in real sessions;
+            # comparing string forms also matches any other peer-id
+            # shaped object with the same rendering.
+            return str(derived_peer) == str(secure_conn.get_remote_peer())
+        except Exception:
+            return False
+
+    def _verify_offers(
+        self,
+        peer_str: str,
+        protocol_id: Optional[str],
+        offers: Tuple[Any, Offer, Offer],
+        tls_group: Optional[int],
+    ) -> bool:
+        # picr_offers must be exactly (role, local_offer, remote_offer)
+        # with role a picr.Role or the strings "initiator"/"responder"
+        # and both offers picr.Offer instances. Anything else is
+        # malformed carriage metadata: it raises
+        # OfferVerificationFailed and aborts the connection, because
+        # spec section 5 R4 says a present-but-malformed binding aborts
+        # in every policy mode. In particular a role that is not a real
+        # Role is never coerced into the responder branch: without a
+        # valid role the adapter cannot know which offer is the
+        # initiator's, so no correct verification is possible.
+        if not (isinstance(offers, tuple) and len(offers) == 3):
+            raise OfferVerificationFailed(
+                peer_str,
+                picr.NegoError(
+                    f"malformed picr_offers {offers!r}: expected "
+                    "(role, local_offer, remote_offer)"
+                ),
+            )
+        role, local_offer, remote_offer = offers
+        if isinstance(role, str):
+            if role == "initiator":
+                role = Role.Initiator
+            elif role == "responder":
+                role = Role.Responder
+        if not isinstance(role, Role):
+            raise OfferVerificationFailed(
+                peer_str, picr.NegoError(f"bad role {role!r} in picr_offers")
+            )
+        if not isinstance(local_offer, Offer) or not isinstance(
+            remote_offer, Offer
+        ):
+            raise OfferVerificationFailed(
+                peer_str,
+                picr.NegoError("picr_offers entries are not picr.Offer"),
+            )
+        if not self.guard.has_binding_profile(protocol_id):
+            # Well formed, but no binding profile defines verify() for
+            # this transport (today: /tls/1.0.0, where group selection
+            # is not initiator-ordered). Not a malformed-offer abort:
+            # the session is recorded unbound instead.
+            logger.warning(
+                "picr_offers on %s cannot be verified: no binding "
+                "profile is defined for %r; session recorded unbound",
+                peer_str,
+                protocol_id,
+            )
+            return False
+        try:
+            self.guard.check_offers(
+                role, local_offer, remote_offer, protocol_id or "", tls_group
+            )
+        except picr.NegoError as error:
+            raise OfferVerificationFailed(peer_str, error) from error
+        return True
+
+
+def install(network: Any, guard: DowngradeGuard) -> GuardedUpgrader:
+    """Wrap the upgrader on a libp2p Swarm (host.get_network()).
+
+    Returns the GuardedUpgrader now in place so callers can reach the
+    guard through it. The libp2p import is lazy: this is the one place
+    the adapter touches a libp2p symbol, and only to refuse an object
+    that is not a Swarm.
+    """
+    from libp2p.network.swarm import Swarm
+
+    if not isinstance(network, Swarm):
+        raise TypeError(f"expected a Swarm, got {type(network)!r}")
+    wrapped = GuardedUpgrader(network.upgrader, guard)
+    network.upgrader = wrapped
+    wrapped.quic_transports = install_quic_add_conn_hook(
+        network, guard, DowngradeRefused
+    )
+    return wrapped

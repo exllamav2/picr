@@ -25,4 +25,126 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p picr-demo
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-go/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - run: ../tools/difftest.sh 20 200
+        env:
+          PICR_REQUIRE_ALL_REPLAYS: "1"
       - run: cargo test -p picr-core -- --ignored --list
+
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.x"]
+    defaults:
+      run:
+        working-directory: impl/picr-py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest discover -s tests -v
+      - run: python -m unittest discover -s tests -v
+        working-directory: impl/picr-libp2p-py
+
+  go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-go/go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -run='^$' -fuzz=FuzzDecodeOffer -fuzztime=30s
+
+  js:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - run: node --test
+
+  libp2p-go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-libp2p-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  libp2p-js:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-libp2p-js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - run: npm ci --ignore-scripts
+      - run: npx tsc -p tsconfig.json --noEmit
+      - run: node --test
+
+  interop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: impl/picr-libp2p-rs
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - run: tools/interop/run.sh
+
+  libp2p-rs:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: impl/picr-libp2p-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: impl/picr-libp2p-rs
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

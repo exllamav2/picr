@@ -1,0 +1,297 @@
+"""Unit tests for DowngradeGuard: picr only, no py-libp2p needed.
+
+Import layout follows impl/picr-py/tests/common.py: sys.path picks up
+the picr package from the sibling impl/picr-py directory, and
+picr_libp2p from this package's root.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent / "picr-py"))
+sys.path.insert(0, str(ROOT))
+
+import picr
+from picr_libp2p import DowngradeGuard, DialAdvice
+
+HYBRID = "/noise-mlkem768-hfs/0.1.0"
+NOISE = "/noise"
+TLS = "/tls/1.0.0"
+X25519 = 0x001D
+X25519_MLKEM768 = 0x11EC
+
+T0 = 1_000_000
+
+
+def findings(outcome):
+    return [
+        e.kind.finding
+        for e in outcome.events
+        if isinstance(e.kind, picr.FindingEvent)
+    ]
+
+
+class GuardTest(unittest.TestCase):
+    def make_guard(self, **kwargs) -> DowngradeGuard:
+        return DowngradeGuard(clock=lambda: T0, **kwargs)
+
+    def test_strip_scenario(self) -> None:
+        """Hybrid bound session first, then plain unbound /noise: the
+        strip case. The second session reports SuiteWeakened and
+        BindingLost."""
+        guard = self.make_guard()
+        peer = "peer-strip"
+
+        out = guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(findings(out), [])
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+        self.assertTrue(pin.binding)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.SuiteWeakened, kinds)
+        self.assertIn(picr.BindingLost, kinds)
+        weakened = next(
+            f for f in findings(out) if isinstance(f, picr.SuiteWeakened)
+        )
+        self.assertEqual(weakened.pinned, 3)
+        self.assertEqual(weakened.actual, 0)
+
+    def test_honest_bound_classical_no_finding(self) -> None:
+        """A bound, verified session on a classical suite is not a
+        finding: both offers were authenticated. It still sets the
+        binding latch, so a later unbound session reports BindingLost
+        but not SuiteWeakened."""
+        guard = self.make_guard()
+        peer = "peer-bound"
+
+        out = guard.after_handshake(peer, NOISE, True, True, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(findings(out), [])
+        self.assertTrue(
+            any(isinstance(e.kind, picr.BindingPinned) for e in out.events)
+        )
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 0)
+        self.assertTrue(pin.binding)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.BindingLost, kinds)
+        self.assertNotIn(picr.SuiteWeakened, kinds)
+
+    def test_unknown_protocol_id(self) -> None:
+        """A negotiated security protocol the mapping does not know is
+        an unknown suite: level 0, SuiteUnknown."""
+        guard = self.make_guard()
+        out = guard.after_handshake(
+            "peer-unknown", "/future-sec/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.SuiteUnknown, kinds)
+
+    def test_unknown_protocol_not_evidence(self) -> None:
+        """An unknown suite never raises a pin."""
+        guard = self.make_guard()
+        peer = "peer-unknown2"
+        guard.after_handshake(peer, "/future-sec/1.0", True, False, now=T0)
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_unsettled_hybrid_noise_ids_are_unknown(self) -> None:
+        """The 0.2.0 and 0.3.0 draft ids receive no suite credit until
+        the draft and id settle, even though they still authenticate
+        identity in the adapter."""
+        guard = self.make_guard()
+        for version in ("0.2.0", "0.3.0"):
+            peer = f"peer-draft-{version}"
+            protocol = f"/noise-mlkem768-hfs/{version}"
+            out = guard.after_handshake(peer, protocol, True, False, now=T0)
+            kinds = {type(f) for f in findings(out)}
+            self.assertIn(picr.SuiteUnknown, kinds)
+            self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_unauthenticated_never_writes(self) -> None:
+        """An unauthenticated session reads and writes no per-peer
+        state, even one claiming a bound hybrid suite."""
+        guard = self.make_guard()
+        peer = "peer-unauth"
+        out = guard.after_handshake(peer, HYBRID, False, True, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertTrue(
+            any(isinstance(e.kind, picr.Unauthenticated) for e in out.events)
+        )
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_refuse_policy(self) -> None:
+        """on_weakened=Refuse turns the same strip into a refused
+        session. A refused session changes nothing: the pin survives."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_weakened=picr.Action.Refuse)
+        )
+        peer = "peer-refuse"
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.SuiteWeakened, kinds)
+        pin = guard.pin(peer, now=T0 + 10)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_static_pin_refuses_from_first_contact(self) -> None:
+        guard = self.make_guard()
+        peer = "peer-static"
+        guard.set_static_pin(peer, 3)
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.BelowStaticPin, kinds)
+
+    def test_before_dial(self) -> None:
+        guard = self.make_guard()
+        peer = "peer-dial"
+        advice = guard.before_dial(peer, now=T0)
+        self.assertEqual(advice, DialAdvice(0, False))
+
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        advice = guard.before_dial(peer, now=T0 + 5)
+        self.assertEqual(advice.required_pq_level, 3)
+        self.assertTrue(advice.binding_expected)
+
+    def test_tls_group_reported(self) -> None:
+        """/tls/1.0.0 takes its suite from the negotiated group the TLS
+        stack reports. X25519MLKEM768 (0x11ec) pins at level 3."""
+        guard = self.make_guard()
+        peer = "peer-tls"
+        out = guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_tls_group_unreported(self) -> None:
+        """Without a reported group /tls/1.0.0 is an unknown suite."""
+        guard = self.make_guard()
+        out = guard.after_handshake("peer-tls2", TLS, True, False, now=T0)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.SuiteUnknown, kinds)
+
+    def test_quic_group_reported(self) -> None:
+        """QUIC takes its suite from the negotiated TLS group."""
+        guard = self.make_guard()
+        out = guard.after_handshake(
+            "peer-quic-map",
+            "/quic-v1",
+            True,
+            False,
+            tls_group=X25519_MLKEM768,
+            now=T0,
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        pin = guard.pin("peer-quic-map", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_quic_group_unreported(self) -> None:
+        """Without a reported group QUIC is an unknown suite."""
+        guard = self.make_guard()
+        out = guard.after_handshake(
+            "peer-quic-unknown", "/quic-v1", True, False, now=T0
+        )
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.SuiteUnknown, kinds)
+
+    def test_check_offers(self) -> None:
+        """verify_as over authenticated offers: initiator order
+        decides."""
+        guard = self.make_guard()
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        # Initiator prefers classical, so /noise is the honest result.
+        suite = guard.check_offers(
+            picr.Role.Initiator, initiator, responder, NOISE
+        )
+        self.assertEqual(suite, X25519)
+        with self.assertRaises(picr.Mismatch):
+            guard.check_offers(
+                picr.Role.Initiator, initiator, responder, HYBRID
+            )
+
+    def test_check_offers_tls_has_no_profile(self) -> None:
+        """Spec sections 5 and 6: TLS 1.3 group selection is not
+        initiator-ordered and no TLS BP-T profile exists, so
+        check_offers refuses to run the generic predicate on
+        /tls/1.0.0 even with a reported group."""
+        guard = self.make_guard()
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        with self.assertRaises(picr.NegoError):
+            guard.check_offers(
+                picr.Role.Initiator,
+                initiator,
+                responder,
+                TLS,
+                tls_group=X25519_MLKEM768,
+            )
+        self.assertFalse(guard.has_binding_profile(TLS))
+        self.assertTrue(guard.has_binding_profile(NOISE))
+
+    def test_check_offers_bad_role(self) -> None:
+        """A role that is not a picr.Role is rejected instead of being
+        coerced into the responder branch."""
+        guard = self.make_guard()
+        offer = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        for bad_role in ("initiator", "responder", None, 0):
+            with self.subTest(role=bad_role):
+                with self.assertRaises(picr.NegoError):
+                    guard.check_offers(bad_role, offer, offer, HYBRID)
+
+    def test_pin_round_trip(self) -> None:
+        guard = self.make_guard()
+        peer = "peer-persist"
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        pins = dict(guard.export_pins())
+        fresh = self.make_guard()
+        self.assertTrue(fresh.restore_pin(peer, pins[peer], now=T0 + 1))
+        self.assertEqual(fresh.before_dial(peer, now=T0 + 1).required_pq_level, 3)
+
+    def test_reset_returns_audit_event(self) -> None:
+        """reset hands back the Reset event, like the other guards'
+        audit queues, instead of dropping it."""
+        guard = self.make_guard()
+        peer = "peer-reset"
+        self.assertIsNone(guard.reset(peer, now=T0))
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        event = guard.reset(peer, now=T0 + 1)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.peer, peer)
+        self.assertEqual(event.time, T0 + 1)
+        self.assertEqual(event.kind, picr.Reset(level=3, binding=True))
+        self.assertIsNone(guard.store.pin(peer, T0 + 1))
+
+    def test_default_clock_never_goes_backwards(self) -> None:
+        """A backwards step of the system clock is clamped within the
+        process, as in the Rust, Go and JS guards."""
+        from unittest import mock
+
+        guard = DowngradeGuard()
+        readings = iter([1_100_000.0, 900_000.0, 1_100_005.5])
+        with mock.patch("picr_libp2p.guard.time.time", lambda: next(readings)):
+            self.assertEqual(guard._clock(), 1_100_000)
+            self.assertEqual(guard._clock(), 1_100_000)
+            self.assertEqual(guard._clock(), 1_100_005)
+
+
+if __name__ == "__main__":
+    unittest.main()

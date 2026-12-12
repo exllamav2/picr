@@ -1,0 +1,1052 @@
+//! Generate randomized pin store and negotiation traces in the shared JSON
+//! vector format. The expected values are produced by running the generated
+//! operations through the Rust reference implementation.
+
+use std::env;
+use std::io::{self, Write};
+
+use picr_core::{
+    Action, AuditEvent, EventKind, Finding, NegoError, Offer, OfferError, PICR_VERSION, Pin,
+    PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry, Verdict, expected, verify,
+};
+use serde_json::{Map, Value, json};
+
+const REGISTRY_ENTRIES: &[(SuiteId, u8, bool)] = &[
+    (0x001d, 0, false),
+    (0x0201, 3, false),
+    (0x11ec, 3, true),
+    (0x0202, 5, false),
+    (0x11ed, 5, true),
+    (0xfe00, 5, true),
+];
+
+const KNOWN_SUITES: &[SuiteId] = &[0x001d, 0x0201, 0x11ec, 0x0202, 0x11ed, 0xfe00];
+const UNKNOWN_SUITES: &[SuiteId] = &[0x0301, 0x9999, 0xaaaa, 0xfe80, 0x1234];
+const NEGO_POOL: &[SuiteId] = &[
+    0x001d, 0x0201, 0x11ec, 0x0202, 0x11ed, 0xfe00, 0x0301, 0x9999, 0xaaaa,
+];
+
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        debug_assert!(n > 0);
+        self.next_u64() % n
+    }
+
+    fn usize_below(&mut self, n: usize) -> usize {
+        self.below(n as u64) as usize
+    }
+
+    fn percent(&mut self, n: u64) -> bool {
+        self.below(100) < n
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SessionSpec {
+    time: u64,
+    identity_authenticated: bool,
+    suite: Option<SuiteId>,
+    binding_verified: bool,
+}
+
+enum StepSpec {
+    Observe { peer: String, session: SessionSpec },
+    Reset { peer: String, time: u64 },
+    Restore { peer: String, time: u64, pin: Pin },
+    Query { peer: String, time: u64 },
+    CheckPins { time: u64 },
+}
+
+struct CaseSpec {
+    name: String,
+    time_mode: TimeMode,
+    policy: PinPolicy,
+    static_pins: Vec<(String, u8)>,
+    steps: Vec<StepSpec>,
+}
+
+enum StepOutcome {
+    Observe {
+        verdict: Verdict,
+        events: Vec<AuditEvent<String>>,
+    },
+    Reset {
+        events: Vec<AuditEvent<String>>,
+    },
+    Restore {
+        ok: bool,
+    },
+    Query {
+        required_pq_level: u8,
+        binding_expected: bool,
+    },
+    CheckPins {
+        pins: Vec<(String, Pin)>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimeMode {
+    /// Small times below a few thousand, the original behavior.
+    Small,
+    /// `now`, `max_age` and `last_refreshed` close to u64::MAX, so the
+    /// saturating arithmetic in the stale check and the purge bound is
+    /// exercised.
+    NearMax,
+    /// Backward time steps much more often than usual.
+    Backward,
+}
+
+fn time_mode_name(mode: TimeMode) -> &'static str {
+    match mode {
+        TimeMode::Small => "small",
+        TimeMode::NearMax => "near_u64_max",
+        TimeMode::Backward => "backward",
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Observe,
+    Reset,
+    Restore,
+    Query,
+    CheckPins,
+}
+
+struct Config {
+    seed: u64,
+    cases: usize,
+}
+
+fn suite_hex(id: SuiteId) -> String {
+    format!("0x{id:04x}")
+}
+
+fn build_registry() -> SuiteRegistry {
+    let suites = REGISTRY_ENTRIES
+        .iter()
+        .map(|(id, level, hybrid)| {
+            let info = if *hybrid {
+                SuiteInfo::hybrid(*level)
+            } else {
+                SuiteInfo::pq_only(*level)
+            };
+            (*id, info)
+        })
+        .collect();
+    SuiteRegistry::new(suites)
+}
+
+fn registry_json() -> Value {
+    Value::Array(
+        REGISTRY_ENTRIES
+            .iter()
+            .map(|(id, level, hybrid)| {
+                json!({
+                    "id": suite_hex(*id),
+                    "pq_level": level,
+                    "hybrid": hybrid,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn action_name(action: Action) -> &'static str {
+    match action {
+        Action::Log => "Log",
+        Action::Refuse => "Refuse",
+    }
+}
+
+fn verdict_name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Accept => "Accept",
+        Verdict::Refuse => "Refuse",
+    }
+}
+
+fn policy_json(policy: &PinPolicy) -> Value {
+    json!({
+        "global_min_pq_level": policy.global_min_pq_level,
+        "on_weakened": action_name(policy.on_weakened),
+        "on_binding_lost": action_name(policy.on_binding_lost),
+        "on_unknown_suite": action_name(policy.on_unknown_suite),
+        "max_age": policy.max_age,
+        "capacity": policy.capacity,
+    })
+}
+
+fn pin_json(pin: &Pin) -> Value {
+    json!({
+        "level": pin.level,
+        "binding": pin.binding,
+        "last_refreshed": pin.last_refreshed,
+        "last_suite": match pin.last_suite {
+            Some(id) => json!(suite_hex(id)),
+            None => Value::Null,
+        },
+    })
+}
+
+fn finding_json(obj: &mut Map<String, Value>, finding: &Finding, action: Action) {
+    obj.insert("kind".to_string(), json!("Finding"));
+    obj.insert("action".to_string(), json!(action_name(action)));
+    match finding {
+        Finding::BelowGlobalFloor { floor, actual } => {
+            obj.insert("finding".to_string(), json!("BelowGlobalFloor"));
+            obj.insert("floor".to_string(), json!(floor));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::BelowStaticPin { pinned, actual } => {
+            obj.insert("finding".to_string(), json!("BelowStaticPin"));
+            obj.insert("pinned".to_string(), json!(pinned));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::SuiteWeakened { pinned, actual } => {
+            obj.insert("finding".to_string(), json!("SuiteWeakened"));
+            obj.insert("pinned".to_string(), json!(pinned));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::SuiteUnknown => {
+            obj.insert("finding".to_string(), json!("SuiteUnknown"));
+        }
+        Finding::BindingLost => {
+            obj.insert("finding".to_string(), json!("BindingLost"));
+        }
+        Finding::PostExpiryBelowPrior { prior, actual } => {
+            obj.insert("finding".to_string(), json!("PostExpiryBelowPrior"));
+            obj.insert("prior".to_string(), json!(prior));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::PostExpiryBindingLost => {
+            obj.insert("finding".to_string(), json!("PostExpiryBindingLost"));
+        }
+    }
+}
+
+fn event_json(event: &AuditEvent<String>) -> Value {
+    let mut obj = Map::new();
+    obj.insert("peer".to_string(), json!(event.peer));
+    obj.insert("time".to_string(), json!(event.time));
+    obj.insert(
+        "suite".to_string(),
+        match event.suite {
+            Some(id) => json!(suite_hex(id)),
+            None => Value::Null,
+        },
+    );
+    obj.insert(
+        "binding_verified".to_string(),
+        json!(event.binding_verified),
+    );
+    match &event.kind {
+        EventKind::Finding { finding, action } => {
+            finding_json(&mut obj, finding, *action);
+        }
+        EventKind::Raised { from, to } => {
+            obj.insert("kind".to_string(), json!("Raised"));
+            obj.insert("from".to_string(), json!(from));
+            obj.insert("to".to_string(), json!(to));
+        }
+        EventKind::BindingPinned => {
+            obj.insert("kind".to_string(), json!("BindingPinned"));
+        }
+        EventKind::SuiteChanged { from } => {
+            obj.insert("kind".to_string(), json!("SuiteChanged"));
+            obj.insert("from".to_string(), json!(suite_hex(*from)));
+        }
+        EventKind::Expired { level, binding } | EventKind::Reset { level, binding } => {
+            let kind = if matches!(event.kind, EventKind::Expired { .. }) {
+                "Expired"
+            } else {
+                "Reset"
+            };
+            obj.insert("kind".to_string(), json!(kind));
+            obj.insert("level".to_string(), json!(level));
+            obj.insert("binding".to_string(), json!(binding));
+        }
+        EventKind::StoreFull => {
+            obj.insert("kind".to_string(), json!("StoreFull"));
+        }
+        EventKind::Unauthenticated => {
+            obj.insert("kind".to_string(), json!("Unauthenticated"));
+        }
+    }
+    Value::Object(obj)
+}
+
+fn events_json(events: &[AuditEvent<String>]) -> Value {
+    Value::Array(events.iter().map(event_json).collect())
+}
+
+fn session_json(session: &SessionSpec) -> Value {
+    let suite = match session.suite {
+        Some(id) => json!(suite_hex(id)),
+        None => Value::Null,
+    };
+    json!({
+        "time": session.time,
+        "identity_authenticated": session.identity_authenticated,
+        "suite": suite,
+        "binding_verified": session.binding_verified,
+    })
+}
+
+fn step_input_object(step: &StepSpec) -> Map<String, Value> {
+    let mut obj = Map::new();
+    match step {
+        StepSpec::Observe { peer, session } => {
+            obj.insert("op".to_string(), json!("observe"));
+            obj.insert("peer".to_string(), json!(peer));
+            obj.insert("session".to_string(), session_json(session));
+        }
+        StepSpec::Reset { peer, time } => {
+            obj.insert("op".to_string(), json!("reset"));
+            obj.insert("peer".to_string(), json!(peer));
+            obj.insert("time".to_string(), json!(time));
+        }
+        StepSpec::Restore { peer, time, pin } => {
+            obj.insert("op".to_string(), json!("restore"));
+            obj.insert("peer".to_string(), json!(peer));
+            obj.insert("time".to_string(), json!(time));
+            obj.insert("pin".to_string(), pin_json(pin));
+        }
+        StepSpec::Query { peer, time } => {
+            obj.insert("op".to_string(), json!("query"));
+            obj.insert("peer".to_string(), json!(peer));
+            obj.insert("time".to_string(), json!(time));
+        }
+        StepSpec::CheckPins { time } => {
+            obj.insert("op".to_string(), json!("check_pins"));
+            obj.insert("time".to_string(), json!(time));
+        }
+    }
+    obj
+}
+
+fn expect_json(outcome: &StepOutcome) -> Value {
+    match outcome {
+        StepOutcome::Observe { verdict, events } => json!({
+            "verdict": verdict_name(*verdict),
+            "events": events_json(events),
+        }),
+        StepOutcome::Reset { events } => json!({
+            "events": events_json(events),
+        }),
+        StepOutcome::Restore { ok } => json!({
+            "ok": ok,
+        }),
+        StepOutcome::Query {
+            required_pq_level,
+            binding_expected,
+        } => json!({
+            "required_pq_level": required_pq_level,
+            "binding_expected": binding_expected,
+        }),
+        StepOutcome::CheckPins { pins } => {
+            let mut obj = Map::new();
+            for (peer, pin) in pins {
+                obj.insert(peer.clone(), pin_json(pin));
+            }
+            json!({
+                "pins": Value::Object(obj),
+            })
+        }
+    }
+}
+
+fn step_json(step: &StepSpec, outcome: &StepOutcome) -> Value {
+    let mut obj = step_input_object(step);
+    obj.insert("expect".to_string(), expect_json(outcome));
+    Value::Object(obj)
+}
+
+fn expiry_event_key(event: &AuditEvent<String>) -> (String, u64, Option<SuiteId>, bool, u8, bool) {
+    match event.kind {
+        EventKind::Expired { level, binding } => (
+            event.peer.clone(),
+            event.time,
+            event.suite,
+            event.binding_verified,
+            level,
+            binding,
+        ),
+        _ => unreachable!("the run contains only expiry events"),
+    }
+}
+
+/// Purge victims are simultaneous, so their relative order is an artifact
+/// of hash table iteration and differs across the implementations. Keep
+/// every other event in order, but sort each consecutive run of expiry
+/// events by the complete event contents so the recorded order is
+/// deterministic and the replays can canonicalize the same way.
+fn canonical_events(events: &[AuditEvent<String>]) -> Vec<AuditEvent<String>> {
+    let mut result = Vec::with_capacity(events.len());
+    let mut index = 0;
+    while index < events.len() {
+        if !matches!(events[index].kind, EventKind::Expired { .. }) {
+            result.push(events[index].clone());
+            index += 1;
+            continue;
+        }
+        let end = events[index..]
+            .iter()
+            .position(|event| !matches!(event.kind, EventKind::Expired { .. }))
+            .map_or(events.len(), |offset| index + offset);
+        let mut run = events[index..end].to_vec();
+        run.sort_by_key(expiry_event_key);
+        result.extend(run);
+        index = end;
+    }
+    result
+}
+
+fn session_from_spec(spec: &SessionSpec) -> Session {
+    Session {
+        time: spec.time,
+        identity_authenticated: spec.identity_authenticated,
+        suite: spec.suite,
+        binding_verified: spec.binding_verified,
+    }
+}
+
+fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
+    let mut store =
+        PinStore::<String>::new(spec.policy.clone()).expect("generated policy is valid");
+    for (peer, level) in &spec.static_pins {
+        store
+            .set_static_pin(peer.clone(), *level)
+            .expect("generated static pin is valid");
+    }
+
+    let mut outcomes = Vec::with_capacity(spec.steps.len());
+    for step in &spec.steps {
+        match step {
+            StepSpec::Observe { peer, session } => {
+                let session = session_from_spec(session);
+                let out = store.observe(peer, &session, reg);
+                outcomes.push(StepOutcome::Observe {
+                    verdict: out.verdict,
+                    events: canonical_events(&out.events),
+                });
+            }
+            StepSpec::Reset { peer, time } => {
+                let events: Vec<_> = store.reset(peer, *time).into_iter().collect();
+                outcomes.push(StepOutcome::Reset {
+                    events: canonical_events(&events),
+                });
+            }
+            StepSpec::Restore { peer, time, pin } => {
+                let ok = store.restore(peer.clone(), *pin, *time);
+                outcomes.push(StepOutcome::Restore { ok });
+            }
+            StepSpec::Query { peer, time } => {
+                outcomes.push(StepOutcome::Query {
+                    required_pq_level: store.required_pq_level(peer, *time),
+                    binding_expected: store.binding_expected(peer, *time),
+                });
+            }
+            StepSpec::CheckPins { .. } => {
+                let mut pins: Vec<_> = store
+                    .iter()
+                    .map(|(peer, pin)| (peer.clone(), *pin))
+                    .collect();
+                pins.sort_by(|a, b| a.0.cmp(&b.0));
+                outcomes.push(StepOutcome::CheckPins { pins });
+            }
+        }
+    }
+    outcomes
+}
+
+fn case_json(spec: &CaseSpec, outcomes: &[StepOutcome]) -> Value {
+    assert_eq!(spec.steps.len(), outcomes.len());
+    let mut static_pins = spec.static_pins.clone();
+    static_pins.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut static_obj = Map::new();
+    for (peer, level) in static_pins {
+        static_obj.insert(peer, json!(level));
+    }
+    let steps = spec
+        .steps
+        .iter()
+        .zip(outcomes)
+        .map(|(step, outcome)| step_json(step, outcome))
+        .collect::<Vec<_>>();
+    json!({
+        "name": spec.name,
+        "comment": "randomly generated differential case",
+        "time_mode": time_mode_name(spec.time_mode),
+        "policy": policy_json(&spec.policy),
+        "static_pins": Value::Object(static_obj),
+        "steps": steps,
+    })
+}
+
+fn advance_time(rng: &mut Rng, now: &mut u64, max_age: u64, mode: TimeMode) {
+    match mode {
+        TimeMode::NearMax => match rng.below(100) {
+            // Forward, saturating at u64::MAX.
+            0..=49 => *now = now.saturating_add(1 + rng.below(64)),
+            // Backward steps small enough to stay near the boundary.
+            50..=84 => *now = now.saturating_sub(1 + rng.below(64)),
+            _ => *now = now.saturating_sub(1 + rng.below(4096)),
+        },
+        TimeMode::Backward => match rng.below(100) {
+            0..=44 => *now = now.saturating_add(rng.below(max_age + 1)),
+            45..=54 => *now = now.saturating_add(1 + rng.below(4)),
+            _ => {
+                let back = 1 + rng.below(max_age / 2 + 1);
+                *now = now.saturating_sub(back);
+            }
+        },
+        TimeMode::Small => match rng.below(100) {
+            0..=64 => *now += rng.below(max_age + 1),
+            65..=84 => *now += max_age + rng.below(max_age * 2 + 1),
+            85..=94 => *now += 1 + rng.below(4),
+            _ => {
+                let back = 1 + rng.below(max_age / 2 + 1);
+                *now = now.saturating_sub(back);
+            }
+        },
+    }
+}
+
+fn op_sequence(rng: &mut Rng, count: usize) -> Vec<Op> {
+    let mut ops = vec![
+        Op::Observe,
+        Op::Reset,
+        Op::Restore,
+        Op::Query,
+        Op::CheckPins,
+    ];
+    while ops.len() < count {
+        let op = match rng.below(100) {
+            0..=64 => Op::Observe,
+            65..=72 => Op::Reset,
+            73..=82 => Op::Restore,
+            83..=90 => Op::Query,
+            _ => Op::CheckPins,
+        };
+        ops.push(op);
+    }
+    for i in (1..ops.len()).rev() {
+        let j = rng.usize_below(i + 1);
+        ops.swap(i, j);
+    }
+    ops
+}
+
+fn random_action(rng: &mut Rng) -> Action {
+    if rng.percent(50) {
+        Action::Log
+    } else {
+        Action::Refuse
+    }
+}
+
+fn random_session(rng: &mut Rng, time: u64) -> SessionSpec {
+    let suite = match rng.below(100) {
+        0..=69 => Some(KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())]),
+        70..=84 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
+        _ => None,
+    };
+    SessionSpec {
+        time,
+        identity_authenticated: rng.percent(85),
+        suite,
+        binding_verified: rng.percent(55),
+    }
+}
+
+fn random_valid_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> Pin {
+    let binding = rng.percent(55);
+    let mut level = rng.below(6) as u8;
+    if level == 0 && !binding {
+        level = 1;
+    }
+    let age = match mode {
+        // Mostly fresh records close to `now`, but sometimes a deeply
+        // stale or boundary record drawn from the whole u64 range.
+        TimeMode::NearMax => match rng.below(4) {
+            0 => rng.below(64),
+            1 => rng.below(4096),
+            _ => rng.below(max_age.saturating_mul(3).saturating_add(1)),
+        },
+        _ => rng.below(max_age * 3 + 1),
+    };
+    Pin {
+        level,
+        binding,
+        last_refreshed: now.saturating_sub(age),
+        // Mostly a known suite, sometimes an unknown one, sometimes the
+        // legacy shape with no recorded suite at all.
+        last_suite: match rng.below(10) {
+            0..=6 => Some(KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())]),
+            7 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
+            _ => None,
+        },
+    }
+}
+
+fn random_restore_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> Pin {
+    if rng.percent(55) {
+        return random_valid_pin(rng, now, max_age, mode);
+    }
+    match rng.below(3) {
+        0 => {
+            let mut pin = random_valid_pin(rng, now, max_age, mode);
+            pin.level = 6 + rng.below(3) as u8;
+            pin
+        }
+        1 => Pin {
+            level: 0,
+            binding: false,
+            last_refreshed: now
+                .saturating_sub(rng.below(max_age.saturating_mul(3).saturating_add(1))),
+            last_suite: None,
+        },
+        _ => {
+            let mut pin = random_valid_pin(rng, now, max_age, mode);
+            pin.last_refreshed = now.saturating_add(1 + rng.below(100));
+            pin
+        }
+    }
+}
+
+fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
+    let peer_count = 2 + rng.usize_below(3);
+    let peers = (0..peer_count)
+        .map(|i| format!("peer-{i}"))
+        .collect::<Vec<_>>();
+    let time_mode = match rng.below(100) {
+        0..=59 => TimeMode::Small,
+        60..=84 => TimeMode::NearMax,
+        _ => TimeMode::Backward,
+    };
+    let max_age = match time_mode {
+        TimeMode::NearMax if rng.percent(50) => u64::MAX - rng.below(1_000_000),
+        _ => 5 + rng.below(56),
+    };
+    let policy = PinPolicy {
+        global_min_pq_level: rng.below(4) as u8,
+        on_weakened: random_action(rng),
+        on_binding_lost: random_action(rng),
+        on_unknown_suite: random_action(rng),
+        max_age,
+        capacity: 1 + rng.usize_below(4),
+    };
+
+    let mut static_pins: Vec<(String, u8)> = Vec::new();
+    if rng.percent(40) {
+        let target = 1 + rng.usize_below(peer_count.min(2));
+        while static_pins.len() < target {
+            let peer = peers[rng.usize_below(peer_count)].clone();
+            if !static_pins.iter().any(|(p, _)| p == &peer) {
+                static_pins.push((peer, (1 + rng.below(5)) as u8));
+            }
+        }
+    }
+
+    let step_count = 5 + rng.usize_below(26);
+    let ops = op_sequence(rng, step_count);
+    let mut now = match time_mode {
+        TimeMode::NearMax => u64::MAX - rng.below(1_000_000),
+        _ => rng.below(1_000),
+    };
+    let mut steps = Vec::with_capacity(step_count);
+    for (step_index, op) in ops.into_iter().enumerate() {
+        if step_index > 0 {
+            advance_time(rng, &mut now, policy.max_age, time_mode);
+        }
+        let mut peer = || peers[rng.usize_below(peer_count)].clone();
+        match op {
+            Op::Observe => steps.push(StepSpec::Observe {
+                peer: peer(),
+                session: random_session(rng, now),
+            }),
+            Op::Reset => steps.push(StepSpec::Reset {
+                peer: peer(),
+                time: now,
+            }),
+            Op::Restore => steps.push(StepSpec::Restore {
+                peer: peer(),
+                time: now,
+                pin: random_restore_pin(rng, now, policy.max_age, time_mode),
+            }),
+            Op::Query => steps.push(StepSpec::Query {
+                peer: peer(),
+                time: now,
+            }),
+            Op::CheckPins => steps.push(StepSpec::CheckPins { time: now }),
+        }
+    }
+
+    CaseSpec {
+        name: format!("s{seed}_c{index}"),
+        time_mode,
+        policy,
+        static_pins,
+        steps,
+    }
+}
+
+fn generated_case_json(rng: &mut Rng, seed: u64, index: usize, reg: &SuiteRegistry) -> Value {
+    let spec = random_case(rng, seed, index);
+    let outcomes = simulate_case(&spec, reg);
+    case_json(&spec, &outcomes)
+}
+
+fn offer_error_json(error: &OfferError) -> Value {
+    match error {
+        OfferError::Truncated => json!({ "kind": "Truncated" }),
+        OfferError::TrailingBytes => json!({ "kind": "TrailingBytes" }),
+        OfferError::UnsupportedVersion(version) => json!({
+            "kind": "UnsupportedVersion",
+            "version": version,
+        }),
+        OfferError::NoSuites => json!({ "kind": "NoSuites" }),
+        OfferError::TooManySuites(count) => json!({
+            "kind": "TooManySuites",
+            "count": count,
+        }),
+        OfferError::DuplicateSuite(suite) => json!({
+            "kind": "DuplicateSuite",
+            "suite": suite_hex(*suite),
+        }),
+        OfferError::MinPqLevelOutOfRange(level) => json!({
+            "kind": "MinPqLevelOutOfRange",
+            "level": level,
+        }),
+    }
+}
+
+fn nego_error_json(error: &NegoError) -> Value {
+    match error {
+        NegoError::NoMutualSuite => json!({ "kind": "NoMutualSuite" }),
+        NegoError::Mismatch { expected, actual } => json!({
+            "kind": "Mismatch",
+            "expected": suite_hex(*expected),
+            "actual": suite_hex(*actual),
+        }),
+        NegoError::InitiatorMalformed(error) => json!({
+            "kind": "InitiatorMalformed",
+            "error": offer_error_json(error),
+        }),
+        NegoError::ResponderMalformed(error) => json!({
+            "kind": "ResponderMalformed",
+            "error": offer_error_json(error),
+        }),
+    }
+}
+
+fn nego_result_json(result: Result<SuiteId, NegoError>) -> Value {
+    match result {
+        Ok(suite) => json!({ "ok": suite_hex(suite) }),
+        Err(error) => json!({ "error": nego_error_json(&error) }),
+    }
+}
+
+fn offer_json(offer: &Offer) -> Value {
+    json!({
+        "min_pq_level": offer.min_pq_level,
+        "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
+    })
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_result_json(bytes: &[u8]) -> Value {
+    match Offer::decode(bytes) {
+        Ok(offer) => json!({
+            "version": offer.picr_version,
+            "min_pq_level": offer.min_pq_level,
+            "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
+        }),
+        Err(error) => offer_error_json(&error),
+    }
+}
+
+fn decode_case_json(bytes: &[u8]) -> Value {
+    json!({
+        "hex": hex_encode(bytes),
+        "result": decode_result_json(bytes),
+    })
+}
+
+fn random_valid_offer_bytes(rng: &mut Rng) -> Vec<u8> {
+    let count = 1 + rng.usize_below(24);
+    let mut suites = Vec::with_capacity(count);
+    while suites.len() < count {
+        let id = if rng.percent(75) {
+            match rng.below(3) {
+                0 => KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())],
+                1 => UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())],
+                _ => NEGO_POOL[rng.usize_below(NEGO_POOL.len())],
+            }
+        } else {
+            (rng.next_u64() & 0xffff) as SuiteId
+        };
+        if !suites.contains(&id) {
+            suites.push(id);
+        }
+    }
+    let min_pq_level = rng.below(6) as u8;
+    Offer::new(min_pq_level, suites)
+        .encode()
+        .expect("generated decode base offer is valid")
+}
+
+fn random_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let len = rng.usize_below(141);
+    (0..len).map(|_| rng.below(256) as u8).collect()
+}
+
+fn flipped_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let pos = rng.usize_below(bytes.len());
+    let bit = 1u8 << rng.usize_below(8);
+    bytes[pos] ^= bit;
+    bytes
+}
+
+fn truncated_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let len = rng.usize_below(bytes.len());
+    bytes.truncate(len);
+    bytes
+}
+
+fn trailing_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let extra = 1 + rng.usize_below(8);
+    for _ in 0..extra {
+        bytes.push(rng.below(256) as u8);
+    }
+    bytes
+}
+
+fn wrong_version_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    const VERSIONS: &[u16] = &[0, 1, 3, 4, 255, 256, 65535];
+    let mut bytes = random_valid_offer_bytes(rng);
+    let version = VERSIONS[rng.usize_below(VERSIONS.len())];
+    bytes[..2].copy_from_slice(&version.to_be_bytes());
+    bytes
+}
+
+fn count_prefixed_decode_bytes(rng: &mut Rng, count: u8) -> Vec<u8> {
+    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
+    bytes.push(rng.below(6) as u8);
+    bytes.push(count);
+    bytes
+}
+
+fn duplicate_suite_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let count = 2 + rng.usize_below(4);
+    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
+    bytes.push(rng.below(6) as u8);
+    bytes.push(count as u8);
+    let suite = rng.next_u64() as SuiteId;
+    for _ in 0..count {
+        bytes.extend_from_slice(&suite.to_be_bytes());
+    }
+    bytes
+}
+
+fn min_pq_level_decode_bytes(rng: &mut Rng, level: u8) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    bytes[2] = level;
+    bytes
+}
+
+fn generate_decode(rng: &mut Rng, count: usize) -> Value {
+    let mut cases = Vec::with_capacity(count);
+    for index in 0..count {
+        let bytes = match index % 10 {
+            0 => random_decode_bytes(rng),
+            1 => flipped_decode_bytes(rng),
+            2 => truncated_decode_bytes(rng),
+            3 => trailing_decode_bytes(rng),
+            4 => wrong_version_decode_bytes(rng),
+            5 => count_prefixed_decode_bytes(rng, 0),
+            6 => count_prefixed_decode_bytes(rng, 65),
+            7 => duplicate_suite_decode_bytes(rng),
+            8 => min_pq_level_decode_bytes(rng, 6),
+            _ => min_pq_level_decode_bytes(rng, 255),
+        };
+        cases.push(decode_case_json(&bytes));
+    }
+    Value::Array(cases)
+}
+
+fn random_offer(rng: &mut Rng) -> Offer {
+    let count = 1 + rng.usize_below(5);
+    let mut pool = NEGO_POOL.to_vec();
+    let mut suites = Vec::with_capacity(count);
+    for i in 0..count {
+        let j = i + rng.usize_below(pool.len() - i);
+        pool.swap(i, j);
+        suites.push(pool[i]);
+    }
+    if count > 1 && rng.percent(12) {
+        let source = rng.usize_below(count);
+        let mut target = rng.usize_below(count);
+        if target == source {
+            target = (target + 1) % count;
+        }
+        suites[target] = suites[source];
+    }
+    let min_pq_level = if rng.percent(4) {
+        6
+    } else {
+        rng.below(6) as u8
+    };
+    Offer::new(min_pq_level, suites)
+}
+
+fn random_nego_suite(rng: &mut Rng) -> SuiteId {
+    NEGO_POOL[rng.usize_below(NEGO_POOL.len())]
+}
+
+fn generate_nego(rng: &mut Rng, count: usize, seed: u64, reg: &SuiteRegistry) -> Value {
+    let mut expected_cases = Vec::with_capacity(count);
+    let mut verify_cases = Vec::with_capacity(count);
+    for index in 0..count {
+        let initiator = random_offer(rng);
+        let responder = random_offer(rng);
+        let expected_result = expected(&initiator, &responder, reg);
+        let expected_ok = expected_result.as_ref().ok().copied();
+        let actual = match expected_ok {
+            Some(suite) if rng.percent(55) => suite,
+            _ => random_nego_suite(rng),
+        };
+        let verify_result = verify(&initiator, &responder, actual, reg);
+        let name = format!("s{seed}_n{index}");
+        expected_cases.push(json!({
+            "name": name,
+            "initiator": offer_json(&initiator),
+            "responder": offer_json(&responder),
+            "result": nego_result_json(expected_result),
+        }));
+        verify_cases.push(json!({
+            "name": name,
+            "initiator": offer_json(&initiator),
+            "responder": offer_json(&responder),
+            "actual": suite_hex(actual),
+            "result": nego_result_json(verify_result),
+        }));
+    }
+    json!({
+        "expected": expected_cases,
+        "verify": verify_cases,
+    })
+}
+
+fn usage() -> &'static str {
+    "usage: gen_traces --seed N --cases M"
+}
+
+fn parse_args() -> Result<Config, String> {
+    let mut seed = None;
+    let mut cases = None;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--help" || arg == "-h" {
+            return Err(usage().to_string());
+        } else if arg == "--seed" {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("--seed needs a value\n{}", usage()))?;
+            seed = Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --seed value {value:?}"))?,
+            );
+        } else if let Some(value) = arg.strip_prefix("--seed=") {
+            seed = Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --seed value {value:?}"))?,
+            );
+        } else if arg == "--cases" {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("--cases needs a value\n{}", usage()))?;
+            cases = Some(
+                value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --cases value {value:?}"))?,
+            );
+        } else if let Some(value) = arg.strip_prefix("--cases=") {
+            cases = Some(
+                value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --cases value {value:?}"))?,
+            );
+        } else {
+            return Err(format!("unknown argument {arg:?}\n{}", usage()));
+        }
+    }
+    let seed = seed.ok_or_else(|| format!("missing --seed\n{}", usage()))?;
+    let cases = cases.ok_or_else(|| format!("missing --cases\n{}", usage()))?;
+    if cases == 0 {
+        return Err("--cases must be above zero".to_string());
+    }
+    Ok(Config { seed, cases })
+}
+
+fn try_main() -> Result<(), String> {
+    let config = parse_args()?;
+    let registry = build_registry();
+    let mut rng = Rng::new(config.seed);
+    let mut cases = Vec::with_capacity(config.cases);
+    for index in 0..config.cases {
+        cases.push(generated_case_json(&mut rng, config.seed, index, &registry));
+    }
+    let nego = generate_nego(&mut rng, config.cases, config.seed, &registry);
+    let decode = generate_decode(&mut rng, config.cases);
+    let document = json!({
+        "registry": registry_json(),
+        "cases": cases,
+        "nego": nego,
+        "decode": decode,
+    });
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    serde_json::to_writer(&mut out, &document).map_err(|e| format!("cannot write JSON: {e}"))?;
+    writeln!(&mut out).map_err(|e| format!("cannot write newline: {e}"))?;
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = try_main() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}

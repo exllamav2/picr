@@ -414,13 +414,20 @@ fn upgrade_raises_immediately_after_lower_pin() {
     let lower = store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
     assert_eq!(kinds(&lower), vec![EventKind::Raised { from: 0, to: 3 }]);
     let higher = store.observe(&"peer", &session(1, Some(HYBRID5), true, false), &reg);
-    assert_eq!(kinds(&higher), vec![EventKind::Raised { from: 3, to: 5 }]);
+    assert_eq!(
+        kinds(&higher),
+        vec![
+            EventKind::Raised { from: 3, to: 5 },
+            EventKind::SuiteChanged { from: HYBRID3 },
+        ]
+    );
     assert_eq!(
         store.pin(&"peer", 1),
         Some(Pin {
             level: 5,
             binding: false,
             last_refreshed: 1,
+            last_suite: Some(HYBRID5),
         })
     );
 }
@@ -477,6 +484,7 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             level: 3,
             binding: false,
             last_refreshed: 11,
+            last_suite: None,
         },
         10,
     ));
@@ -486,6 +494,7 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             level: 0,
             binding: false,
             last_refreshed: 0,
+            last_suite: None,
         },
         0,
     ));
@@ -496,6 +505,7 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         },
         0,
     ));
@@ -569,6 +579,7 @@ fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         })
     );
 
@@ -584,6 +595,7 @@ fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         })
     );
 }
@@ -630,6 +642,57 @@ fn binding_claim_without_a_known_suite_is_ignored() {
     assert!(store.pin(&"peer", 0).is_none());
 }
 
+// Fifth review: clear_static_pin had no coverage at all. Clearing must
+// remove the refusal for that peer only and leave other peers' static
+// pins and learned pins alone.
+#[test]
+fn clear_static_pin_removes_only_that_peers_refusal() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy::default());
+    store.set_static_pin("pinned", 3).unwrap();
+    store.set_static_pin("other", 5).unwrap();
+    store.observe(&"learned", &session(0, Some(HYBRID3), true, false), &reg);
+
+    let refused = store.observe(&"pinned", &session(0, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(refused.verdict, Verdict::Refuse);
+    assert_eq!(
+        finding_actions(&refused),
+        vec![(
+            Finding::BelowStaticPin {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Refuse
+        )]
+    );
+
+    store.clear_static_pin(&"pinned");
+    let accepted = store.observe(&"pinned", &session(1, Some(CLASSICAL), true, false), &reg);
+    assert_eq!(accepted.verdict, Verdict::Accept);
+    assert!(finding_actions(&accepted).is_empty());
+    assert_eq!(store.required_pq_level(&"pinned", 1), 0);
+
+    let still_refused = store.observe(&"other", &session(1, Some(HYBRID3), true, false), &reg);
+    assert_eq!(still_refused.verdict, Verdict::Refuse);
+    assert_eq!(store.required_pq_level(&"other", 1), 5);
+
+    assert_eq!(
+        store.pin(&"learned", 1),
+        Some(Pin {
+            level: 3,
+            binding: false,
+            last_refreshed: 0,
+            last_suite: Some(HYBRID3),
+        })
+    );
+
+    // Clearing a peer with no static pin is a no-op.
+    store.clear_static_pin(&"absent");
+    store.clear_static_pin(&"pinned");
+    let again = store.observe(&"other", &session(2, Some(HYBRID3), true, false), &reg);
+    assert_eq!(again.verdict, Verdict::Refuse);
+}
+
 // Second review: once a binding only pin expired, a later unbound session
 // was completely silent.
 #[test]
@@ -642,4 +705,57 @@ fn post_expiry_binding_loss_is_reported() {
     store.observe(&"peer", &session(0, Some(CLASSICAL), true, true), &reg);
     let later = store.observe(&"peer", &session(20, Some(CLASSICAL), true, false), &reg);
     assert!(finding_actions(&later).contains(&(Finding::PostExpiryBindingLost, Action::Log)));
+}
+
+// Cost fix: a full store of live pins skipped nothing and rescanned every
+// record on each new peer. The purge now keeps a lower bound on the next
+// possible expiry. These pin that the bound never hides a stale record.
+#[test]
+fn purge_bound_covers_restored_stale_record() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        capacity: 1,
+        max_age: 10,
+        ..PinPolicy::default()
+    });
+    let old = Pin {
+        level: 5,
+        binding: true,
+        last_refreshed: 0,
+        last_suite: Some(HYBRID5),
+    };
+    assert!(store.restore("old", old, 20));
+    let out = store.observe(&"new", &session(20, Some(HYBRID5), true, true), &reg);
+    assert!(kinds(&out).contains(&EventKind::Expired {
+        level: 5,
+        binding: true,
+    }));
+    assert!(!kinds(&out).contains(&EventKind::StoreFull));
+    assert!(store.pin(&"new", 20).is_some());
+}
+
+#[test]
+fn purge_bound_is_recomputed_after_a_purge() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        capacity: 2,
+        max_age: 100,
+        ..PinPolicy::default()
+    });
+    store.observe(&"a", &session(0, Some(HYBRID5), true, true), &reg);
+    store.observe(&"b", &session(50, Some(HYBRID5), true, true), &reg);
+    // Full and nothing stale yet: StoreFull, no purge events.
+    let early = store.observe(&"x", &session(99, Some(HYBRID5), true, true), &reg);
+    assert_eq!(kinds(&early), vec![EventKind::StoreFull]);
+    // At 100 only "a" is stale.
+    let first = store.observe(&"c", &session(100, Some(HYBRID5), true, true), &reg);
+    assert!(store.pin(&"a", 100).is_none());
+    assert!(store.pin(&"c", 100).is_some());
+    assert!(!kinds(&first).contains(&EventKind::StoreFull));
+    // At 149 nothing is stale; at 150 "b" is.
+    let mid = store.observe(&"y", &session(149, Some(HYBRID5), true, true), &reg);
+    assert_eq!(kinds(&mid), vec![EventKind::StoreFull]);
+    let second = store.observe(&"d", &session(150, Some(HYBRID5), true, true), &reg);
+    assert!(!kinds(&second).contains(&EventKind::StoreFull));
+    assert!(store.pin(&"d", 150).is_some());
 }

@@ -506,6 +506,7 @@ fn show_kind(k: &EventKind) -> String {
         }
         EventKind::Raised { from, to } => format!("pin raised pq_level {from} -> {to}"),
         EventKind::BindingPinned => "binding pinned".into(),
+        EventKind::SuiteChanged { from } => format!("suite changed from 0x{from:04x}"),
         EventKind::Expired { level, binding } => {
             format!("pin expired, was level {level}, binding={binding}")
         }

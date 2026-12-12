@@ -1,0 +1,578 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+	picrlibp2p "github.com/exllamav2/picr/impl/picr-libp2p-go"
+	libp2p "github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
+	ma "github.com/multiformats/go-multiaddr"
+)
+
+type config struct {
+	role     string
+	mode     string
+	keyFile  string
+	pinsFile string
+	dial     string
+	timeout  time.Duration
+}
+
+type readyLine struct {
+	Type           string `json:"type"`
+	Implementation string `json:"implementation"`
+	Role           string `json:"role"`
+	Mode           string `json:"mode"`
+	Peer           string `json:"peer"`
+	Addr           string `json:"addr"`
+}
+
+type errorLine struct {
+	Type           string `json:"type"`
+	Implementation string `json:"implementation"`
+	Error          string `json:"error"`
+}
+
+type auditLine struct {
+	Type            string        `json:"type"`
+	Peer            string        `json:"peer"`
+	Time            picr.Time     `json:"time"`
+	Suite           *picr.SuiteID `json:"suite"`
+	SuiteHex        string        `json:"suite_hex,omitempty"`
+	BindingVerified bool          `json:"binding_verified"`
+	Kind            string        `json:"kind"`
+	Finding         string        `json:"finding,omitempty"`
+	Action          string        `json:"action,omitempty"`
+	From            *uint8        `json:"from,omitempty"`
+	To              *uint8        `json:"to,omitempty"`
+	Floor           *uint8        `json:"floor,omitempty"`
+	Pinned          *uint8        `json:"pinned,omitempty"`
+	Actual          *uint8        `json:"actual,omitempty"`
+	Prior           *uint8        `json:"prior,omitempty"`
+	Level           *uint8        `json:"level,omitempty"`
+	Binding         *bool         `json:"binding,omitempty"`
+}
+
+type pinLine struct {
+	Level         uint8     `json:"level"`
+	Binding       bool      `json:"binding"`
+	LastRefreshed picr.Time `json:"last_refreshed"`
+}
+
+type summaryLine struct {
+	Type             string        `json:"type"`
+	Implementation   string        `json:"implementation"`
+	Role             string        `json:"role"`
+	Mode             string        `json:"mode"`
+	Peer             string        `json:"peer"`
+	RemotePeer       string        `json:"remote_peer"`
+	Connected        bool          `json:"connected"`
+	Refused          bool          `json:"refused"`
+	Security         *protocol.ID  `json:"security"`
+	ObservedSuite    *picr.SuiteID `json:"observed_suite"`
+	ObservedSuiteHex string        `json:"observed_suite_hex,omitempty"`
+	Pin              *pinLine      `json:"pin"`
+	Error            string        `json:"error,omitempty"`
+}
+
+type connectionNotice struct {
+	peer     peer.ID
+	security protocol.ID
+}
+
+type sessionOutcome struct {
+	remote    peer.ID
+	security  *protocol.ID
+	connected bool
+	refused   bool
+	errText   string
+}
+
+func main() {
+	if err := run(); err != nil {
+		line := errorLine{Type: "error", Implementation: "go", Error: err.Error()}
+		_ = json.NewEncoder(os.Stdout).Encode(line)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := parseFlags()
+	if err != nil {
+		return err
+	}
+	key, err := loadOrCreateKey(cfg.keyFile)
+	if err != nil {
+		return err
+	}
+
+	policy := picr.DefaultPinPolicy()
+	policy.OnWeakened = picr.ActionRefuse
+	guard, err := picrlibp2p.NewGuard(policy)
+	if err != nil {
+		return fmt.Errorf("new guard: %w", err)
+	}
+	if err := restorePins(cfg.pinsFile, guard); err != nil {
+		return err
+	}
+
+	h, err := newHost(key, guard, cfg.mode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = h.Close() }()
+
+	connected := make(chan connectionNotice, 4)
+	disconnected := make(chan peer.ID, 4)
+	h.Network().Notify(&network.NotifyBundle{
+		ConnectedF: func(_ network.Network, conn network.Conn) {
+			select {
+			case connected <- connectionNotice{peer: conn.RemotePeer(), security: conn.ConnState().Security}:
+			default:
+			}
+		},
+		DisconnectedF: func(_ network.Network, conn network.Conn) {
+			select {
+			case disconnected <- conn.RemotePeer():
+			default:
+			}
+		},
+	})
+
+	if err := printReady(h, cfg); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
+	defer cancel()
+	var outcome sessionOutcome
+	if cfg.role == "listener" {
+		outcome, err = waitForListenerOutcome(ctx, connected, disconnected)
+	} else {
+		outcome, err = dialOutcome(ctx, h, cfg.dial, connected)
+	}
+	if err != nil {
+		return err
+	}
+	return printOutcome(h, guard, cfg, outcome)
+}
+
+func parseFlags() (config, error) {
+	var cfg config
+	flag.StringVar(&cfg.role, "role", "", "listener or dialer")
+	flag.StringVar(&cfg.mode, "mode", "tls", "tls or noise")
+	flag.StringVar(&cfg.keyFile, "key-file", "", "private key file")
+	flag.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
+	flag.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
+	flag.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
+	flag.Parse()
+
+	if cfg.role != "listener" && cfg.role != "dialer" {
+		return cfg, fmt.Errorf("role must be listener or dialer, got %q", cfg.role)
+	}
+	if cfg.mode != "tls" && cfg.mode != "noise" {
+		return cfg, fmt.Errorf("mode must be tls or noise, got %q", cfg.mode)
+	}
+	if cfg.role == "dialer" && cfg.dial == "" {
+		return cfg, errors.New("dialer requires -dial")
+	}
+	if cfg.timeout <= 0 {
+		return cfg, fmt.Errorf("timeout must be positive, got %s", cfg.timeout)
+	}
+	return cfg, nil
+}
+
+func loadOrCreateKey(path string) (crypto.PrivKey, error) {
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			key, err := crypto.UnmarshalPrivateKey(data)
+			if err != nil {
+				return nil, fmt.Errorf("read private key %s: %w", path, err)
+			}
+			return key, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("read private key %s: %w", path, err)
+		}
+	}
+
+	key, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate identity: %w", err)
+	}
+	if path == "" {
+		return key, nil
+	}
+	data, err := crypto.MarshalPrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("encode private key: %w", err)
+	}
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		return nil, fmt.Errorf("write private key %s: %w", path, err)
+	}
+	return key, nil
+}
+
+func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func restorePins(path string, guard *picrlibp2p.Guard) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read pins %s: %w", path, err)
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	lineNumber := 0
+	for scanner.Scan() {
+		lineNumber++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if lineNumber == 1 {
+			if line != "picr-pins-v1" {
+				return fmt.Errorf("pins %s has unsupported header %q", path, line)
+			}
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 4 {
+			return fmt.Errorf("pins %s line %d has %d fields, want 4", path, lineNumber, len(fields))
+		}
+		peerID, err := peer.Decode(fields[0])
+		if err != nil {
+			return fmt.Errorf("pins %s line %d peer: %w", path, lineNumber, err)
+		}
+		level, err := strconv.ParseUint(fields[1], 10, 8)
+		if err != nil {
+			return fmt.Errorf("pins %s line %d level: %w", path, lineNumber, err)
+		}
+		var binding bool
+		switch fields[2] {
+		case "0":
+		case "1":
+			binding = true
+		default:
+			return fmt.Errorf("pins %s line %d binding must be 0 or 1", path, lineNumber)
+		}
+		lastRefreshed, err := strconv.ParseUint(fields[3], 10, 64)
+		if err != nil {
+			return fmt.Errorf("pins %s line %d time: %w", path, lineNumber, err)
+		}
+		pin := picr.Pin{Level: uint8(level), Binding: binding, LastRefreshed: lastRefreshed}
+		if !guard.RestorePin(peerID, pin) {
+			return fmt.Errorf("pins %s line %d was refused by the pin store", path, lineNumber)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("scan pins %s: %w", path, err)
+	}
+	return nil
+}
+
+func exportPins(path string, guard *picrlibp2p.Guard) error {
+	if path == "" {
+		return nil
+	}
+	pins := guard.ExportPins()
+	peers := make([]peer.ID, 0, len(pins))
+	for peerID := range pins {
+		peers = append(peers, peerID)
+	}
+	sort.Slice(peers, func(i, j int) bool { return peers[i] < peers[j] })
+
+	var text strings.Builder
+	text.WriteString("picr-pins-v1\n")
+	for _, peerID := range peers {
+		pin := pins[peerID]
+		binding := 0
+		if pin.Binding {
+			binding = 1
+		}
+		fmt.Fprintf(&text, "%s %d %d %d\n", peerID, pin.Level, binding, pin.LastRefreshed)
+	}
+	if err := writeFileAtomic(path, []byte(text.String()), 0o600); err != nil {
+		return fmt.Errorf("write pins %s: %w", path, err)
+	}
+	return nil
+}
+
+func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, mode string) (host.Host, error) {
+	options := []libp2p.Option{
+		libp2p.Identity(key),
+		libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"),
+		libp2p.Transport(tcp.NewTCPTransport),
+		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
+		libp2p.DisableRelay(),
+		libp2p.Ping(false),
+	}
+	if mode == "tls" {
+		options = append(options, libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)))
+	} else {
+		options = append(options, libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)))
+	}
+	h, err := libp2p.New(options...)
+	if err != nil {
+		return nil, fmt.Errorf("new host: %w", err)
+	}
+	return h, nil
+}
+
+func printReady(h host.Host, cfg config) error {
+	deadline := time.Now().Add(3 * time.Second)
+	for len(h.Addrs()) == 0 {
+		if time.Now().After(deadline) {
+			return errors.New("host did not report a listen address")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	info := peer.AddrInfo{ID: h.ID(), Addrs: h.Addrs()}
+	addrs, err := peer.AddrInfoToP2pAddrs(&info)
+	if err != nil {
+		return fmt.Errorf("format listen address: %w", err)
+	}
+	if len(addrs) == 0 {
+		return errors.New("host produced no public listen address")
+	}
+	line := readyLine{
+		Type:           "ready",
+		Implementation: "go",
+		Role:           cfg.role,
+		Mode:           cfg.mode,
+		Peer:           h.ID().String(),
+		Addr:           addrs[0].String(),
+	}
+	return json.NewEncoder(os.Stdout).Encode(line)
+}
+
+func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
+	select {
+	case notice := <-connected:
+		waitForPeerClose(notice.peer, disconnected, 2*time.Second)
+		return sessionOutcome{
+			remote:    notice.peer,
+			security:  observedSecurity(notice.security),
+			connected: true,
+		}, nil
+	case <-ctx.Done():
+		return sessionOutcome{}, fmt.Errorf("listener timed out waiting for a connection: %w", ctx.Err())
+	}
+}
+
+func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Duration) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		select {
+		case closed := <-disconnected:
+			if closed == peerID {
+				return
+			}
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice) (sessionOutcome, error) {
+	address, err := ma.NewMultiaddr(dial)
+	if err != nil {
+		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
+	}
+	info, err := peer.AddrInfoFromP2pAddr(address)
+	if err != nil {
+		return sessionOutcome{}, fmt.Errorf("parse dial peer: %w", err)
+	}
+	if len(info.Addrs) == 0 {
+		return sessionOutcome{}, errors.New("dial multiaddr has no transport address")
+	}
+
+	err = h.Connect(ctx, *info)
+	outcome := sessionOutcome{remote: info.ID}
+	if err != nil {
+		outcome.errText = err.Error()
+		var refusal *picrlibp2p.RefusedError
+		if errors.As(err, &refusal) {
+			outcome.refused = true
+			outcome.security = observedSecurity(refusal.Protocol)
+		}
+		return outcome, nil
+	}
+
+	outcome.connected = true
+	select {
+	case notice := <-connected:
+		if notice.peer == info.ID {
+			outcome.security = observedSecurity(notice.security)
+		}
+	default:
+	}
+	conns := h.Network().ConnsToPeer(info.ID)
+	if len(conns) != 0 {
+		outcome.security = observedSecurity(conns[0].ConnState().Security)
+	}
+	return outcome, nil
+}
+
+func observedSecurity(security protocol.ID) *protocol.ID {
+	if security == "" {
+		return nil
+	}
+	return &security
+}
+
+func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sessionOutcome) error {
+	events := guard.DrainEvents()
+	var observed *picr.SuiteID
+	for _, event := range events {
+		line := makeAuditLine(event)
+		if err := json.NewEncoder(os.Stdout).Encode(line); err != nil {
+			return fmt.Errorf("print audit event: %w", err)
+		}
+		if event.Peer == outcome.remote && event.Suite != nil {
+			suite := *event.Suite
+			observed = &suite
+		}
+	}
+	var pin *pinLine
+	if outcome.remote != "" {
+		if stored, ok := guard.Pin(outcome.remote); ok {
+			pin = &pinLine{Level: stored.Level, Binding: stored.Binding, LastRefreshed: stored.LastRefreshed}
+		}
+	}
+	suiteHex := ""
+	if observed != nil {
+		suiteHex = fmt.Sprintf("0x%04x", *observed)
+	}
+	line := summaryLine{
+		Type:             "summary",
+		Implementation:   "go",
+		Role:             cfg.role,
+		Mode:             cfg.mode,
+		Peer:             h.ID().String(),
+		RemotePeer:       outcome.remote.String(),
+		Connected:        outcome.connected,
+		Refused:          outcome.refused,
+		Security:         outcome.security,
+		ObservedSuite:    observed,
+		ObservedSuiteHex: suiteHex,
+		Pin:              pin,
+		Error:            outcome.errText,
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(line); err != nil {
+		return fmt.Errorf("print summary: %w", err)
+	}
+	return exportPins(cfg.pinsFile, guard)
+}
+
+func makeAuditLine(event picr.AuditEvent[peer.ID]) auditLine {
+	line := auditLine{
+		Type:            "audit",
+		Peer:            event.Peer.String(),
+		Time:            event.Time,
+		Suite:           event.Suite,
+		BindingVerified: event.BindingVerified,
+	}
+	if event.Suite != nil {
+		line.SuiteHex = fmt.Sprintf("0x%04x", *event.Suite)
+	}
+
+	switch kind := event.Kind.(type) {
+	case picr.FindingEvent:
+		line.Kind = "finding"
+		line.Action = strings.ToLower(kind.Action.String())
+		setFindingFields(&line, kind.Finding)
+	case picr.Raised:
+		line.Kind = "raised"
+		line.From = uint8Pointer(kind.From)
+		line.To = uint8Pointer(kind.To)
+	case picr.BindingPinned:
+		line.Kind = "binding_pinned"
+	case picr.Expired:
+		line.Kind = "expired"
+		line.Level = uint8Pointer(kind.Level)
+		line.Binding = boolPointer(kind.Binding)
+	case picr.Reset:
+		line.Kind = "reset"
+		line.Level = uint8Pointer(kind.Level)
+		line.Binding = boolPointer(kind.Binding)
+	case picr.StoreFull:
+		line.Kind = "store_full"
+	case picr.Unauthenticated:
+		line.Kind = "unauthenticated"
+	default:
+		line.Kind = "unknown"
+	}
+	return line
+}
+
+func setFindingFields(line *auditLine, finding picr.Finding) {
+	switch value := finding.(type) {
+	case picr.BelowGlobalFloor:
+		line.Finding = "below_global_floor"
+		line.Floor = uint8Pointer(value.Floor)
+		line.Actual = uint8Pointer(value.Actual)
+	case picr.BelowStaticPin:
+		line.Finding = "below_static_pin"
+		line.Pinned = uint8Pointer(value.Pinned)
+		line.Actual = uint8Pointer(value.Actual)
+	case picr.SuiteWeakened:
+		line.Finding = "suite_weakened"
+		line.Pinned = uint8Pointer(value.Pinned)
+		line.Actual = uint8Pointer(value.Actual)
+	case picr.SuiteUnknown:
+		line.Finding = "suite_unknown"
+	case picr.BindingLost:
+		line.Finding = "binding_lost"
+	case picr.PostExpiryBelowPrior:
+		line.Finding = "post_expiry_below_prior"
+		line.Prior = uint8Pointer(value.Prior)
+		line.Actual = uint8Pointer(value.Actual)
+	case picr.PostExpiryBindingLost:
+		line.Finding = "post_expiry_binding_lost"
+	default:
+		line.Finding = "unknown"
+	}
+}
+
+func uint8Pointer(value uint8) *uint8 {
+	return &value
+}
+
+func boolPointer(value bool) *bool {
+	return &value
+}

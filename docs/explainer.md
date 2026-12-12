@@ -1,0 +1,202 @@
+# PICR in five minutes
+
+PICR is a small spec plus a reference Rust library for downgrade
+resistant key exchange negotiation during the post quantum migration.
+It exists because of a problem you can see in libp2p today, and it is
+directed at exactly the audience of libp2p/specs PR 727: developers
+who want post quantum key exchange without quietly losing it later.
+
+## The problem
+
+libp2p picks its security protocol with multistream-select, in
+plaintext, before the handshake starts. The dialer proposes protocol
+ids one at a time, in its order of preference, and the listener
+answers `na` ("not available") until it accepts one. Only then does
+the authenticated handshake run. Today a dialer might propose
+`/noise-mlkem768-hfs/0.1.0` (the draft post quantum Noise in PR 727)
+before plain `/noise`. An active man in the middle can answer `na` to
+the hybrid proposal on the listener's behalf. Both sides then fall
+back to classical X25519 and neither one notices, because nothing in
+the handshake covers the negotiation. The attacker records the traffic now and,
+if a large quantum computer ever exists, decrypts it later. This is
+the harvest now, decrypt later attack, and it applies to any protocol
+that picks its suite in plaintext and never authenticates the choice.
+
+PICR has two parts. The first is a per handshake check that catches
+tampering with the offer list. The second is a pin store that
+remembers, across sessions, what each authenticated peer has actually
+run, the same idea as HSTS applied to key exchange.
+
+## Part one: bind the offer into the handshake
+
+The fix for the announcement itself is to put each side's offer inside
+the authenticated handshake transcript, where the transport's own
+integrity already protects it. This is binding profile BP-T in the
+spec: Noise `NoiseExtensions`, TLS extensions, QUIC transport
+parameters. For the demo Noise profile, the responder's offer rides in
+message 2 and the initiator's in message 3, both covered by the
+handshake transcript and the peer's static key.
+
+Each offer is a small record: a `picr_version` (2), a `min_pq_level`
+floor, and an ordered list of suite ids, most preferred first. The
+suite ids are codepoints from the IANA TLS Supported Groups registry
+used as labels for a key exchange component set, such as 0x11ec for
+X25519MLKEM768 and 0x001d for X25519.
+
+Then neither side trusts what the transport negotiated. Both peers
+hold both authenticated offers, run the same function `expected` over
+them, and compare the result against the suite that actually ran.
+`expected` walks the initiator's offer in order and picks the first
+suite the responder also offered, that the shared registry knows, and
+whose post quantum level meets the larger of the two `min_pq_level`
+values. `verify` takes the offers in (initiator, responder) order on
+both sides, so hosts call `verify_as` with their own role and it puts
+them in that order. If the result does not match, the handshake aborts
+before any application data. Nothing is transmitted as a claim; the selection is
+recomputed, never signalled.
+
+```mermaid
+sequenceDiagram
+    participant A as Dialer
+    participant M as MITM
+    participant B as Responder
+    Note over A,B: today: plaintext announcement, attacker strips hybrid
+    A->>M: propose hybrid (plaintext)
+    M-->>A: forged na
+    A->>B: propose /noise
+    B-->>A: accept, classical runs, no alarm
+    Note over A,B: with PICR: offers bound into the Noise transcript
+    A->>B: Noise msg 1
+    B->>A: msg 2 + responder offer (authenticated)
+    A->>B: msg 3 + initiator offer (authenticated)
+    A->>A: verify_as(Initiator, own offer, peer offer, actual)
+    B->>B: verify_as(Responder, own offer, peer offer, actual)
+    alt offers match what ran
+        A->>B: application data
+    else stripped or tampered
+        A->>A: abort before application data
+    end
+```
+
+A bound offer cannot be edited on the wire. The attacker's remaining
+move is to remove the binding entirely, which is what part two is for.
+
+## Part two: the pin store, HSTS for key exchange
+
+A stripped offer looks exactly like an honest peer that never
+upgraded, so no single handshake can tell them apart. `PinStore`
+answers this the way HSTS does for HTTPS: per authenticated peer, it
+remembers two things.
+
+- `level`: the highest post quantum level this peer has actually run
+  with us. This is the watermark.
+- `binding`: whether it has ever completed a bound, verified
+  handshake, including one on a classical suite. A peer that once
+  bound its offer and later shows up without it is the stripped
+  extension case.
+
+Each completed session is described to `PinStore::observe` by a
+`Session` record: the time, the suite that actually ran, whether the
+transport authenticated the peer identity, and whether `verify`
+passed. Sessions whose identity was not authenticated read and write
+no per peer state.
+
+After every handshake the store may report findings. Exact names from
+`pin.rs`:
+
+| Finding | Meaning |
+|---|---|
+| `BelowGlobalFloor` | The session ran below the policy's `global_min_pq_level`. Always refused. |
+| `BelowStaticPin` | An operator set a static pin for this peer and the session is below it. Always refused. |
+| `SuiteWeakened` | A live pin says this peer reached a higher level, and this unbound session is below it. |
+| `BindingLost` | The pin says this peer has bound its offer before, and this session is unbound. |
+| `SuiteUnknown` | The transport ran a suite the registry does not know, or could not report one. Treated as level 0. |
+| `PostExpiryBelowPrior` | The pin had already expired, and this unbound session is below what it said. Always logged, never refused. |
+| `PostExpiryBindingLost` | The expired pin had `binding` set, and this session is unbound. Logged, best effort. |
+
+The interesting row is when nothing is reported. A bound, verified
+session below the pin is the peers' honest preference, not an attack.
+If Alice offers `[X25519, X25519MLKEM768]` and Bob offers the reverse,
+whoever dials decides the order, so one direction can honestly run
+classical while the other runs hybrid. Both offers were authenticated,
+`expected` was satisfied, and flagging it would punish an honest peer.
+Only an unbound session below the level produces `SuiteWeakened`.
+
+By default every learned finding is `Log`, not `Refuse`. Refusing on a
+learned pin breaks connections when a peer legitimately rolls back,
+and libp2p has seen that kind of breakage before
+(libp2p/go-libp2p#142). Prevention is opt in: set `Action::Refuse`, set a static
+pin, or have the dialer put `required_pq_level` into its own offer's
+`min_pq_level` so the handshake itself cannot settle lower.
+
+Pins are not forever. `max_age` (180 days by default) expires a pin
+that has not been refreshed, lazily, the next time the peer is seen.
+`reset` is the audited per peer forget. `iter` and `restore` support
+persistence if protection should survive a restart.
+
+## What it does not do
+
+This is early research, and the honest limits matter.
+
+- **First contact is unprotected.** An attacker present at every
+  connection since the beginning is indistinguishable from a weak
+  peer. This is the HSTS preload problem; static pins are the answer
+  for peers that matter.
+- **No real libp2p integration yet.** `picr-core` is pure logic: no
+  cryptography, no I/O, no sockets. It answers `verify` and
+  `observe`; the host transport does the rest.
+- **No outside review yet.** The design went through several rounds
+  of adversarial review (see note 011), but nothing independent has
+  looked at it, there is no formal verification, and the design may
+  still change.
+- **Detection, not prevention, by default.** Learned findings are
+  logged. Pins only track `pq_level`, so a move between two suites at
+  the same level is invisible. Post expiry findings are best effort.
+- **Identity is not post quantum.** libp2p peer IDs are classical
+  signatures today. PICR protects key exchange against harvest now,
+  decrypt later; it does not make identity post quantum.
+
+## How to try it
+
+```sh
+cd impl
+cargo test --workspace
+cargo run -p picr-demo
+```
+
+`cargo test --workspace` runs the conformance vectors, regression
+tests, and property tests for `picr-core` (the demo's Kyber build
+needs a C compiler).
+
+`cargo run -p picr-demo` runs an in-process suite strip attack
+against a real hybrid Noise XX handshake. It shows, in order: a clean
+hybrid run that raises the pin; a first contact strip that is
+accepted silently because nothing can catch it; a pinned peer under
+strip, where the bound offer causes a `Mismatch` abort and forcing
+the legacy path produces `SuiteWeakened` and `BindingLost`; the same
+attack refused under `Action::Refuse`; a dialer putting
+`required_pq_level` into `min_pq_level` so the handshake itself
+aborts; bit flips and malformed offers dying in the transport or
+`Offer::decode`; a wrong static key producing `Unauthenticated`; and
+a bound classical run that still pins `binding`, so a later legacy
+session reports `BindingLost`.
+
+Ports and prototypes:
+
+- `impl/picr-go`: Go port of `picr-core`, run against the same
+  conformance vectors.
+- `impl/picr-libp2p-go`: go-libp2p prototype that puts the learned pin
+  store inside a `sec.SecureTransport` wrapper.
+
+## Further reading
+
+- [Spec, draft v0.2](../spec/draft-v0.2.md): suite registry, offer
+  record, `expected` and `verify`, binding profiles, the pin store,
+  threat model, and test vectors in section 10.
+- [Research note 011](research/011-v0.2-redesign.md): why v0.2 was
+  redesigned, what changed, the known weaknesses, and the open
+  questions.
+- [Test vectors](../tests/vectors/): language neutral JSON vectors,
+  and [vectors.rs](../impl/picr-core/tests/vectors.rs), the Rust
+  conformance tests. The spec's section 10 tables are the normative
+  text.

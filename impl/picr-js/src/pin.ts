@@ -1,0 +1,515 @@
+import { MAX_PQ_LEVEL, SuiteRegistry } from "./suite.ts";
+import type { SuiteId } from "./suite.ts";
+import {
+  U64_MAX,
+  requireBool,
+  requireObject,
+  requireString,
+  requireU64,
+  requireU8,
+  requireU16,
+  requireUsize,
+  saturatingAddU64,
+  saturatingSubU64,
+} from "./validation.ts";
+
+export type Time = bigint;
+
+export const DAY = 86_400n;
+
+export const Action = Object.freeze({
+  Log: "Log",
+  Refuse: "Refuse",
+} as const);
+export type Action = (typeof Action)[keyof typeof Action];
+
+export const Verdict = Object.freeze({
+  Accept: "Accept",
+  Refuse: "Refuse",
+} as const);
+export type Verdict = (typeof Verdict)[keyof typeof Verdict];
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+export class InvalidActionError extends ConfigError {
+  readonly field: string;
+  readonly action: unknown;
+
+  constructor(field: string, action: unknown) {
+    super(`${field} must be Action.Log or Action.Refuse`);
+    this.field = field;
+    this.action = action;
+  }
+}
+
+export class GlobalMinAboveMaxError extends ConfigError {
+  readonly level: number;
+
+  constructor(level: number) {
+    super(`global_min_pq_level ${level} above ${MAX_PQ_LEVEL}`);
+    this.level = level;
+  }
+}
+
+export class StaticPinAboveMaxError extends ConfigError {
+  readonly level: number;
+
+  constructor(level: number) {
+    super(`static pin level ${level} above ${MAX_PQ_LEVEL}`);
+    this.level = level;
+  }
+}
+
+export class ZeroMaxAgeError extends ConfigError {
+  constructor() {
+    super("max_age must be above zero");
+  }
+}
+
+export class ZeroCapacityError extends ConfigError {
+  constructor() {
+    super("capacity must be above zero");
+  }
+}
+
+export interface PinPolicy {
+  globalMinPqLevel: number;
+  onWeakened: Action;
+  onBindingLost: Action;
+  onUnknownSuite: Action;
+  maxAge: Time;
+  capacity: number;
+}
+
+export function defaultPinPolicy(): PinPolicy {
+  return {
+    globalMinPqLevel: 0,
+    onWeakened: Action.Log,
+    onBindingLost: Action.Log,
+    onUnknownSuite: Action.Log,
+    maxAge: 180n * DAY,
+    capacity: 100_000,
+  };
+}
+
+function requireAction(field: string, action: unknown): asserts action is Action {
+  if (action !== Action.Log && action !== Action.Refuse) {
+    throw new InvalidActionError(field, action);
+  }
+}
+
+export function validatePinPolicy(policy: PinPolicy): void {
+  requireObject("policy", policy);
+  requireU8("globalMinPqLevel", policy.globalMinPqLevel);
+  requireAction("onWeakened", policy.onWeakened);
+  requireAction("onBindingLost", policy.onBindingLost);
+  requireAction("onUnknownSuite", policy.onUnknownSuite);
+  requireU64("maxAge", policy.maxAge);
+  requireUsize("capacity", policy.capacity);
+  if (policy.globalMinPqLevel > MAX_PQ_LEVEL) {
+    throw new GlobalMinAboveMaxError(policy.globalMinPqLevel);
+  }
+  if (policy.maxAge === 0n) {
+    throw new ZeroMaxAgeError();
+  }
+  if (policy.capacity === 0) {
+    throw new ZeroCapacityError();
+  }
+}
+
+export interface Session {
+  time: Time;
+  identityAuthenticated: boolean;
+  suite: SuiteId | null;
+  bindingVerified: boolean;
+}
+
+function validateSession(session: Session): void {
+  requireObject("session", session);
+  requireU64("session.time", session.time);
+  requireBool("session.identityAuthenticated", session.identityAuthenticated);
+  if (session.suite !== null) {
+    requireU16("session.suite", session.suite);
+  }
+  requireBool("session.bindingVerified", session.bindingVerified);
+}
+
+export type Finding =
+  | { kind: "BelowGlobalFloor"; floor: number; actual: number }
+  | { kind: "BelowStaticPin"; pinned: number; actual: number }
+  | { kind: "SuiteWeakened"; pinned: number; actual: number }
+  | { kind: "SuiteUnknown" }
+  | { kind: "BindingLost" }
+  | { kind: "PostExpiryBelowPrior"; prior: number; actual: number }
+  | { kind: "PostExpiryBindingLost" };
+
+export type EventKind =
+  | { kind: "Finding"; finding: Finding; action: Action }
+  | { kind: "Raised"; from: number; to: number }
+  | { kind: "BindingPinned" }
+  | { kind: "SuiteChanged"; from: SuiteId }
+  | { kind: "Expired"; level: number; binding: boolean }
+  | { kind: "Reset"; level: number; binding: boolean }
+  | { kind: "StoreFull" }
+  | { kind: "Unauthenticated" };
+
+export interface AuditEvent {
+  peer: string;
+  time: Time;
+  suite: SuiteId | null;
+  bindingVerified: boolean;
+  kind: EventKind;
+}
+
+export interface Outcome {
+  verdict: Verdict;
+  events: AuditEvent[];
+}
+
+export interface Pin {
+  level: number;
+  binding: boolean;
+  lastRefreshed: Time;
+  // The suite that last vouched for the current level: the suite of the
+  // most recent session that created or refreshed the pin. Audit data,
+  // not a security fact: a session at the pin's level can be
+  // attacker-influenced just like the level itself. Absent or null only
+  // on a record restored without one.
+  lastSuite?: SuiteId | null;
+}
+
+function validatePinRecord(pin: Pin): void {
+  requireObject("pin", pin);
+  requireU8("pin.level", pin.level);
+  requireBool("pin.binding", pin.binding);
+  requireU64("pin.lastRefreshed", pin.lastRefreshed);
+  if (pin.lastSuite !== undefined && pin.lastSuite !== null) {
+    requireU16("pin.lastSuite", pin.lastSuite);
+  }
+}
+
+function copyPin(pin: Pin): Pin {
+  return {
+    level: pin.level,
+    binding: pin.binding,
+    lastRefreshed: pin.lastRefreshed,
+    lastSuite: pin.lastSuite ?? null,
+  };
+}
+
+function isStale(policy: PinPolicy, pin: Pin, now: Time): boolean {
+  return saturatingSubU64(now, pin.lastRefreshed) >= policy.maxAge;
+}
+
+function staleAt(policy: PinPolicy, pin: Pin): Time {
+  return saturatingAddU64(pin.lastRefreshed, policy.maxAge);
+}
+
+function sessionEvent(peer: string, session: Session, kind: EventKind): AuditEvent {
+  return {
+    peer,
+    time: session.time,
+    suite: session.suite,
+    bindingVerified: session.bindingVerified,
+    kind,
+  };
+}
+
+function maintenanceEvent(peer: string, now: Time, kind: EventKind): AuditEvent {
+  return {
+    peer,
+    time: now,
+    suite: null,
+    bindingVerified: false,
+    kind,
+  };
+}
+
+function flag(out: Outcome, peer: string, session: Session, finding: Finding, action: Action): void {
+  if (action === Action.Refuse) {
+    out.verdict = Verdict.Refuse;
+  }
+  out.events.push(sessionEvent(peer, session, { kind: "Finding", finding, action }));
+}
+
+function requirePeer(peer: string): void {
+  requireString("peer", peer);
+}
+
+function requireRegistry(registry: SuiteRegistry): void {
+  if (!(registry instanceof SuiteRegistry)) {
+    throw new TypeError("registry must be a SuiteRegistry");
+  }
+}
+
+export class PinStore {
+  readonly #policy: PinPolicy;
+  readonly #pins = new Map<string, Pin>();
+  readonly #staticPins = new Map<string, number>();
+  #noStaleBefore: Time = U64_MAX;
+
+  constructor(policy: PinPolicy) {
+    validatePinPolicy(policy);
+    this.#policy = { ...policy };
+  }
+
+  policy(): PinPolicy {
+    return { ...this.#policy };
+  }
+
+  setStaticPin(peer: string, level: number): void {
+    requirePeer(peer);
+    requireU8("static pin level", level);
+    if (level > MAX_PQ_LEVEL) {
+      throw new StaticPinAboveMaxError(level);
+    }
+    this.#staticPins.set(peer, level);
+  }
+
+  clearStaticPin(peer: string): void {
+    requirePeer(peer);
+    this.#staticPins.delete(peer);
+  }
+
+  observe(peer: string, session: Session, registry: SuiteRegistry): Outcome {
+    requirePeer(peer);
+    requireObject("session", session);
+    // Snapshot the caller's session fields once so a getter cannot give
+    // validateSession and the audit events different values.
+    const snapshot: Session = {
+      time: session.time,
+      identityAuthenticated: session.identityAuthenticated,
+      suite: session.suite,
+      bindingVerified: session.bindingVerified,
+    };
+    validateSession(snapshot);
+    requireRegistry(registry);
+    const now = snapshot.time;
+    const out: Outcome = { verdict: Verdict.Accept, events: [] };
+    const known = snapshot.suite === null ? undefined : registry.pqLevel(snapshot.suite);
+    const level = known ?? 0;
+    const bound = snapshot.bindingVerified && known !== undefined;
+
+    if (known === undefined) {
+      flag(out, peer, snapshot, { kind: "SuiteUnknown" }, this.#policy.onUnknownSuite);
+    }
+    const floor = this.#policy.globalMinPqLevel;
+    if (level < floor) {
+      flag(out, peer, snapshot, { kind: "BelowGlobalFloor", floor, actual: level }, Action.Refuse);
+    }
+    if (!snapshot.identityAuthenticated) {
+      out.events.push(sessionEvent(peer, snapshot, { kind: "Unauthenticated" }));
+      return out;
+    }
+
+    const staticPin = this.#staticPins.get(peer);
+    if (staticPin !== undefined && level < staticPin) {
+      flag(out, peer, snapshot, { kind: "BelowStaticPin", pinned: staticPin, actual: level }, Action.Refuse);
+    }
+
+    const existing = this.#pins.get(peer);
+    const record = existing === undefined ? undefined : copyPin(existing);
+    const stale = record !== undefined && isStale(this.#policy, record, now);
+    if (record !== undefined) {
+      if (stale) {
+        out.events.push(sessionEvent(peer, snapshot, {
+          kind: "Expired",
+          level: record.level,
+          binding: record.binding,
+        }));
+        if (!bound && level < record.level) {
+          flag(out, peer, snapshot, {
+            kind: "PostExpiryBelowPrior",
+            prior: record.level,
+            actual: level,
+          }, Action.Log);
+        }
+        if (record.binding && !bound) {
+          flag(out, peer, snapshot, { kind: "PostExpiryBindingLost" }, Action.Log);
+        }
+      } else {
+        if (!bound && level < record.level) {
+          flag(out, peer, snapshot, {
+            kind: "SuiteWeakened",
+            pinned: record.level,
+            actual: level,
+          }, this.#policy.onWeakened);
+        }
+        if (record.binding && !bound) {
+          flag(out, peer, snapshot, { kind: "BindingLost" }, this.#policy.onBindingLost);
+        }
+      }
+    }
+
+    if (out.verdict === Verdict.Accept) {
+      if (stale) {
+        this.#pins.delete(peer);
+      }
+      this.#learn(peer, snapshot, level, bound, out);
+    }
+    return out;
+  }
+
+  #learn(peer: string, session: Session, level: number, bound: boolean, out: Outcome): void {
+    const now = session.time;
+    if (level === 0 && !bound) {
+      return;
+    }
+    if (!this.#pins.has(peer)) {
+      if (this.#pins.size >= this.#policy.capacity) {
+        out.events.push(...this.#purge(now));
+      }
+      if (this.#pins.size >= this.#policy.capacity) {
+        out.events.push(sessionEvent(peer, session, { kind: "StoreFull" }));
+        return;
+      }
+      const fresh: Pin = { level: 0, binding: false, lastRefreshed: now, lastSuite: session.suite };
+      const staleTime = staleAt(this.#policy, fresh);
+      if (staleTime < this.#noStaleBefore) {
+        this.#noStaleBefore = staleTime;
+      }
+      this.#pins.set(peer, fresh);
+    }
+
+    const pin = this.#pins.get(peer);
+    if (pin === undefined) {
+      throw new Error("pin missing after insertion");
+    }
+    if (level > pin.level) {
+      const from = pin.level;
+      pin.level = level;
+      out.events.push(sessionEvent(peer, session, { kind: "Raised", from, to: level }));
+    }
+    if (bound && !pin.binding) {
+      pin.binding = true;
+      out.events.push(sessionEvent(peer, session, { kind: "BindingPinned" }));
+    }
+    if (level >= pin.level) {
+      if (pin.lastSuite !== session.suite) {
+        // A pin restored without a lastSuite adopts one silently; only
+        // a change between known suites is news.
+        if (pin.lastSuite !== undefined && pin.lastSuite !== null) {
+          out.events.push(sessionEvent(peer, session, { kind: "SuiteChanged", from: pin.lastSuite }));
+        }
+        pin.lastSuite = session.suite;
+      }
+      if (now > pin.lastRefreshed) {
+        pin.lastRefreshed = now;
+      }
+    }
+  }
+
+  #purge(now: Time): AuditEvent[] {
+    if (now < this.#noStaleBefore) {
+      return [];
+    }
+    const events: AuditEvent[] = [];
+    let next = U64_MAX;
+    for (const [peer, pin] of this.#pins) {
+      if (isStale(this.#policy, pin, now)) {
+        events.push(maintenanceEvent(peer, now, {
+          kind: "Expired",
+          level: pin.level,
+          binding: pin.binding,
+        }));
+        this.#pins.delete(peer);
+      } else {
+        const staleTime = staleAt(this.#policy, pin);
+        if (staleTime < next) {
+          next = staleTime;
+        }
+      }
+    }
+    this.#noStaleBefore = next;
+    return events;
+  }
+
+  purge(now: Time): AuditEvent[] {
+    requireU64("now", now);
+    return this.#purge(now);
+  }
+
+  reset(peer: string, now: Time): AuditEvent | null {
+    requirePeer(peer);
+    requireU64("now", now);
+    const pin = this.#pins.get(peer);
+    if (pin === undefined) {
+      return null;
+    }
+    this.#pins.delete(peer);
+    return maintenanceEvent(peer, now, {
+      kind: "Reset",
+      level: pin.level,
+      binding: pin.binding,
+    });
+  }
+
+  pin(peer: string, now: Time): Pin | null {
+    requirePeer(peer);
+    requireU64("now", now);
+    const pin = this.#pins.get(peer);
+    if (pin === undefined || isStale(this.#policy, pin, now)) {
+      return null;
+    }
+    return copyPin(pin);
+  }
+
+  requiredPqLevel(peer: string, now: Time): number {
+    requirePeer(peer);
+    requireU64("now", now);
+    const learned = this.pin(peer, now)?.level ?? 0;
+    const staticPin = this.#staticPins.get(peer) ?? 0;
+    return Math.max(this.#policy.globalMinPqLevel, learned, staticPin);
+  }
+
+  bindingExpected(peer: string, now: Time): boolean {
+    requirePeer(peer);
+    requireU64("now", now);
+    return this.pin(peer, now)?.binding ?? false;
+  }
+
+  len(): number {
+    return this.#pins.size;
+  }
+
+  isEmpty(): boolean {
+    return this.#pins.size === 0;
+  }
+
+  export(): Array<[string, Pin]> {
+    return [...this.#pins.entries()]
+      .map(([peer, pin]): [string, Pin] => [peer, copyPin(pin)])
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  }
+
+  pins(): Map<string, Pin> {
+    return new Map(this.export());
+  }
+
+  restore(peer: string, pin: Pin, now: Time): boolean {
+    requirePeer(peer);
+    validatePinRecord(pin);
+    requireU64("now", now);
+    const impossible = pin.level > MAX_PQ_LEVEL ||
+      (pin.level === 0 && !pin.binding) ||
+      pin.lastRefreshed > now;
+    if (impossible) {
+      return false;
+    }
+    if (!this.#pins.has(peer) && this.#pins.size >= this.#policy.capacity) {
+      return false;
+    }
+    const stored = copyPin(pin);
+    const staleTime = staleAt(this.#policy, stored);
+    if (staleTime < this.#noStaleBefore) {
+      this.#noStaleBefore = staleTime;
+    }
+    this.#pins.set(peer, stored);
+    return true;
+  }
+}

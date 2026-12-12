@@ -1,0 +1,217 @@
+"""Unit tests for the QUIC observation hook."""
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent / "picr-py"))
+sys.path.insert(0, str(ROOT))
+
+import picr
+from picr_libp2p import DowngradeGuard, DowngradeRefused
+from picr_libp2p.quic import (
+    install_add_conn_hook,
+    is_quic_connection,
+    negotiated_group,
+    observe_connection,
+)
+
+X25519 = 0x001D
+X25519_MLKEM768 = 0x11EC
+T0 = 1_000_000
+
+
+def findings(outcome):
+    return [
+        e.kind.finding
+        for e in outcome.events
+        if isinstance(e.kind, picr.FindingEvent)
+    ]
+
+
+class FakeNativeQuic:
+    def __init__(self, group):
+        self.tls = SimpleNamespace()
+        self._version = 1
+        if group is not None:
+            self.tls.picr_negotiated_group = group
+
+
+class FakeQuicTransport:
+    def protocols(self):
+        return ["quic-v1"]
+
+
+class FakeQuicConnection:
+    def __init__(self, peer="peer-quic", group=X25519_MLKEM768, verified=True):
+        self._quic = FakeNativeQuic(group)
+        self._transport = FakeQuicTransport()
+        self._peer = peer
+        self.is_peer_verified = verified
+        self.closed = False
+        self.events = []
+
+    def remote_peer_id(self):
+        return self._peer
+
+    async def close(self):
+        self.events.append("close")
+        self.closed = True
+
+
+class FakeTransportManager:
+    def __init__(self, transports):
+        self._transports = transports
+
+    def get_transports(self):
+        return list(self._transports)
+
+
+class FakeSwarm:
+    def __init__(self):
+        self.transport_manager = FakeTransportManager([FakeQuicTransport()])
+        self.added = []
+
+    async def add_conn(self, muxed_conn, direction="unknown"):
+        self.added.append((muxed_conn, direction))
+        return "swarm-conn"
+
+
+class CountingGuard(DowngradeGuard):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.calls = 0
+
+    def after_handshake(self, *args, **kwargs):
+        self.calls += 1
+        return super().after_handshake(*args, **kwargs)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class QuicObservationTest(unittest.TestCase):
+    def test_negotiated_group_read(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        self.assertEqual(negotiated_group(conn), X25519_MLKEM768)
+        unreadable = FakeQuicConnection(group=None)
+        self.assertIsNone(negotiated_group(unreadable))
+
+    def test_connection_shape_detection(self) -> None:
+        self.assertTrue(is_quic_connection(FakeQuicConnection()))
+        self.assertFalse(is_quic_connection(object()))
+
+    def test_observe_verified_hybrid_pins_level_3(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        guard = DowngradeGuard(clock=lambda: T0)
+        outcome = observe_connection(conn, guard)
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        pin = guard.pin("peer-quic", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+        self.assertFalse(pin.binding)
+
+    def test_observe_unverified_writes_nothing(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768, verified=False)
+        guard = DowngradeGuard(clock=lambda: T0)
+        outcome = observe_connection(conn, guard)
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+
+    def test_fallback_peer_id_does_not_authenticate(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        conn._peer = None
+        conn.peer_id = "fallback-peer"
+        guard = DowngradeGuard(clock=lambda: T0)
+        observe_connection(conn, guard)
+        self.assertIsNone(guard.pin("fallback-peer", now=T0))
+
+    def test_observe_unreadable_group_is_unknown(self) -> None:
+        conn = FakeQuicConnection(group=None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        outcome = observe_connection(conn, guard)
+        kinds = {type(f) for f in findings(outcome)}
+        self.assertIn(picr.SuiteUnknown, kinds)
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_refusal_closes_before_add_conn(self) -> None:
+        conn = FakeQuicConnection(group=X25519)
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        guard.set_static_pin("peer-quic", 3)
+        self.assertEqual(
+            install_add_conn_hook(network, guard, DowngradeRefused), 1
+        )
+
+        async def scenario():
+            with self.assertRaises(DowngradeRefused):
+                await network.add_conn(conn, direction="inbound")
+
+        run(scenario())
+        self.assertTrue(conn.closed)
+        self.assertEqual(conn.events, ["close"])
+        self.assertEqual(network.added, [])
+
+    def test_accept_observes_before_add_conn(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        original_add_conn = network.add_conn
+        network.pin_level_at_add = None
+
+        async def checking_add_conn(muxed_conn, direction="unknown"):
+            pin = guard.pin("peer-quic", now=T0)
+            network.pin_level_at_add = pin.level if pin is not None else None
+            return await original_add_conn(muxed_conn, direction)
+
+        network.add_conn = checking_add_conn
+        self.assertEqual(
+            install_add_conn_hook(network, guard, DowngradeRefused), 1
+        )
+
+        async def scenario():
+            result = await network.add_conn(conn, direction="outbound")
+            self.assertEqual(result, "swarm-conn")
+
+        run(scenario())
+        self.assertEqual(network.pin_level_at_add, 3)
+        self.assertEqual(network.added, [(conn, "outbound")])
+        self.assertFalse(conn.closed)
+
+    def test_duplicate_add_conn_observes_once(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        network = FakeSwarm()
+        guard = CountingGuard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, DowngradeRefused)
+
+        async def scenario():
+            await network.add_conn(conn, direction="outbound")
+            await network.add_conn(conn, direction="outbound")
+
+        run(scenario())
+        pin = guard.pin("peer-quic", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+        self.assertEqual(guard.calls, 1)
+        self.assertEqual(len(network.added), 2)
+
+    def test_non_quic_passes_through_unobserved(self) -> None:
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, DowngradeRefused)
+        other = object()
+
+        async def scenario():
+            return await network.add_conn(other, direction="inbound")
+
+        self.assertEqual(run(scenario()), "swarm-conn")
+        self.assertEqual(network.added, [(other, "inbound")])
+
+
+if __name__ == "__main__":
+    unittest.main()

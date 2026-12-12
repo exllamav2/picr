@@ -1,0 +1,469 @@
+"""Adapter tests using fake connections: picr_libp2p.adapter never
+imports libp2p at module level, so these run without py-libp2p
+installed. The TLS certificate cases that need a real verifiable
+certificate are skipped when libp2p cannot be imported."""
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent / "picr-py"))
+sys.path.insert(0, str(ROOT))
+
+import picr
+from picr_libp2p import (
+    DowngradeGuard,
+    DowngradeRefused,
+    GuardedUpgrader,
+    OfferVerificationFailed,
+)
+from picr_libp2p.adapter import LIBP2P_TLS_EXTENSION_OID
+
+try:
+    import libp2p  # noqa: F401
+
+    HAS_LIBP2P = True
+except ImportError:
+    HAS_LIBP2P = False
+
+HYBRID = "/noise-mlkem768-hfs/0.1.0"
+NOISE = "/noise"
+TLS = "/tls/1.0.0"
+X25519 = 0x001D
+X25519_MLKEM768 = 0x11EC
+T0 = 1_000_000
+
+
+class FakeSecureConn:
+    """Duck-typed stand-in for py-libp2p's ISecureConn."""
+
+    def __init__(self, protocol, peer, **attrs):
+        self.negotiated_security_protocol = protocol
+        self._peer = peer
+        self.closed = False
+        for k, v in attrs.items():
+            setattr(self, k, v)
+
+    def get_remote_peer(self):
+        return self._peer
+
+    async def close(self):
+        self.closed = True
+
+
+class FakeOid:
+    def __init__(self, dotted):
+        self.dotted_string = dotted
+
+
+class FakeUnrecognizedExtension:
+    """Shape of x509.UnrecognizedExtension: .value is the DER bytes."""
+
+    def __init__(self, value):
+        self.value = value
+
+
+class FakeExtension:
+    def __init__(self, dotted, value=None):
+        self.oid = FakeOid(dotted)
+        if value is not None:
+            self.value = FakeUnrecognizedExtension(value)
+
+
+class FakeCertificate:
+    """Just enough x509.Certificate shape for the adapter's TLS check."""
+
+    def __init__(self, exts):
+        self.extensions = [
+            e if isinstance(e, FakeExtension) else FakeExtension(e)
+            for e in exts
+        ]
+
+
+def make_tls_cert(host_key_pair, signing_private_key=None):
+    """Build a real libp2p TLS peer certificate for a host key pair.
+
+    Mirrors libp2p.security.tls.certificate.generate_certificate, but
+    returns the x509.Certificate object directly and lets the caller
+    sign the SignedKey with a different key to forge a bad extension
+    signature. Only called when py-libp2p is importable.
+    """
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from libp2p.security.tls.certificate import (
+        LIBP2P_CERT_PREFIX,
+        add_libp2p_extension,
+        create_cert_template,
+    )
+
+    tls_private_key = ec.generate_private_key(ec.SECP256R1())
+    spki_der = tls_private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    signer = (
+        host_key_pair.private_key
+        if signing_private_key is None
+        else signing_private_key
+    )
+    signature = signer.sign(LIBP2P_CERT_PREFIX + spki_der)
+    builder = create_cert_template().public_key(tls_private_key.public_key())
+    builder = add_libp2p_extension(
+        builder, host_key_pair.public_key, signature
+    )
+    return builder.sign(
+        private_key=tls_private_key, algorithm=hashes.SHA256()
+    )
+
+
+def make_tls_peer(signing_key_pair=None):
+    """A real libp2p TLS certificate plus the peer ID string it proves."""
+    from libp2p.crypto.ed25519 import create_new_key_pair
+    from libp2p.peer.id import ID
+
+    key_pair = create_new_key_pair()
+    cert = make_tls_cert(
+        key_pair,
+        signing_private_key=(
+            None if signing_key_pair is None
+            else signing_key_pair.private_key
+        ),
+    )
+    return str(ID.from_pubkey(key_pair.public_key)), cert
+
+
+class FakeTlsIo:
+    """Duck-typed stand-in for py-libp2p's TLSReadWriter, reachable as
+    secure_conn.conn like on a real SecureSession."""
+
+    def __init__(self, cert=None):
+        self._cert = cert
+
+    def get_peer_certificate(self):
+        return self._cert
+
+
+class FakeUpgrader:
+    """Duck-typed stand-in for TransportUpgrader."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.calls = []
+
+    async def upgrade_security(self, raw_conn, is_initiator, peer_id=None):
+        self.calls.append((is_initiator, peer_id))
+        return self.conn
+
+    async def upgrade_connection(self, conn, peer_id):
+        return "muxed"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class AdapterTest(unittest.TestCase):
+    def wrap(self, conn, guard):
+        upgrader = FakeUpgrader(conn)
+        return GuardedUpgrader(upgrader, guard), upgrader
+
+    def test_accept_returns_conn(self) -> None:
+        conn = FakeSecureConn(NOISE, "peer-ok")
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        out = run(wrapped.upgrade_security(object(), True, "peer-ok"))
+        self.assertIs(out, conn)
+        self.assertFalse(conn.closed)
+
+    def test_refuse_closes_and_raises(self) -> None:
+        conn = FakeSecureConn(NOISE, "peer-ref")
+        guard = DowngradeGuard(
+            policy=picr.PinPolicy(on_weakened=picr.Action.Refuse),
+            clock=lambda: T0,
+        )
+        guard.store.restore(
+            "peer-ref",
+            picr.Pin(level=3, binding=True, last_refreshed=T0 - 10),
+            T0 - 10,
+        )
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertRaises(DowngradeRefused) as ctx:
+            run(wrapped.upgrade_security(object(), True, "peer-ref"))
+        self.assertTrue(conn.closed)
+        self.assertEqual(ctx.exception.peer_id, "peer-ref")
+
+    def test_unauthenticated_protocol_writes_nothing(self) -> None:
+        """/plaintext/2.0.0 does not prove the peer identity, so the
+        session touches no per-peer state."""
+        conn = FakeSecureConn("/plaintext/2.0.0", "peer-plain")
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin("peer-plain", now=T0))
+
+    def test_picr_offers_verified(self) -> None:
+        """A conn carrying picr_offers has them verified by the guard;
+        a passing verify produces a bound session."""
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        conn = FakeSecureConn(
+            NOISE,
+            "peer-offers",
+            picr_offers=(picr.Role.Initiator, initiator, responder),
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), True, "peer-offers"))
+        self.assertFalse(conn.closed)
+        pin = guard.pin("peer-offers", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertTrue(pin.binding)
+        self.assertEqual(pin.level, 0)
+
+    def test_picr_offers_mismatch_aborts(self) -> None:
+        """The transport ran /noise but the offers imply the hybrid
+        suite: OfferVerificationFailed, conn closed."""
+        initiator = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        conn = FakeSecureConn(
+            NOISE,
+            "peer-mismatch",
+            picr_offers=(picr.Role.Initiator, initiator, responder),
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertRaises(OfferVerificationFailed):
+            run(wrapped.upgrade_security(object(), True, "peer-mismatch"))
+        self.assertTrue(conn.closed)
+
+    def test_binding_verified_attribute(self) -> None:
+        """A transport that ran verify itself reports the boolean."""
+        conn = FakeSecureConn(NOISE, "peer-bv", picr_binding_verified=True)
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        pin = guard.pin("peer-bv", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertTrue(pin.binding)
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_group_attribute(self) -> None:
+        """A TLS session authenticated through a libp2p-extension peer
+        certificate pins the negotiated group."""
+        peer, cert = make_tls_peer()
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            conn=FakeTlsIo(cert),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_tls_no_certificate_is_unauthenticated(self) -> None:
+        """An AutoTLS-style session with no peer certificate: the peer
+        ID came from the unauthenticated primitive key exchange or a
+        placeholder, so nothing is pinned."""
+        conn = FakeSecureConn(
+            TLS,
+            "peer-autotls",
+            conn=FakeTlsIo(None),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin("peer-autotls", now=T0))
+
+    def test_tls_cert_without_extension_is_unauthenticated(self) -> None:
+        """An AutoTLS certificate without the libp2p extension means
+        certificate peer verification was skipped."""
+        conn = FakeSecureConn(
+            TLS,
+            "peer-autotls2",
+            conn=FakeTlsIo(FakeCertificate(["2.5.29.17"])),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin("peer-autotls2", now=T0))
+
+    def test_tls_extension_unparseable_is_unauthenticated(self) -> None:
+        """A certificate carrying the libp2p OID but a value that is
+        not a parseable SignedKey fails closed: presence of the OID
+        alone is not proof."""
+        conn = FakeSecureConn(
+            TLS,
+            "peer-tls-badext",
+            conn=FakeTlsIo(
+                FakeCertificate(
+                    [FakeExtension(LIBP2P_TLS_EXTENSION_OID, b"not der")]
+                )
+            ),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin("peer-tls-badext", now=T0))
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_peer_id_mismatch_is_unauthenticated(self) -> None:
+        """A valid certificate for peer A on a session reporting peer
+        B is not authenticated: the pin would be recorded under B."""
+        peer_a, cert_a = make_tls_peer()
+        peer_b, _ = make_tls_peer()
+        self.assertNotEqual(peer_a, peer_b)
+        conn = FakeSecureConn(
+            TLS,
+            peer_b,
+            conn=FakeTlsIo(cert_a),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin(peer_b, now=T0))
+        self.assertIsNone(guard.pin(peer_a, now=T0))
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_bad_signature_is_unauthenticated(self) -> None:
+        """A certificate whose SignedKey signature does not verify
+        against the embedded host key is not authenticated."""
+        from libp2p.crypto.ed25519 import create_new_key_pair
+
+        other_key_pair = create_new_key_pair()
+        peer, cert = make_tls_peer(signing_key_pair=other_key_pair)
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            conn=FakeTlsIo(cert),
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_tls_unknown_shape_is_unauthenticated(self) -> None:
+        """A TLS conn the adapter cannot inspect gets no authentication
+        credit: unauthenticated sessions write no per-peer state."""
+        conn = FakeSecureConn(
+            TLS, "peer-tls-unknown", picr_tls_group=X25519_MLKEM768
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin("peer-tls-unknown", now=T0))
+
+    def test_tls_explicit_authentication_override(self) -> None:
+        """picr_identity_authenticated=True overrides the TLS check."""
+        conn = FakeSecureConn(
+            TLS,
+            "peer-tls-ovr",
+            picr_tls_group=X25519_MLKEM768,
+            picr_identity_authenticated=True,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        pin = guard.pin("peer-tls-ovr", now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_picr_offers_malformed_aborts(self) -> None:
+        """Malformed picr_offers (wrong role values, wrong types,
+        missing fields) is never coerced into a verified binding: it
+        aborts with OfferVerificationFailed and nothing is observed."""
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        malformed = (
+            (None, responder, responder),            # None role
+            (0, initiator, responder),               # int role
+            ("dialer", initiator, responder),        # unknown role string
+            (picr.Role.Initiator, initiator, "x"),   # non-Offer entry
+            (picr.Role.Initiator, initiator),        # missing field
+            "not a tuple",                           # not a tuple at all
+        )
+        for i, offers in enumerate(malformed):
+            with self.subTest(offers=offers):
+                peer = f"peer-malformed-{i}"
+                conn = FakeSecureConn(NOISE, peer, picr_offers=offers)
+                guard = DowngradeGuard(clock=lambda: T0)
+                wrapped, _ = self.wrap(conn, guard)
+                with self.assertRaises(OfferVerificationFailed):
+                    run(wrapped.upgrade_security(object(), False))
+                self.assertTrue(conn.closed)
+                self.assertIsNone(guard.pin(peer, now=T0))
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_picr_offers_on_tls_recorded_unbound(self) -> None:
+        """Spec section 6 defines no TLS binding profile: carried
+        offers on /tls/1.0.0 cannot be verified, so the session is
+        recorded unbound rather than aborting or running the
+        initiator-order predicate."""
+        peer, cert = make_tls_peer()
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            conn=FakeTlsIo(cert),
+            picr_tls_group=X25519_MLKEM768,
+            picr_offers=(picr.Role.Initiator, initiator, responder),
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+        self.assertFalse(pin.binding)
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_binding_verified_claim_masked(self) -> None:
+        """A direct picr_binding_verified on TLS is masked too: with no
+        binding profile nothing can have run verify()."""
+        peer, cert = make_tls_peer()
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            conn=FakeTlsIo(cert),
+            picr_tls_group=X25519_MLKEM768,
+            picr_binding_verified=True,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertFalse(pin.binding)
+
+    def test_other_attrs_forwarded(self) -> None:
+        conn = FakeSecureConn(NOISE, "peer-fwd")
+        upgrader = FakeUpgrader(conn)
+        upgrader.marker = "inner"
+        wrapped = GuardedUpgrader(upgrader, DowngradeGuard())
+        self.assertEqual(wrapped.marker, "inner")
+        self.assertEqual(
+            run(wrapped.upgrade_connection(conn, "peer-fwd")), "muxed"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

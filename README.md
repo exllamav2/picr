@@ -59,18 +59,34 @@ is flagged (or refused, if configured). Its README lists the limits.
 ## Status
 
 Early research. A spec draft, a small Rust core with no dependencies,
-conformance, regression and property tests, and a demo. Version 0.2 was
-redesigned after several rounds of adversarial review; note 011 explains
-what changed and why, including the known weaknesses. No independent
-outside review yet, no formal verification, no integration with a real
-libp2p stack, no production use. Expect the design to change.
+ports of it in Python, Go and TypeScript that agree with it on shared
+vectors and random traces, a bounded exhaustive model check, and a
+demo. Prototype guards wrap real rust-libp2p, go-libp2p, py-libp2p and
+js-libp2p stacks, and an interop harness runs the Go and Rust guards
+against each other over real TLS. Version 0.2 was redesigned after
+several rounds of adversarial review; note 011 explains what changed
+and why, including the known weaknesses. No independent outside review
+yet, no formal verification, no stack carries PICR offers yet (so no
+guard can report a verified binding), no production use. Expect the
+design to change.
 
 | Path | What |
 |---|---|
+| `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
+| `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
-| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign). |
+| `impl/picr-py` | Python port of the core, checked against the same vectors. |
+| `impl/picr-go` | Go port of the core (standard library only), checked against the same vectors and the Rust differential traces. |
+| `impl/picr-js` | TypeScript port of the core (no dependencies, Node 26 runs it directly), checked against the same vectors and the Rust differential traces. |
+| `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
+| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later classical Noise session to it is refused. |
+| `impl/picr-libp2p-js` | Prototype js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. |
+| `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
+| `tests/vectors/` | Language neutral JSON test vectors every implementation runs. |
+| `tools/interop/` | Runs the Go and Rust guards against each other over real TLS: both pin X25519MLKEM768, then both refuse a Noise downgrade. |
+| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014 and 015 for rust-libp2p, go-libp2p and js-libp2p. |
 
 ## Background
 

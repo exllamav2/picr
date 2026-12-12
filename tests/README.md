@@ -22,8 +22,11 @@ library (accept any suite, ignore the responder's floor, let
 unauthenticated input write state, skip expiry, and so on) and confirm
 each one makes at least one test fail.
 
-`vectors/` holds the offer and `expected` cases as language neutral
-JSON, for a second implementation (for example a Python guard for
-py-libp2p, see `docs/research/010`) to run. `json_vectors.rs` checks
-every case against the Rust code so the files cannot drift. Pin store
-cases will be added once that part settles.
+`vectors/` holds language neutral JSON cases for the offer encoding,
+negotiation (`expected` and `verify`), the pin store, and the standard
+suite table, so other implementations can run them; the Python port
+in `impl/picr-py`, the Go port in `impl/picr-go` and the TypeScript
+port in `impl/picr-js` do. `json_vectors.rs` checks every case against the
+Rust code so the files cannot drift. `model_check.rs` is a bounded
+exhaustive check of the pin store against an independent reference
+model; its deeper run is `#[ignore]`d and run by hand.

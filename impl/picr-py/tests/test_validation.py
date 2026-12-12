@@ -1,0 +1,593 @@
+"""Runtime validation of domains Rust enforces with fixed width types."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import picr
+from picr._validation import USIZE_MAX
+
+U8_MAX = 0xFF
+U16_MAX = 0xFFFF
+U64_MAX = 0xFFFF_FFFF_FFFF_FFFF
+
+CLASSICAL = 0x001D
+HYBRID = 0x11EC
+
+
+def registry() -> picr.SuiteRegistry:
+    return picr.SuiteRegistry(
+        [
+            (CLASSICAL, picr.SuiteInfo.classical()),
+            (HYBRID, picr.SuiteInfo.hybrid(3)),
+        ]
+    )
+
+
+def session(time: int = 0, suite: int = HYBRID) -> picr.Session:
+    return picr.Session(
+        time=time,
+        identity_authenticated=True,
+        suite=suite,
+        binding_verified=True,
+    )
+
+
+class PinPolicyValidationTests(unittest.TestCase):
+    def test_integer_fields_reject_non_integers_and_bools(self) -> None:
+        for field in ("global_min_pq_level", "max_age", "capacity"):
+            for bad in (1.5, "1", None, True, False):
+                with self.subTest(field=field, value=bad):
+                    policy = picr.PinPolicy(**{field: bad})
+                    with self.assertRaises(picr.InvalidConfigIntegerType) as cm:
+                        policy.validate()
+                    self.assertIsInstance(cm.exception, picr.ConfigError)
+                    self.assertIsInstance(cm.exception, TypeError)
+                    self.assertEqual(cm.exception.field, field)
+
+    def test_integer_fields_reject_values_outside_fixed_width_domains(self) -> None:
+        cases = [
+            ("global_min_pq_level", -1),
+            ("global_min_pq_level", U8_MAX + 1),
+            ("max_age", -1),
+            ("max_age", U64_MAX + 1),
+            ("capacity", -1),
+            ("capacity", USIZE_MAX + 1),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field, value=bad):
+                policy = picr.PinPolicy(**{field: bad})
+                with self.assertRaises(picr.ConfigIntegerOutOfRange) as cm:
+                    policy.validate()
+                self.assertIsInstance(cm.exception, picr.ConfigError)
+                self.assertIsInstance(cm.exception, ValueError)
+                self.assertEqual(cm.exception.field, field)
+
+    def test_integer_fields_accept_fixed_width_boundaries(self) -> None:
+        picr.PinPolicy(
+            global_min_pq_level=0,
+            max_age=1,
+            capacity=1,
+        ).validate()
+        picr.PinPolicy(
+            global_min_pq_level=picr.MAX_PQ_LEVEL,
+            max_age=U64_MAX,
+            capacity=USIZE_MAX,
+        ).validate()
+
+    def test_semantic_config_errors_still_apply(self) -> None:
+        for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
+            with self.subTest(level=level):
+                with self.assertRaises(picr.GlobalMinAboveMax):
+                    picr.PinPolicy(global_min_pq_level=level).validate()
+        with self.assertRaises(picr.ZeroMaxAge):
+            picr.PinPolicy(max_age=0).validate()
+        with self.assertRaises(picr.ZeroCapacity):
+            picr.PinPolicy(capacity=0).validate()
+
+    def test_action_fields_reject_non_action_members(self) -> None:
+        for field in ("on_weakened", "on_binding_lost", "on_unknown_suite"):
+            for bad in ("Log", "Refuse", 0, 1, None, True, False):
+                with self.subTest(field=field, value=bad):
+                    policy = picr.PinPolicy(**{field: bad})
+                    with self.assertRaises(picr.InvalidActionType) as cm:
+                        policy.validate()
+                    self.assertIsInstance(cm.exception, picr.ConfigError)
+                    self.assertIsInstance(cm.exception, TypeError)
+                    self.assertEqual(cm.exception.field, field)
+
+    def test_action_fields_accept_action_members(self) -> None:
+        picr.PinPolicy(
+            on_weakened=picr.Action.Refuse,
+            on_binding_lost=picr.Action.Log,
+            on_unknown_suite=picr.Action.Refuse,
+        ).validate()
+
+    def test_store_copies_policy_at_construction(self) -> None:
+        policy = picr.PinPolicy(max_age=100)
+        store = picr.PinStore(policy)
+        policy.max_age = -1
+
+        self.assertEqual(store.policy().max_age, 100)
+        store.observe("peer", session(time=10), registry())
+        self.assertIsNotNone(store.pin("peer", 10))
+
+    def test_policy_accessor_returns_a_copy(self) -> None:
+        store = picr.PinStore(picr.PinPolicy(max_age=100))
+        exposed = store.policy()
+        exposed.max_age = -1
+
+        self.assertEqual(store.policy().max_age, 100)
+        store.observe("peer", session(time=10), registry())
+        self.assertIsNotNone(store.pin("peer", 10))
+
+    def test_static_pin_rejects_non_integers_and_bools(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(picr.InvalidConfigIntegerType):
+                    store.set_static_pin("peer", bad)
+
+    def test_static_pin_rejects_levels_outside_u8(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in (-1, U8_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(picr.ConfigIntegerOutOfRange):
+                    store.set_static_pin("peer", bad)
+
+    def test_static_pin_keeps_semantic_bound(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        with self.assertRaises(picr.StaticPinAboveMax):
+            store.set_static_pin("peer", picr.MAX_PQ_LEVEL + 1)
+        store.set_static_pin("peer", picr.MAX_PQ_LEVEL)
+
+
+class OfferValidationTests(unittest.TestCase):
+    def test_min_pq_level_rejects_non_integers_and_bools(self) -> None:
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.Offer.new(bad, [CLASSICAL]).validate()
+
+    def test_min_pq_level_rejects_values_outside_u8(self) -> None:
+        for bad in (-1, U8_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    picr.Offer.new(bad, [CLASSICAL]).validate()
+
+    def test_min_pq_level_keeps_semantic_bound(self) -> None:
+        for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
+            with self.subTest(level=level):
+                with self.assertRaises(picr.MinPqLevelOutOfRange):
+                    picr.Offer.new(level, [CLASSICAL]).validate()
+        picr.Offer.new(picr.MAX_PQ_LEVEL, [CLASSICAL]).validate()
+
+    def test_suite_ids_reject_non_integers_and_bools(self) -> None:
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.Offer.new(0, [bad]).validate()
+
+    def test_suite_ids_reject_values_outside_u16(self) -> None:
+        for bad in (-1, U16_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    picr.Offer.new(0, [bad]).validate()
+
+    def test_suite_ids_accept_u16_boundaries(self) -> None:
+        offer = picr.Offer.new(0, [0, U16_MAX])
+        offer.validate()
+        self.assertEqual(offer.encode().hex(), "000200020000ffff")
+
+    def test_picr_version_rejects_non_integers_and_bools(self) -> None:
+        for bad in (2.0, "2", None, True, False):
+            with self.subTest(value=bad):
+                offer = picr.Offer(
+                    picr_version=bad,
+                    min_pq_level=0,
+                    suites=[CLASSICAL],
+                )
+                with self.assertRaises(TypeError):
+                    offer.validate()
+
+    def test_picr_version_rejects_values_outside_u16(self) -> None:
+        for bad in (-1, U16_MAX + 1):
+            with self.subTest(value=bad):
+                offer = picr.Offer(
+                    picr_version=bad,
+                    min_pq_level=0,
+                    suites=[CLASSICAL],
+                )
+                with self.assertRaises(ValueError):
+                    offer.validate()
+
+    def test_picr_version_keeps_unsupported_version_error(self) -> None:
+        offer = picr.Offer(
+            picr_version=picr.PICR_VERSION + 1,
+            min_pq_level=0,
+            suites=[CLASSICAL],
+        )
+        with self.assertRaises(picr.UnsupportedVersion):
+            offer.validate()
+
+    def test_valid_encoding_is_byte_identical(self) -> None:
+        offer = picr.Offer.new(5, [U16_MAX, HYBRID])
+        encoded = offer.encode()
+        self.assertEqual(encoded.hex(), "00020502ffff11ec")
+        self.assertEqual(picr.Offer.decode(encoded), offer)
+
+    def test_decode_rejects_non_bytes_like_input(self) -> None:
+        # bytes(4) would be four zero bytes, so ints must not be coerced.
+        for bad in (4, 5, "0002", None, [0, 2, 0, 0]):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.Offer.decode(bad)
+
+    def test_decode_accepts_bytes_like_input(self) -> None:
+        offer = picr.Offer.new(0, [HYBRID])
+        encoded = offer.encode()
+        for buf in (encoded, bytearray(encoded), memoryview(encoded)):
+            with self.subTest(kind=type(buf).__name__):
+                self.assertEqual(picr.Offer.decode(buf), offer)
+
+
+class SuiteRegistryValidationTests(unittest.TestCase):
+    def test_constructor_rejects_non_integer_and_bool_suite_ids(self) -> None:
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.SuiteRegistry([(bad, picr.SuiteInfo.classical())])
+
+    def test_constructor_rejects_suite_ids_outside_u16(self) -> None:
+        for bad in (-1, U16_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    picr.SuiteRegistry([(bad, picr.SuiteInfo.classical())])
+
+    def test_constructor_accepts_suite_id_boundaries(self) -> None:
+        reg = picr.SuiteRegistry(
+            [
+                (0, picr.SuiteInfo.classical()),
+                (U16_MAX, picr.SuiteInfo.pq_only(5)),
+            ]
+        )
+        self.assertEqual(reg.pq_level(0), 0)
+        self.assertEqual(reg.pq_level(U16_MAX), 5)
+
+    def test_constructor_rejects_non_suite_info_values(self) -> None:
+        with self.assertRaises(TypeError):
+            picr.SuiteRegistry([(CLASSICAL, object())])
+
+    def test_constructor_rejects_non_bool_is_hybrid(self) -> None:
+        for bad in (1, 0, "yes", None):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.SuiteRegistry([(CLASSICAL, picr.SuiteInfo(1, bad))])
+
+    def test_constructor_rejects_non_integer_and_bool_pq_levels(self) -> None:
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.SuiteRegistry([(CLASSICAL, picr.SuiteInfo.hybrid(bad))])
+
+    def test_constructor_rejects_pq_levels_outside_u8(self) -> None:
+        for bad in (-1, U8_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    picr.SuiteRegistry([(CLASSICAL, picr.SuiteInfo.hybrid(bad))])
+
+    def test_constructor_keeps_level_above_max_error(self) -> None:
+        for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
+            with self.subTest(level=level):
+                with self.assertRaises(picr.LevelAboveMax):
+                    picr.SuiteRegistry(
+                        [(CLASSICAL, picr.SuiteInfo.hybrid(level))]
+                    )
+
+    def test_lookup_rejects_non_integer_and_bool_suite_ids(self) -> None:
+        reg = registry()
+        for method in (reg.get, reg.pq_level):
+            for bad in (1.5, "1", None, True, False):
+                with self.subTest(method=method.__name__, value=bad):
+                    with self.assertRaises(TypeError):
+                        method(bad)
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(method="check_own_offer", value=bad):
+                with self.assertRaises(TypeError):
+                    reg.check_own_offer([bad])
+
+    def test_lookup_rejects_suite_ids_outside_u16(self) -> None:
+        reg = registry()
+        for method in (reg.get, reg.pq_level):
+            for bad in (-1, U16_MAX + 1):
+                with self.subTest(method=method.__name__, value=bad):
+                    with self.assertRaises(ValueError):
+                        method(bad)
+        for bad in (-1, U16_MAX + 1):
+            with self.subTest(method="check_own_offer", value=bad):
+                with self.assertRaises(ValueError):
+                    reg.check_own_offer([bad])
+
+    def test_unknown_valid_u16_suite_still_returns_none(self) -> None:
+        reg = registry()
+        self.assertIsNone(reg.get(U16_MAX))
+        self.assertIsNone(reg.pq_level(U16_MAX))
+        self.assertEqual(reg.check_own_offer([U16_MAX]), U16_MAX)
+
+
+class NegoValidationTests(unittest.TestCase):
+    def test_verify_rejects_non_integer_and_bool_actual_suite(self) -> None:
+        reg = registry()
+        offer = picr.Offer.new(0, [HYBRID])
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.verify(offer, offer, bad, reg)
+
+    def test_verify_rejects_actual_suite_outside_u16(self) -> None:
+        reg = registry()
+        offer = picr.Offer.new(0, [HYBRID])
+        for bad in (-1, U16_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    picr.verify(offer, offer, bad, reg)
+
+    def test_verify_as_rejects_invalid_role(self) -> None:
+        # Review 4 F1: a non Role used to fall through to the responder
+        # branch, accepting the responder preferred classical suite.
+        reg = registry()
+        local = picr.Offer.new(0, [HYBRID, CLASSICAL])
+        remote = picr.Offer.new(0, [CLASSICAL, HYBRID])
+        with self.assertRaises(picr.Mismatch):
+            picr.verify_as(picr.Role.Initiator, local, remote, CLASSICAL, reg)
+        for bad in ("initiator", "Initiator", None, 0, 1, True):
+            with self.subTest(role=bad):
+                with self.assertRaises(TypeError):
+                    picr.verify_as(bad, local, remote, CLASSICAL, reg)
+
+    def test_verify_as_rejects_invalid_actual_suite(self) -> None:
+        reg = registry()
+        offer = picr.Offer.new(0, [HYBRID])
+        for bad in (True, -1, U16_MAX + 1, "1"):
+            with self.subTest(value=bad):
+                with self.assertRaises((TypeError, ValueError)):
+                    picr.verify_as(
+                        picr.Role.Initiator, offer, offer, bad, reg
+                    )
+
+    def test_offer_domain_errors_are_not_wrapped_as_malformed_offers(self) -> None:
+        reg = registry()
+        invalid = picr.Offer.new(-1, [HYBRID])
+        valid = picr.Offer.new(0, [HYBRID])
+        with self.assertRaises(ValueError):
+            picr.expected(invalid, valid, reg)
+        with self.assertRaises(ValueError):
+            picr.expected(valid, invalid, reg)
+
+    def test_offer_errors_still_wrap_by_role(self) -> None:
+        reg = registry()
+        invalid = picr.Offer.new(picr.MAX_PQ_LEVEL + 1, [HYBRID])
+        valid = picr.Offer.new(0, [HYBRID])
+        with self.assertRaises(picr.InitiatorMalformed):
+            picr.expected(invalid, valid, reg)
+        with self.assertRaises(picr.ResponderMalformed):
+            picr.expected(valid, invalid, reg)
+
+    def test_valid_verify_behavior_is_unchanged(self) -> None:
+        reg = registry()
+        offer = picr.Offer.new(0, [HYBRID, CLASSICAL])
+        self.assertEqual(picr.verify(offer, offer, HYBRID, reg), HYBRID)
+        self.assertEqual(
+            picr.verify_as(
+                picr.Role.Responder, offer, offer, HYBRID, reg
+            ),
+            HYBRID,
+        )
+
+
+class SessionValidationTests(unittest.TestCase):
+    def valid_fields(self) -> dict:
+        return {
+            "time": 0,
+            "identity_authenticated": True,
+            "suite": HYBRID,
+            "binding_verified": True,
+        }
+
+    def test_security_flags_reject_non_bools(self) -> None:
+        for field in ("identity_authenticated", "binding_verified"):
+            for bad in ("false", "yes", 1, 0, None):
+                with self.subTest(field=field, value=bad):
+                    fields = self.valid_fields()
+                    fields[field] = bad
+                    with self.assertRaises(TypeError):
+                        picr.Session(**fields)
+
+    def test_security_flags_accept_bool_values(self) -> None:
+        for value in (True, False):
+            picr.Session(
+                time=0,
+                identity_authenticated=value,
+                suite=HYBRID,
+                binding_verified=value,
+            )
+
+    def test_time_rejects_non_integers_and_bools(self) -> None:
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                fields = self.valid_fields()
+                fields["time"] = bad
+                with self.assertRaises(TypeError):
+                    picr.Session(**fields)
+
+    def test_time_rejects_values_outside_u64(self) -> None:
+        for bad in (-1, U64_MAX + 1):
+            with self.subTest(value=bad):
+                fields = self.valid_fields()
+                fields["time"] = bad
+                with self.assertRaises(ValueError):
+                    picr.Session(**fields)
+
+    def test_time_accepts_u64_boundaries(self) -> None:
+        picr.Session(0, True, HYBRID, False)
+        picr.Session(U64_MAX, True, HYBRID, False)
+
+    def test_suite_rejects_non_integers_and_bools(self) -> None:
+        for bad in (1.5, "1", True, False):
+            with self.subTest(value=bad):
+                fields = self.valid_fields()
+                fields["suite"] = bad
+                with self.assertRaises(TypeError):
+                    picr.Session(**fields)
+
+    def test_suite_rejects_values_outside_u16(self) -> None:
+        for bad in (-1, U16_MAX + 1):
+            with self.subTest(value=bad):
+                fields = self.valid_fields()
+                fields["suite"] = bad
+                with self.assertRaises(ValueError):
+                    picr.Session(**fields)
+
+    def test_suite_accepts_none_and_u16_boundaries(self) -> None:
+        picr.Session(0, True, None, False)
+        picr.Session(0, True, 0, False)
+        picr.Session(0, True, U16_MAX, False)
+
+
+class RestoreValidationTests(unittest.TestCase):
+    def test_pin_must_be_a_pin(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        with self.assertRaises(TypeError):
+            store.restore("peer", object(), 0)
+
+    def test_level_rejects_non_integers_and_bools(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                pin = picr.Pin(level=bad, binding=True, last_refreshed=0)
+                with self.assertRaises(TypeError):
+                    store.restore("peer", pin, 0)
+
+    def test_level_rejects_values_outside_u8(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in (-1, U8_MAX + 1):
+            with self.subTest(value=bad):
+                pin = picr.Pin(level=bad, binding=True, last_refreshed=0)
+                with self.assertRaises(ValueError):
+                    store.restore("peer", pin, 0)
+
+    def test_binding_rejects_non_bools(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in ("false", "yes", 1, 0, None):
+            with self.subTest(value=bad):
+                pin = picr.Pin(level=3, binding=bad, last_refreshed=0)
+                with self.assertRaises(TypeError):
+                    store.restore("peer", pin, 0)
+
+    def test_last_refreshed_rejects_non_integers_and_bools(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                pin = picr.Pin(level=3, binding=True, last_refreshed=bad)
+                with self.assertRaises(TypeError):
+                    store.restore("peer", pin, 0)
+
+    def test_last_refreshed_rejects_values_outside_u64(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad in (-1, U64_MAX + 1):
+            with self.subTest(value=bad):
+                pin = picr.Pin(level=3, binding=True, last_refreshed=bad)
+                with self.assertRaises(ValueError):
+                    store.restore("peer", pin, 0)
+
+    def test_now_rejects_non_integers_bools_and_values_outside_u64(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        pin = picr.Pin(level=3, binding=True, last_refreshed=0)
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    store.restore("peer", pin, bad)
+        for bad in (-1, U64_MAX + 1):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    store.restore("peer", pin, bad)
+
+    def test_valid_domain_impossible_records_still_return_false(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
+            with self.subTest(level=level):
+                self.assertFalse(
+                    store.restore(
+                        f"level-{level}",
+                        picr.Pin(level=level, binding=True, last_refreshed=0),
+                        0,
+                    )
+                )
+        self.assertFalse(
+            store.restore(
+                "empty",
+                picr.Pin(level=0, binding=False, last_refreshed=0),
+                0,
+            )
+        )
+        self.assertFalse(
+            store.restore(
+                "future",
+                picr.Pin(level=3, binding=True, last_refreshed=2),
+                1,
+            )
+        )
+
+    def test_valid_domain_boundaries_restore(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        pin = picr.Pin(
+            level=picr.MAX_PQ_LEVEL,
+            binding=False,
+            last_refreshed=U64_MAX,
+        )
+        self.assertTrue(store.restore("peer", pin, U64_MAX))
+        self.assertEqual(store.pin("peer", U64_MAX), pin)
+
+
+class StoreTimeValidationTests(unittest.TestCase):
+    def test_public_time_arguments_reject_invalid_types(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        methods = (
+            ("reset", store.reset),
+            ("pin", store.pin),
+            ("required_pq_level", store.required_pq_level),
+            ("binding_expected", store.binding_expected),
+        )
+        for name, method in methods:
+            for bad in (1.5, "1", None, True, False):
+                with self.subTest(method=name, value=bad):
+                    with self.assertRaises(TypeError):
+                        method("peer", bad)
+
+    def test_public_time_arguments_reject_values_outside_u64(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        methods = (
+            ("reset", store.reset),
+            ("pin", store.pin),
+            ("required_pq_level", store.required_pq_level),
+            ("binding_expected", store.binding_expected),
+        )
+        for name, method in methods:
+            for bad in (-1, U64_MAX + 1):
+                with self.subTest(method=name, value=bad):
+                    with self.assertRaises(ValueError):
+                        method("peer", bad)
+
+    def test_public_time_arguments_accept_u64_boundaries(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for now in (0, U64_MAX):
+            store.reset("peer", now)
+            store.pin("peer", now)
+            store.required_pq_level("peer", now)
+            store.binding_expected("peer", now)
+
+
+if __name__ == "__main__":
+    unittest.main()

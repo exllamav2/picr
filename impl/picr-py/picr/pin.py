@@ -1,0 +1,700 @@
+"""The per-peer learned floor (spec v0.2 section 7).
+
+This is HSTS for key exchange. For each authenticated peer the store
+keeps two facts: the highest PQ level that peer has actually run with
+us, and whether it has ever completed a handshake with its offer bound
+and verified. A later session below either is a finding. By default
+findings are logged, not refused (detection); an operator opts into
+prevention per finding with Action.Refuse, or per peer with a static
+pin.
+
+What counts as evidence is deliberately narrow:
+
+* Only sessions whose peer identity the transport authenticated touch
+  any state. Anything else could be an attacker writing to our store.
+* Only what actually ran counts, read from the transport, mapped
+  through the shared registry. A session is evidence if it ran at PQ
+  level 1 or above, or if its offer binding was verified (even on a
+  classical suite: a peer that once bound its offer and later shows up
+  without it is exactly the stripped extension case).
+* Evidence takes effect immediately. There is no confirmation delay;
+  v0.2 drafts had one and review showed it let an attacker launder
+  evidence during the delay (spec section 7.2).
+* A refused session changes nothing.
+
+Pin scope is whatever the host uses as the key. Keying by peer identity
+alone makes a hybrid proof on one transport a requirement on every
+transport, which is the point (an attacker cannot escape to a weaker
+transport) and also the risk. A host that wants per transport pins
+keys by (peer, transport).
+
+Host obligations (spec v0.2 section 7.6):
+
+* Serialize calls for the same peer. The store is not internally
+  synchronized.
+* Supply a clock that does not go backwards, including across restarts.
+  Backwards time is treated as no time passing.
+* Persist pins (see PinStore.iter and PinStore.restore) if protection
+  should survive a restart.
+* Count ordinary sessions yourself if you want migration statistics.
+  The store only reports findings and changes to its own state.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, replace
+from typing import Dict, Generic, Iterator, List, Optional, Tuple, TypeVar
+
+from ._validation import (
+    U8_MAX,
+    U64_MAX,
+    USIZE_MAX,
+    is_int,
+    require_bool,
+    require_u8,
+    require_u16,
+    require_u64,
+)
+from .suite import MAX_PQ_LEVEL, SuiteId, SuiteRegistry
+
+# Seconds on the host's clock (Rust u64).
+Time = int
+
+DAY: Time = 86_400
+
+K = TypeVar("K")
+
+
+class Action(enum.Enum):
+    Log = "Log"
+    Refuse = "Refuse"
+
+
+class Verdict(enum.Enum):
+    Accept = "Accept"
+    Refuse = "Refuse"
+
+
+class ConfigError(Exception):
+    """Base class for pin configuration errors."""
+
+
+class InvalidConfigIntegerType(ConfigError, TypeError):
+    """A configuration field that is an integer in Rust was not one."""
+
+    def __init__(
+        self, field: str, value: object, maximum: int, type_name: str
+    ) -> None:
+        super().__init__(
+            f"{field} must be an integer in the {type_name} range "
+            f"0 to {maximum}, got {type(value).__name__}"
+        )
+        self.field = field
+        self.value = value
+        self.maximum = maximum
+        self.type_name = type_name
+
+
+class ConfigIntegerOutOfRange(ConfigError, ValueError):
+    """A configuration integer is outside its fixed width Rust domain."""
+
+    def __init__(
+        self, field: str, value: int, maximum: int, type_name: str
+    ) -> None:
+        super().__init__(
+            f"{field} must be in the {type_name} range 0 to {maximum}, "
+            f"got {value}"
+        )
+        self.field = field
+        self.value = value
+        self.maximum = maximum
+        self.type_name = type_name
+
+
+class InvalidActionType(ConfigError, TypeError):
+    """An action field was not a member of the Action enum."""
+
+    def __init__(self, field: str, value: object) -> None:
+        super().__init__(
+            f"{field} must be an Action member, got {value!r}"
+        )
+        self.field = field
+        self.value = value
+
+
+def _require_config_uint(
+    field: str, value: object, maximum: int, type_name: str
+) -> None:
+    if not is_int(value):
+        raise InvalidConfigIntegerType(field, value, maximum, type_name)
+    if value < 0 or value > maximum:
+        raise ConfigIntegerOutOfRange(field, value, maximum, type_name)
+
+
+def _require_action(field: str, value: object) -> None:
+    if not isinstance(value, Action):
+        raise InvalidActionType(field, value)
+
+
+class GlobalMinAboveMax(ConfigError):
+    def __init__(self, level: int) -> None:
+        super().__init__(f"global_min_pq_level {level} above {MAX_PQ_LEVEL}")
+        self.level = level
+
+
+class StaticPinAboveMax(ConfigError):
+    def __init__(self, level: int) -> None:
+        super().__init__(f"static pin level {level} above {MAX_PQ_LEVEL}")
+        self.level = level
+
+
+class ZeroMaxAge(ConfigError):
+    def __init__(self) -> None:
+        super().__init__("max_age must be above zero")
+
+
+class ZeroCapacity(ConfigError):
+    def __init__(self) -> None:
+        super().__init__("capacity must be above zero")
+
+
+@dataclass
+class PinPolicy:
+    # Never accept a session below this PQ level, from anyone. 0 means
+    # no global floor. A violation always refuses.
+    global_min_pq_level: int = 0
+    # A live pin says the peer reached a higher level than this session,
+    # and this session's offers were not bound and verified (a bound
+    # session below the pin is the peers' honest choice, not a finding).
+    on_weakened: Action = Action.Log
+    # A live pin says the peer has bound its offer before, and this
+    # time it did not.
+    on_binding_lost: Action = Action.Log
+    # The transport ran a suite the registry does not know, or could
+    # not report which suite ran. It is treated as level 0 everywhere.
+    on_unknown_suite: Action = Action.Log
+    # A pin not refreshed for this long expires.
+    max_age: Time = 180 * DAY
+    # Maximum records held. When full, expired records are purged; live
+    # pins are never evicted, new peers are simply not pinned.
+    capacity: int = 100_000
+
+    def validate(self) -> None:
+        _require_config_uint(
+            "global_min_pq_level", self.global_min_pq_level, U8_MAX, "u8"
+        )
+        _require_action("on_weakened", self.on_weakened)
+        _require_action("on_binding_lost", self.on_binding_lost)
+        _require_action("on_unknown_suite", self.on_unknown_suite)
+        _require_config_uint("max_age", self.max_age, U64_MAX, "u64")
+        _require_config_uint("capacity", self.capacity, USIZE_MAX, "usize")
+        if self.global_min_pq_level > MAX_PQ_LEVEL:
+            raise GlobalMinAboveMax(self.global_min_pq_level)
+        if self.max_age == 0:
+            raise ZeroMaxAge()
+        if self.capacity == 0:
+            raise ZeroCapacity()
+
+
+@dataclass(frozen=True)
+class Session:
+    """What the transport reports about one completed handshake. Every
+    field is a security assertion by the host; see spec v0.2 section
+    7.6."""
+
+    time: Time
+    # The transport proved the peer identity this session is keyed
+    # under (for libp2p: the peer ID). Set it from the transport's
+    # verification result, never from which peer was dialed.
+    identity_authenticated: bool
+    # The suite that actually ran, if the transport can report it.
+    suite: Optional[SuiteId]
+    # Both offers were carried in the authenticated transcript and
+    # verify() passed. Set it from the result of verify, never from the
+    # mere presence of an offer. A present but malformed or mismatched
+    # offer must abort the connection before this point.
+    binding_verified: bool
+
+    def __post_init__(self) -> None:
+        require_u64("time", self.time)
+        require_bool("identity_authenticated", self.identity_authenticated)
+        if self.suite is not None:
+            require_u16("suite", self.suite)
+        require_bool("binding_verified", self.binding_verified)
+
+
+class Finding:
+    """Base class for findings (the Rust `Finding` enum)."""
+
+
+@dataclass(frozen=True)
+class BelowGlobalFloor(Finding):
+    floor: int
+    actual: int
+
+
+@dataclass(frozen=True)
+class BelowStaticPin(Finding):
+    pinned: int
+    actual: int
+
+
+@dataclass(frozen=True)
+class SuiteWeakened(Finding):
+    pinned: int
+    actual: int
+
+
+@dataclass(frozen=True)
+class SuiteUnknown(Finding):
+    pass
+
+
+@dataclass(frozen=True)
+class BindingLost(Finding):
+    pass
+
+
+@dataclass(frozen=True)
+class PostExpiryBelowPrior(Finding):
+    """The pin had expired, and this session is below what it said.
+    Informational: always logged, never refused. Best effort: if a
+    capacity purge removed the expired record first, only the purge's
+    Expired event remains."""
+
+    prior: int
+    actual: int
+
+
+@dataclass(frozen=True)
+class PostExpiryBindingLost(Finding):
+    """The expired pin said the peer bound its offer, and this session
+    is unbound. Informational and best effort."""
+
+    pass
+
+
+class EventKind:
+    """Base class for audit event kinds (the Rust `EventKind` enum)."""
+
+
+@dataclass(frozen=True)
+class FindingEvent(EventKind):
+    """Rust `EventKind::Finding { finding, action }`. Named
+    FindingEvent because `Finding` is the findings base class."""
+
+    finding: Finding
+    action: Action
+
+
+@dataclass(frozen=True)
+class Raised(EventKind):
+    from_: int
+    to: int
+
+
+@dataclass(frozen=True)
+class BindingPinned(EventKind):
+    pass
+
+
+@dataclass(frozen=True)
+class SuiteChanged(EventKind):
+    """The suite that last vouched for the pin's level changed. Audit
+    only: the session's own suite is the new value, `from_` is the
+    suite the pin had recorded. Never fired for a suite the registry
+    does not know, and never on a refused session."""
+
+    from_: SuiteId
+
+
+@dataclass(frozen=True)
+class Expired(EventKind):
+    level: int
+    binding: bool
+
+
+@dataclass(frozen=True)
+class Reset(EventKind):
+    level: int
+    binding: bool
+
+
+@dataclass(frozen=True)
+class StoreFull(EventKind):
+    pass
+
+
+@dataclass(frozen=True)
+class Unauthenticated(EventKind):
+    """The session's identity was not authenticated, so no per-peer
+    state was read or written."""
+
+    pass
+
+
+@dataclass
+class AuditEvent(Generic[K]):
+    """One audit record. `suite` and `binding_verified` describe the
+    session that triggered it; for store maintenance events (expiry
+    during a purge, reset) they are None and False."""
+
+    peer: K
+    time: Time
+    suite: Optional[SuiteId]
+    binding_verified: bool
+    kind: EventKind
+
+
+@dataclass
+class Outcome(Generic[K]):
+    verdict: Verdict
+    events: List[AuditEvent[K]]
+
+
+@dataclass(frozen=True)
+class Pin:
+    """A stored record. At least one of `level > 0` or `binding`
+    holds."""
+
+    # Watermark: highest PQ level this peer has run with us.
+    level: int
+    # The peer has completed a handshake with its offer bound and
+    # verified.
+    binding: bool
+    # Last session that met the pin's level. Only ever moves forward.
+    last_refreshed: Time
+    # The suite that last vouched for the current level: the suite of
+    # the most recent session that created or refreshed the pin. Audit
+    # data, not a security fact: a session at the pin's level can be
+    # attacker-influenced just like the level itself. None only on a
+    # record restored without one.
+    last_suite: Optional[SuiteId] = None
+
+
+def _is_stale(policy: PinPolicy, p: Pin, now: Time) -> bool:
+    # Rust: now.saturating_sub(p.last_refreshed) >= policy.max_age
+    return max(0, now - p.last_refreshed) >= policy.max_age
+
+
+def _stale_at(policy: PinPolicy, p: Pin) -> Time:
+    return min(U64_MAX, p.last_refreshed + policy.max_age)
+
+
+def _event(peer: K, s: Session, kind: EventKind) -> AuditEvent[K]:
+    return AuditEvent(
+        peer=peer,
+        time=s.time,
+        suite=s.suite,
+        binding_verified=s.binding_verified,
+        kind=kind,
+    )
+
+
+def _maintenance(peer: K, now: Time, kind: EventKind) -> AuditEvent[K]:
+    return AuditEvent(
+        peer=peer,
+        time=now,
+        suite=None,
+        binding_verified=False,
+        kind=kind,
+    )
+
+
+def _flag(
+    out: Outcome[K], peer: K, s: Session, finding: Finding, action: Action
+) -> None:
+    if action == Action.Refuse:
+        out.verdict = Verdict.Refuse
+    out.events.append(
+        _event(peer, s, FindingEvent(finding=finding, action=action))
+    )
+
+
+class PinStore(Generic[K]):
+    """Per-peer learned-floor store. K is whatever identity the
+    transport authenticates (in libp2p, the peer ID)."""
+
+    def __init__(self, policy: PinPolicy) -> None:
+        if not isinstance(policy, PinPolicy):
+            raise TypeError(
+                f"policy must be a PinPolicy, got {type(policy).__name__}"
+            )
+        copied = replace(policy)
+        copied.validate()
+        self._policy = copied
+        self._pins: Dict[K, Pin] = {}
+        self._static_pins: Dict[K, int] = {}
+        self._no_stale_before = U64_MAX
+
+    def policy(self) -> PinPolicy:
+        return replace(self._policy)
+
+    def set_static_pin(self, peer: K, level: int) -> None:
+        """Operator configuration: this peer must always run at least
+        `level`. Static pins never expire, are not affected by reset,
+        and a violation always refuses."""
+        _require_config_uint("static pin level", level, U8_MAX, "u8")
+        if level > MAX_PQ_LEVEL:
+            raise StaticPinAboveMax(level)
+        self._static_pins[peer] = level
+
+    def clear_static_pin(self, peer: K) -> None:
+        self._static_pins.pop(peer, None)
+
+    def observe(
+        self, peer: K, s: Session, reg: SuiteRegistry
+    ) -> Outcome[K]:
+        """Process one completed handshake. Call before any application
+        data is sent or accepted, and close the connection on
+        Verdict.Refuse."""
+        now = s.time
+        out = Outcome(verdict=Verdict.Accept, events=[])
+        known = reg.pq_level(s.suite) if s.suite is not None else None
+        level = known if known is not None else 0
+        # verify() only succeeds on a suite the registry knows, so a
+        # claimed binding without one is a host bug; treat it as unbound.
+        bound = s.binding_verified and known is not None
+
+        if known is None:
+            _flag(out, peer, s, SuiteUnknown(), self._policy.on_unknown_suite)
+        floor = self._policy.global_min_pq_level
+        if level < floor:
+            _flag(
+                out,
+                peer,
+                s,
+                BelowGlobalFloor(floor=floor, actual=level),
+                Action.Refuse,
+            )
+        if not s.identity_authenticated:
+            out.events.append(_event(peer, s, Unauthenticated()))
+            return out
+
+        pinned_static = self._static_pins.get(peer)
+        if pinned_static is not None and level < pinned_static:
+            _flag(
+                out,
+                peer,
+                s,
+                BelowStaticPin(pinned=pinned_static, actual=level),
+                Action.Refuse,
+            )
+
+        # Lazy expiry. A stale record is treated as absent for every
+        # check below, and deleted only if this session is accepted, so
+        # a refused session changes nothing (rule 5 takes precedence
+        # over rule 6).
+        record = self._pins.get(peer)
+        stale = record is not None and _is_stale(self._policy, record, now)
+        if record is not None:
+            if stale:
+                out.events.append(
+                    _event(
+                        peer,
+                        s,
+                        Expired(level=record.level, binding=record.binding),
+                    )
+                )
+                if not bound and level < record.level:
+                    _flag(
+                        out,
+                        peer,
+                        s,
+                        PostExpiryBelowPrior(
+                            prior=record.level, actual=level
+                        ),
+                        Action.Log,
+                    )
+                if record.binding and not bound:
+                    _flag(out, peer, s, PostExpiryBindingLost(), Action.Log)
+            else:
+                # A bound, verified session below the pin is not a
+                # downgrade: both offers are authenticated, so the
+                # result is what the two peers honestly offered. Only
+                # an unbound session, where an attacker could have
+                # interfered, is compared against the level.
+                if not bound and level < record.level:
+                    _flag(
+                        out,
+                        peer,
+                        s,
+                        SuiteWeakened(pinned=record.level, actual=level),
+                        self._policy.on_weakened,
+                    )
+                if record.binding and not bound:
+                    _flag(
+                        out,
+                        peer,
+                        s,
+                        BindingLost(),
+                        self._policy.on_binding_lost,
+                    )
+
+        if out.verdict == Verdict.Accept:
+            if stale:
+                del self._pins[peer]
+            self._learn(peer, s, level, bound, out)
+        return out
+
+    def _learn(
+        self,
+        peer: K,
+        s: Session,
+        level: int,
+        bound: bool,
+        out: Outcome[K],
+    ) -> None:
+        now = s.time
+        if level == 0 and not bound:
+            return
+        if peer not in self._pins:
+            if len(self._pins) >= self._policy.capacity:
+                self._purge(now, out.events)
+            if len(self._pins) >= self._policy.capacity:
+                out.events.append(_event(peer, s, StoreFull()))
+                return
+            fresh = Pin(
+                level=0,
+                binding=False,
+                last_refreshed=now,
+                last_suite=s.suite,
+            )
+            self._no_stale_before = min(
+                self._no_stale_before, _stale_at(self._policy, fresh)
+            )
+            self._pins[peer] = fresh
+
+        pin = self._pins[peer]
+        if level > pin.level:
+            out.events.append(
+                _event(peer, s, Raised(from_=pin.level, to=level))
+            )
+            pin = replace(pin, level=level)
+        if bound and not pin.binding:
+            pin = replace(pin, binding=True)
+            out.events.append(_event(peer, s, BindingPinned()))
+        if level >= pin.level:
+            if pin.last_suite != s.suite:
+                # A pin restored without a last_suite adopts one
+                # silently; only a change between known suites is news.
+                if pin.last_suite is not None:
+                    out.events.append(
+                        _event(
+                            peer, s, SuiteChanged(from_=pin.last_suite)
+                        )
+                    )
+                pin = replace(pin, last_suite=s.suite)
+            pin = replace(pin, last_refreshed=max(pin.last_refreshed, now))
+        self._pins[peer] = pin
+
+    def _purge(self, now: Time, events: List[AuditEvent[K]]) -> int:
+        """Remove every stale record. Returns how many were removed.
+
+        _no_stale_before is a lower bound on the earliest time any
+        record can be stale, so the scan is skipped while now is below
+        it. The bound is conservative: inserts and restores only lower
+        it, and refreshes and removals (resets, purges, records replaced
+        on refresh) never raise it until the next full scan recomputes
+        it. It may therefore cause a scan that finds nothing, but must
+        never skip a scan that would find a stale record.
+        """
+        if now < self._no_stale_before:
+            return 0
+        stale: List[Tuple[K, Pin]] = []
+        next_stale = U64_MAX
+        for peer, pin in self._pins.items():
+            if _is_stale(self._policy, pin, now):
+                stale.append((peer, pin))
+            else:
+                next_stale = min(next_stale, _stale_at(self._policy, pin))
+        for peer, pin in stale:
+            events.append(
+                _maintenance(
+                    peer, now, Expired(level=pin.level, binding=pin.binding)
+                )
+            )
+            del self._pins[peer]
+        self._no_stale_before = next_stale
+        return len(stale)
+
+    def reset(self, peer: K, now: Time) -> Optional[AuditEvent[K]]:
+        """Operator action: forget everything learned about this peer.
+        Static pins are configuration and are left alone."""
+        require_u64("now", now)
+        p = self._pins.pop(peer, None)
+        if p is None:
+            return None
+        return _maintenance(
+            peer, now, Reset(level=p.level, binding=p.binding)
+        )
+
+    def pin(self, peer: K, now: Time) -> Optional[Pin]:
+        """The live pin for this peer, if any."""
+        require_u64("now", now)
+        p = self._pins.get(peer)
+        if p is None or _is_stale(self._policy, p, now):
+            return None
+        return p
+
+    def required_pq_level(self, peer: K, now: Time) -> int:
+        """For the dialer, before connecting: the lowest PQ level this
+        peer may run at without a level finding. A dialer that wants
+        prevention puts this in its offer's min_pq_level, so the
+        handshake itself cannot settle lower."""
+        p = self.pin(peer, now)
+        learned = p.level if p is not None else 0
+        stat = self._static_pins.get(peer, 0)
+        return max(self._policy.global_min_pq_level, learned, stat)
+
+    def binding_expected(self, peer: K, now: Time) -> bool:
+        """For the dialer, before connecting: whether this peer is
+        expected to bind its offer."""
+        p = self.pin(peer, now)
+        return p is not None and p.binding
+
+    def len(self) -> int:
+        return len(self._pins)
+
+    def is_empty(self) -> bool:
+        return not self._pins
+
+    def __len__(self) -> int:
+        return len(self._pins)
+
+    def iter(self) -> Iterator[Tuple[K, Pin]]:
+        """All records, for persistence."""
+        return iter(self._pins.items())
+
+    def restore(self, peer: K, pin: Pin, now: Time) -> bool:
+        """Load a persisted record. Refuses a record observe() could
+        never have produced (level above the maximum, neither level nor
+        binding, refreshed in the future relative to `now`) or one that
+        would exceed capacity. Beyond that, restoring trusts the storage
+        it reads from: anyone who can write it can lower pins."""
+        if not isinstance(pin, Pin):
+            raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
+        require_u8("pin.level", pin.level)
+        require_bool("pin.binding", pin.binding)
+        require_u64("pin.last_refreshed", pin.last_refreshed)
+        if pin.last_suite is not None:
+            require_u16("pin.last_suite", pin.last_suite)
+        require_u64("now", now)
+        impossible = (
+            pin.level > MAX_PQ_LEVEL
+            or (pin.level == 0 and not pin.binding)
+            or pin.last_refreshed > now
+        )
+        if impossible:
+            return False
+        if (
+            peer not in self._pins
+            and len(self._pins) >= self._policy.capacity
+        ):
+            return False
+        self._no_stale_before = min(
+            self._no_stale_before, _stale_at(self._policy, pin)
+        )
+        self._pins[peer] = pin
+        return True

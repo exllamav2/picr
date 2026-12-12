@@ -35,8 +35,11 @@ cargo test -p picr-core
 ```
 
 Tests live in `picr-core/tests/`: `vectors.rs` (conformance cases from
-the spec), `regressions.rs` (one test per bug found in v0.1 review, so
-they stay fixed) and `properties.rs` (property tests with proptest).
+the spec), `json_vectors.rs` (keeps `tests/vectors/*.json` in sync with
+the code), `regressions.rs` (one test per bug found in review, so they
+stay fixed), `properties.rs` (property tests with proptest) and
+`model_check.rs` (bounded exhaustive check of the pin store against an
+independent reference model).
 
 ## picr-demo
 
@@ -47,3 +50,80 @@ caught with it. See `picr-demo/README.md`.
 ```
 cargo run -p picr-demo
 ```
+
+## picr-py
+
+A Python port of `picr-core` (standard library only, Python 3.11 or
+newer) for Python hosts such as py-libp2p. It runs the same JSON
+vectors in `tests/vectors/` as the Rust crate. Rust stays the
+reference: if the two disagree, Rust is right. See `picr-py/README.md`.
+
+```
+cd picr-py && python3 -m unittest discover -s tests
+```
+
+## picr-go
+
+A Go port of `picr-core` (standard library only, Go 1.22 or newer) for
+Go hosts such as go-libp2p, whose TLS already negotiates
+X25519MLKEM768 by default. It runs the same JSON vectors, has a fuzz
+test for offer decoding, and `tools/difftest.sh` replays the Rust
+traces through it when `go` is on PATH. Rust stays the reference. See
+`picr-go/README.md` and `docs/research/014-go-libp2p-integration.md`.
+
+```
+cd picr-go && go test ./...
+```
+
+## picr-js
+
+A TypeScript port of `picr-core` with no dependencies, for js-libp2p
+hosts. It uses erasable syntax only, so Node 26 or newer runs the
+`.ts` files directly with no build step. Times are `bigint` with the
+same saturating arithmetic as Rust. It runs the same JSON vectors, a
+randomized decode test, and `tools/difftest.sh` replays the Rust traces
+through it on Node 26 or newer. See `picr-js/README.md` and
+`docs/research/015-js-libp2p-integration.md`.
+
+```
+cd picr-js && node --test
+```
+
+## picr-libp2p-go
+
+A prototype go-libp2p security transport wrapper (its own Go module,
+go-libp2p v0.52.0) built on `picr-go`. It reads the negotiated TLS
+group from `crypto/tls` and feeds each Noise or TLS session to one
+mutex guarded pin store keyed by peer ID. QUIC and WebTransport bypass
+this wrapper, so a `ConnectionGater` observes them at
+`InterceptUpgraded` instead. There is no per handshake binding yet; see
+`picr-libp2p-go/README.md` and
+`docs/research/014-go-libp2p-integration.md`.
+
+## picr-libp2p-js
+
+A prototype js-libp2p `ConnectionEncrypter` wrapper (js-libp2p 3.5.6)
+built on `picr-js`. It wraps the stock Noise and TLS encrypters and
+observes each authenticated session after the handshake and before the
+muxer. Node 26 reports the TLS group only on the dialing side, so
+inbound TLS sessions report no suite; see `picr-libp2p-js/README.md`
+and `docs/research/015-js-libp2p-integration.md`.
+
+```
+cd picr-libp2p-js && npm ci && node --test
+```
+
+## picr-libp2p-py
+
+A prototype downgrade guard for py-libp2p built on `picr-py`: it wraps
+py-libp2p's security upgrade and feeds each authenticated session to a
+pin store. Its README lists the hook points py-libp2p has today and
+what is missing. See `picr-libp2p-py/README.md`.
+
+## picr-libp2p-rs
+
+A prototype rust-libp2p security upgrade wrapper (its own Cargo
+workspace, libp2p 0.57.1) that feeds each Noise or TLS session to a pin
+store keyed by `PeerId`. It reads the negotiated TLS group through
+rustls. There is no per handshake binding yet; see
+`picr-libp2p-rs/README.md` and `docs/research/012-rust-libp2p-integration.md`.

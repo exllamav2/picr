@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  Action,
+  GlobalMinAboveMaxError,
+  InvalidActionError,
+  PinStore,
+  RegistryDuplicateSuiteError,
+  RegistryLevelAboveMaxError,
+  StaticPinAboveMaxError,
+  SuiteRegistry,
+  UnknownSuiteError,
+  ZeroCapacityError,
+  ZeroMaxAgeError,
+  classicalSuiteInfo,
+  defaultPinPolicy,
+  encodeOffer,
+  decodeOffer,
+  expected,
+  hybridSuiteInfo,
+  newOffer,
+  pqOnlySuiteInfo,
+  validateOffer,
+  validatePinPolicy,
+} from "../src/index.ts";
+import type { Offer, Pin, PinPolicy, Session } from "../src/index.ts";
+import { bytesToHex } from "../src/json_replay.ts";
+
+const CLASSICAL = 0x001d;
+const HYBRID = 0x11ec;
+
+function registry(): SuiteRegistry {
+  return new SuiteRegistry([
+    { id: CLASSICAL, info: classicalSuiteInfo() },
+    { id: HYBRID, info: hybridSuiteInfo(3) },
+  ]);
+}
+
+function validPolicy(): PinPolicy {
+  return { ...defaultPinPolicy(), maxAge: 100n, capacity: 10 };
+}
+
+test("offer integer fields reject non integers, booleans, and range overflows", () => {
+  const badIntegers: unknown[] = [1.5, "1", null, true, false];
+  for (const bad of badIntegers) {
+    assert.throws(() => validateOffer(newOffer(bad as number, [CLASSICAL])), TypeError);
+    assert.throws(() => validateOffer(newOffer(0, [bad as number])), TypeError);
+    assert.throws(
+      () => validateOffer({ picrVersion: bad as number, minPqLevel: 0, suites: [CLASSICAL] }),
+      TypeError,
+    );
+  }
+  for (const bad of [-1, 0x10000]) {
+    assert.throws(() => validateOffer(newOffer(0, [bad])), RangeError);
+    assert.throws(
+      () => validateOffer({ picrVersion: bad, minPqLevel: 0, suites: [CLASSICAL] }),
+      RangeError,
+    );
+  }
+  for (const bad of [-1, 0x100]) {
+    assert.throws(() => validateOffer(newOffer(bad, [CLASSICAL])), RangeError);
+  }
+  const boundary = newOffer(0, [0, 0xffff]);
+  validateOffer(boundary);
+  assert.equal(bytesToHex(encodeOffer(boundary)), "000200020000ffff");
+});
+
+test("unsigned integer domains reject negative zero", () => {
+  const reg = registry();
+  const store = new PinStore(validPolicy());
+  const valid: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: HYBRID,
+    bindingVerified: true,
+  };
+  assert.throws(() => validateOffer(newOffer(-0, [CLASSICAL])), RangeError);
+  assert.throws(() => validateOffer(newOffer(0, [-0])), RangeError);
+  assert.throws(
+    () => validateOffer({ picrVersion: -0, minPqLevel: 0, suites: [CLASSICAL] }),
+    RangeError,
+  );
+  assert.throws(() => store.observe("peer", { ...valid, suite: -0 }, reg), RangeError);
+  assert.throws(() => store.setStaticPin("peer", -0), RangeError);
+  assert.throws(() => store.restore("peer", { level: -0, binding: true, lastRefreshed: 0n }, 0n), RangeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: -0 }), RangeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), capacity: -0 }), RangeError);
+  assert.throws(() => reg.pqLevel(-0), RangeError);
+  // +0 stays valid in every one of these domains.
+  assert.equal(bytesToHex(encodeOffer(newOffer(0, [0]))), "000200010000");
+  assert.equal(reg.pqLevel(0), undefined);
+});
+
+test("decode accepts only Uint8Array input", () => {
+  const encoded = encodeOffer(newOffer(0, [HYBRID]));
+  assert.deepStrictEqual(decodeOffer(encoded), newOffer(0, [HYBRID]));
+  const badInputs: unknown[] = [4, "0002", null, [0, 2, 0, 1], encoded.buffer];
+  for (const bad of badInputs) {
+    assert.throws(() => decodeOffer(bad as Uint8Array), TypeError);
+  }
+});
+
+test("suite registry validates ids, levels, and hybrid flags", () => {
+  const badIntegers: unknown[] = [1.5, "1", null, true, false];
+  for (const bad of badIntegers) {
+    assert.throws(() => new SuiteRegistry([{ id: bad as number, info: classicalSuiteInfo() }]), TypeError);
+    assert.throws(() => new SuiteRegistry([{ id: CLASSICAL, info: hybridSuiteInfo(bad as number) }]), TypeError);
+    assert.throws(() => registry().pqLevel(bad as number), TypeError);
+  }
+  for (const bad of [-1, 0x10000]) {
+    assert.throws(() => new SuiteRegistry([{ id: bad, info: classicalSuiteInfo() }]), RangeError);
+    assert.throws(() => registry().pqLevel(bad), RangeError);
+  }
+  for (const bad of [-1, 0x100]) {
+    assert.throws(() => new SuiteRegistry([{ id: CLASSICAL, info: hybridSuiteInfo(bad) }]), RangeError);
+  }
+  assert.throws(() => new SuiteRegistry([{ id: CLASSICAL, info: { pqLevel: 1, hybrid: 1 as unknown as boolean } }]), TypeError);
+  assert.throws(
+    () => new SuiteRegistry([
+      { id: CLASSICAL, info: classicalSuiteInfo() },
+      { id: CLASSICAL, info: classicalSuiteInfo() },
+    ]),
+    RegistryDuplicateSuiteError,
+  );
+  assert.throws(
+    () => new SuiteRegistry([{ id: CLASSICAL, info: hybridSuiteInfo(6) }]),
+    RegistryLevelAboveMaxError,
+  );
+  assert.equal(registry().pqLevel(0xffff), undefined);
+  assert.throws(() => registry().checkOwnOffer([0xffff]), UnknownSuiteError);
+  assert.equal(new SuiteRegistry([
+    { id: 0, info: classicalSuiteInfo() },
+    { id: 0xffff, info: pqOnlySuiteInfo(5) },
+  ]).pqLevel(0xffff), 5);
+});
+
+test("pin policy validates actions, integer domains, and semantic bounds", () => {
+  const badIntegers: unknown[] = [1.5, "1", null, true, false];
+  for (const bad of badIntegers) {
+    assert.throws(() => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: bad as number }), TypeError);
+    assert.throws(() => validatePinPolicy({ ...validPolicy(), maxAge: bad as bigint }), TypeError);
+    assert.throws(() => validatePinPolicy({ ...validPolicy(), capacity: bad as number }), TypeError);
+  }
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), maxAge: 1 as unknown as bigint }), TypeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), maxAge: -1n }), RangeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), capacity: -1 }), RangeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: 6 }), GlobalMinAboveMaxError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), maxAge: 0n }), ZeroMaxAgeError);
+  assert.throws(() => validatePinPolicy({ ...validPolicy(), capacity: 0 }), ZeroCapacityError);
+  for (const field of ["onWeakened", "onBindingLost", "onUnknownSuite"] as const) {
+    assert.throws(() => validatePinPolicy({ ...validPolicy(), [field]: "bad" }), InvalidActionError);
+  }
+  validatePinPolicy({
+    ...validPolicy(),
+    onWeakened: Action.Refuse,
+    onBindingLost: Action.Log,
+    onUnknownSuite: Action.Refuse,
+  });
+});
+
+test("pin store copies policy and validates static pins", () => {
+  const policy = validPolicy();
+  const store = new PinStore(policy);
+  policy.maxAge = 1n;
+  assert.equal(store.policy().maxAge, 100n);
+  const exposed = store.policy();
+  exposed.maxAge = 1n;
+  assert.equal(store.policy().maxAge, 100n);
+
+  const badIntegers: unknown[] = [1.5, "1", null, true, false];
+  for (const bad of badIntegers) {
+    assert.throws(() => store.setStaticPin("peer", bad as number), TypeError);
+  }
+  for (const bad of [-1, 0x100]) {
+    assert.throws(() => store.setStaticPin("peer", bad), RangeError);
+  }
+  assert.throws(() => store.setStaticPin("peer", 6), StaticPinAboveMaxError);
+  store.setStaticPin("peer", 5);
+  assert.equal(store.requiredPqLevel("peer", 0n), 5);
+});
+
+test("session and restore inputs are strictly validated", () => {
+  const reg = registry();
+  const store = new PinStore(validPolicy());
+  const valid: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: HYBRID,
+    bindingVerified: true,
+  };
+  store.observe("peer", valid, reg);
+
+  const badIntegers: unknown[] = [1.5, "1", null, true, false];
+  for (const bad of badIntegers) {
+    assert.throws(() => store.observe("peer", { ...valid, time: bad as bigint }, reg), TypeError);
+  }
+  for (const bad of [1.5, "1", true, false]) {
+    assert.throws(() => store.observe("peer", { ...valid, suite: bad as number }, reg), TypeError);
+  }
+  assert.throws(() => store.observe("peer", { ...valid, time: 1 as unknown as bigint }, reg), TypeError);
+  assert.throws(() => store.observe("peer", { ...valid, time: -1n }, reg), RangeError);
+  assert.throws(() => store.observe("peer", { ...valid, identityAuthenticated: 1 as unknown as boolean }, reg), TypeError);
+  assert.throws(() => store.observe("peer", { ...valid, bindingVerified: 0 as unknown as boolean }, reg), TypeError);
+  assert.throws(() => store.observe("peer", { ...valid, suite: 0x10000 }, reg), RangeError);
+
+  const validPin: Pin = { level: 1, binding: true, lastRefreshed: 0n };
+  assert.equal(store.restore("restored", validPin, 0n), true);
+  assert.equal(store.restore("bad-semantic", { level: 6, binding: true, lastRefreshed: 0n }, 0n), false);
+  assert.equal(store.restore("bad-empty", { level: 0, binding: false, lastRefreshed: 0n }, 0n), false);
+  assert.equal(store.restore("bad-future", { level: 1, binding: true, lastRefreshed: 1n }, 0n), false);
+  assert.throws(() => store.restore("bad-type", { ...validPin, level: true as unknown as number }, 0n), TypeError);
+  assert.throws(() => store.restore("bad-range", { ...validPin, level: 0x100 }, 0n), RangeError);
+  assert.throws(() => store.restore("bad-binding", { ...validPin, binding: 1 as unknown as boolean }, 0n), TypeError);
+  assert.throws(() => store.restore("bad-time", { ...validPin, lastRefreshed: 0 as unknown as bigint }, 0n), TypeError);
+});
+
+test("offers outside the fixed width domains are not wrapped as malformed negotiation offers", () => {
+  const valid = newOffer(0, [HYBRID]);
+  const reg = registry();
+  const invalidRange: Offer = newOffer(0, [-1]);
+  assert.throws(() => validateOffer(invalidRange), RangeError);
+  assert.throws(() => expected(invalidRange, valid, reg), RangeError);
+  assert.throws(() => expected(valid, invalidRange, reg), RangeError);
+
+  const invalidType: Offer = newOffer(0, [true as unknown as number]);
+  assert.throws(() => validateOffer(invalidType), TypeError);
+  assert.throws(() => expected(invalidType, valid, reg), TypeError);
+  assert.throws(() => expected(valid, invalidType, reg), TypeError);
+});

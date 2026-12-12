@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "description": "Shared conformance oracle for picr-libp2p guard mappings. Fixed security-protocol rows and unknown rows are normative for every guard. tls-negotiated-group rows mean that an implementation must use the group negotiated by that session when its runtime exposes it, and must report no suite when it does not. transportProtocols describe transports that bypass the security-upgrade interface; their support objects are implementation capability statements, not reasons to guess a suite.",
+  "provenance": {
+    "observed": "The suite comes from a completed-session cryptographic measurement, such as the negotiated TLS group.",
+    "asserted": "The suite or unknown marking is inferred from a protocol identifier, specification row, implementation contract, or explicit compatibility decision; it is not a per-session cryptographic measurement."
+  },
+  "securityProtocols": [
+    {
+      "id": "/noise",
+      "kind": "fixed",
+      "suite": "0x001d",
+      "provenance": "asserted",
+      "note": "Released libp2p Noise implements Noise_XX_25519_ChaChaPoly_SHA256. The guard infers this from the completed protocol id rather than measuring the DH primitive."
+    },
+    {
+      "id": "/noise-mlkem768-hfs/0.1.0",
+      "kind": "fixed",
+      "suite": "0x11ec",
+      "provenance": "asserted",
+      "note": "This is the only hybrid Noise id named by spec draft v0.2. No released libp2p implementation ships it in the tested stacks."
+    },
+    {
+      "id": "/noise-mlkem768-hfs/0.2.0",
+      "kind": "unknown",
+      "provenance": "asserted",
+      "note": "Draft implementation id. It still authenticates peer identity where the implementation does so, but receives no suite credit until the draft and id settle."
+    },
+    {
+      "id": "/noise-mlkem768-hfs/0.3.0",
+      "kind": "unknown",
+      "provenance": "asserted",
+      "note": "Draft implementation id. It still authenticates peer identity where the implementation does so, but receives no suite credit until the draft and id settle."
+    },
+    {
+      "id": "/tls/1.0.0",
+      "kind": "tls-negotiated-group",
+      "provenance": "observed",
+      "note": "TLS negotiates the key exchange inside TLS itself. Use the negotiated group when the runtime reports it; otherwise report no suite."
+    }
+  ],
+  "transportProtocols": [
+    {
+      "id": "/quic-v1",
+      "kind": "tls-negotiated-group",
+      "provenance": "observed",
+      "support": {
+        "rust": "opt-in-unknown",
+        "go": "observed",
+        "python": "observed",
+        "js": "unguarded"
+      },
+      "note": "QUIC uses TLS 1.3 inside the transport. Go and Python can read the negotiated group; Rust cannot read it through quinn and therefore can only opt in to marking the session unknown; js-libp2p browser transports are unguarded."
+    },
+    {
+      "id": "/quic",
+      "kind": "tls-negotiated-group",
+      "provenance": "observed",
+      "support": {
+        "rust": "opt-in-unknown",
+        "go": "observed",
+        "python": "observed",
+        "js": "unguarded"
+      },
+      "note": "Draft-29 QUIC uses the same TLS-group evidence rule as QUIC v1 when an implementation supports it."
+    }
+  ],
+  "tlsGroups": [
+    { "suite": "0x0017", "canonical": "secp256r1", "aliases": ["secp256r1", "prime256v1"], "provenance": "observed" },
+    { "suite": "0x0018", "canonical": "secp384r1", "aliases": ["secp384r1"], "provenance": "observed" },
+    { "suite": "0x0019", "canonical": "secp521r1", "aliases": ["secp521r1"], "provenance": "observed" },
+    { "suite": "0x001d", "canonical": "x25519", "aliases": ["x25519", "X25519"], "provenance": "observed" },
+    { "suite": "0x001e", "canonical": "x448", "aliases": ["x448", "X448"], "provenance": "observed" },
+    { "suite": "0x0029", "canonical": "curveSM2", "aliases": ["curveSM2"], "provenance": "observed" },
+    { "suite": "0x0100", "canonical": "ffdhe2048", "aliases": ["ffdhe2048"], "provenance": "observed" },
+    { "suite": "0x0101", "canonical": "ffdhe3072", "aliases": ["ffdhe3072"], "provenance": "observed" },
+    { "suite": "0x0102", "canonical": "ffdhe4096", "aliases": ["ffdhe4096"], "provenance": "observed" },
+    { "suite": "0x0103", "canonical": "ffdhe6144", "aliases": ["ffdhe6144"], "provenance": "observed" },
+    { "suite": "0x0104", "canonical": "ffdhe8192", "aliases": ["ffdhe8192"], "provenance": "observed" },
+    { "suite": "0x0200", "canonical": "MLKEM512", "aliases": ["MLKEM512", "mlkem512"], "provenance": "observed" },
+    { "suite": "0x0201", "canonical": "MLKEM768", "aliases": ["MLKEM768", "mlkem768"], "provenance": "observed" },
+    { "suite": "0x0202", "canonical": "MLKEM1024", "aliases": ["MLKEM1024", "mlkem1024"], "provenance": "observed" },
+    { "suite": "0x11e9", "canonical": "SecP256r1MLKEM512", "aliases": ["SecP256r1MLKEM512", "secp256r1mlkem512"], "provenance": "observed" },
+    { "suite": "0x11eb", "canonical": "SecP256r1MLKEM768", "aliases": ["SecP256r1MLKEM768", "secp256r1mlkem768"], "provenance": "observed" },
+    { "suite": "0x11ec", "canonical": "X25519MLKEM768", "aliases": ["X25519MLKEM768", "x25519mlkem768"], "provenance": "observed" },
+    { "suite": "0x11ed", "canonical": "SecP384r1MLKEM1024", "aliases": ["SecP384r1MLKEM1024", "secp384r1mlkem1024"], "provenance": "observed" },
+    { "suite": "0x11ee", "canonical": "curveSM2MLKEM768", "aliases": ["curveSM2MLKEM768", "curvesm2mlkem768"], "provenance": "observed" }
+  ],
+  "unknownExamples": {
+    "protocols": [
+      "/future-security/1.0",
+      "/private-security/9.9"
+    ],
+    "tlsGroupNames": [
+      "X25519Kyber768Draft00",
+      "x25519_mlkem768",
+      "not-a-tls-group"
+    ]
+  }
+}

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use picr_core::*;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 fn vectors_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors")
@@ -45,8 +45,7 @@ fn suite_list(v: &Value) -> Vec<SuiteId> {
         .collect()
 }
 
-fn registry() -> SuiteRegistry {
-    let entries = load("registry.json");
+fn registry_from(entries: &Value) -> SuiteRegistry {
     let suites = entries
         .as_array()
         .expect("registry must be an array")
@@ -63,6 +62,10 @@ fn registry() -> SuiteRegistry {
         })
         .collect();
     SuiteRegistry::new(suites)
+}
+
+fn registry() -> SuiteRegistry {
+    registry_from(&load("registry.json"))
 }
 
 fn offer_error(v: &Value) -> OfferError {
@@ -121,6 +124,27 @@ fn json_registry_loads() {
     assert_eq!(reg.pq_level(0x0301), Some(5));
     assert_eq!(reg.get(0x11ec), Some(SuiteInfo::hybrid(3)));
     assert_eq!(reg.get(0x0301), Some(SuiteInfo::pq_only(5)));
+}
+
+/// `standard_registry.json` must match `SuiteRegistry::standard()`
+/// exactly: same version, every listed entry, and nothing else.
+#[test]
+fn json_standard_registry_matches_code() {
+    let data = load("standard_registry.json");
+    assert_eq!(
+        data["version"].as_u64(),
+        Some(u64::from(STANDARD_REGISTRY_VERSION))
+    );
+    let std_reg = SuiteRegistry::standard();
+    let listed = registry_from(&data["suites"]);
+    let mut count = 0;
+    for id in 0..=u16::MAX {
+        assert_eq!(std_reg.get(id), listed.get(id), "suite 0x{id:04x}");
+        if std_reg.get(id).is_some() {
+            count += 1;
+        }
+    }
+    assert_eq!(count, data["suites"].as_array().unwrap().len());
 }
 
 #[test]
@@ -186,5 +210,338 @@ fn json_nego_verify_cases() {
         let r = nego_offer(&case["responder"]);
         let actual = suite_id(&case["actual"]);
         assert_nego_result(&case["result"], verify(&i, &r, actual, &reg), name);
+    }
+}
+
+fn pin_action(v: &Value) -> Action {
+    match v.as_str().expect("action must be a string") {
+        "Log" => Action::Log,
+        "Refuse" => Action::Refuse,
+        other => panic!("unknown action {other:?}"),
+    }
+}
+
+fn action_name(action: Action) -> &'static str {
+    match action {
+        Action::Log => "Log",
+        Action::Refuse => "Refuse",
+    }
+}
+
+fn pin_policy(v: &Value) -> PinPolicy {
+    PinPolicy {
+        global_min_pq_level: v["global_min_pq_level"].as_u64().unwrap() as u8,
+        on_weakened: pin_action(&v["on_weakened"]),
+        on_binding_lost: pin_action(&v["on_binding_lost"]),
+        on_unknown_suite: pin_action(&v["on_unknown_suite"]),
+        max_age: v["max_age"].as_u64().unwrap(),
+        capacity: v["capacity"].as_u64().unwrap() as usize,
+    }
+}
+
+fn pin_session(v: &Value) -> Session {
+    Session {
+        time: v["time"].as_u64().unwrap(),
+        identity_authenticated: v["identity_authenticated"].as_bool().unwrap(),
+        suite: if v["suite"].is_null() {
+            None
+        } else {
+            Some(suite_id(&v["suite"]))
+        },
+        binding_verified: v["binding_verified"].as_bool().unwrap(),
+    }
+}
+
+fn pin_record(v: &Value) -> Pin {
+    Pin {
+        level: v["level"].as_u64().unwrap() as u8,
+        binding: v["binding"].as_bool().unwrap(),
+        last_refreshed: v["last_refreshed"].as_u64().unwrap(),
+        last_suite: v["last_suite"].as_str().map(|_| suite_id(&v["last_suite"])),
+    }
+}
+
+fn pin_json(pin: &Pin) -> Value {
+    json!({
+        "level": pin.level,
+        "binding": pin.binding,
+        "last_refreshed": pin.last_refreshed,
+        "last_suite": match pin.last_suite {
+            Some(id) => json!(format!("0x{id:04x}")),
+            None => Value::Null,
+        },
+    })
+}
+
+fn finding_json(obj: &mut Map<String, Value>, finding: &Finding, action: Action) {
+    obj.insert("kind".to_string(), json!("Finding"));
+    obj.insert("action".to_string(), json!(action_name(action)));
+    match finding {
+        Finding::BelowGlobalFloor { floor, actual } => {
+            obj.insert("finding".to_string(), json!("BelowGlobalFloor"));
+            obj.insert("floor".to_string(), json!(floor));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::BelowStaticPin { pinned, actual } => {
+            obj.insert("finding".to_string(), json!("BelowStaticPin"));
+            obj.insert("pinned".to_string(), json!(pinned));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::SuiteWeakened { pinned, actual } => {
+            obj.insert("finding".to_string(), json!("SuiteWeakened"));
+            obj.insert("pinned".to_string(), json!(pinned));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::SuiteUnknown => {
+            obj.insert("finding".to_string(), json!("SuiteUnknown"));
+        }
+        Finding::BindingLost => {
+            obj.insert("finding".to_string(), json!("BindingLost"));
+        }
+        Finding::PostExpiryBelowPrior { prior, actual } => {
+            obj.insert("finding".to_string(), json!("PostExpiryBelowPrior"));
+            obj.insert("prior".to_string(), json!(prior));
+            obj.insert("actual".to_string(), json!(actual));
+        }
+        Finding::PostExpiryBindingLost => {
+            obj.insert("finding".to_string(), json!("PostExpiryBindingLost"));
+        }
+    }
+}
+
+fn event_json(event: &AuditEvent<String>) -> Value {
+    let mut obj = Map::new();
+    obj.insert("peer".to_string(), json!(event.peer));
+    obj.insert("time".to_string(), json!(event.time));
+    obj.insert(
+        "suite".to_string(),
+        match event.suite {
+            Some(id) => json!(format!("0x{id:04x}")),
+            None => Value::Null,
+        },
+    );
+    obj.insert(
+        "binding_verified".to_string(),
+        json!(event.binding_verified),
+    );
+    match &event.kind {
+        EventKind::Finding { finding, action } => {
+            finding_json(&mut obj, finding, *action);
+        }
+        EventKind::Raised { from, to } => {
+            obj.insert("kind".to_string(), json!("Raised"));
+            obj.insert("from".to_string(), json!(from));
+            obj.insert("to".to_string(), json!(to));
+        }
+        EventKind::BindingPinned => {
+            obj.insert("kind".to_string(), json!("BindingPinned"));
+        }
+        EventKind::SuiteChanged { from } => {
+            obj.insert("kind".to_string(), json!("SuiteChanged"));
+            obj.insert("from".to_string(), json!(format!("0x{from:04x}")));
+        }
+        EventKind::Expired { level, binding } | EventKind::Reset { level, binding } => {
+            let kind = match event.kind {
+                EventKind::Expired { .. } => "Expired",
+                _ => "Reset",
+            };
+            obj.insert("kind".to_string(), json!(kind));
+            obj.insert("level".to_string(), json!(level));
+            obj.insert("binding".to_string(), json!(binding));
+        }
+        EventKind::StoreFull => {
+            obj.insert("kind".to_string(), json!("StoreFull"));
+        }
+        EventKind::Unauthenticated => {
+            obj.insert("kind".to_string(), json!("Unauthenticated"));
+        }
+    }
+    Value::Object(obj)
+}
+
+fn events_json(events: &[AuditEvent<String>]) -> Value {
+    Value::Array(events.iter().map(event_json).collect())
+}
+
+/// Sort key for one `Expired` event: (peer, time, suite,
+/// binding_verified, level, binding), the order the README gives for
+/// canonicalizing a simultaneous purge run.
+type ExpiredKey = (String, u64, Option<SuiteId>, bool, u8, bool);
+
+fn expired_key_event(event: &AuditEvent<String>) -> ExpiredKey {
+    match event.kind {
+        EventKind::Expired { level, binding } => (
+            event.peer.clone(),
+            event.time,
+            event.suite,
+            event.binding_verified,
+            level,
+            binding,
+        ),
+        _ => unreachable!("the run contains only expiry events"),
+    }
+}
+
+fn expired_key_json(event: &Value) -> ExpiredKey {
+    (
+        event["peer"]
+            .as_str()
+            .expect("expired event needs a peer")
+            .to_string(),
+        event.get("time").and_then(Value::as_u64).unwrap_or(0),
+        event
+            .get("suite")
+            .filter(|suite| !suite.is_null())
+            .map(suite_id),
+        event
+            .get("binding_verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        event["level"]
+            .as_u64()
+            .expect("expired event needs a level") as u8,
+        event["binding"]
+            .as_bool()
+            .expect("expired event needs a binding"),
+    )
+}
+
+/// One capacity purge can expire several records in a single scan. Those
+/// `Expired` events are simultaneous victims of one hash table scan and
+/// the spec does not give them an order, so before comparing, each
+/// consecutive run of `Expired` events in a step's list is sorted on
+/// (peer, time, suite, binding_verified, level, binding).
+fn canonicalize_expired<T: Clone>(
+    items: &[T],
+    is_expired: impl Fn(&T) -> bool,
+    key: impl Fn(&T) -> ExpiredKey,
+) -> Vec<T> {
+    let mut result = Vec::with_capacity(items.len());
+    let mut index = 0;
+    while index < items.len() {
+        if !is_expired(&items[index]) {
+            result.push(items[index].clone());
+            index += 1;
+            continue;
+        }
+        let end = items[index..]
+            .iter()
+            .position(|item| !is_expired(item))
+            .map_or(items.len(), |offset| index + offset);
+        let mut run = items[index..end].to_vec();
+        run.sort_by_key(&key);
+        result.extend(run);
+        index = end;
+    }
+    result
+}
+
+fn assert_events(got: &[AuditEvent<String>], want: &Value, context: &str) {
+    let want = want.as_array().expect("expect.events must be an array");
+    // pin.json carries the full audit metadata on every event, so the
+    // vectors cannot silently regress to not checking it.
+    for event in want {
+        for field in ["time", "suite", "binding_verified"] {
+            assert!(
+                event.get(field).is_some(),
+                "{context}: event is missing required audit field {field:?}: {event}"
+            );
+        }
+    }
+    let got = canonicalize_expired(
+        got,
+        |event| matches!(event.kind, EventKind::Expired { .. }),
+        expired_key_event,
+    );
+    let want = canonicalize_expired(
+        want,
+        |event| event["kind"].as_str() == Some("Expired"),
+        expired_key_json,
+    );
+    assert_eq!(&events_json(&got), &Value::Array(want), "{context}");
+}
+
+#[test]
+fn json_pin_store_cases() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    for case in data["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let policy = pin_policy(&case["policy"]);
+        let mut store = PinStore::<String>::new(policy)
+            .unwrap_or_else(|e| panic!("{name}: invalid policy: {e}"));
+        if let Some(static_pins) = case.get("static_pins").and_then(Value::as_object) {
+            for (peer, level) in static_pins {
+                store
+                    .set_static_pin(
+                        peer.clone(),
+                        level.as_u64().expect("static pin level") as u8,
+                    )
+                    .unwrap_or_else(|e| panic!("{name}: invalid static pin: {e}"));
+            }
+        }
+        for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let context = format!("{name} step {index}");
+            match step["op"].as_str().expect("step needs an op") {
+                "observe" => {
+                    let peer = step["peer"].as_str().unwrap().to_string();
+                    let session = pin_session(&step["session"]);
+                    let out = store.observe(&peer, &session, &reg);
+                    let verdict = match out.verdict {
+                        Verdict::Accept => "Accept",
+                        Verdict::Refuse => "Refuse",
+                    };
+                    assert_eq!(
+                        verdict,
+                        step["expect"]["verdict"].as_str().unwrap(),
+                        "{context} verdict"
+                    );
+                    assert_events(&out.events, &step["expect"]["events"], &context);
+                }
+                "reset" => {
+                    let peer = step["peer"].as_str().unwrap().to_string();
+                    let time = step["time"].as_u64().unwrap();
+                    let events: Vec<_> = store.reset(&peer, time).into_iter().collect();
+                    assert_events(&events, &step["expect"]["events"], &context);
+                }
+                "restore" => {
+                    let peer = step["peer"].as_str().unwrap().to_string();
+                    let time = step["time"].as_u64().unwrap();
+                    let pin = pin_record(&step["pin"]);
+                    let ok = store.restore(peer, pin, time);
+                    assert_eq!(
+                        ok,
+                        step["expect"]["ok"].as_bool().unwrap(),
+                        "{context} restore"
+                    );
+                }
+                "query" => {
+                    let peer = step["peer"].as_str().unwrap().to_string();
+                    let time = step["time"].as_u64().unwrap();
+                    assert_eq!(
+                        store.required_pq_level(&peer, time),
+                        step["expect"]["required_pq_level"].as_u64().unwrap() as u8,
+                        "{context} required_pq_level"
+                    );
+                    assert_eq!(
+                        store.binding_expected(&peer, time),
+                        step["expect"]["binding_expected"].as_bool().unwrap(),
+                        "{context} binding_expected"
+                    );
+                }
+                "check_pins" => {
+                    let mut pins = Map::new();
+                    for (peer, pin) in store.iter() {
+                        pins.insert(peer.clone(), pin_json(pin));
+                    }
+                    assert_eq!(
+                        &Value::Object(pins),
+                        &step["expect"]["pins"],
+                        "{context} pins"
+                    );
+                }
+                other => panic!("{context}: unknown op {other:?}"),
+            }
+        }
     }
 }

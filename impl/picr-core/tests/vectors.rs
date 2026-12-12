@@ -587,6 +587,7 @@ fn pin_binding_is_evidence_independently_of_pq_level() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         })
     );
 
@@ -979,6 +980,7 @@ fn pin_restore_validates_levels_and_capacity() {
         level: 3,
         binding: true,
         last_refreshed: 0,
+        last_suite: Some(HYBRID3),
     };
 
     let mut validation_store = new_store(PinPolicy::default());
@@ -1012,11 +1014,13 @@ fn pin_restore_rejects_inconsistent_records() {
         level: 0,
         binding: true,
         last_refreshed: 0,
+        last_suite: Some(CLASSICAL),
     };
     let valid_pq_only = Pin {
         level: 3,
         binding: false,
         last_refreshed: 0,
+        last_suite: Some(HYBRID3),
     };
 
     assert!(!store.restore(
@@ -1025,6 +1029,7 @@ fn pin_restore_rejects_inconsistent_records() {
             level: 0,
             binding: false,
             last_refreshed: 0,
+            last_suite: None,
         },
         0,
     ));
@@ -1034,6 +1039,7 @@ fn pin_restore_rejects_inconsistent_records() {
             level: 3,
             binding: false,
             last_refreshed: 11,
+            last_suite: None,
         },
         10,
     ));
@@ -1043,6 +1049,7 @@ fn pin_restore_rejects_inconsistent_records() {
             level: MAX_PQ_LEVEL + 1,
             binding: true,
             last_refreshed: 0,
+            last_suite: None,
         },
         0,
     ));

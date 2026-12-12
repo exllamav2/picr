@@ -1,0 +1,173 @@
+"""The PicrOffer record and its canonical encoding (spec v0.2 section 4).
+
+v0.2 offer: a version, a minimum PQ level, and the suites in preference
+order. Encoding, all integers big-endian:
+
+    u16 picr_version
+    u8  min_pq_level
+    u8  n_suites            (1 to MAX_SUITES)
+    n_suites x u16 suite id (preference order, never sorted)
+
+Every field is fixed width or length prefixed, lengths are checked
+before they are written, and decoding rejects trailing bytes, so the
+encoding is injective (vector V11).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import List
+
+from ._validation import require_u8, require_u16
+from .suite import MAX_PQ_LEVEL, SuiteId
+
+PICR_VERSION = 2
+
+# Upper bound on suites in one offer. Real deployments offer a handful;
+# the bound keeps decoding cheap and the length prefix unambiguous.
+MAX_SUITES = 64
+
+
+class OfferError(Exception):
+    """Base class for offer encoding and validation errors."""
+
+
+class Truncated(OfferError):
+    def __init__(self) -> None:
+        super().__init__("offer truncated")
+
+
+class TrailingBytes(OfferError):
+    def __init__(self) -> None:
+        super().__init__("trailing bytes after offer")
+
+
+class UnsupportedVersion(OfferError):
+    def __init__(self, version: int) -> None:
+        super().__init__(f"unsupported PICR version {version}")
+        self.version = version
+
+
+class NoSuites(OfferError):
+    def __init__(self) -> None:
+        super().__init__("offer lists no suites")
+
+
+class TooManySuites(OfferError):
+    def __init__(self, count: int) -> None:
+        super().__init__(f"offer lists {count} suites, more than {MAX_SUITES}")
+        self.count = count
+
+
+class DuplicateSuite(OfferError):
+    def __init__(self, suite: SuiteId) -> None:
+        super().__init__(f"suite 0x{suite:04x} listed twice")
+        self.suite = suite
+
+
+class MinPqLevelOutOfRange(OfferError):
+    def __init__(self, level: int) -> None:
+        super().__init__(f"min_pq_level {level} above {MAX_PQ_LEVEL}")
+        self.level = level
+
+
+@dataclass
+class Offer:
+    """A v0.2 offer: version, minimum PQ level, suites in preference
+    order, most preferred first."""
+
+    picr_version: int
+    # This peer will not accept a suite below this PQ level (0 to 5).
+    min_pq_level: int
+    suites: List[SuiteId]
+
+    @classmethod
+    def new(cls, min_pq_level: int, suites: List[SuiteId]) -> "Offer":
+        return cls(
+            picr_version=PICR_VERSION,
+            min_pq_level=min_pq_level,
+            suites=list(suites),
+        )
+
+    def encode(self) -> bytes:
+        """Encode. Fails instead of truncating when the offer is outside
+        the valid domain."""
+        self.validate()
+        out = bytearray()
+        out += self.picr_version.to_bytes(2, "big")
+        out.append(self.min_pq_level)
+        # validate() bounds the count to MAX_SUITES, which fits in u8.
+        out.append(len(self.suites))
+        for s in self.suites:
+            out += s.to_bytes(2, "big")
+        return bytes(out)
+
+    @classmethod
+    def decode(cls, buf: bytes) -> "Offer":
+        """Strict decode followed by validate. A failure here is a
+        present-but-malformed binding and aborts in every policy mode
+        (R4)."""
+        if not isinstance(buf, (bytes, bytearray, memoryview)):
+            raise TypeError(
+                f"offer bytes must be bytes-like, got {type(buf).__name__}"
+            )
+        buf = bytes(buf)
+        r = _Reader(buf)
+        picr_version = r.u16()
+        min_pq_level = r.u8()
+        n = r.u8()
+        if n > MAX_SUITES:
+            raise TooManySuites(n)
+        suites = [r.u16() for _ in range(n)]
+        if r.pos != len(buf):
+            raise TrailingBytes()
+        offer = cls(
+            picr_version=picr_version,
+            min_pq_level=min_pq_level,
+            suites=suites,
+        )
+        offer.validate()
+        return offer
+
+    def validate(self) -> None:
+        """Structural checks. Unknown suite ids are allowed: a newer
+        peer may offer suites an older one has never heard of, and those
+        simply never match (spec v0.2 section 5). Values outside the
+        fixed width integer domains Rust uses are type errors or value
+        errors before the structural checks."""
+        require_u16("picr_version", self.picr_version)
+        require_u8("min_pq_level", self.min_pq_level)
+        if self.picr_version != PICR_VERSION:
+            raise UnsupportedVersion(self.picr_version)
+        if self.min_pq_level > MAX_PQ_LEVEL:
+            raise MinPqLevelOutOfRange(self.min_pq_level)
+        if not self.suites:
+            raise NoSuites()
+        if len(self.suites) > MAX_SUITES:
+            raise TooManySuites(len(self.suites))
+        seen = set()
+        for index, s in enumerate(self.suites):
+            require_u16(f"suites[{index}]", s)
+            if s in seen:
+                raise DuplicateSuite(s)
+            seen.add(s)
+
+
+class _Reader:
+    def __init__(self, buf: bytes) -> None:
+        self.buf = buf
+        self.pos = 0
+
+    def read(self, n: int) -> bytes:
+        end = self.pos + n
+        s = self.buf[self.pos : end]
+        if len(s) != n:
+            raise Truncated()
+        self.pos = end
+        return s
+
+    def u8(self) -> int:
+        return self.read(1)[0]
+
+    def u16(self) -> int:
+        return int.from_bytes(self.read(2), "big")

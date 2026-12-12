@@ -170,7 +170,9 @@ Normative rules:
   used between organisations.
 - The standard table is not a complete copy of the IANA registry.
   `SuiteRegistry::standard_with` adds private use entries or newly
-  assigned public groups, may not redefine a standard entry, and
+  assigned public groups, may not repeat or redefine a standard
+  entry (any id already in the table is rejected, even with the same
+  attributes), and
   returns `RegistryError` on invalid input.
 - Registry support MUST ship no later than the transport support it
   describes (§5).
@@ -421,6 +423,11 @@ Per peer the store keeps:
 - `binding`: whether it has completed a bound, verified handshake.
 - `last_refreshed`: the time of the last evidence session at or above
   the pin's level. Only ever moves forward.
+- `last_suite`: the suite that last vouched for the current level,
+  meaning the suite of the most recent session that created or
+  refreshed the pin. Audit data, not a security fact: a session at
+  the pin's level can be attacker influenced just like the level
+  itself.
 
 A session is described to the store by a `Session` record with four
 fields: the time, the suite that actually ran (if the transport can
@@ -508,8 +515,11 @@ handshake, before any application data, and returns `Accept` or
    Only an unbound session below the level can produce
    `SuiteWeakened` (or `PostExpiryBelowPrior` after expiry).
    `binding` is a latch for the life of the record: once set it
-   stays set until expiry or `reset`. `last_refreshed` moves under
-   this rule. On a pin with `binding` set, an unbound evidence
+   stays set until expiry or `reset`. `last_refreshed` and
+   `last_suite` move under this rule: a refreshing session whose
+   suite differs from `last_suite` replaces it and emits
+   `SuiteChanged`, while the same suite again emits nothing. On a
+   pin with `binding` set, an unbound evidence
    session at or above the pin level keeps the record alive while
    reporting `BindingLost` each time.
 4. **A refused session changes nothing.** If the verdict is `Refuse`,
@@ -526,7 +536,11 @@ handshake, before any application data, and returns `Accept` or
    `Log` and never refused: the peer may have genuinely downgraded,
    or the pin may have been starved on purpose. A bound session below
    the old level is the peers' honest choice and produces neither
-   post-expiry finding.
+   post-expiry finding. The `Expired` event and the post-expiry
+   findings are reported by every authenticated session that finds
+   the record stale, including one that is refused; only the
+   deletion waits for an `Accept`. Until then each new session that
+   finds the record stale reports them again.
 6. **Capacity.** When the store is full, stale records are purged on
    the next insert. A live pin is never evicted; if the store is
    still full, the new peer simply does not get pinned and a
@@ -562,7 +576,17 @@ A bound, verified session below a learned pin is the peers' honest
 choice and is not `SuiteWeakened` or `PostExpiryBelowPrior`.
 
 Every audit event carries the peer, the time, the suite that ran, and
-whether the binding was verified. Store maintenance events (expiry
+whether the binding was verified. The event kinds are: a `Finding`,
+which also records the action applied to it (`Log` or `Refuse`);
+`Raised { from, to }`, when learning raises the pin level, including
+the first pin of a new record (`from` 0); `BindingPinned`, when
+learning sets the `binding` latch; `SuiteChanged { from }`, when a
+refreshing session's known suite differs from `last_suite`, recorded
+after `Raised` and `BindingPinned` and never fired by a refused
+session, a suite the registry does not know, or the suite already
+recorded (the session's own suite is the new value, so `from` names
+the suite the pin had); `Expired`, `Reset`, `StoreFull`
+and `Unauthenticated` as described in §7.2. Store maintenance events (expiry
 during a purge, reset) carry no suite; their `Expired` and `Reset`
 kinds do carry the record's level and binding. The audit trail reports
 findings and store events; it is not a session log. An accepted session
@@ -577,7 +601,8 @@ host's job, not the store's.
 Before connecting, a dialer that wants prevention can ask:
 
 - `required_pq_level(peer, now)`: the lowest PQ level this peer may
-  run at without a finding, the maximum of the global floor, the live
+  run at without a level finding (`BelowGlobalFloor`,
+  `BelowStaticPin` or `SuiteWeakened`), the maximum of the global floor, the live
   learned pin, and the static pin. Put it in the offer's
   `min_pq_level` and the handshake itself cannot settle lower.
 - `binding_expected(peer, now)`: whether this peer is expected to bind
@@ -593,7 +618,11 @@ reads as absent.
 that want protection to survive a restart. `restore` rejects a record
 the store could never have produced: a level above 5, a record with
 level 0 and no binding, a `last_refreshed` in the future relative to
-the supplied time, or one that would exceed capacity. Otherwise it
+the supplied time, or one that would exceed capacity. `last_suite`
+is optional on restore: a record exported before it existed has none,
+takes the suite of its next refreshing session silently, and a value
+the registry does not know is kept as stored and only compared later.
+Otherwise it
 trusts the storage it reads from; anyone who can write it can lower
 pins (see §9).
 
@@ -618,6 +647,14 @@ pins (see §9).
   which is level 0 and is never evidence. Set `identity_authenticated`
   and `binding_verified` only from the transport's and `verify`'s own
   results, never from offer contents.
+- Pass every authenticated session on every enabled transport to
+  `observe`, with the suite reported as `None` when the transport
+  cannot say which one ran. A transport whose sessions never reach
+  `observe` MUST be treated as unguarded: the global floor, static
+  pins and learned pins do not apply to it, and the host MUST NOT
+  describe it as protected. A host that needs those guarantees
+  disables such a transport or observes its sessions as unknown,
+  which refuses them wherever a floor or static pin applies.
 
 ## 8. Threat model
 
@@ -672,7 +709,9 @@ What PICR claims:
   the audit log; a bound, verified session below the learned pin is
   the peers' honest choice and is not a weakening finding. Not every
   weakening is a finding: a move between two suites at the same level
-  is invisible (Q1), and the post-expiry findings are best effort
+  is no finding (Q1), but the `SuiteChanged` event records it in the
+  audit trail so the strip is at least visible where it used to pass
+  silently. The post-expiry findings are best effort
   because a capacity purge can remove the expired record first,
   leaving only the purge's `Expired` event. Nothing is refused on a
   learned pin unless the operator asks for it.
@@ -701,11 +740,18 @@ What PICR does not claim:
   so they are not covered. Python's `ssl` module cannot report the
   negotiated group, so TLS sessions there report no suite and are
   treated as unknown (level 0, never evidence).
-- **Downgrade within a PQ level is invisible.** Floors are in
+- **Downgrade within a PQ level is not a finding.** Floors are in
   `pq_level`, not in fine-grained strength. A move from a level 5
   suite to a level 1 suite is caught; a move between two suites at
   the same level, including hybrid to PQ-only at that level, is not
-  (Q1).
+  refused or flagged as a finding (Q1). `last_suite` and the
+  `SuiteChanged` event make such a move audible instead: an audit
+  signal, not a guarantee. Any accepted session at the pin's level
+  can write `last_suite` just as it can write `level`, so an attacker
+  who can run an at-level session can rewrite it; the difference is
+  that the change now shows up in the audit trail. The same applies
+  to storage: a forged `last_suite` on restore can only mint a
+  `SuiteChanged` log entry, never a verdict (§7.5).
 
 Known weaknesses:
 
@@ -716,7 +762,11 @@ Known weaknesses:
   classical session creates a binding-only record, so an attacker who
   completes bound classical PICR sessions under many identities can
   fill the store and keep new honest peers from being pinned. Live
-  pins are never evicted, so existing protection is kept.
+  pins are never evicted, so existing protection is kept. An
+  implementation SHOULD NOT rescan a full store on every new peer
+  when no record can have expired yet; keeping the earliest possible
+  expiry time as a lower bound makes that check constant time (the
+  reference code does this, see `docs/benchmarks.md`).
 - **Cross-transport binding lockout.** A binding pin plus
   `on_binding_lost = Refuse` plus keying by peer alone can lock out
   an honest peer whose transports differ in binding support. Key by
@@ -734,6 +784,17 @@ Known weaknesses:
   can change them.
 
 ## 10. Test vectors
+
+The tables in this section are normative. The same cases, plus pin
+store sequences (`pin.json`) and the standard table of §3
+(`standard_registry.json`), are exported as language neutral JSON in
+`tests/vectors/`. A conforming implementation should run all of them.
+Four implementations do today: `impl/picr-core` (Rust, the
+reference), `impl/picr-py` (Python), `impl/picr-go` (Go) and
+`impl/picr-js` (TypeScript). `tools/difftest.sh` replays random pin
+store, negotiation and offer decode cases recorded from the Rust code
+through the Python, Go and TypeScript ports. If the JSON and this text ever disagree, this text wins
+and the JSON is a bug.
 
 ### 10.1 Offer encodings
 
@@ -839,9 +900,11 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
   are covered by §10.2), V10 (no `policy_epoch`), V19 (no
   `rank_policy_id`; offer order is preference and any order is
   valid).
-- **Replaced by the pin store**: V5, V9, V18, V20, V21 and V22 map to
-  `SuiteWeakened`, `BindingLost`, `PostExpiryBelowPrior`, first
-  contact and pin expiry respectively;
+- **Replaced by the pin store**: V5, V9 and V18 (a peer running below
+  what it ran before) map to `SuiteWeakened`; V20 (classical first
+  contact) is accepted with no finding, since nothing is pinned yet;
+  V21 maps to `PostExpiryBelowPrior`; V22 holds because the pin only
+  moves on evidence, never with the clock;
   conformance tests for them belong in `tests/` against `PinStore`.
 - **Still conceptually valid, restated**: V1 (strip the strongest
   suite; `expected` selects the next mutual suite, see N-series), V6

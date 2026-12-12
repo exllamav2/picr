@@ -199,6 +199,13 @@ pub enum EventKind {
         to: u8,
     },
     BindingPinned,
+    /// The suite that last vouched for the pin's level changed. Audit
+    /// only: the session's own suite is the new value, `from` is the
+    /// suite the pin had recorded. Never fired for a suite the registry
+    /// does not know, and never on a refused session.
+    SuiteChanged {
+        from: SuiteId,
+    },
     Expired {
         level: u8,
         binding: bool,
@@ -241,16 +248,35 @@ pub struct Pin {
     pub binding: bool,
     /// Last session that met the pin's level. Only ever moves forward.
     pub last_refreshed: Time,
+    /// The suite that last vouched for the current level: the suite of
+    /// the most recent session that created or refreshed the pin. Audit
+    /// data, not a security fact: a session at the pin's level can be
+    /// attacker-influenced just like the level itself. `None` only on a
+    /// record restored without one.
+    pub last_suite: Option<SuiteId>,
 }
 
+#[derive(Clone)]
 pub struct PinStore<K> {
     policy: PinPolicy,
     pins: HashMap<K, Pin>,
     static_pins: HashMap<K, u8>,
+    /// No stored record can be stale before this time. Kept as a lower
+    /// bound (refreshes only move `last_refreshed` forward and removals
+    /// only drop records), so `purge` can skip its O(n) scan when the
+    /// store is full of live pins. It changes cost, never behavior.
+    no_stale_before: Time,
 }
 
 fn is_stale(policy: &PinPolicy, p: &Pin, now: Time) -> bool {
     now.saturating_sub(p.last_refreshed) >= policy.max_age
+}
+
+/// The earliest time `p` can be stale. Saturates: a record whose expiry
+/// would overflow can never be stale, and `Time::MAX` only makes `purge`
+/// scan when `now` is `Time::MAX`, which is conservative.
+fn stale_at(policy: &PinPolicy, p: &Pin) -> Time {
+    p.last_refreshed.saturating_add(policy.max_age)
 }
 
 fn event<K: Clone>(peer: &K, s: &Session, kind: EventKind) -> AuditEvent<K> {
@@ -288,6 +314,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             policy,
             pins: HashMap::new(),
             static_pins: HashMap::new(),
+            no_stale_before: Time::MAX,
         })
     }
 
@@ -353,7 +380,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
 
         // Lazy expiry. A stale record is treated as absent for every check
         // below, and deleted only if this session is accepted, so a refused
-        // session changes nothing (rule 5 takes precedence over rule 6).
+        // session changes nothing (rule 4 takes precedence over rule 5).
         let record = self.pins.get(peer).copied();
         let stale = record.is_some_and(|p| is_stale(&self.policy, &p, now));
         if let Some(p) = record {
@@ -426,7 +453,9 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                 level: 0,
                 binding: false,
                 last_refreshed: now,
+                last_suite: s.suite,
             };
+            self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &fresh));
             self.pins.insert(peer.clone(), fresh);
         }
         let pin = self.pins.get_mut(peer).expect("present or inserted above");
@@ -442,14 +471,27 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             out.events.push(event(peer, s, EventKind::BindingPinned));
         }
         if level >= pin.level {
+            if pin.last_suite != s.suite {
+                // A pin restored without a last_suite adopts one
+                // silently; only a change between known suites is news.
+                if let Some(from) = pin.last_suite {
+                    out.events
+                        .push(event(peer, s, EventKind::SuiteChanged { from }));
+                }
+                pin.last_suite = s.suite;
+            }
             pin.last_refreshed = pin.last_refreshed.max(now);
         }
     }
 
     /// Remove every stale record. Returns how many were removed.
     fn purge(&mut self, now: Time, events: &mut Vec<AuditEvent<K>>) -> usize {
+        if now < self.no_stale_before {
+            return 0;
+        }
         let before = self.pins.len();
         let policy = &self.policy;
+        let mut next = Time::MAX;
         self.pins.retain(|k, p| {
             let stale = is_stale(policy, p, now);
             if stale {
@@ -458,9 +500,12 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                     binding: p.binding,
                 };
                 events.push(maintenance(k, now, kind));
+            } else {
+                next = next.min(stale_at(policy, p));
             }
             !stale
         });
+        self.no_stale_before = next;
         before - self.pins.len()
     }
 
@@ -484,7 +529,8 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
     }
 
     /// For the dialer, before connecting: the lowest PQ level this peer
-    /// may run at without a finding. A dialer that wants prevention puts
+    /// may run at without a level finding (`BelowGlobalFloor`,
+    /// `BelowStaticPin` or `SuiteWeakened`). A dialer that wants prevention puts
     /// this in its offer's `min_pq_level`, so the handshake itself cannot
     /// settle lower.
     pub fn required_pq_level(&self, peer: &K, now: Time) -> u8 {
@@ -528,6 +574,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
         if !self.pins.contains_key(&peer) && self.pins.len() >= self.policy.capacity {
             return false;
         }
+        self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &pin));
         self.pins.insert(peer, pin);
         true
     }

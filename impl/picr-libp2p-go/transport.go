@@ -1,0 +1,166 @@
+package picrlibp2p
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/core/sec"
+	tptu "github.com/libp2p/go-libp2p/p2p/net/upgrader"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+)
+
+// ErrRefused is matched by errors.Is when a RefusedError is in an error
+// chain. RefusedError carries the peer, protocol, outcome, and findings.
+var ErrRefused = errors.New("picr pin store refused session")
+
+// RefusedError is returned when the pin store refuses an authenticated
+// session. The secured connection has already been closed, before muxer
+// setup or application data.
+type RefusedError struct {
+	Peer     peer.ID
+	Protocol protocol.ID
+	Outcome  picr.Outcome[peer.ID]
+}
+
+func (e *RefusedError) Error() string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "picr pin store refused session with %s negotiated as %s", e.Peer, e.Protocol)
+	first := true
+	for _, event := range e.Outcome.Events {
+		finding, ok := event.Kind.(picr.FindingEvent)
+		if !ok {
+			continue
+		}
+		if first {
+			text.WriteString(": ")
+			first = false
+		} else {
+			text.WriteString(", ")
+		}
+		fmt.Fprintf(&text, "%T %+v (%s)", finding.Finding, finding.Finding, finding.Action)
+	}
+	if first {
+		text.WriteString(": policy refusal")
+	}
+	return text.String()
+}
+
+// Is reports whether target is ErrRefused.
+func (e *RefusedError) Is(target error) bool {
+	return target == ErrRefused
+}
+
+// Transport is a sec.SecureTransport wrapper inserted at the security
+// upgrade step. It delegates protocol negotiation and cryptography to the
+// inner transport. The inner transport must authenticate the peer identity.
+// Never wrap plaintext, the insecure development transport, or another
+// non-authenticating transport. After the inner transport authenticates a
+// peer, this wrapper observes exactly one session in the shared guard. A Refuse
+// verdict becomes an upgrade error, so neither the muxer nor application
+// protocols receive the connection.
+type Transport struct {
+	inner sec.SecureTransport
+	guard *Guard
+}
+
+var _ sec.SecureTransport = (*Transport)(nil)
+
+// NewTransport wraps inner with guard. Both arguments must be non-nil.
+func NewTransport(inner sec.SecureTransport, guard *Guard) (*Transport, error) {
+	if inner == nil {
+		return nil, errors.New("picr secure transport must not be nil")
+	}
+	if guard == nil {
+		return nil, errors.New("picr guard must not be nil")
+	}
+	return &Transport{inner: inner, guard: guard}, nil
+}
+
+// Inner returns the wrapped transport.
+func (t *Transport) Inner() sec.SecureTransport {
+	return t.inner
+}
+
+// Guard returns the shared guard.
+func (t *Transport) Guard() *Guard {
+	return t.guard
+}
+
+// ID returns the inner transport protocol id.
+func (t *Transport) ID() protocol.ID {
+	return t.inner.ID()
+}
+
+// SecureInbound secures an inbound connection and then observes it.
+func (t *Transport) SecureInbound(ctx context.Context, insecure net.Conn, p peer.ID) (sec.SecureConn, error) {
+	sconn, err := t.inner.SecureInbound(ctx, insecure, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.observe(sconn); err != nil {
+		return nil, err
+	}
+	return sconn, nil
+}
+
+// SecureOutbound secures an outbound connection and then observes it.
+func (t *Transport) SecureOutbound(ctx context.Context, insecure net.Conn, p peer.ID) (sec.SecureConn, error) {
+	sconn, err := t.inner.SecureOutbound(ctx, insecure, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.observe(sconn); err != nil {
+		return nil, err
+	}
+	return sconn, nil
+}
+
+func (t *Transport) observe(sconn sec.SecureConn) error {
+	peerID := sconn.RemotePeer()
+	outcome := t.guard.observe(sconn, t.inner.ID())
+	if outcome.Verdict != picr.VerdictRefuse {
+		return nil
+	}
+	_ = sconn.Close()
+	return &RefusedError{
+		Peer:     peerID,
+		Protocol: t.inner.ID(),
+		Outcome:  outcome,
+	}
+}
+
+// SecurityConstructor is the constructor shape used by libp2p.Security
+// for the standard Noise and TLS transports.
+type SecurityConstructor func(protocol.ID, crypto.PrivKey, []tptu.StreamMuxer) (sec.SecureTransport, error)
+
+// TLSConstructor returns a go-libp2p security constructor for TLS wrapped
+// by guard.
+func TLSConstructor(guard *Guard) SecurityConstructor {
+	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		inner, err := libp2ptls.New(id, key, muxers)
+		if err != nil {
+			return nil, err
+		}
+		return NewTransport(inner, guard)
+	}
+}
+
+// NoiseConstructor returns a go-libp2p security constructor for Noise
+// wrapped by guard.
+func NoiseConstructor(guard *Guard) SecurityConstructor {
+	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		inner, err := noise.New(id, key, muxers)
+		if err != nil {
+			return nil, err
+		}
+		return NewTransport(inner, guard)
+	}
+}
