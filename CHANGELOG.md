@@ -49,6 +49,7 @@ tracked in `docs/design/merge-plan.md` rather than in these release notes.
 
 ### Fixes from reviews
 
+- Go port: clone `LastSuite` at the pin-store boundary so mutating a `Restore` input or a `Pin`/`Pins` export cannot rewrite live state through `*SuiteID` aliasing
 - Documentation errors found in review: explainer multistream-select and `verify_as` description, conservative purge bound wording, `u16::from` for `NamedGroup`, stale test and vector lists, `DialAdvice` return type, and the v0.1 vector mapping (25f4815, b057462)
 - Python guard: fail closed on TLS identity and malformed offers instead of coercing them into a verified binding (00c54d2)
 - Python port: validate inputs the way Rust's types do, then reject invalid roles, non bool `is_hybrid`, and non bytes offers (9ba4301, 9ae3f82)
