@@ -1306,6 +1306,114 @@
           }
         }
       ]
+    },
+    {
+      "name": "adv_export_import_roundtrip_preserves_suite_trail",
+      "comment": "Round trip: the record iter()/check_pins exports (level, binding, last_refreshed, last_suite) restores verbatim and the suite trail survives - the next different suite still emits SuiteChanged naming the pre-reset suite. Contrast adv_reset_erases_suite_trail where no restore happens.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-o",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-o",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "reset",
+          "peer": "peer-o",
+          "time": 5,
+          "expect": {
+            "events": [
+              {
+                "peer": "peer-o",
+                "time": 5,
+                "suite": null,
+                "binding_verified": false,
+                "kind": "Reset",
+                "level": 3,
+                "binding": false
+              }
+            ]
+          }
+        },
+        {
+          "op": "restore",
+          "peer": "peer-o",
+          "time": 6,
+          "pin": {
+            "level": 3,
+            "binding": false,
+            "last_refreshed": 0,
+            "last_suite": "0x11ec"
+          },
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-o",
+          "session": {
+            "time": 7,
+            "identity_authenticated": true,
+            "suite": "0x0201",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-o",
+                "time": 7,
+                "suite": "0x0201",
+                "binding_verified": false,
+                "kind": "SuiteChanged",
+                "from": "0x11ec"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 7,
+          "expect": {
+            "pins": {
+              "peer-o": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 7,
+                "last_suite": "0x0201"
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }

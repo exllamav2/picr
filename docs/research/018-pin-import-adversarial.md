@@ -4,7 +4,7 @@ Scope: Track B's merged pin-store changes in `impl/picr-core/src/pin.rs`
 (`last_suite` field, `SuiteChanged { from }` event, old-export-shape
 acceptance) and spec sections 7.3, 7.5, 7.6, 9. Review only; no `src`
 changes. New coverage lives in `tests/vectors/pin_adversarial.json`
-(14 cases, same step format as `pin.json`, loaded by a thin per-port
+(15 cases, same step format as `pin.json`, loaded by a thin per-port
 runner: `impl/picr-core/tests/pin_adversarial.rs`,
 `impl/picr-go/pin_adversarial_test.go`,
 `impl/picr-js/test/pin_adversarial.test.ts`,
@@ -98,6 +98,14 @@ refuses a record for an unknown peer (pin.rs:574-576) but still
 silently overwrites an existing one, so a hostile export can rewrite
 any live pin even when the store is full.
 
+### F3c (documented): export/import round trip preserves the suite trail
+
+`adv_export_import_roundtrip_preserves_suite_trail`: the record shape
+`iter()`/`check_pins` exports restores verbatim, so a migrated or
+backed-up store keeps `last_suite` and the next different suite still
+emits `SuiteChanged` naming the pre-migration suite. Contrast F4:
+reset without restore erases the trail.
+
 ### F4 (documented): expiry and reset erase the suite trail
 
 `adv_expiry_erases_suite_trail`, `adv_reset_erases_suite_trail`: lazy
@@ -133,7 +141,7 @@ across pin death.
 
 ## Cross-port result
 
-All 14 cases pass identically on Rust (`cargo test -p picr-core
+All 15 cases pass identically on Rust (`cargo test -p picr-core
 --test pin_adversarial`), Go (`go test -run TestPinAdversarialVectors`),
 JS (`node --test`, 389 tests total) and Python
 (`python3 -m unittest tests.test_pin_adversarial`). No vector-level
