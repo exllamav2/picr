@@ -1101,3 +1101,66 @@ fn unobservable_session_logs_instead_of_weakening() {
             .any(|event| { event.kind == EventKind::TransportUnobserved })
     );
 }
+
+/// Mutation survivor: `PinStore::policy()` returned the configured
+/// policy and nothing asserted on it. A dialer reading the wrong
+/// policy would enforce floors that were never configured.
+#[test]
+fn store_policy_accessor_returns_the_configured_policy() {
+    let policy = PinPolicy {
+        global_min_pq_level: 2,
+        on_weakened: Action::Refuse,
+        on_binding_lost: Action::Log,
+        on_unknown_suite: Action::Refuse,
+        max_age: 30,
+        capacity: 2,
+    };
+    let store = new_store(policy.clone());
+    assert_eq!(store.policy(), &policy);
+}
+
+/// Mutation survivors: both `Display` impls survived as empty bodies.
+/// Error text is the only diagnostic a host gets for a rejected policy
+/// or a failed negotiation; assert the messages stay informative.
+#[test]
+fn error_display_messages_stay_informative() {
+    assert_eq!(
+        format!("{}", ConfigError::GlobalMinAboveMax(9)),
+        format!("global_min_pq_level 9 above {MAX_PQ_LEVEL}")
+    );
+    assert_eq!(
+        format!("{}", ConfigError::StaticPinAboveMax(9)),
+        format!("static pin level 9 above {MAX_PQ_LEVEL}")
+    );
+    assert_eq!(
+        format!("{}", ConfigError::ZeroMaxAge),
+        "max_age must be above zero"
+    );
+    assert_eq!(
+        format!("{}", ConfigError::ZeroCapacity),
+        "capacity must be above zero"
+    );
+
+    assert_eq!(
+        format!("{}", NegoError::NoMutualSuite),
+        "no mutual suite meets both floors"
+    );
+    assert_eq!(
+        format!(
+            "{}",
+            NegoError::Mismatch {
+                expected: 0x11ec,
+                actual: 0x001d
+            }
+        ),
+        "negotiated 0x001d but the offers imply 0x11ec"
+    );
+    assert_eq!(
+        format!("{}", NegoError::InitiatorMalformed(OfferError::Truncated)),
+        "initiator offer malformed: offer truncated"
+    );
+    assert_eq!(
+        format!("{}", NegoError::ResponderMalformed(OfferError::NoSuites)),
+        "responder offer malformed: offer lists no suites"
+    );
+}
