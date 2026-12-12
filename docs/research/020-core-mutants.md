@@ -15,7 +15,7 @@ branch only adds tests and this note.
   exhaustive `model_check` run, because model_check asserts invariants
   (for example `is_empty` at model_check.rs:1218) that the fast suite
   does not exercise.
-- A second pass applied nine hand written mutants that cargo-mutants
+- A second pass applied ten hand written mutants that cargo-mutants
   cannot express (field swaps, min/max swaps, operand swaps, statement
   reordering), each run against the fast suite and reverted.
 
@@ -35,8 +35,8 @@ not compile), 6 survived the fast suite. Under the full suite
 | `purge`: `before - len` -> `before + len` | pin.rs:680 | Equivalent, see below |
 
 The three killable survivors were real coverage gaps: two user facing
-diagnostic strings and a public accessor that a dialer relies on when
-enforcing floors. Both new tests live in regressions.rs.
+diagnostic strings and a public accessor that was previously unexercised
+in the Rust tests. Both new tests live in regressions.rs.
 
 ## Equivalent mutants
 
@@ -54,8 +54,8 @@ enforcing floors. Both new tests live in regressions.rs.
 
 ## Manual pass results
 
-Nine mutants, all killed by the fast suite; the shared vectors in
-`json_pin_store_cases` were the killer in six of nine:
+Ten mutants, all killed by the fast suite; the shared vectors in
+`json_pin_store_cases` were the killer in nine of ten:
 
 | Mutant | Killer |
 | --- | --- |
