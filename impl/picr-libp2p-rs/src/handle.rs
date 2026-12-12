@@ -548,6 +548,55 @@ mod tests {
     }
 
     #[test]
+    fn refused_unknown_session_preserves_expired_pin() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let now = Arc::new(AtomicU64::new(T0));
+        let clock_now = Arc::clone(&now);
+        let handle = PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(move || clock_now.load(Ordering::Relaxed));
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+        handle.set_static_pin(peer, 3).expect("valid static pin");
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+
+        now.store(T0 + 10, Ordering::Relaxed);
+        let outcome = handle.observe_unknown_suite(&peer);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Expired {
+                level: 3,
+                binding: false
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::BelowStaticPin {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        let exported = handle.export_pins();
+        assert_eq!(
+            exported
+                .iter()
+                .find(|(exported_peer, _)| exported_peer == &peer)
+                .map(|(_, pin)| pin.level),
+            Some(3),
+            "refused session must not consume the expired record"
+        );
+    }
+
+    #[test]
     fn unknown_protocol_reports_unknown_suite() {
         let handle = handle(PinPolicy::default());
         let peer = PeerId::random();
