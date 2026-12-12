@@ -47,12 +47,12 @@ function fakeEncrypter(
 test("default protocol mapping covers Noise, hybrid Noise ids, TLS and unknown protocols", () => {
   const secured = fakeSecured(fakePeer("peer"));
   assert.equal(defaultSuiteMapper("/noise", secured), GROUP.X25519);
+  assert.equal(defaultSuiteMapper("/noise-mlkem768-hfs/0.1.0", secured), GROUP.X25519_MLKEM768);
   for (const protocol of [
-    "/noise-mlkem768-hfs/0.1.0",
     "/noise-mlkem768-hfs/0.2.0",
     "/noise-mlkem768-hfs/0.3.0",
   ]) {
-    assert.equal(defaultSuiteMapper(protocol, secured), GROUP.X25519_MLKEM768);
+    assert.equal(defaultSuiteMapper(protocol, secured), null);
   }
   assert.equal(defaultSuiteMapper("/future-security/1.0", secured), null);
   assert.equal(defaultSuiteMapper("/tls/1.0.0", secured), null);
@@ -144,7 +144,7 @@ test("wrapper throws PicrRefusedError and aborts the secured stream on Refuse", 
     strongStream.aborts.push(error);
   };
   const strong = wrapConnectionEncrypter(
-    fakeEncrypter("/noise-mlkem768-hfs/0.2.0", peer, strongStream as unknown as MessageStream),
+    fakeEncrypter("/noise-mlkem768-hfs/0.1.0", peer, strongStream as unknown as MessageStream),
     guard,
   );
   await strong.secureOutbound(input);

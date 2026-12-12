@@ -21,20 +21,27 @@ pub enum ProtocolSuite {
     Unknown,
 }
 
+pub(crate) const DEFAULT_PROTOCOL_MAPPING: &[(&str, ProtocolSuite)] = &[
+    ("/noise", ProtocolSuite::Fixed(group::X25519)),
+    (
+        "/noise-mlkem768-hfs/0.1.0",
+        ProtocolSuite::Fixed(group::X25519_MLKEM768),
+    ),
+    ("/tls/1.0.0", ProtocolSuite::TlsNegotiatedGroup),
+];
+
 /// The default libp2p security protocol mapping.
 ///
-/// `/noise` is classical X25519. The three hybrid Noise ids all denote
-/// X25519 plus ML-KEM-768. `/tls/1.0.0` is resolved per session because
-/// TLS negotiates a group inside TLS itself.
+/// `/noise` is classical X25519. Only `/noise-mlkem768-hfs/0.1.0`, the
+/// hybrid Noise id named by the spec draft, denotes X25519 plus
+/// ML-KEM-768; the unsettled 0.2.0 and 0.3.0 draft ids are unknown.
+/// `/tls/1.0.0` is resolved per session because TLS negotiates a group
+/// inside TLS itself.
 pub fn default_protocol_suite(protocol_id: &str) -> ProtocolSuite {
-    match protocol_id {
-        "/noise" => ProtocolSuite::Fixed(group::X25519),
-        "/noise-mlkem768-hfs/0.1.0" | "/noise-mlkem768-hfs/0.2.0" | "/noise-mlkem768-hfs/0.3.0" => {
-            ProtocolSuite::Fixed(group::X25519_MLKEM768)
-        }
-        "/tls/1.0.0" => ProtocolSuite::TlsNegotiatedGroup,
-        _ => ProtocolSuite::Unknown,
-    }
+    DEFAULT_PROTOCOL_MAPPING
+        .iter()
+        .find_map(|(id, suite)| (*id == protocol_id).then_some(*suite))
+        .unwrap_or(ProtocolSuite::Unknown)
 }
 
 type ProtocolMapper = dyn Fn(&str) -> ProtocolSuite + Send + Sync;
@@ -264,15 +271,12 @@ mod tests {
             default_protocol_suite(NOISE),
             ProtocolSuite::Fixed(group::X25519)
         );
-        for id in [
-            "/noise-mlkem768-hfs/0.1.0",
-            "/noise-mlkem768-hfs/0.2.0",
-            "/noise-mlkem768-hfs/0.3.0",
-        ] {
-            assert_eq!(
-                default_protocol_suite(id),
-                ProtocolSuite::Fixed(group::X25519_MLKEM768)
-            );
+        assert_eq!(
+            default_protocol_suite("/noise-mlkem768-hfs/0.1.0"),
+            ProtocolSuite::Fixed(group::X25519_MLKEM768)
+        );
+        for id in ["/noise-mlkem768-hfs/0.2.0", "/noise-mlkem768-hfs/0.3.0"] {
+            assert_eq!(default_protocol_suite(id), ProtocolSuite::Unknown);
         }
         assert_eq!(
             default_protocol_suite("/tls/1.0.0"),
@@ -282,6 +286,119 @@ mod tests {
             default_protocol_suite("/future-security/1.0"),
             ProtocolSuite::Unknown
         );
+    }
+
+    fn hex_suite(value: &str) -> SuiteId {
+        SuiteId::from_str_radix(
+            value
+                .strip_prefix("0x")
+                .expect("suite id uses 0x hexadecimal"),
+            16,
+        )
+        .expect("suite id is hexadecimal")
+    }
+
+    #[test]
+    fn shared_guard_mapping_matches_default_protocols() {
+        use std::collections::HashSet;
+
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/vectors/guard_mapping.json"))
+                .expect("guard mapping vector is valid JSON");
+        assert_eq!(json["version"], 1);
+
+        let rows = json["securityProtocols"]
+            .as_array()
+            .expect("security protocol rows");
+        let mut file_ids = HashSet::new();
+        for row in rows {
+            let id = row["id"].as_str().expect("protocol row id");
+            assert!(file_ids.insert(id.to_owned()), "duplicate row for {id}");
+            let actual = default_protocol_suite(id);
+            match row["kind"].as_str().expect("protocol row kind") {
+                "fixed" => assert_eq!(
+                    actual,
+                    ProtocolSuite::Fixed(hex_suite(row["suite"].as_str().expect("fixed suite"))),
+                    "fixed row {id}"
+                ),
+                "tls-negotiated-group" => assert_eq!(
+                    actual,
+                    ProtocolSuite::TlsNegotiatedGroup,
+                    "negotiated-group row {id}"
+                ),
+                "unknown" => assert_eq!(actual, ProtocolSuite::Unknown, "unknown row {id}"),
+                kind => panic!("unknown guard mapping row kind {kind}"),
+            }
+            assert!(
+                matches!(row["provenance"].as_str(), Some("observed" | "asserted")),
+                "bad provenance in row {id}"
+            );
+        }
+
+        for (id, _) in DEFAULT_PROTOCOL_MAPPING {
+            assert!(
+                file_ids.contains(*id),
+                "production protocol mapping {id} is missing from guard_mapping.json"
+            );
+        }
+
+        for id in json["unknownExamples"]["protocols"]
+            .as_array()
+            .expect("unknown protocol examples")
+            .iter()
+            .map(|value| value.as_str().expect("unknown protocol example"))
+        {
+            assert!(
+                !file_ids.contains(id),
+                "unknown example {id} has an explicit protocol row"
+            );
+            assert_eq!(default_protocol_suite(id), ProtocolSuite::Unknown);
+        }
+
+        let mut suites = HashSet::new();
+        let mut aliases = HashSet::new();
+        for row in json["tlsGroups"].as_array().expect("TLS group rows") {
+            let suite = hex_suite(row["suite"].as_str().expect("TLS group suite"));
+            assert!(suites.insert(suite), "duplicate TLS group suite {suite:#x}");
+            let row_aliases: Vec<&str> = row["aliases"]
+                .as_array()
+                .expect("TLS group aliases")
+                .iter()
+                .map(|value| value.as_str().expect("TLS group alias"))
+                .collect();
+            let canonical = row["canonical"].as_str().expect("TLS group canonical");
+            assert!(
+                row_aliases.contains(&canonical),
+                "canonical name {canonical} missing from aliases"
+            );
+            for alias in row_aliases {
+                assert!(aliases.insert(alias), "duplicate TLS group alias {alias}");
+            }
+        }
+        for (canonical, suite) in [
+            ("x25519", group::X25519),
+            ("MLKEM768", group::MLKEM768),
+            ("X25519MLKEM768", group::X25519_MLKEM768),
+        ] {
+            let row = json["tlsGroups"]
+                .as_array()
+                .expect("TLS group rows")
+                .iter()
+                .find(|row| row["canonical"] == canonical)
+                .unwrap_or_else(|| panic!("missing TLS group row {canonical}"));
+            assert_eq!(hex_suite(row["suite"].as_str().expect("suite")), suite);
+        }
+
+        for row in json["transportProtocols"]
+            .as_array()
+            .expect("transport protocol rows")
+        {
+            assert_eq!(row["kind"], "tls-negotiated-group");
+            assert_eq!(
+                row["support"]["rust"], "opt-in-unknown",
+                "Rust QUIC support must honestly report unknown-only observation"
+            );
+        }
     }
 
     #[test]

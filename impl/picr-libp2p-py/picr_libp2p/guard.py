@@ -49,12 +49,11 @@ from picr import (
 DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = {
     # X25519 only.
     "/noise": group.X25519,
-    # X25519 plus ML-KEM-768 (Noise XXhfs). 0.1.0 is the id the spec
-    # draft names; 0.2.0 and the identity-bound 0.3.0 are the ids
-    # py-libp2p PR 1310 actually ships.
+    # X25519 plus ML-KEM-768 (Noise XXhfs). 0.1.0 is the only id the spec
+    # draft names. The 0.2.0 and identity-bound 0.3.0 implementation draft
+    # ids are deliberately absent: they still authenticate identity where
+    # the transport does so, but receive no suite credit until they settle.
     "/noise-mlkem768-hfs/0.1.0": group.X25519_MLKEM768,
-    "/noise-mlkem768-hfs/0.2.0": group.X25519_MLKEM768,
-    "/noise-mlkem768-hfs/0.3.0": group.X25519_MLKEM768,
     # The suite is the negotiated TLS group, supplied per session.
     "/tls/1.0.0": None,
     # QUIC runs TLS 1.3 inside the transport. The suite is likewise the

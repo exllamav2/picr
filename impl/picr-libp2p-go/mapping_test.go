@@ -62,13 +62,15 @@ func TestDefaultSuiteMapper(t *testing.T) {
 	if suite, ok := DefaultSuiteMapper("/noise", plain); !ok || suite != picr.GroupX25519 {
 		t.Fatalf("/noise mapped to 0x%04x, %t; want 0x%04x, true", suite, ok, picr.GroupX25519)
 	}
+	if suite, ok := DefaultSuiteMapper("/noise-mlkem768-hfs/0.1.0", plain); !ok || suite != picr.GroupX25519MLKEM768 {
+		t.Fatalf("hybrid Noise 0.1.0 mapped to 0x%04x, %t; want 0x%04x, true", suite, ok, picr.GroupX25519MLKEM768)
+	}
 	for _, protocolID := range []string{
-		"/noise-mlkem768-hfs/0.1.0",
 		"/noise-mlkem768-hfs/0.2.0",
 		"/noise-mlkem768-hfs/0.3.0",
 	} {
-		if suite, ok := DefaultSuiteMapper(protocol.ID(protocolID), plain); !ok || suite != picr.GroupX25519MLKEM768 {
-			t.Fatalf("%s mapped to 0x%04x, %t; want 0x%04x, true", protocolID, suite, ok, picr.GroupX25519MLKEM768)
+		if suite, ok := DefaultSuiteMapper(protocol.ID(protocolID), plain); ok {
+			t.Fatalf("%s mapped to 0x%04x; want unknown", protocolID, suite)
 		}
 	}
 

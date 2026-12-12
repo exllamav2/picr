@@ -28,7 +28,7 @@ try:
 except ImportError:
     HAS_LIBP2P = False
 
-HYBRID = "/noise-mlkem768-hfs/0.2.0"
+HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
 TLS = "/tls/1.0.0"
 X25519 = 0x001D

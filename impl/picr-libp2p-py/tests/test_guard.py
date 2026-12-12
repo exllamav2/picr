@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 import picr
 from picr_libp2p import DowngradeGuard, DialAdvice
 
-HYBRID = "/noise-mlkem768-hfs/0.2.0"
+HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
 TLS = "/tls/1.0.0"
 X25519 = 0x001D
@@ -104,6 +104,19 @@ class GuardTest(unittest.TestCase):
         peer = "peer-unknown2"
         guard.after_handshake(peer, "/future-sec/1.0", True, False, now=T0)
         self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_unsettled_hybrid_noise_ids_are_unknown(self) -> None:
+        """The 0.2.0 and 0.3.0 draft ids receive no suite credit until
+        the draft and id settle, even though they still authenticate
+        identity in the adapter."""
+        guard = self.make_guard()
+        for version in ("0.2.0", "0.3.0"):
+            peer = f"peer-draft-{version}"
+            protocol = f"/noise-mlkem768-hfs/{version}"
+            out = guard.after_handshake(peer, protocol, True, False, now=T0)
+            kinds = {type(f) for f in findings(out)}
+            self.assertIn(picr.SuiteUnknown, kinds)
+            self.assertIsNone(guard.pin(peer, now=T0))
 
     def test_unauthenticated_never_writes(self) -> None:
         """An unauthenticated session reads and writes no per-peer

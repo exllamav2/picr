@@ -77,19 +77,39 @@ func DefaultQUICSuiteMapper(conn network.Conn) (picr.SuiteID, bool) {
 	return QUICGroupSuite(conn)
 }
 
+type securityProtocolMappingKind uint8
+
+const (
+	securityProtocolFixed securityProtocolMappingKind = iota
+	securityProtocolTLSNegotiatedGroup
+)
+
+type securityProtocolMapping struct {
+	kind  securityProtocolMappingKind
+	suite picr.SuiteID
+}
+
+var defaultSecurityProtocolMappings = map[protocol.ID]securityProtocolMapping{
+	noise.ID:                    {kind: securityProtocolFixed, suite: picr.GroupX25519},
+	"/noise-mlkem768-hfs/0.1.0": {kind: securityProtocolFixed, suite: picr.GroupX25519MLKEM768},
+	libp2ptls.ID:                {kind: securityProtocolTLSNegotiatedGroup},
+}
+
 // DefaultSuiteMapper is the default go-libp2p security protocol mapping.
-// Plain /noise is classical X25519. The three hybrid Noise ids denote
-// X25519 plus ML-KEM-768, although no go-libp2p release implements those
-// protocols yet. /tls/1.0.0 is resolved from the negotiated TLS group on
-// each connection. Anything else is unknown and produces SuiteUnknown in
-// the pin store.
+// Plain /noise is classical X25519. Only /noise-mlkem768-hfs/0.1.0, the
+// hybrid Noise id named by the spec draft, denotes X25519 plus ML-KEM-768;
+// the unsettled 0.2.0 and 0.3.0 draft ids are unknown. /tls/1.0.0 is
+// resolved from the negotiated TLS group on each connection. Anything else
+// is unknown and produces SuiteUnknown in the pin store.
 func DefaultSuiteMapper(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
-	switch protocolID {
-	case noise.ID:
-		return picr.GroupX25519, true
-	case "/noise-mlkem768-hfs/0.1.0", "/noise-mlkem768-hfs/0.2.0", "/noise-mlkem768-hfs/0.3.0":
-		return picr.GroupX25519MLKEM768, true
-	case libp2ptls.ID:
+	mapping, ok := defaultSecurityProtocolMappings[protocolID]
+	if !ok {
+		return 0, false
+	}
+	switch mapping.kind {
+	case securityProtocolFixed:
+		return mapping.suite, true
+	case securityProtocolTLSNegotiatedGroup:
 		return TLSGroupSuite(conn)
 	default:
 		return 0, false

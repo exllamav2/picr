@@ -6,13 +6,11 @@ export const NOISE_PROTOCOL = "/noise";
 export const TLS_PROTOCOL = "/tls/1.0.0";
 export const HYBRID_NOISE_PROTOCOLS = Object.freeze([
   "/noise-mlkem768-hfs/0.1.0",
-  "/noise-mlkem768-hfs/0.2.0",
-  "/noise-mlkem768-hfs/0.3.0",
 ] as const);
 
 export type SuiteMapper = (protocol: string, secured: SecuredConnection<unknown>) => SuiteId | null;
 
-const TLS_GROUP_IDS = new Map<string, SuiteId>([
+export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<string, SuiteId>([
   ["ffdhe2048", 0x0100],
   ["ffdhe3072", 0x0101],
   ["ffdhe4096", 0x0102],
@@ -33,6 +31,8 @@ const TLS_GROUP_IDS = new Map<string, SuiteId>([
   ["mlkem768", GROUP.MLKEM768],
   ["MLKEM1024", GROUP.MLKEM1024],
   ["mlkem1024", GROUP.MLKEM1024],
+  ["SecP256r1MLKEM512", 0x11e9],
+  ["secp256r1mlkem512", 0x11e9],
   ["SecP256r1MLKEM768", GROUP.SECP256R1_MLKEM768],
   ["secp256r1mlkem768", GROUP.SECP256R1_MLKEM768],
   ["X25519MLKEM768", GROUP.X25519_MLKEM768],
@@ -56,7 +56,7 @@ export function tlsGroupNameToSuite(name: unknown): SuiteId | null {
   if (typeof name !== "string") {
     return null;
   }
-  return TLS_GROUP_IDS.get(name) ?? null;
+  return TLS_GROUP_NAME_TO_SUITE.get(name) ?? null;
 }
 
 function asTLSSocket(value: unknown): TLSSocketLike | null {
@@ -104,9 +104,10 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
 
 /**
  * Default js-libp2p security protocol mapping. Plain Noise is classical
- * X25519. The hybrid Noise ids denote X25519 plus ML-KEM-768, although no
- * released js-libp2p Noise implements them yet. TLS uses the group negotiated
- * by the individual connection when the runtime can report it.
+ * X25519. Only the spec-draft /noise-mlkem768-hfs/0.1.0 id denotes X25519
+ * plus ML-KEM-768; the unsettled 0.2.0 and 0.3.0 draft ids are unknown. TLS
+ * uses the group negotiated by the individual connection when the runtime can
+ * report it.
  */
 export function defaultSuiteMapper(protocol: string, secured: SecuredConnection<unknown>): SuiteId | null {
   if (protocol === NOISE_PROTOCOL) {
