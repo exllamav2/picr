@@ -475,7 +475,8 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                 // A pin restored without a last_suite adopts one
                 // silently; only a change between known suites is news.
                 if let Some(from) = pin.last_suite {
-                    out.events.push(event(peer, s, EventKind::SuiteChanged { from }));
+                    out.events
+                        .push(event(peer, s, EventKind::SuiteChanged { from }));
                 }
                 pin.last_suite = s.suite;
             }
