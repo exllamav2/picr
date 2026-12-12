@@ -167,6 +167,22 @@ test("unknown suite does not create or refresh a pin", () => {
   assert.equal(guard.requiredPqLevel(peer), 0);
 });
 
+test("unknown suite action refuses session", () => {
+  const policy = { ...defaultPinPolicy(), onUnknownSuite: Action.Refuse };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const peer = fakePeer("action-unknown");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "action-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.equal(guard.pin(peer), null);
+});
+
 test("accepted unknown session consumes an expired pin", () => {
   let now = 1_000n;
   const policy = { ...defaultPinPolicy(), maxAge: 10n };
