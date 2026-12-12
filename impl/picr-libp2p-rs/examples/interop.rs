@@ -694,6 +694,7 @@ fn audit_json(event: &AuditEvent<PeerId>) -> String {
         }
         EventKind::StoreFull => "store_full",
         EventKind::Unauthenticated => "unauthenticated",
+        EventKind::TransportUnobserved => "transport_unobserved",
         EventKind::SuiteChanged { from } => {
             fields.push_str(&format!(",\"from\":{}", quote(&format!("0x{from:04x}"))));
             "suite_changed"

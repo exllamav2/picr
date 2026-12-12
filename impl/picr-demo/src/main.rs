@@ -533,6 +533,9 @@ fn show_kind(k: &EventKind) -> String {
         EventKind::Unauthenticated => {
             "identity not authenticated; no per-peer state read or written".into()
         }
+        EventKind::TransportUnobserved => {
+            "transport cannot report the suite; peer record untouched".into()
+        }
     }
 }
 

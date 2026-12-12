@@ -1003,3 +1003,95 @@ fn purge_bound_is_recomputed_after_a_purge() {
     assert!(!kinds(&second).contains(&EventKind::StoreFull));
     assert!(store.pin(&"d", 150).is_some());
 }
+
+// The chair's bar for the typed evidence proposal: a host must be able
+// to say "refuse a measured downgrade, but only log a session the
+// transport cannot observe". The two inputs share one wire behavior, so
+// they need different encodings. An unobservable session is not a
+// measured level 0, so it must not mint SuiteWeakened or BindingLost.
+#[test]
+fn unobservable_session_logs_instead_of_weakening() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Refuse,
+        ..PinPolicy::default()
+    });
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    assert_eq!(store.pin(&"peer", 0).unwrap().level, 3);
+
+    // A session the store measured is a real downgrade and is refused.
+    let measured = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(CLASSICAL), false),
+        &reg,
+    );
+    assert_eq!(measured.verdict, Verdict::Refuse);
+    assert!(measured.events.iter().any(|event| {
+        event.kind
+            == EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0,
+                },
+                action: Action::Refuse,
+            }
+    }));
+
+    // The refused session changed nothing, so the pin is still level 3.
+    // A session the transport cannot observe is only logged: global
+    // findings and the provenance event, but no per-peer finding and no
+    // record read or write.
+    let out = store.observe(&auth_peer("peer"), &Session::unobservable(2), &reg);
+    assert_eq!(out.verdict, Verdict::Accept);
+    assert!(
+        out.events
+            .iter()
+            .any(|event| event.kind == EventKind::TransportUnobserved)
+    );
+    assert!(out.events.iter().any(|event| {
+        matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log,
+            }
+        )
+    }));
+    assert!(!out.events.iter().any(|event| {
+        matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened { .. } | Finding::BindingLost,
+                ..
+            }
+        )
+    }));
+    let pin = store.pin(&"peer", 2).unwrap();
+    assert_eq!(pin.level, 3);
+    assert_eq!(pin.last_refreshed, 0);
+
+    // An unobservable session still cannot waive a static pin: the pin
+    // is a host-asserted floor, not evidence about the peer.
+    store.set_static_pin("floored", 1).unwrap();
+    let floored = store.observe(&auth_peer("floored"), &Session::unobservable(3), &reg);
+    assert_eq!(floored.verdict, Verdict::Refuse);
+    assert!(floored.events.iter().any(|event| {
+        matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::BelowStaticPin { .. },
+                action: Action::Refuse,
+            }
+        )
+    }));
+    assert!(
+        floored
+            .events
+            .iter()
+            .any(|event| { event.kind == EventKind::TransportUnobserved })
+    );
+}

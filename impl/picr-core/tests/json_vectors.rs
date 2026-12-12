@@ -385,6 +385,9 @@ fn event_json(event: &AuditEvent<String>) -> Value {
         EventKind::Unauthenticated => {
             obj.insert("kind".to_string(), json!("Unauthenticated"));
         }
+        EventKind::TransportUnobserved => {
+            obj.insert("kind".to_string(), json!("TransportUnobserved"));
+        }
     }
     Value::Object(obj)
 }

@@ -195,6 +195,12 @@ pub enum SessionEvidence {
     /// produced. The token carries the suite it confirmed, so this state
     /// cannot pair a binding claim with a missing or unrelated suite.
     Bound(VerifiedBinding),
+    /// The transport cannot report what ran for this class of session
+    /// (for example a QUIC stack that hides the negotiated group). This
+    /// is a statement about the host's transport, not about the peer's
+    /// offers: the store counts the session as level 0 for floors, but
+    /// it never reads or writes the peer's learned record for it.
+    Unobservable,
 }
 
 impl SessionEvidence {
@@ -203,14 +209,15 @@ impl SessionEvidence {
         match self {
             Self::Unbound { suite } => *suite,
             Self::Bound(binding) => Some(binding.suite()),
+            Self::Unobservable => None,
         }
     }
 
     /// The verified binding, when this session has one.
     pub fn binding(&self) -> Option<&VerifiedBinding> {
         match self {
-            Self::Unbound { .. } => None,
             Self::Bound(binding) => Some(binding),
+            Self::Unbound { .. } | Self::Unobservable => None,
         }
     }
 }
@@ -241,6 +248,21 @@ impl Session {
             time,
             evidence: SessionEvidence::Bound(binding),
         }
+    }
+
+    /// Construct a session the transport cannot report evidence for.
+    /// Use this when the transport class never exposes the suite, not
+    /// when a session simply reported none.
+    pub fn unobservable(time: Time) -> Self {
+        Session {
+            time,
+            evidence: SessionEvidence::Unobservable,
+        }
+    }
+
+    /// Whether this session carries no per-session evidence at all.
+    pub fn unobservable_evidence(&self) -> bool {
+        self.evidence == SessionEvidence::Unobservable
     }
 
     /// The suite this session reports, if any.
@@ -319,6 +341,11 @@ pub enum EventKind {
     /// The session's identity was not authenticated, so no per-peer state
     /// was read or written.
     Unauthenticated,
+    /// The transport authenticated the peer but cannot report what ran,
+    /// so the peer's learned record was not read or written. This is an
+    /// observation about the host's transport, not a finding about the
+    /// peer.
+    TransportUnobserved,
 }
 
 /// One audit record. `suite` and `binding_verified` describe the session
@@ -507,6 +534,19 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                 actual: level,
             };
             flag(&mut out, peer, s, f, Action::Refuse);
+        }
+
+        // A session the transport cannot observe carries no evidence
+        // about this peer. Global findings above still apply (the suite
+        // is unknown and floors still refuse), and a static pin is a
+        // host-asserted floor the session cannot waive. But nothing was
+        // measured, so the learned record is neither read nor written:
+        // no weaken or binding-lost finding can be minted, no refresh
+        // happens, and lazy expiry is not triggered.
+        if s.unobservable_evidence() {
+            out.events
+                .push(event(peer, s, EventKind::TransportUnobserved));
+            return out;
         }
 
         // Lazy expiry. A stale record is treated as absent for every check

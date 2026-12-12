@@ -227,14 +227,23 @@ impl PicrHandle {
     /// Observe one authenticated session whose transport cannot report a
     /// key-exchange suite. Use this only after the transport itself has
     /// authenticated `peer`; never use it for plaintext or self-described
-    /// identities. The session is recorded unbound because no current
-    /// rust-libp2p bypassing transport carries and verifies PICR offers.
+    /// identities. The session is recorded unobservable because quinn
+    /// cannot report which key exchange group ran.
     ///
-    /// Call this exactly once per session. The suite is `None`, so the
-    /// store treats the session as level 0 and reports `SuiteUnknown`,
-    /// but the session cannot create or refresh a learned pin.
+    /// Call this exactly once per session. The store counts the session
+    /// as level 0 for floors and reports `SuiteUnknown` plus a
+    /// `TransportUnobserved` marker, but it never reads or writes the
+    /// peer's learned record for it.
     pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
-        self.observe_suite(peer, None)
+        let session = picr_core::Session::unobservable(self.now());
+        let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+            .expect("the QUIC handshake authenticated this peer");
+        let mut shared = lock(&self.shared);
+        let outcome = shared
+            .store
+            .observe(&authenticated, &session, &self.registry);
+        shared.events.extend(outcome.events.iter().cloned());
+        outcome
     }
 
     pub(crate) fn observe<E>(
