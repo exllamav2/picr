@@ -191,6 +191,27 @@ class GuardTest(unittest.TestCase):
         self.assertEqual((pinned.pinned, pinned.actual), (3, 0))
         self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
 
+    def test_unknown_suite_action_refuses_session(self) -> None:
+        """The unknown-suite action itself can refuse an unknown suite."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
+        )
+        peer = "peer-action-unknown"
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertTrue(
+            any(
+                isinstance(e.kind, picr.FindingEvent)
+                and isinstance(e.kind.finding, picr.SuiteUnknown)
+                and e.kind.action == picr.Action.Refuse
+                for e in out.events
+            ),
+            out.events,
+        )
+        self.assertIsNone(guard.pin(peer, now=T0))
+
     def test_accepted_unknown_session_consumes_expired_pin(self) -> None:
         """An accepted unknown session deletes a stale record and, because
         it is not evidence, does not replace it."""
