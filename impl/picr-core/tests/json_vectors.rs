@@ -688,3 +688,50 @@ fn json_pin_unobservable_marker_rejects_binding() {
         &reg,
     );
 }
+
+/// An unobservable session on the unauthenticated path stays
+/// unobservable-typed input, but `observe_unauthenticated` returns
+/// before the evidence branch (pin.rs), so it emits `Unauthenticated`
+/// and global findings only - never `TransportUnobserved`.
+#[test]
+fn json_pin_unobservable_marker_unauthenticated() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    let (session, _) = pin_session(
+        &json!({
+            "time": 3,
+            "identity_authenticated": false,
+            "suite": null,
+            "binding_verified": false,
+            "unobservable": true,
+        }),
+        &reg,
+    );
+    assert!(session.unobservable_evidence());
+    let mut store = PinStore::<String>::new(PinPolicy::default()).unwrap();
+    let out = store.observe_unauthenticated(&"peer".to_string(), &session, &reg);
+    assert_eq!(out.verdict, Verdict::Accept);
+    let expected = json!([
+        {
+            "peer": "peer",
+            "time": 3,
+            "suite": null,
+            "binding_verified": false,
+            "kind": "Finding",
+            "action": "Log",
+            "finding": "SuiteUnknown",
+        },
+        {
+            "peer": "peer",
+            "time": 3,
+            "suite": null,
+            "binding_verified": false,
+            "kind": "Unauthenticated",
+        },
+    ]);
+    assert_events(
+        &out.events,
+        &expected,
+        "unobservable marker unauthenticated",
+    );
+}
