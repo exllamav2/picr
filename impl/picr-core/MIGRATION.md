@@ -88,3 +88,40 @@ without a `VerifiedBinding`: it takes stored `Pin` records, including
 restore reloads state the store itself produced earlier, but it means
 the typed guarantee covers live observations only. Restore only records
 your own store exported, from storage you trust.
+
+## Transports that cannot report a suite
+
+Old:
+
+```rust
+let session = Session {
+    time,
+    identity_authenticated: true,
+    suite: None,
+    binding_verified: false,
+};
+pins.observe(&authenticated, &session, &registry);
+```
+
+`suite: None` reads as a measured level 0, so a live pin mints
+`SuiteWeakened` or `BindingLost` against the peer and can refuse the
+session outright under a `Refuse` action.
+
+New, when the transport class can never report the suite:
+
+```rust
+let session = Session::unobservable(time);
+pins.observe(&authenticated, &session, &registry);
+```
+
+An unobservable session still counts as level 0 for the global floor
+and still cannot waive a static pin, but the learned record is neither
+read nor written: no `SuiteWeakened`, `BindingLost`, or post expiry
+finding is minted, no refresh happens, and a `TransportUnobserved`
+event marks the observation as host provenance rather than peer
+evidence.
+
+Keep `Session::unbound(time, None)` for the different case where the
+transport reports suites but this session had none to report, and
+`Session::unbound(time, Some(id))` for a suite the registry does not
+map. Both remain measurable peer evidence.
