@@ -5,8 +5,8 @@
 Nothing on this branch has been released. The entries below describe what
 `night-2026-12-11` adds on top of `main`.
 
-The typed evidence API is not part of this branch. It lives on branch
-`night-typed-evidence-v2` as a proposal only.
+The typed evidence API is not part of this branch. It remains a separate
+proposal.
 
 ### Implementations
 
