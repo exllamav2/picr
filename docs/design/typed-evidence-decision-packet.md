@@ -65,11 +65,13 @@ Rust is already done on this branch and green.
   marker. It is additive and existing entries are unchanged. The Rust
   runner implements it today; shared vector cases using it land when
   the other ports implement the same evidence model, because an untyped
-  port cannot produce the `TransportUnobserved` event. One caveat is
-  now written down as a rule: legacy entries with
-  `binding_verified: true` and no known suite cannot be represented
-  under the typed API, so runners translate them to unbound sessions
-  and rewrite the expected metadata. That rule is in
+  port cannot produce the `TransportUnobserved` event. The difftest
+  trace schema shares the marker: gen_traces mints unobservable
+  sessions only under its `--unobservable` flag, off by default until
+  the ports catch up. One caveat is now written down as a rule: legacy
+  entries with `binding_verified: true` and no known suite cannot be
+  represented under the typed API, so runners translate them to unbound
+  sessions and rewrite the expected metadata. That rule is in
   tests/vectors/README.md and MIGRATION.md.
 - One new audit event kind (`TransportUnobserved`) needs a line in each
   port's event serializer.

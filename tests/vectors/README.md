@@ -89,8 +89,9 @@ purge expiry, reset) carry the maintenance time, `null` suite, and
 `binding_verified` false. In `pin.json` the metadata fields are
 required on every event: the Rust runner rejects an event that lacks
 them, so the file cannot regress. The generated differential traces
-also record them. `TransportUnobserved` events carry only the common
-metadata fields.
+also record them; Rust's `gen_traces` emits unobservable sessions only
+under its `--unobservable` flag. `TransportUnobserved` events carry
+only the common metadata fields.
 
 Legacy note for typed implementations: a session with
 `binding_verified: true` and no registry-known `suite` makes a claim

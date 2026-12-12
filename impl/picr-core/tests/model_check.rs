@@ -1651,7 +1651,7 @@ fn exhaustive_pin_store_default_depths() {
 }
 
 #[test]
-#[ignore = "occasional long run: one extra depth visits about 398 million states per standard policy and about 105 million for capacity 2, taking many minutes in debug"]
+#[ignore = "occasional long run: one extra depth visits about 335 million states per standard policy and about 288 million for capacity 2, taking many minutes in debug"]
 fn exhaustive_pin_store_one_level_deeper() {
     run_or_panic(1);
 }

@@ -130,7 +130,7 @@ not ship.
   `observe(&AuthenticatedPeer, …)`; the unauthenticated path would
   wrongly suppress the static-pin check too (it returns before it).
 
-## 5. Open questions for the chair
+## 5. Questions for the chair
 
 1. Does `Unobservable` skip `BelowStaticPin`? Draft says no — a static
    pin is a hard host requirement. Alternative: skip, on "no measurement
@@ -138,7 +138,10 @@ not ship.
 2. Event shape: new `EventKind::TransportUnobserved` vs `SuiteUnknown`
    with a provenance tag. The former costs one variant per port; the
    latter reuses ruling-6's provenance channel.
-3. Vector shape: resolved on this branch. `pin.json` session entries
+
+Resolved on this branch, not a chair question:
+
+- Vector shape: `pin.json` session entries
    gain one optional `"unobservable": true` marker (suite must be
    `null`, `binding_verified` must be `false`); existing entries are
    unchanged and the marker is additive. The Rust runner implements it

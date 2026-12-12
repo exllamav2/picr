@@ -64,6 +64,9 @@ struct SessionSpec {
     identity_authenticated: bool,
     suite: Option<SuiteId>,
     binding_verified: bool,
+    /// A session the transport cannot observe carries no suite or
+    /// binding claim at all; emitted only under `--unobservable`.
+    unobservable: bool,
 }
 
 enum StepSpec {
@@ -134,6 +137,9 @@ enum Op {
 struct Config {
     seed: u64,
     cases: usize,
+    /// Emit a share of sessions as transport-unobservable. Off by
+    /// default so untyped ports can still replay the corpus.
+    unobservable: bool,
 }
 
 fn suite_hex(id: SuiteId) -> String {
@@ -306,12 +312,18 @@ fn session_json(session: &SessionSpec) -> Value {
         Some(id) => json!(suite_hex(id)),
         None => Value::Null,
     };
-    json!({
+    let mut obj = json!({
         "time": session.time,
         "identity_authenticated": session.identity_authenticated,
         "suite": suite,
         "binding_verified": session.binding_verified,
-    })
+    });
+    // The marker is additive: sessions without it serialize exactly as
+    // before, so the default corpus stays byte-identical.
+    if session.unobservable {
+        obj["unobservable"] = Value::Bool(true);
+    }
+    obj
 }
 
 fn step_input_object(step: &StepSpec) -> Map<String, Value> {
@@ -424,6 +436,9 @@ fn canonical_events(events: &[AuditEvent<String>]) -> Vec<AuditEvent<String>> {
 }
 
 fn session_from_spec(spec: &SessionSpec, reg: &SuiteRegistry) -> Session {
+    if spec.unobservable {
+        return Session::unobservable(spec.time);
+    }
     if spec.binding_verified
         && let Some(suite) = spec.suite
         && reg.pq_level(suite).is_some()
@@ -583,7 +598,19 @@ fn random_action(rng: &mut Rng) -> Action {
     }
 }
 
-fn random_session(rng: &mut Rng, time: u64) -> SessionSpec {
+fn random_session(rng: &mut Rng, time: u64, unobservable: bool) -> SessionSpec {
+    // Sessions the transport cannot observe are opt-in: ports without a
+    // typed evidence model cannot mint `TransportUnobserved`, so the
+    // default corpus stays in the shared evidence universe.
+    if unobservable && rng.percent(6) {
+        return SessionSpec {
+            time,
+            identity_authenticated: rng.percent(85),
+            suite: None,
+            binding_verified: false,
+            unobservable: true,
+        };
+    }
     let suite = match rng.below(100) {
         0..=69 => Some(KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())]),
         70..=84 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
@@ -599,6 +626,7 @@ fn random_session(rng: &mut Rng, time: u64) -> SessionSpec {
         identity_authenticated: rng.percent(85),
         suite,
         binding_verified,
+        unobservable: false,
     }
 }
 
@@ -657,7 +685,7 @@ fn random_restore_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> 
     }
 }
 
-fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
+fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> CaseSpec {
     let peer_count = 2 + rng.usize_below(3);
     let peers = (0..peer_count)
         .map(|i| format!("peer-{i}"))
@@ -706,7 +734,7 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
         match op {
             Op::Observe => steps.push(StepSpec::Observe {
                 peer: peer(),
-                session: random_session(rng, now),
+                session: random_session(rng, now, unobservable),
             }),
             Op::Reset => steps.push(StepSpec::Reset {
                 peer: peer(),
@@ -734,8 +762,14 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize) -> CaseSpec {
     }
 }
 
-fn generated_case_json(rng: &mut Rng, seed: u64, index: usize, reg: &SuiteRegistry) -> Value {
-    let spec = random_case(rng, seed, index);
+fn generated_case_json(
+    rng: &mut Rng,
+    seed: u64,
+    index: usize,
+    reg: &SuiteRegistry,
+    unobservable: bool,
+) -> Value {
+    let spec = random_case(rng, seed, index, unobservable);
     let outcomes = simulate_case(&spec, reg);
     case_json(&spec, &outcomes)
 }
@@ -994,12 +1028,13 @@ fn generate_nego(rng: &mut Rng, count: usize, seed: u64, reg: &SuiteRegistry) ->
 }
 
 fn usage() -> &'static str {
-    "usage: gen_traces --seed N --cases M"
+    "usage: gen_traces --seed N --cases M [--unobservable]"
 }
 
 fn parse_args() -> Result<Config, String> {
     let mut seed = None;
     let mut cases = None;
+    let mut unobservable = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
@@ -1019,6 +1054,8 @@ fn parse_args() -> Result<Config, String> {
                     .parse::<u64>()
                     .map_err(|_| format!("invalid --seed value {value:?}"))?,
             );
+        } else if arg == "--unobservable" {
+            unobservable = true;
         } else if arg == "--cases" {
             let value = args
                 .next()
@@ -1043,7 +1080,11 @@ fn parse_args() -> Result<Config, String> {
     if cases == 0 {
         return Err("--cases must be above zero".to_string());
     }
-    Ok(Config { seed, cases })
+    Ok(Config {
+        seed,
+        cases,
+        unobservable,
+    })
 }
 
 fn try_main() -> Result<(), String> {
@@ -1052,7 +1093,13 @@ fn try_main() -> Result<(), String> {
     let mut rng = Rng::new(config.seed);
     let mut cases = Vec::with_capacity(config.cases);
     for index in 0..config.cases {
-        cases.push(generated_case_json(&mut rng, config.seed, index, &registry));
+        cases.push(generated_case_json(
+            &mut rng,
+            config.seed,
+            index,
+            &registry,
+            config.unobservable,
+        ));
     }
     let nego = generate_nego(&mut rng, config.cases, config.seed, &registry);
     let decode = generate_decode(&mut rng, config.cases);

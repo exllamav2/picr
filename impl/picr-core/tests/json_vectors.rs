@@ -604,3 +604,87 @@ fn json_pin_store_cases() {
         }
     }
 }
+
+/// The optional `"unobservable": true` session marker is additive to the
+/// shared pin.json schema (tests/vectors/README.md). Shared cases cannot
+/// use it while the other ports cannot mint `TransportUnobserved`, so a
+/// permanent runner-level fixture exercises it here.
+#[test]
+fn json_pin_unobservable_marker() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    let session = json!({
+        "time": 7,
+        "identity_authenticated": true,
+        "suite": null,
+        "binding_verified": false,
+        "unobservable": true,
+    });
+    let (session, dropped_claim) = pin_session(&session, &reg);
+    assert!(session.unobservable_evidence());
+    assert!(!dropped_claim);
+
+    // Drive the marker through the same observe path the case runner uses:
+    // an unobservable session is accepted, emits the unknown-suite global
+    // finding plus the transport marker, and never touches the record.
+    let mut store = PinStore::<String>::new(PinPolicy::default()).unwrap();
+    let peer = "peer".to_string();
+    let authenticated = AuthenticatedPeer::authenticate_with(&peer, |_| true)
+        .expect("fixture peer is authenticated");
+    let out = store.observe(&authenticated, &session, &reg);
+    assert_eq!(out.verdict, Verdict::Accept);
+    assert!(store.pin(&peer, 7).is_none());
+    let expected = json!([
+        {
+            "peer": "peer",
+            "time": 7,
+            "suite": null,
+            "binding_verified": false,
+            "kind": "Finding",
+            "action": "Log",
+            "finding": "SuiteUnknown",
+        },
+        {
+            "peer": "peer",
+            "time": 7,
+            "suite": null,
+            "binding_verified": false,
+            "kind": "TransportUnobserved",
+        },
+    ]);
+    assert_events(&out.events, &expected, "unobservable marker");
+}
+
+#[test]
+#[should_panic(expected = "unobservable sessions carry no suite field")]
+fn json_pin_unobservable_marker_rejects_suite() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    pin_session(
+        &json!({
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false,
+            "unobservable": true,
+        }),
+        &reg,
+    );
+}
+
+#[test]
+#[should_panic(expected = "unobservable sessions carry no binding claim")]
+fn json_pin_unobservable_marker_rejects_binding() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    pin_session(
+        &json!({
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": null,
+            "binding_verified": true,
+            "unobservable": true,
+        }),
+        &reg,
+    );
+}
