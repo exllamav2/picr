@@ -4,7 +4,7 @@ Scope: Track B's merged pin-store changes in `impl/picr-core/src/pin.rs`
 (`last_suite` field, `SuiteChanged { from }` event, old-export-shape
 acceptance) and spec sections 7.3, 7.5, 7.6, 9. Review only; no `src`
 changes. New coverage lives in `tests/vectors/pin_adversarial.json`
-(16 cases, same step format as `pin.json`, loaded by a thin per-port
+(18 cases, same step format as `pin.json`, loaded by a thin per-port
 runner: `impl/picr-core/tests/pin_adversarial.rs`,
 `impl/picr-go/pin_adversarial_test.go`,
 `impl/picr-js/test/pin_adversarial.test.ts`,
@@ -18,8 +18,12 @@ record's `level`, or whether the record is self-consistent. It validates
 only what it can check without a registry (level <= `MAX_PQ_LEVEL`,
 `level == 0` requires `binding`, `last_refreshed <= now`, capacity) and
 otherwise trusts the storage it reads. Spec 7.5 already accepts that a
-forged `last_suite` can only mint a `SuiteChanged` Log event, never a
-verdict. Spec 9 accepts that any accepted session at the pin's level can
+forged `last_suite` can mint a `SuiteChanged` Log event and, as F2b
+below shows, can also suppress one; it can never mint a verdict.
+Spec 7.5's "only mint" wording is incomplete and should read "mint or
+suppress audit, never a verdict" (spec edit is out of this branch's
+scope; flagged on the bus). Spec 9 accepts that any accepted session
+at the pin's level can
 rewrite `last_suite` (bound or not). Spec 7.6 makes a non-decreasing
 clock a host obligation; the store does not defend it.
 
@@ -52,11 +56,11 @@ a `from` the store never recorded, or adopts silently. Rust stores
 
 Exploitability requires the embedding host to mutate the `SuiteID`,
 i.e. a host bug rather than a remote attack; severity low. Bite check:
-`TestPinRestoreLastSuiteAlias` in
-`impl/picr-go/pin_adversarial_test.go` asserts the safe behavior and
-currently fails (`stored last_suite changed to 0x000201 after caller
-mutated its SuiteID`); it is `t.Skip`-marked pending a port fix
-(clone in `Restore`, `Pin`, `Pins`).
+`TestPinLastSuiteAlias` in `impl/picr-go/pin_adversarial_test.go` has
+three arms (Restore input aliasing, `Pin()` getter aliasing, `Pins()`
+export aliasing); all three were verified failing before the test was
+`t.Skip`-marked pending a port fix (clone `LastSuite` in `Restore`,
+`Pin`, `Pins`).
 
 ### F2 (documented, accepted): `restore` silently overwrites a live pin
 
@@ -86,6 +90,22 @@ which spec 7.5 states explicitly. No port diverges.
 
 All are Log-only surfaces per spec 7.5; no verdict impact.
 
+### F2b (G1, documented): forged `last_suite` suppresses `SuiteChanged`, not only mints it
+
+`adv_forged_last_suite_suppresses_suite_changed`: `learn()` emits
+`SuiteChanged` only when `pin.last_suite != session.suite`
+(pin.rs:473-481). A storage writer that preserves level, binding and
+`last_refreshed` but pre-seeds `last_suite` with the attacker's target
+suite makes the later same-level suite move completely silent: the
+peer-q arm observes 0x11ec then restores `last_suite=0x0201` then runs
+a real level-3 0x0201 session and gets zero events, while the peer-q2
+control with a truthful `last_suite` emits `SuiteChanged{from:0x11ec}`
+for the identical transition. Still inside the trusted-storage model
+(spec 7.5); the impact is audit suppression, never a verdict. Spec
+7.5's "can only mint a SuiteChanged Log event" should be amended to
+"mint or suppress audit, never a verdict" (spec edit is out of this
+branch's scope; flagged on the bus).
+
 ### F3b (documented): `restore` accepts already-stale records and bypasses capacity for existing peers
 
 `adv_restore_stale_record_expires_on_next_observe`: `restore`
@@ -97,6 +117,19 @@ expires it (`Expired` then fresh `Raised`, no `SuiteChanged`).
 refuses a record for an unknown peer (pin.rs:574-576) but still
 silently overwrites an existing one, so a hostile export can rewrite
 any live pin even when the store is full.
+
+`adv_restore_at_capacity_with_stale_occupant` (G2): `restore` checks
+`len >= capacity` before any purge and never purges
+(pin.rs:574-576), while `observe`'s `learn()` does purge stale records
+on insert and emits their `Expired` maintenance events
+(pin.rs:441-447, 488-503). At capacity with a stale occupant, restore
+of a new peer is refused and the dead record stays; the next observe
+of a new peer purges it (`Expired` for the old peer, then `Raised`
+for the new) and inserts. Spec 7.2 (stale records purged on next
+insert when full) and 7.5 (restore rejects what would exceed
+capacity) do not pin whether restore counts as that insert; the
+vector pins the current refusal. Either outcome may be intended, but
+the spec should say which.
 
 ### F3c (documented): export/import round trip preserves the suite trail
 
@@ -146,7 +179,7 @@ across pin death.
 
 ## Cross-port result
 
-All 16 cases pass identically on Rust (`cargo test -p picr-core
+All 18 cases pass identically on Rust (`cargo test -p picr-core
 --test pin_adversarial`), Go (`go test -run TestPinAdversarialVectors`),
 JS (`node --test`, 389 tests total) and Python
 (`python3 -m unittest tests.test_pin_adversarial`). No vector-level
