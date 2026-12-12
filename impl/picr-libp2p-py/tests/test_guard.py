@@ -217,6 +217,40 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(guard.pin(peer, now=T0 + 10))
         self.assertEqual(guard.export_pins(), ())
 
+
+    def test_refused_unknown_session_preserves_expired_pin(self) -> None:
+        """A refused session changes nothing, so it emits the expiry
+        audit but does not consume the stale learned record."""
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = "peer-expiry-refused"
+        guard.set_static_pin(peer, 3)
+        guard.after_handshake(peer, HYBRID, True, False, now=T0)
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertTrue(
+            any(
+                isinstance(e.kind, picr.Expired)
+                and e.kind.level == 3
+                and not e.kind.binding
+                for e in out.events
+            )
+        )
+        pinned = next(
+            (f for f in findings(out) if isinstance(f, picr.BelowStaticPin)),
+            None,
+        )
+        self.assertIsNotNone(pinned)
+        self.assertEqual((pinned.pinned, pinned.actual), (3, 0))
+        exported = dict(guard.export_pins())
+        self.assertIn(peer, exported)
+        self.assertEqual(exported[peer].level, 3)
+
     def test_before_dial(self) -> None:
         guard = self.make_guard()
         peer = "peer-dial"
