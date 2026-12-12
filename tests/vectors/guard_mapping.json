@@ -45,19 +45,19 @@
       "kind": "tls-negotiated-group",
       "provenance": "observed",
       "support": {
-        "rust": "opt-in-unknown",
+        "rust": "opt-in-unobservable",
         "go": "observed",
         "python": "observed",
         "js": "unguarded"
       },
-      "note": "QUIC uses TLS 1.3 inside the transport. Go and Python can read the negotiated group; Rust cannot read it through quinn and therefore can only opt in to marking the session unknown; js-libp2p browser transports are unguarded."
+      "note": "QUIC uses TLS 1.3 inside the transport. Go and Python can read the negotiated group; Rust cannot read it through quinn and therefore can only opt in to recording the session as unobservable evidence with no suite; js-libp2p browser transports are unguarded."
     },
     {
       "id": "/quic",
       "kind": "tls-negotiated-group",
       "provenance": "observed",
       "support": {
-        "rust": "opt-in-unknown",
+        "rust": "opt-in-unobservable",
         "go": "observed",
         "python": "observed",
         "js": "unguarded"

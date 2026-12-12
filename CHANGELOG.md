@@ -3,10 +3,8 @@
 ## Unreleased
 
 Nothing on this branch has been released. The entries below describe what
-`night-2026-12-11` adds on top of `main`.
-
-The typed evidence API is not part of this branch. It remains a separate
-proposal.
+`night-2026-12-11` adds on top of `main`; rehearsal-only integrations are
+tracked in `docs/design/merge-plan.md` rather than in these release notes.
 
 ### Implementations
 

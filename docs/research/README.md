@@ -20,5 +20,7 @@ Numbered in order of writing, not importance.
 - `016-py-libp2p-quic.md`: py-libp2p QUIC runs on aioquic 1.9.3, which supports X25519MLKEM768 but exposes no negotiated group after the handshake; the group is readable only inside private key exchange methods, and `Swarm.add_conn` is the hook before stream dispatch.
 - `018-pin-import-adversarial.md`: adversarial pin-import cases for `last_suite`, capacity, expiry, reset, and round-trip behaviour, with the Go aliasing finding.
 - `019-guard-hardening-audit.md`: unknown-suite behaviour coverage across the four libp2p guards, the expired-pin accept/refuse edges, and the planted-bug checks for each added regression test.
+- `020-pin-fuzz.md`: generative pin-store invariant harness, including exact audit/deletion separation and the refused-session expiry bite check.
+- `021-core-mutants.md`: mutation-testing pass over pin-store observe/learn/restore and negotiation paths, including survivor analysis and manual mutants.
 
 Notes 003 to 010 fed `../../spec/draft-v0.1.md`; 011 drives `../../spec/draft-v0.2.md`.
