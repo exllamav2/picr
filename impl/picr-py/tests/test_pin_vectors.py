@@ -73,6 +73,11 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                         level=p["level"],
                         binding=p["binding"],
                         last_refreshed=p["last_refreshed"],
+                        last_suite=(
+                            None
+                            if p.get("last_suite") is None
+                            else common.suite_id(p["last_suite"])
+                        ),
                     ),
                     step["time"],
                 )
@@ -93,6 +98,11 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                         "level": p.level,
                         "binding": p.binding,
                         "last_refreshed": p.last_refreshed,
+                        "last_suite": (
+                            None
+                            if p.last_suite is None
+                            else f"0x{p.last_suite:04x}"
+                        ),
                     }
                     for peer, p in store.iter()
                 }

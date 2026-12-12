@@ -188,8 +188,8 @@ type PostExpiryBindingLost struct{}
 func (PostExpiryBindingLost) picrFinding() {}
 
 // EventKind is the kind of one audit event. The concrete types are
-// FindingEvent, Raised, BindingPinned, Expired, Reset, StoreFull, and
-// Unauthenticated.
+// FindingEvent, Raised, BindingPinned, SuiteChanged, Expired, Reset,
+// StoreFull, and Unauthenticated.
 type EventKind interface {
 	picrEventKind()
 }
@@ -215,6 +215,16 @@ func (Raised) picrEventKind() {}
 type BindingPinned struct{}
 
 func (BindingPinned) picrEventKind() {}
+
+// SuiteChanged records that the suite last vouching for the pin's level
+// changed. Audit only: the session's own suite is the new value, From is
+// the suite the pin had recorded. Never fired for a suite the registry
+// does not know, and never on a refused session.
+type SuiteChanged struct {
+	From SuiteID
+}
+
+func (SuiteChanged) picrEventKind() {}
 
 // Expired records expiry of a stored pin.
 type Expired struct {
@@ -270,6 +280,12 @@ type Pin struct {
 	// LastRefreshed is the last session that met the pin's level. It only
 	// ever moves forward.
 	LastRefreshed Time
+	// LastSuite is the suite that last vouched for the current level: the
+	// suite of the most recent session that created or refreshed the pin.
+	// Audit data, not a security fact: a session at the pin's level can be
+	// attacker-influenced just like the level itself. Nil only on a record
+	// restored without one.
+	LastSuite *SuiteID
 }
 
 // PinStore is the per-peer learned-floor store. K is whatever identity
@@ -429,7 +445,7 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 			out.Events = append(out.Events, sessionEvent(peer, session, StoreFull{}))
 			return
 		}
-		fresh := Pin{Level: 0, Binding: false, LastRefreshed: now}
+		fresh := Pin{Level: 0, Binding: false, LastRefreshed: now, LastSuite: cloneSuiteID(session.Suite)}
 		if at := staleAt(s.policy, fresh); at < s.noStaleBefore {
 			s.noStaleBefore = at
 		}
@@ -446,8 +462,18 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 		pin.Binding = true
 		out.Events = append(out.Events, sessionEvent(peer, session, BindingPinned{}))
 	}
-	if level >= pin.Level && now > pin.LastRefreshed {
-		pin.LastRefreshed = now
+	if level >= pin.Level {
+		if !sameSuiteID(pin.LastSuite, session.Suite) {
+			// A pin restored without a LastSuite adopts one silently; only
+			// a change between known suites is news.
+			if pin.LastSuite != nil {
+				out.Events = append(out.Events, sessionEvent(peer, session, SuiteChanged{From: *pin.LastSuite}))
+			}
+			pin.LastSuite = cloneSuiteID(session.Suite)
+		}
+		if now > pin.LastRefreshed {
+			pin.LastRefreshed = now
+		}
 	}
 	s.pins[peer] = pin
 }
@@ -591,6 +617,13 @@ func staleAt(policy PinPolicy, pin Pin) Time {
 		return math.MaxUint64
 	}
 	return pin.LastRefreshed + policy.MaxAge
+}
+
+func sameSuiteID(a, b *SuiteID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func cloneSuiteID(suite *SuiteID) *SuiteID {

@@ -19,6 +19,7 @@ import {
   auditEventToJson,
   parseJsonExact,
   parseSuiteHex,
+  suiteHex,
 } from "../src/json_replay.ts";
 import type { JsonValue } from "../src/json_replay.ts";
 import { U64_MAX } from "../src/validation.ts";
@@ -121,10 +122,15 @@ export function sessionFromJson(value: JsonValue): Session {
 
 export function pinFromJson(value: JsonValue): Pin {
   const object = asObject(value, "pin");
+  const lastSuite = object.last_suite;
   return {
     level: asNumber(object.level, "pin.level"),
     binding: asBoolean(object.binding, "pin.binding"),
     lastRefreshed: asU64(object.last_refreshed, "pin.last_refreshed"),
+    lastSuite:
+      lastSuite === undefined || lastSuite === null
+        ? null
+        : parseSuiteHex(asString(lastSuite, "pin.last_suite")),
   };
 }
 
@@ -139,6 +145,7 @@ export function pinsToJson(store: PinStore): { [key: string]: JsonValue } {
       level: pin.level,
       binding: pin.binding,
       last_refreshed: pin.lastRefreshed,
+      last_suite: pin.lastSuite === null || pin.lastSuite === undefined ? null : suiteHex(pin.lastSuite),
     };
   }
   return out;

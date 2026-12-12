@@ -63,18 +63,22 @@ Each step is one operation:
   and the exact ordered `events` list.
 - `reset` has `peer`, `time`, and `expect.events`.
 - `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
-  `level`, `binding`, and `last_refreshed`.
+  `level`, `binding`, `last_refreshed`, and optionally `last_suite`
+  (a suite id string, absent meaning none).
 - `query` has `peer`, `time`, and `expect` with `required_pq_level`
   and `binding_expected`.
 - `check_pins` has `time` and `expect.pins`, the exact set of stored
-  records, including records that are stale but not yet deleted.
+  records, including records that are stale but not yet deleted. Each
+  record carries `level`, `binding`, `last_refreshed`, and
+  `last_suite` (a suite id or `null`).
 
 Event objects carry `peer`, `kind`, and the fields for that kind.
 Finding events also carry `finding` and `action`, plus `floor` and
 `actual`, `pinned` and `actual`, or `prior` and `actual` when the
 finding has them. Other kinds are `Raised` (`from`, `to`),
-`BindingPinned`, `Expired` (`level`, `binding`), `Reset` (`level`,
-`binding`), `StoreFull`, and `Unauthenticated`. Every event also
+`BindingPinned`, `SuiteChanged` (`from`, a suite id), `Expired`
+(`level`, `binding`), `Reset` (`level`, `binding`), `StoreFull`, and
+`Unauthenticated`. Every event also
 carries `time`, `suite` (a suite id or `null`), and
 `binding_verified`, matching the remaining audit event fields, and
 replays compare them. Session triggered events copy the session's

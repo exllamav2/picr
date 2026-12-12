@@ -46,9 +46,10 @@ type sessionInput struct {
 }
 
 type pinInput struct {
-	Level         *uint8  `json:"level"`
-	Binding       *bool   `json:"binding"`
-	LastRefreshed *uint64 `json:"last_refreshed"`
+	Level         *uint8          `json:"level"`
+	Binding       *bool           `json:"binding"`
+	LastRefreshed *uint64         `json:"last_refreshed"`
+	LastSuite     json.RawMessage `json:"last_suite"`
 }
 
 type pinStepInput struct {
@@ -365,6 +366,9 @@ func eventJSON(event picr.AuditEvent[string]) (map[string]any, error) {
 		out["to"] = kind.To
 	case picr.BindingPinned:
 		out["kind"] = "BindingPinned"
+	case picr.SuiteChanged:
+		out["kind"] = "SuiteChanged"
+		out["from"] = suiteHex(kind.From)
 	case picr.Expired:
 		out["kind"] = "Expired"
 		out["level"] = kind.Level
@@ -587,6 +591,18 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			if err != nil {
 				return err
 			}
+			var lastSuite *picr.SuiteID
+			if len(pin.LastSuite) > 0 && string(pin.LastSuite) != "null" {
+				var name string
+				if err := json.Unmarshal(pin.LastSuite, &name); err != nil {
+					return fmt.Errorf("%s: bad pin.last_suite: %w", context, err)
+				}
+				id, err := parseSuiteID(name)
+				if err != nil {
+					return fmt.Errorf("%s: %w", context, err)
+				}
+				lastSuite = &id
+			}
 			now, err := required(context, "time", step.Time)
 			if err != nil {
 				return err
@@ -595,6 +611,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 				Level:         level,
 				Binding:       binding,
 				LastRefreshed: lastRefreshed,
+				LastSuite:     lastSuite,
 			}, now)
 			actual = map[string]any{"ok": ok}
 		case "query":
@@ -613,10 +630,15 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 		case "check_pins":
 			pins := make(map[string]any)
 			for peer, pin := range store.Pins() {
+				var lastSuite any
+				if pin.LastSuite != nil {
+					lastSuite = suiteHex(*pin.LastSuite)
+				}
 				pins[peer] = map[string]any{
 					"level":          pin.Level,
 					"binding":        pin.Binding,
 					"last_refreshed": pin.LastRefreshed,
+					"last_suite":     lastSuite,
 				}
 			}
 			actual = map[string]any{"pins": pins}

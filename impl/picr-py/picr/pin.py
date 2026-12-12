@@ -300,6 +300,16 @@ class BindingPinned(EventKind):
 
 
 @dataclass(frozen=True)
+class SuiteChanged(EventKind):
+    """The suite that last vouched for the pin's level changed. Audit
+    only: the session's own suite is the new value, `from_` is the
+    suite the pin had recorded. Never fired for a suite the registry
+    does not know, and never on a refused session."""
+
+    from_: SuiteId
+
+
+@dataclass(frozen=True)
 class Expired(EventKind):
     level: int
     binding: bool
@@ -355,6 +365,12 @@ class Pin:
     binding: bool
     # Last session that met the pin's level. Only ever moves forward.
     last_refreshed: Time
+    # The suite that last vouched for the current level: the suite of
+    # the most recent session that created or refreshed the pin. Audit
+    # data, not a security fact: a session at the pin's level can be
+    # attacker-influenced just like the level itself. None only on a
+    # record restored without one.
+    last_suite: Optional[SuiteId] = None
 
 
 def _is_stale(policy: PinPolicy, p: Pin, now: Time) -> bool:
@@ -539,7 +555,12 @@ class PinStore(Generic[K]):
             if len(self._pins) >= self._policy.capacity:
                 out.events.append(_event(peer, s, StoreFull()))
                 return
-            fresh = Pin(level=0, binding=False, last_refreshed=now)
+            fresh = Pin(
+                level=0,
+                binding=False,
+                last_refreshed=now,
+                last_suite=s.suite,
+            )
             self._no_stale_before = min(
                 self._no_stale_before, _stale_at(self._policy, fresh)
             )
@@ -555,6 +576,16 @@ class PinStore(Generic[K]):
             pin = replace(pin, binding=True)
             out.events.append(_event(peer, s, BindingPinned()))
         if level >= pin.level:
+            if pin.last_suite != s.suite:
+                # A pin restored without a last_suite adopts one
+                # silently; only a change between known suites is news.
+                if pin.last_suite is not None:
+                    out.events.append(
+                        _event(
+                            peer, s, SuiteChanged(from_=pin.last_suite)
+                        )
+                    )
+                pin = replace(pin, last_suite=s.suite)
             pin = replace(pin, last_refreshed=max(pin.last_refreshed, now))
         self._pins[peer] = pin
 
@@ -647,6 +678,8 @@ class PinStore(Generic[K]):
         require_u8("pin.level", pin.level)
         require_bool("pin.binding", pin.binding)
         require_u64("pin.last_refreshed", pin.last_refreshed)
+        if pin.last_suite is not None:
+            require_u16("pin.last_suite", pin.last_suite)
         require_u64("now", now)
         impossible = (
             pin.level > MAX_PQ_LEVEL

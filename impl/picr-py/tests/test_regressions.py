@@ -284,7 +284,7 @@ class PinStoreTests(unittest.TestCase):
 
         self.assertEqual(
             store.pin("learned", 1),
-            Pin(level=3, binding=False, last_refreshed=0),
+            Pin(level=3, binding=False, last_refreshed=0, last_suite=HYBRID3),
         )
 
         # Clearing a peer with no static pin is a no-op.
@@ -384,10 +384,13 @@ class PinStoreTests(unittest.TestCase):
         lower = store.observe("peer", session(0, HYBRID3, True, False), reg)
         self.assertEqual(kinds(lower), [picr.Raised(from_=0, to=3)])
         higher = store.observe("peer", session(1, HYBRID5, True, False), reg)
-        self.assertEqual(kinds(higher), [picr.Raised(from_=3, to=5)])
+        self.assertEqual(
+            kinds(higher),
+            [picr.Raised(from_=3, to=5), picr.SuiteChanged(from_=HYBRID3)],
+        )
         self.assertEqual(
             store.pin("peer", 1),
-            Pin(level=5, binding=False, last_refreshed=1),
+            Pin(level=5, binding=False, last_refreshed=1, last_suite=HYBRID5),
         )
 
     def test_refresh_watermark_never_moves_backwards(self) -> None:
@@ -410,7 +413,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(kinds(bound), [picr.BindingPinned()])
         self.assertEqual(
             store.pin("peer", 0),
-            Pin(level=0, binding=True, last_refreshed=0),
+            Pin(level=0, binding=True, last_refreshed=0, last_suite=CLASSICAL),
         )
 
         unbound = store.observe("peer", session(1, CLASSICAL, True, False), reg)
@@ -421,7 +424,7 @@ class PinStoreTests(unittest.TestCase):
         )
         self.assertEqual(
             store.pin("peer", 1),
-            Pin(level=0, binding=True, last_refreshed=0),
+            Pin(level=0, binding=True, last_refreshed=0, last_suite=CLASSICAL),
         )
 
     def test_level_zero_without_binding_is_not_evidence(self) -> None:

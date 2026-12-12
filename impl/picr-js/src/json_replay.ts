@@ -538,6 +538,8 @@ export function auditEventToJson(event: AuditEvent): { [key: string]: JsonValue 
   } else if (kind.kind === "Raised") {
     out.from = kind.from;
     out.to = kind.to;
+  } else if (kind.kind === "SuiteChanged") {
+    out.from = suiteHex(kind.from);
   } else if (kind.kind === "Expired" || kind.kind === "Reset") {
     out.level = kind.level;
     out.binding = kind.binding;

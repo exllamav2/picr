@@ -456,9 +456,10 @@ type pinSessionJSON struct {
 }
 
 type pinJSON struct {
-	Level         uint8 `json:"level"`
-	Binding       bool  `json:"binding"`
-	LastRefreshed Time  `json:"last_refreshed"`
+	Level         uint8   `json:"level"`
+	Binding       bool    `json:"binding"`
+	LastRefreshed Time    `json:"last_refreshed"`
+	LastSuite     *string `json:"last_suite"`
 }
 
 type eventJSON struct {
@@ -473,7 +474,7 @@ type eventJSON struct {
 	Actual          *uint8          `json:"actual"`
 	Pinned          *uint8          `json:"pinned"`
 	Prior           *uint8          `json:"prior"`
-	From            *uint8          `json:"from"`
+	From            json.RawMessage `json:"from"`
 	To              *uint8          `json:"to"`
 	Level           *uint8          `json:"level"`
 	Binding         *bool           `json:"binding"`
@@ -648,11 +649,26 @@ func checkEvent(t *testing.T, spec eventJSON, event AuditEvent[string]) {
 		if spec.Kind != "Raised" {
 			t.Fatalf("event kind = Raised, want %s", spec.Kind)
 		}
-		requireU8Field(t, kind.From, spec.From, "from")
+		var from uint8
+		if spec.From == nil || json.Unmarshal(spec.From, &from) != nil {
+			t.Fatalf("raised event is missing or has a bad from: %s", spec.From)
+		}
+		requireU8Field(t, kind.From, &from, "from")
 		requireU8Field(t, kind.To, spec.To, "to")
 	case BindingPinned:
 		if spec.Kind != "BindingPinned" {
 			t.Fatalf("event kind = BindingPinned, want %s", spec.Kind)
+		}
+	case SuiteChanged:
+		if spec.Kind != "SuiteChanged" {
+			t.Fatalf("event kind = SuiteChanged, want %s", spec.Kind)
+		}
+		var fromName string
+		if spec.From == nil || json.Unmarshal(spec.From, &fromName) != nil {
+			t.Fatalf("suite_changed event is missing or has a bad from: %s", spec.From)
+		}
+		if want := parseSuiteID(t, fromName); kind.From != want {
+			t.Fatalf("suite_changed from = %#06x, want %s", kind.From, fromName)
 		}
 	case Expired:
 		if spec.Kind != "Expired" {
@@ -862,10 +878,16 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 				}
 				checkEvent(t, step.Expect.Events[0], event)
 			case "restore":
+				var lastSuite *SuiteID
+				if step.Pin.LastSuite != nil {
+					id := parseSuiteID(t, *step.Pin.LastSuite)
+					lastSuite = &id
+				}
 				ok := store.Restore(step.Peer, Pin{
 					Level:         step.Pin.Level,
 					Binding:       step.Pin.Binding,
 					LastRefreshed: step.Pin.LastRefreshed,
+					LastSuite:     lastSuite,
 				}, step.Time)
 				if step.Expect.OK == nil {
 					t.Fatal("restore vector is missing expect.ok")
@@ -898,6 +920,16 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 					}
 					if pin.Level != want.Level || pin.Binding != want.Binding || pin.LastRefreshed != want.LastRefreshed {
 						t.Fatalf("pin for %q = %#v, want %#v", peer, pin, want)
+					}
+					if want.LastSuite == nil {
+						if pin.LastSuite != nil {
+							t.Fatalf("pin for %q last_suite = %#06x, want none", peer, *pin.LastSuite)
+						}
+					} else {
+						wantSuite := parseSuiteID(t, *want.LastSuite)
+						if pin.LastSuite == nil || *pin.LastSuite != wantSuite {
+							t.Fatalf("pin for %q last_suite = %v, want %s", peer, pin.LastSuite, *want.LastSuite)
+						}
 					}
 				}
 			default:

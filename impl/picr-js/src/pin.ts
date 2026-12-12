@@ -152,6 +152,7 @@ export type EventKind =
   | { kind: "Finding"; finding: Finding; action: Action }
   | { kind: "Raised"; from: number; to: number }
   | { kind: "BindingPinned" }
+  | { kind: "SuiteChanged"; from: SuiteId }
   | { kind: "Expired"; level: number; binding: boolean }
   | { kind: "Reset"; level: number; binding: boolean }
   | { kind: "StoreFull" }
@@ -174,6 +175,12 @@ export interface Pin {
   level: number;
   binding: boolean;
   lastRefreshed: Time;
+  // The suite that last vouched for the current level: the suite of the
+  // most recent session that created or refreshed the pin. Audit data,
+  // not a security fact: a session at the pin's level can be
+  // attacker-influenced just like the level itself. Absent or null only
+  // on a record restored without one.
+  lastSuite?: SuiteId | null;
 }
 
 function validatePinRecord(pin: Pin): void {
@@ -181,6 +188,9 @@ function validatePinRecord(pin: Pin): void {
   requireU8("pin.level", pin.level);
   requireBool("pin.binding", pin.binding);
   requireU64("pin.lastRefreshed", pin.lastRefreshed);
+  if (pin.lastSuite !== undefined && pin.lastSuite !== null) {
+    requireU16("pin.lastSuite", pin.lastSuite);
+  }
 }
 
 function copyPin(pin: Pin): Pin {
@@ -188,6 +198,7 @@ function copyPin(pin: Pin): Pin {
     level: pin.level,
     binding: pin.binding,
     lastRefreshed: pin.lastRefreshed,
+    lastSuite: pin.lastSuite ?? null,
   };
 }
 
@@ -357,7 +368,7 @@ export class PinStore {
         out.events.push(sessionEvent(peer, session, { kind: "StoreFull" }));
         return;
       }
-      const fresh: Pin = { level: 0, binding: false, lastRefreshed: now };
+      const fresh: Pin = { level: 0, binding: false, lastRefreshed: now, lastSuite: session.suite };
       const staleTime = staleAt(this.#policy, fresh);
       if (staleTime < this.#noStaleBefore) {
         this.#noStaleBefore = staleTime;
@@ -378,8 +389,18 @@ export class PinStore {
       pin.binding = true;
       out.events.push(sessionEvent(peer, session, { kind: "BindingPinned" }));
     }
-    if (level >= pin.level && now > pin.lastRefreshed) {
-      pin.lastRefreshed = now;
+    if (level >= pin.level) {
+      if (pin.lastSuite !== session.suite) {
+        // A pin restored without a lastSuite adopts one silently; only
+        // a change between known suites is news.
+        if (pin.lastSuite !== undefined && pin.lastSuite !== null) {
+          out.events.push(sessionEvent(peer, session, { kind: "SuiteChanged", from: pin.lastSuite }));
+        }
+        pin.lastSuite = session.suite;
+      }
+      if (now > pin.lastRefreshed) {
+        pin.lastRefreshed = now;
+      }
     }
   }
 

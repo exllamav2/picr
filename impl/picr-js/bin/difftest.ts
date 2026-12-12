@@ -181,6 +181,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
       actual = { events: event === null ? [] : [auditEventToJson(event)] };
     } else if (op === "restore") {
       const pin = asObject(step.pin, `${context} pin`);
+      const lastSuite = pin.last_suite;
       actual = {
         ok: store.restore(
           asString(step.peer, `${context} peer`),
@@ -188,6 +189,10 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
             level: asNumber(pin.level, `${context} pin.level`),
             binding: asBoolean(pin.binding, `${context} pin.binding`),
             lastRefreshed: asU64(pin.last_refreshed, `${context} pin.last_refreshed`),
+            lastSuite:
+              lastSuite === undefined || lastSuite === null
+                ? null
+                : parseSuiteHex(asString(lastSuite, `${context} pin.last_suite`)),
           },
           asU64(step.time, `${context} time`),
         ),
@@ -206,6 +211,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
           level: pin.level,
           binding: pin.binding,
           last_refreshed: pin.lastRefreshed,
+          last_suite: pin.lastSuite === null || pin.lastSuite === undefined ? null : suiteHex(pin.lastSuite),
         };
       }
       actual = { pins };

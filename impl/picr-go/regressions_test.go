@@ -208,7 +208,8 @@ func TestClearStaticPinRemovesOnlyThatPeersRefusal(t *testing.T) {
 	}
 
 	pin, ok := store.Pin("learned", 1)
-	if !ok || pin != (Pin{Level: 3, Binding: false, LastRefreshed: 0}) {
+	if !ok || pin.Level != 3 || pin.Binding || pin.LastRefreshed != 0 ||
+		pin.LastSuite == nil || *pin.LastSuite != regressionHybrid3 {
 		t.Fatalf("learned pin = %#v, %v, want level 3 record", pin, ok)
 	}
 

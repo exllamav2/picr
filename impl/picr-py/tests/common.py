@@ -100,6 +100,7 @@ _EVENT_KIND_NAMES = {
     picr.FindingEvent: "Finding",
     picr.Raised: "Raised",
     picr.BindingPinned: "BindingPinned",
+    picr.SuiteChanged: "SuiteChanged",
     picr.Expired: "Expired",
     picr.Reset: "Reset",
     picr.StoreFull: "StoreFull",
@@ -133,6 +134,8 @@ def check_event(
     elif kind == "Raised":
         tc.assertEqual(k.from_, spec["from"])
         tc.assertEqual(k.to, spec["to"])
+    elif kind == "SuiteChanged":
+        tc.assertEqual(k.from_, suite_id(spec["from"]))
     elif kind in ("Expired", "Reset"):
         tc.assertEqual(k.level, spec["level"])
         tc.assertEqual(k.binding, spec["binding"])
