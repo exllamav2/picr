@@ -839,9 +839,17 @@ fn clear_static_pin_removes_only_that_peers_refusal() {
     let mut store = new_store(PinPolicy::default());
     store.set_static_pin("pinned", 3).unwrap();
     store.set_static_pin("other", 5).unwrap();
-    store.observe(&"learned", &session(0, Some(HYBRID3), true, false), &reg);
+    store.observe(
+        &auth_peer("learned"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
 
-    let refused = store.observe(&"pinned", &session(0, Some(CLASSICAL), true, false), &reg);
+    let refused = store.observe(
+        &auth_peer("pinned"),
+        &session(&reg, 0, Some(CLASSICAL), false),
+        &reg,
+    );
     assert_eq!(refused.verdict, Verdict::Refuse);
     assert_eq!(
         finding_actions(&refused),
@@ -855,12 +863,20 @@ fn clear_static_pin_removes_only_that_peers_refusal() {
     );
 
     store.clear_static_pin(&"pinned");
-    let accepted = store.observe(&"pinned", &session(1, Some(CLASSICAL), true, false), &reg);
+    let accepted = store.observe(
+        &auth_peer("pinned"),
+        &session(&reg, 1, Some(CLASSICAL), false),
+        &reg,
+    );
     assert_eq!(accepted.verdict, Verdict::Accept);
     assert!(finding_actions(&accepted).is_empty());
     assert_eq!(store.required_pq_level(&"pinned", 1), 0);
 
-    let still_refused = store.observe(&"other", &session(1, Some(HYBRID3), true, false), &reg);
+    let still_refused = store.observe(
+        &auth_peer("other"),
+        &session(&reg, 1, Some(HYBRID3), false),
+        &reg,
+    );
     assert_eq!(still_refused.verdict, Verdict::Refuse);
     assert_eq!(store.required_pq_level(&"other", 1), 5);
 
@@ -877,7 +893,11 @@ fn clear_static_pin_removes_only_that_peers_refusal() {
     // Clearing a peer with no static pin is a no-op.
     store.clear_static_pin(&"absent");
     store.clear_static_pin(&"pinned");
-    let again = store.observe(&"other", &session(2, Some(HYBRID3), true, false), &reg);
+    let again = store.observe(
+        &auth_peer("other"),
+        &session(&reg, 2, Some(HYBRID3), false),
+        &reg,
+    );
     assert_eq!(again.verdict, Verdict::Refuse);
 }
 

@@ -946,7 +946,7 @@ impl ReferenceModel {
                 level: 0,
                 binding: false,
                 last_refreshed: now,
-                last_suite: session.suite,
+                last_suite: session.suite(),
             });
         }
 
@@ -968,7 +968,7 @@ impl ReferenceModel {
             events.push(model_session_event(peer, session, EventKind::BindingPinned));
         }
         if level >= old_watermark {
-            if pin.last_suite != session.suite {
+            if pin.last_suite != session.suite() {
                 // A pin restored without a last_suite adopts one
                 // silently; only a change between known suites is news.
                 if let Some(from) = pin.last_suite {
@@ -978,7 +978,7 @@ impl ReferenceModel {
                         EventKind::SuiteChanged { from },
                     ));
                 }
-                pin.last_suite = session.suite;
+                pin.last_suite = session.suite();
             }
             pin.last_refreshed = pin.last_refreshed.max(now);
         }
