@@ -156,6 +156,67 @@ class GuardTest(unittest.TestCase):
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.BelowStaticPin, kinds)
 
+    def test_global_floor_refuses_unknown_suite(self) -> None:
+        """A nonzero global floor refuses an authenticated unknown suite."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(global_min_pq_level=1)
+        )
+        peer = "peer-floor-unknown"
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        floor = next(
+            (f for f in findings(out) if isinstance(f, picr.BelowGlobalFloor)),
+            None,
+        )
+        self.assertIsNotNone(floor)
+        self.assertEqual((floor.floor, floor.actual), (1, 0))
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+
+    def test_static_pin_refuses_unknown_suite(self) -> None:
+        """A static pin refuses an authenticated unknown suite."""
+        guard = self.make_guard()
+        peer = "peer-static-unknown"
+        guard.set_static_pin(peer, 3)
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        pinned = next(
+            (f for f in findings(out) if isinstance(f, picr.BelowStaticPin)),
+            None,
+        )
+        self.assertIsNotNone(pinned)
+        self.assertEqual((pinned.pinned, pinned.actual), (3, 0))
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+
+    def test_accepted_unknown_session_consumes_expired_pin(self) -> None:
+        """An accepted unknown session deletes a stale record and, because
+        it is not evidence, does not replace it."""
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = "peer-expiry-unknown"
+        guard.after_handshake(peer, HYBRID, True, False, now=T0)
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertTrue(
+            any(
+                isinstance(e.kind, picr.Expired)
+                and e.kind.level == 3
+                and not e.kind.binding
+                for e in out.events
+            )
+        )
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+        self.assertIsNone(guard.pin(peer, now=T0 + 10))
+        self.assertEqual(guard.export_pins(), ())
+
     def test_before_dial(self) -> None:
         guard = self.make_guard()
         peer = "peer-dial"
