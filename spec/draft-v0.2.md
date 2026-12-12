@@ -423,6 +423,11 @@ Per peer the store keeps:
 - `binding`: whether it has completed a bound, verified handshake.
 - `last_refreshed`: the time of the last evidence session at or above
   the pin's level. Only ever moves forward.
+- `last_suite`: the suite that last vouched for the current level,
+  meaning the suite of the most recent session that created or
+  refreshed the pin. Audit data, not a security fact: a session at
+  the pin's level can be attacker influenced just like the level
+  itself.
 
 A session is described to the store by a `Session` record with four
 fields: the time, the suite that actually ran (if the transport can
@@ -510,8 +515,11 @@ handshake, before any application data, and returns `Accept` or
    Only an unbound session below the level can produce
    `SuiteWeakened` (or `PostExpiryBelowPrior` after expiry).
    `binding` is a latch for the life of the record: once set it
-   stays set until expiry or `reset`. `last_refreshed` moves under
-   this rule. On a pin with `binding` set, an unbound evidence
+   stays set until expiry or `reset`. `last_refreshed` and
+   `last_suite` move under this rule: a refreshing session whose
+   suite differs from `last_suite` replaces it and emits
+   `SuiteChanged`, while the same suite again emits nothing. On a
+   pin with `binding` set, an unbound evidence
    session at or above the pin level keeps the record alive while
    reporting `BindingLost` each time.
 4. **A refused session changes nothing.** If the verdict is `Refuse`,
@@ -572,7 +580,12 @@ whether the binding was verified. The event kinds are: a `Finding`,
 which also records the action applied to it (`Log` or `Refuse`);
 `Raised { from, to }`, when learning raises the pin level, including
 the first pin of a new record (`from` 0); `BindingPinned`, when
-learning sets the `binding` latch; `Expired`, `Reset`, `StoreFull`
+learning sets the `binding` latch; `SuiteChanged { from }`, when a
+refreshing session's known suite differs from `last_suite`, recorded
+after `Raised` and `BindingPinned` and never fired by a refused
+session, a suite the registry does not know, or the suite already
+recorded (the session's own suite is the new value, so `from` names
+the suite the pin had); `Expired`, `Reset`, `StoreFull`
 and `Unauthenticated` as described in §7.2. Store maintenance events (expiry
 during a purge, reset) carry no suite; their `Expired` and `Reset`
 kinds do carry the record's level and binding. The audit trail reports
@@ -605,7 +618,11 @@ reads as absent.
 that want protection to survive a restart. `restore` rejects a record
 the store could never have produced: a level above 5, a record with
 level 0 and no binding, a `last_refreshed` in the future relative to
-the supplied time, or one that would exceed capacity. Otherwise it
+the supplied time, or one that would exceed capacity. `last_suite`
+is optional on restore: a record exported before it existed has none,
+takes the suite of its next refreshing session silently, and a value
+the registry does not know is kept as stored and only compared later.
+Otherwise it
 trusts the storage it reads from; anyone who can write it can lower
 pins (see §9).
 
@@ -692,7 +709,9 @@ What PICR claims:
   the audit log; a bound, verified session below the learned pin is
   the peers' honest choice and is not a weakening finding. Not every
   weakening is a finding: a move between two suites at the same level
-  is invisible (Q1), and the post-expiry findings are best effort
+  is no finding (Q1), but the `SuiteChanged` event records it in the
+  audit trail so the strip is at least visible where it used to pass
+  silently. The post-expiry findings are best effort
   because a capacity purge can remove the expired record first,
   leaving only the purge's `Expired` event. Nothing is refused on a
   learned pin unless the operator asks for it.
@@ -721,11 +740,18 @@ What PICR does not claim:
   so they are not covered. Python's `ssl` module cannot report the
   negotiated group, so TLS sessions there report no suite and are
   treated as unknown (level 0, never evidence).
-- **Downgrade within a PQ level is invisible.** Floors are in
+- **Downgrade within a PQ level is not a finding.** Floors are in
   `pq_level`, not in fine-grained strength. A move from a level 5
   suite to a level 1 suite is caught; a move between two suites at
   the same level, including hybrid to PQ-only at that level, is not
-  (Q1).
+  refused or flagged as a finding (Q1). `last_suite` and the
+  `SuiteChanged` event make such a move audible instead: an audit
+  signal, not a guarantee. Any accepted session at the pin's level
+  can write `last_suite` just as it can write `level`, so an attacker
+  who can run an at-level session can rewrite it; the difference is
+  that the change now shows up in the audit trail. The same applies
+  to storage: a forged `last_suite` on restore can only mint a
+  `SuiteChanged` log entry, never a verdict (§7.5).
 
 Known weaknesses:
 
