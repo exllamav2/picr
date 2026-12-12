@@ -1016,12 +1016,17 @@ fn unobservable_session_logs_instead_of_weakening() {
         on_weakened: Action::Refuse,
         ..PinPolicy::default()
     });
+    // The pin is created bound, so the unbound classical session below
+    // it is both a measured downgrade and a lost binding, and the later
+    // absence of BindingLost on the unobservable session is a real
+    // signal rather than a vacuous one.
     store.observe(
         &auth_peer("peer"),
-        &session(&reg, 0, Some(HYBRID3), false),
+        &session(&reg, 0, Some(HYBRID3), true),
         &reg,
     );
     assert_eq!(store.pin(&"peer", 0).unwrap().level, 3);
+    assert!(store.pin(&"peer", 0).unwrap().binding);
 
     // A session the store measured is a real downgrade and is refused.
     let measured = store.observe(
@@ -1072,6 +1077,7 @@ fn unobservable_session_logs_instead_of_weakening() {
     }));
     let pin = store.pin(&"peer", 2).unwrap();
     assert_eq!(pin.level, 3);
+    assert!(pin.binding);
     assert_eq!(pin.last_refreshed, 0);
 
     // An unobservable session still cannot waive a static pin: the pin

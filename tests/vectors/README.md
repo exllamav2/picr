@@ -59,8 +59,10 @@ Each step is one operation:
 
 - `observe` has `peer`, `session`, and `expect`. A session has `time`,
   `identity_authenticated`, `suite` (a suite id string or `null`), and
-  `binding_verified`. `expect` has `verdict` (`"Accept"` or `"Refuse"`)
-  and the exact ordered `events` list.
+  `binding_verified`. The optional `"unobservable": true` marks a
+  session whose transport cannot report evidence: `suite` must then be
+  `null` and `binding_verified` must be `false`. `expect` has `verdict`
+  (`"Accept"` or `"Refuse"`) and the exact ordered `events` list.
 - `reset` has `peer`, `time`, and `expect.events`.
 - `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
   `level`, `binding`, `last_refreshed`, and optionally `last_suite`
@@ -87,7 +89,15 @@ purge expiry, reset) carry the maintenance time, `null` suite, and
 `binding_verified` false. In `pin.json` the metadata fields are
 required on every event: the Rust runner rejects an event that lacks
 them, so the file cannot regress. The generated differential traces
-also record them.
+also record them. `TransportUnobserved` events carry only the common
+metadata fields.
+
+Legacy note for typed implementations: a session with
+`binding_verified: true` and no registry-known `suite` makes a claim
+the typed evidence API cannot represent. Ports using the typed API
+translate such a session to an unbound one and compare expected
+events with `binding_verified` rewritten to `false`; the legacy claim
+is recorded as dropped input, not as a produced event.
 
 One capacity purge can expire several records in a single scan. Those
 `Expired` events are simultaneous victims of one hash table scan and

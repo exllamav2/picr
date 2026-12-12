@@ -15,7 +15,12 @@ ruled out. Typed evidence replaces the raw fields with small proof
 objects. A caller can only produce a "verified" session by running the
 verify function and getting a token back. A caller can only run the
 per peer path by presenting a token that says the transport really did
-authenticate this peer.
+authenticate this peer. One honest limit up front: these tokens prove
+that a check was run, not that it was run for this connection. They
+carry no transcript binding or freshness marker, and nothing stops a
+host from reusing one. That is stated plainly in MIGRATION.md, and it
+is a non goal of the design, which enforces type level bookkeeping,
+not cryptographic freshness.
 
 ## The one concrete example
 
@@ -55,9 +60,17 @@ Rust is already done on this branch and green.
   30 lines plus test updates.
 - picr-go, picr-js, picr-py: each needs the same three types in its own
   idiom, plus its vector runner and difftest serializer updated.
-  Roughly 150 to 300 lines each, plus test churn. The wire and vector
-  formats do not change: session records in pin.json keep the four
-  fields, runners translate them into typed calls.
+  Roughly 150 to 300 lines each, plus test churn.
+- The pin.json session schema gains one optional `"unobservable": true`
+  marker. It is additive and existing entries are unchanged. The Rust
+  runner implements it today; shared vector cases using it land when
+  the other ports implement the same evidence model, because an untyped
+  port cannot produce the `TransportUnobserved` event. One caveat is
+  now written down as a rule: legacy entries with
+  `binding_verified: true` and no known suite cannot be represented
+  under the typed API, so runners translate them to unbound sessions
+  and rewrite the expected metadata. That rule is in
+  tests/vectors/README.md and MIGRATION.md.
 - One new audit event kind (`TransportUnobserved`) needs a line in each
   port's event serializer.
 - The spec needs a short section describing the evidence kinds and the
@@ -80,10 +93,16 @@ desired outcome.
 
 ## Risks
 
+- Tokens prove a check ran, not that it ran for this connection.
+  `VerifiedBinding` and `AuthenticatedPeer` are reusable values with no
+  transcript or freshness marker. A buggy or malicious host can mint a
+  session from a stale token. The types enforce bookkeeping (you cannot
+  claim a check you never ran) and nothing more.
 - The four ports drift again. Each port must implement the same
   evidence model or difftest comparisons get murky. Mitigation: the
-  vector format is unchanged, so the shared vectors keep every port
-  honest.
+  shared vector format changes only by an optional marker, so every
+  existing case keeps all ports honest, and the unobservable cases land
+  once each port has the model.
 - More API surface to teach. Mitigation: the failure modes move from
   runtime to compile time, which is the direction that helps users.
 - The `Unobservable` kind is the one genuinely new behavior. If the

@@ -6,11 +6,12 @@
 //!
 //! - peers: 0 and 1
 //! - suite inputs: a classical level 0 suite, a hybrid level 3 suite, a PQ
-//!   only level 5 suite, one suite id absent from the registry, and `None`
+//!   only level 3 suite, one suite id absent from the registry, and `None`
 //! - authentication: authenticated and unauthenticated observations
-//! - evidence: unbound evidence for every suite input, plus bound evidence
-//!   for each known suite. Bound unknown and bound missing suite inputs are
-//!   not in the universe because the typed API cannot represent them
+//! - evidence: unbound evidence for every suite input, bound evidence for
+//!   each known suite, and unobservable sessions. Bound unknown and bound
+//!   missing suite inputs are not in the universe because the typed API
+//!   cannot represent them
 //! - time: each observation or reset first advances the clock by 0, 1, or
 //!   `max_age`; a separate clock operation moves the clock backwards by 1,
 //!   saturating at 0
@@ -18,9 +19,11 @@
 //!   restore of either peer, or the backward clock step
 //! - restore records: level 0 with binding, level 3 without binding, level 5
 //!   with binding, invalid level 6, invalid level 0 without binding, a record
-//!   stamped one tick in the future, and a level 4 record with binding whose
+//!   stamped one tick in the future, a level 4 record with binding whose
 //!   refresh time is more than two lifetimes in the past when the clock is
-//!   large enough to represent that time
+//!   large enough to represent that time, a legacy record with no recorded
+//!   suite, a record whose suite is unknown to the registry, and a record
+//!   whose recorded suite sits at a different level than the record
 //!
 //! Restore operations use the current clock rather than taking a forward time
 //! step of their own. This keeps the branching factor small, while the forward
@@ -32,9 +35,9 @@
 //! The registry has three known entries, while the standard operation universe
 //! has a fourth suite id that is unknown. The test uses `max_age = 2` so both
 //! a single maximum step and repeated unit steps can reach expiry at the
-//! default depth. The standard universe has 123 operations at every node: 96
-//! observations, 6 resets, 20 restores, and 1 backward clock step. Depth 3
-//! visits 1,876,120 states per standard policy including the root.
+//! default depth. The standard universe has 135 operations at every node:
+//! 108 observations, 6 resets, 20 restores, and 1 backward clock step.
+//! Depth 3 visits 2,478,736 states per standard policy including the root.
 //!
 //! The capacity-2 policy uses a third peer and a reduced operation universe so
 //! depth 4 remains practical. Its observations are authenticated bound
@@ -263,10 +266,11 @@ impl KnownSuiteChoice {
 enum EvidenceChoice {
     Unbound(SuiteChoice),
     Bound(KnownSuiteChoice),
+    Unobservable,
 }
 
 impl EvidenceChoice {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Unbound(SuiteChoice::Classical),
         Self::Unbound(SuiteChoice::Hybrid3),
         Self::Unbound(SuiteChoice::Pq3),
@@ -275,6 +279,7 @@ impl EvidenceChoice {
         Self::Bound(KnownSuiteChoice::Classical),
         Self::Bound(KnownSuiteChoice::Hybrid3),
         Self::Bound(KnownSuiteChoice::Pq3),
+        Self::Unobservable,
     ];
 
     fn session(self, time: Time, registry: &SuiteRegistry) -> Session {
@@ -287,6 +292,7 @@ impl EvidenceChoice {
                     .expect("a known suite in a matching offer must verify");
                 Session::bound(time, binding)
             }
+            Self::Unobservable => Session::unobservable(time),
         }
     }
 }
@@ -296,6 +302,7 @@ impl fmt::Display for EvidenceChoice {
         match self {
             Self::Unbound(choice) => write!(f, "unbound({choice})"),
             Self::Bound(choice) => write!(f, "bound({})", choice.choice()),
+            Self::Unobservable => write!(f, "unobservable"),
         }
     }
 }
@@ -821,6 +828,25 @@ impl ReferenceModel {
             );
         }
 
+        // A session the transport cannot observe carries no evidence
+        // about this peer: after the global findings and the static pin
+        // check the record is neither read nor written.
+        if session.unobservable_evidence() {
+            events.push(model_session_event(
+                peer,
+                &session,
+                EventKind::TransportUnobserved,
+            ));
+            return ReferenceOutcome {
+                verdict: if refused {
+                    Verdict::Refuse
+                } else {
+                    Verdict::Accept
+                },
+                events,
+            };
+        }
+
         let record_index = peer_index(peer);
         let previous = self.records[record_index];
         let mut expired_on_contact = false;
@@ -1091,6 +1117,13 @@ fn update_evidence_epochs(
     verdict: Verdict,
 ) {
     if verdict != Verdict::Accept {
+        return;
+    }
+
+    // An unobservable session never reaches the learned record, so it
+    // neither consumes a stale record nor contributes evidence: the
+    // existing pin keeps its original evidence basis.
+    if session.unobservable_evidence() {
         return;
     }
 
@@ -1498,7 +1531,7 @@ fn run_policy(scenario: PolicyScenario, extra_depth: usize) -> Result<PolicyRepo
     let depth = scenario.depth + extra_depth;
     let ops = operation_universe(scenario.universe);
     let expected_branching = match scenario.universe {
-        Universe::Standard => 123,
+        Universe::Standard => 135,
         Universe::Capacity2Reduced => 49,
     };
     assert_eq!(

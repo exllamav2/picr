@@ -247,6 +247,17 @@ fn pin_session(v: &Value, reg: &SuiteRegistry) -> (Session, bool) {
         Some(suite_id(&v["suite"]))
     };
     let binding_claimed = v["binding_verified"].as_bool().unwrap();
+    if v.get("unobservable").and_then(Value::as_bool) == Some(true) {
+        assert!(
+            suite.is_none(),
+            "unobservable sessions carry no suite field"
+        );
+        assert!(
+            !binding_claimed,
+            "unobservable sessions carry no binding claim"
+        );
+        return (Session::unobservable(time), false);
+    }
     if binding_claimed && let Some(suite) = suite {
         let offer = Offer::new(0, vec![suite]);
         if reg.pq_level(suite).is_some() {

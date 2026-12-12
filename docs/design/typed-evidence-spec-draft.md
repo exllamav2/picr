@@ -119,10 +119,12 @@ not ship.
   simply goes unread).
 - New `EventKind::TransportUnobserved` (audit/serializer diffs across
   ports) vs reusing `SuiteUnknown`: the event is keyed to the peer the
-  host *did* authenticate (QUIC still runs Noise — identity auth is real
-  evidence), but the claim is about the host's transport, not the peer's
-  offers. A distinct kind name keeps that distinction grep-able; the
-  alternative is a `provenance` field on the existing event.
+  host *did* authenticate (libp2p QUIC runs a TLS 1.3 handshake through
+  rustls — identity auth is real evidence even though the negotiated
+  group is hidden), but the claim is about the host's transport, not
+  the peer's offers. A distinct kind name keeps that distinction
+  grep-able; the alternative is a `provenance` field on the existing
+  event.
 - `observe_unauthenticated` (pin.rs:444) is **not** a substitute: QUIC
   sessions are identity-authenticated, so they must reach the store via
   `observe(&AuthenticatedPeer, …)`; the unauthenticated path would
@@ -136,7 +138,16 @@ not ship.
 2. Event shape: new `EventKind::TransportUnobserved` vs `SuiteUnknown`
    with a provenance tag. The former costs one variant per port; the
    latter reuses ruling-6's provenance channel.
-3. Vector shape: `pin.json` session entries need an `"unobservable"`
-   marker; today the runners synthesize sessions from
-   `identity_authenticated`/`binding_verified`/`suite` and a
-   `suite: null` is `Unbound{None}`.
+3. Vector shape: resolved on this branch. `pin.json` session entries
+   gain one optional `"unobservable": true` marker (suite must be
+   `null`, `binding_verified` must be `false`); existing entries are
+   unchanged and the marker is additive. The Rust runner implements it
+   (json_vectors.rs:250-260). Shared `unobservable` cases are deferred
+   until the py/go/js ports implement the same evidence model, since an
+   untyped port cannot mint `TransportUnobserved` and would fail the
+   expectation; until then each typed port covers the kind in its own
+   tests. The legacy translation the runner already performs
+   (`binding_verified: true` with no known suite becomes an unbound
+   session and expected event metadata is rewritten to `false`,
+   json_vectors.rs:264-283,530-547) is now a written rule in
+   tests/vectors/README.md and MIGRATION.md.
