@@ -31,6 +31,13 @@ Consequently "off by default" is a Rust row only. The remaining rows are
 guard semantics that apply to all four ports whenever an authenticated
 session has no known suite.
 
+An unreportable TLS key-exchange group is a separate default-on route to
+suite `None`: the session is on a guarded transport, but the negotiated-group
+row still yields no suite. Go, JavaScript and Python already had
+unreported-group mapping or guard coverage; this branch adds the Rust
+handle-level regression `unreported_tls_group_is_unknown_below_global_floor`
+(`impl/picr-libp2p-rs/src/handle.rs:600`).
+
 ## Coverage matrix
 
 | Behaviour | Rust | Go | JavaScript | Python |
@@ -74,6 +81,7 @@ passing command was then rerun against the reverted source.
 | --- | --- | --- | --- |
 | Rust | `observe_unknown_suite` reported `Some(X25519MLKEM768)` instead of `None` | `cargo test accepted_unknown_session_consumes_expired_pin --lib`: exit 101, missing `SuiteUnknown`; `cargo test --test quic setting_on_global_floor_refuses_quic_before_registration`: exit 101, the refused connection was registered | both targeted tests pass |
 | Rust | same plant | `cargo test refused_unknown_session_preserves_expired_pin --lib`: exit 101, verdict `Accept` instead of `Refuse` | targeted test passes |
+| Rust | an unreported TLS group fell back to X25519MLKEM768 | `cargo test unreported_tls_group_is_unknown_below_global_floor --lib`: exit 101, verdict `Accept` instead of `Refuse` | targeted test passes |
 | Go | unknown mapper output was rewritten to X25519MLKEM768 in `Guard.observe` | `go test -run 'Test(GlobalFloorRefusesUnknownSuite\|StaticPinRefusesUnknownSuite\|AcceptedUnknownSessionConsumesExpiredPin)$' -count=1`: exit 1, all three tests failed | same selection passes |
 | Go | same plant | `go test -run 'TestRefusedUnknownSessionPreservesExpiredPin$' -count=1`: exit 1, verdict `Accept` instead of `Refuse` | same test passes |
 | JavaScript | a null suite was rewritten to `0x11ec` in `Guard.observeSecuredConnection` | `node --test --test-name-pattern='global floor\|static pin\|unknown suite does not\|accepted unknown session'`: exit 1, all four new tests failed | same selection passes |

@@ -597,6 +597,38 @@ mod tests {
     }
 
     #[test]
+    fn unreported_tls_group_is_unknown_below_global_floor() {
+        let policy = PinPolicy {
+            global_min_pq_level: 1,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let outcome = handle.observe(&peer, "/tls/1.0.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::BelowGlobalFloor {
+                    floor: 1,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(handle.pin(&peer).is_none());
+    }
+
+    #[test]
     fn unknown_protocol_reports_unknown_suite() {
         let handle = handle(PinPolicy::default());
         let peer = PeerId::random();
