@@ -8,6 +8,7 @@ import type {
   SecuredConnection,
   SecureConnectionOptions,
 } from "@libp2p/interface";
+import type { Pin } from "picr-js";
 import {
   Action,
   GROUP,
@@ -242,6 +243,40 @@ test("refused unknown session preserves an expired pin", () => {
   assert.ok(guard.exportPins().some(([storedPeer, pin]) =>
     storedPeer === "expiry-refused" && pin.level === 3,
   ));
+});
+
+test("pin persistence boundaries copy records", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("peer-alias");
+  const original: Pin = {
+    level: 3,
+    binding: true,
+    lastRefreshed: 1_000n,
+    lastSuite: 0x11ec,
+  };
+  const corrupt = (pin: Pin): void => {
+    pin.level = 0;
+    pin.binding = false;
+    pin.lastRefreshed = 1_999n;
+    pin.lastSuite = 0x001d;
+  };
+
+  const input: Pin = { ...original };
+  assert.equal(guard.restorePin(peer, input), true);
+  corrupt(input);
+  assert.deepStrictEqual(guard.pin(peer), original);
+
+  const returned = guard.pin(peer);
+  if (returned === null) {
+    assert.fail("restored pin missing");
+  }
+  corrupt(returned);
+  assert.deepStrictEqual(guard.pin(peer), original);
+
+  const exported = guard.exportPins();
+  assert.equal(exported.length, 1);
+  corrupt(exported[0][1]);
+  assert.deepStrictEqual(guard.pin(peer), original);
 });
 
 test("wrapper aborts the secured stream when session observation fails", async () => {

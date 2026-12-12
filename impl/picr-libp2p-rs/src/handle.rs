@@ -520,6 +520,38 @@ mod tests {
     }
 
     #[test]
+    fn pin_persistence_boundaries_do_not_alias_store_state() {
+        fn corrupt(pin: &mut Pin) {
+            pin.level = 0;
+            pin.binding = false;
+            pin.last_refreshed = T0 + 999;
+            pin.last_suite = Some(group::X25519);
+        }
+
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let original = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: T0,
+            last_suite: Some(group::X25519_MLKEM768),
+        };
+
+        let mut input = original;
+        assert!(handle.restore_pin(peer, input));
+        corrupt(&mut input);
+        assert_eq!(handle.pin(&peer), Some(original));
+
+        let mut returned = handle.pin(&peer).expect("restored pin is live");
+        corrupt(&mut returned);
+        assert_eq!(handle.pin(&peer), Some(original));
+
+        let mut exported = handle.export_pins().remove(0).1;
+        corrupt(&mut exported);
+        assert_eq!(handle.pin(&peer), Some(original));
+    }
+
+    #[test]
     fn accepted_unknown_session_consumes_expired_pin() {
         let policy = PinPolicy {
             max_age: 10,

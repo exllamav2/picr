@@ -5,6 +5,7 @@ Test names mirror the Rust originals so the mapping is easy to audit.
 
 import sys
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -853,6 +854,32 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(reset.time, 43)
         self.assertIsNone(reset.suite)
         self.assertFalse(reset.binding_verified)
+
+    def test_pin_boundaries_are_immutable(self) -> None:
+        """Restore inputs, pin getters, and iter exports share only frozen
+        records, so normal caller mutation cannot rewrite store state."""
+        store = new_store(policy())
+        source = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
+        want = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
+        self.assertTrue(store.restore("peer", source, 0))
+
+        def assert_frozen(pin: Pin) -> None:
+            for field, bad in [
+                ("level", 0),
+                ("binding", False),
+                ("last_refreshed", 999),
+                ("last_suite", HYBRID5),
+            ]:
+                with self.subTest(field=field):
+                    with self.assertRaises(FrozenInstanceError):
+                        setattr(pin, field, bad)
+
+        assert_frozen(source)
+        returned = store.pin("peer", 0)
+        self.assertIsNotNone(returned)
+        assert_frozen(returned)
+        assert_frozen(snapshot(store)["peer"])
+        self.assertEqual(store.pin("peer", 0), want)
 
     def test_purge_bound_covers_restored_stale_record(self) -> None:
         reg = registry()
