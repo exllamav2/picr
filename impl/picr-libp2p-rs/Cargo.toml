@@ -10,10 +10,12 @@ description = "PICR learned-floor wrapper for rust-libp2p security upgrades"
 
 [dependencies]
 picr-core = { path = "../picr-core" }
+either = "1"
 libp2p = { version = "=0.57.1", default-features = false, features = [
     "tcp",
     "noise",
     "tls",
+    "quic",
     "yamux",
     "tokio",
 ] }

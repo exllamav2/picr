@@ -66,15 +66,17 @@ pub struct DialAdvice {
 /// Clone this handle cheaply and pass one clone to each `PicrSecurity`.
 /// Keep another clone in the application for pre-dial queries, audit
 /// draining, static pins, resets and persistence. Every clone shares the
-/// store and event queue. The registry, protocol mapper and clock are
-/// configuration on each clone, so replace them before passing clones to
-/// upgrades unless divergent evidence is intentional.
+/// store and event queue. The registry, protocol mapper, clock and
+/// unguarded-transport observation setting are configuration on each clone,
+/// so replace them before passing clones to upgrades unless divergent
+/// evidence is intentional.
 #[derive(Clone)]
 pub struct PicrHandle {
     shared: Arc<Mutex<Shared>>,
     registry: Arc<SuiteRegistry>,
     protocol_mapper: Arc<ProtocolMapper>,
     clock: Arc<Clock>,
+    observe_unguarded_transports: bool,
 }
 
 impl PicrHandle {
@@ -90,6 +92,7 @@ impl PicrHandle {
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
             clock: system_clock(),
+            observe_unguarded_transports: false,
         })
     }
 
@@ -98,6 +101,26 @@ impl PicrHandle {
     pub fn with_registry(mut self, registry: SuiteRegistry) -> Self {
         self.registry = Arc::new(registry);
         self
+    }
+
+    /// Opt in to pin-store observation for authenticated transports that
+    /// bypass the security-upgrade wrapper but cannot report their suite.
+    /// This is off by default because it is a policy change: a nonzero
+    /// global floor or static pin refuses those sessions; a learned pin
+    /// produces `SuiteUnknown` and `SuiteWeakened`; and an unknown suite
+    /// never creates or refreshes positive evidence.
+    ///
+    /// The QUIC transport constructor in this crate reads this setting.
+    /// Configure it before cloning the handle into transports.
+    pub fn with_observe_unguarded_transports(mut self, observe: bool) -> Self {
+        self.observe_unguarded_transports = observe;
+        self
+    }
+
+    /// Whether bypassing-transport helpers should observe sessions whose
+    /// suite evidence is unavailable.
+    pub fn observe_unguarded_transports(&self) -> bool {
+        self.observe_unguarded_transports
     }
 
     /// Use a custom protocol-id mapping. This is primarily for private
@@ -200,6 +223,19 @@ impl PicrHandle {
         }
     }
 
+    /// Observe one authenticated session whose transport cannot report a
+    /// key-exchange suite. Use this only after the transport itself has
+    /// authenticated `peer`; never use it for plaintext or self-described
+    /// identities. The session is recorded unbound because no current
+    /// rust-libp2p bypassing transport carries and verifies PICR offers.
+    ///
+    /// Call this exactly once per session. The suite is `None`, so the
+    /// store treats the session as level 0 and reports `SuiteUnknown`,
+    /// but the session cannot create or refresh a learned pin.
+    pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
+        self.observe_suite(peer, None)
+    }
+
     pub(crate) fn observe<E>(
         &self,
         peer: &PeerId,
@@ -209,13 +245,17 @@ impl PicrHandle {
     where
         E: SessionEvidence + ?Sized,
     {
+        self.observe_suite(peer, self.suite_for(protocol_id, evidence))
+    }
+
+    fn observe_suite(&self, peer: &PeerId, suite: Option<SuiteId>) -> picr_core::Outcome<PeerId> {
         let session = Session {
             time: self.now(),
             identity_authenticated: true,
-            suite: self.suite_for(protocol_id, evidence),
-            // rust-libp2p 0.57.1 does not carry PICR offers in Noise or
-            // TLS and does not surface a verification result. No binding
-            // exists for this wrapper to report.
+            suite,
+            // rust-libp2p 0.57.1 does not carry PICR offers in Noise,
+            // TLS or QUIC and does not surface a verification result. No
+            // binding exists for this wrapper to report.
             binding_verified: false,
         };
         let mut shared = lock(&self.shared);

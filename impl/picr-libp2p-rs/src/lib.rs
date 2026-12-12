@@ -13,10 +13,12 @@
 
 mod evidence;
 mod handle;
+mod quic;
 mod upgrade;
 
 pub use picr_core;
 
 pub use evidence::SessionEvidence;
 pub use handle::{DialAdvice, PicrHandle, ProtocolSuite, default_protocol_suite};
+pub use quic::{QuicOutput, QuicTransportError, quic_transport};
 pub use upgrade::{PicrError, PicrSecurity, noise_config, tls_config};
