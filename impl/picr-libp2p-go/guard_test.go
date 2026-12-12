@@ -300,6 +300,55 @@ func TestAcceptedUnknownSessionConsumesExpiredPin(t *testing.T) {
 	}
 }
 
+func TestRefusedUnknownSessionPreservesExpiredPin(t *testing.T) {
+	now := testTime
+	policy := picr.DefaultPinPolicy()
+	policy.MaxAge = 10
+	guard := newTestGuard(t, policy, WithClock(func() picr.Time { return now }))
+	peerID := randomPeerID(t)
+	if err := guard.SetStaticPin(peerID, 3); err != nil {
+		t.Fatalf("set static pin: %v", err)
+	}
+
+	observeForTest(guard, peerID, hybridNoiseProtocol)
+	pin, ok := guard.Pin(peerID)
+	if !ok || pin.Level != 3 {
+		t.Fatalf("pin after hybrid session is %#v, %t; want level 3", pin, ok)
+	}
+
+	now = testTime + 10
+	outcome := observeForTest(guard, peerID, "/future-security/1.0")
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("verdict %s; want Refuse", outcome.Verdict)
+	}
+	expired := false
+	staticPin := false
+	for _, event := range outcome.Events {
+		if event.Peer != peerID {
+			continue
+		}
+		if kind, ok := event.Kind.(picr.Expired); ok && kind.Level == 3 && !kind.Binding {
+			expired = true
+		}
+		if kind, ok := event.Kind.(picr.FindingEvent); ok {
+			if finding, ok := kind.Finding.(picr.BelowStaticPin); ok && finding.Pinned == 3 && finding.Actual == 0 && kind.Action == picr.ActionRefuse {
+				staticPin = true
+			}
+		}
+	}
+	if !expired {
+		t.Fatalf("outcome lacks Expired event for the level 3 pin: %#v", outcome.Events)
+	}
+	if !staticPin {
+		t.Fatalf("outcome lacks refused BelowStaticPin finding: %#v", outcome.Events)
+	}
+	exported := guard.ExportPins()
+	retained, ok := exported[peerID]
+	if !ok || retained.Level != 3 {
+		t.Fatalf("exported pin after refusal is %#v, %t; want level 3 retained", retained, ok)
+	}
+}
+
 func TestResetQueuesAuditEvent(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
