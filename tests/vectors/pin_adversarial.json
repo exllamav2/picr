@@ -1414,6 +1414,85 @@
           }
         }
       ]
+    },
+    {
+      "name": "adv_refused_session_never_touches_suite_trail",
+      "comment": "learn() only runs when the verdict is Accept. With on_weakened=Refuse, an unbound session below the pin is refused: it emits SuiteWeakened but no SuiteChanged and leaves last_suite and last_refreshed untouched, so a refused downgrade cannot rewrite the trail.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-p",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-p",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-p",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x0200",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Refuse",
+            "events": [
+              {
+                "peer": "peer-p",
+                "time": 10,
+                "suite": "0x0200",
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 1,
+                "action": "Refuse"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 10,
+          "expect": {
+            "pins": {
+              "peer-p": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 0,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }

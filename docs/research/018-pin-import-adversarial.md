@@ -4,7 +4,7 @@ Scope: Track B's merged pin-store changes in `impl/picr-core/src/pin.rs`
 (`last_suite` field, `SuiteChanged { from }` event, old-export-shape
 acceptance) and spec sections 7.3, 7.5, 7.6, 9. Review only; no `src`
 changes. New coverage lives in `tests/vectors/pin_adversarial.json`
-(15 cases, same step format as `pin.json`, loaded by a thin per-port
+(16 cases, same step format as `pin.json`, loaded by a thin per-port
 runner: `impl/picr-core/tests/pin_adversarial.rs`,
 `impl/picr-go/pin_adversarial_test.go`,
 `impl/picr-js/test/pin_adversarial.test.ts`,
@@ -134,6 +134,11 @@ across pin death.
 - `adv_binding_only_pin_level0_suite_change`: level-0 binding pins
   track `last_suite` too; two bound classical sessions on different
   level-0 suites emit `SuiteChanged` with no level movement.
+- `adv_refused_session_never_touches_suite_trail`: `learn()` only runs
+  on `Accept`, so a refused session (here `on_weakened=Refuse`)
+  emits its finding but no `SuiteChanged` and leaves `last_suite` and
+  `last_refreshed` untouched; a refused downgrade cannot rewrite the
+  trail.
 - `adv_unbound_at_level_rewrites_last_suite`: spec 9's acknowledged
   case, pinned down: an unbound session at the pin's level rewrites
   `last_suite` and emits `SuiteChanged`; the event is the only
@@ -141,7 +146,7 @@ across pin death.
 
 ## Cross-port result
 
-All 15 cases pass identically on Rust (`cargo test -p picr-core
+All 16 cases pass identically on Rust (`cargo test -p picr-core
 --test pin_adversarial`), Go (`go test -run TestPinAdversarialVectors`),
 JS (`node --test`, 389 tests total) and Python
 (`python3 -m unittest tests.test_pin_adversarial`). No vector-level
