@@ -291,7 +291,7 @@ here. Test coverage:
 | TLS dialer observes X25519MLKEM768 and TLS listener reports unknown on Node 26 | Two real js-libp2p nodes over loopback TCP complete TLS and yamux through the wrapper | Nothing |
 | a later Noise-only connection to the same peer is refused with SuiteWeakened | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same listener identity is refused by the dialer guard | Nothing. This is cross-transport evidence, not a claim that hybrid Noise exists |
 | parallel TLS connections share one guard | Eight concurrent real loopback TLS connections to distinct peers share one dialer guard | Nothing |
-| protocol mapping, TLS name mapping, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
+| protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
 
 On the test host, the real TLS client observation was
 `0x11ec` (X25519MLKEM768), and the dialer pin rose to level 3. The real
