@@ -54,6 +54,7 @@ fn fill(st: &mut PinStore<Key>, n: usize, live: bool) {
         level: 3,
         binding: true,
         last_refreshed: if live { NOW - 100 } else { 1 },
+        last_suite: Some(0x11ec),
     };
     for i in 0..n {
         st.restore(key(i), pin, NOW);

@@ -199,6 +199,10 @@ fn pin_json(pin: &Pin) -> Value {
         "level": pin.level,
         "binding": pin.binding,
         "last_refreshed": pin.last_refreshed,
+        "last_suite": match pin.last_suite {
+            Some(id) => json!(suite_hex(id)),
+            None => Value::Null,
+        },
     })
 }
 
@@ -264,6 +268,10 @@ fn event_json(event: &AuditEvent<String>) -> Value {
         }
         EventKind::BindingPinned => {
             obj.insert("kind".to_string(), json!("BindingPinned"));
+        }
+        EventKind::SuiteChanged { from } => {
+            obj.insert("kind".to_string(), json!("SuiteChanged"));
+            obj.insert("from".to_string(), json!(suite_hex(*from)));
         }
         EventKind::Expired { level, binding } | EventKind::Reset { level, binding } => {
             let kind = if matches!(event.kind, EventKind::Expired { .. }) {
@@ -589,6 +597,13 @@ fn random_valid_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> Pi
         level,
         binding,
         last_refreshed: now.saturating_sub(age),
+        // Mostly a known suite, sometimes an unknown one, sometimes the
+        // legacy shape with no recorded suite at all.
+        last_suite: match rng.below(10) {
+            0..=6 => Some(KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())]),
+            7 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
+            _ => None,
+        },
     }
 }
 
@@ -607,6 +622,7 @@ fn random_restore_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> 
             binding: false,
             last_refreshed: now
                 .saturating_sub(rng.below(max_age.saturating_mul(3).saturating_add(1))),
+            last_suite: None,
         },
         _ => {
             let mut pin = random_valid_pin(rng, now, max_age, mode);

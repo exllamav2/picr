@@ -350,6 +350,7 @@ fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
             level,
             binding,
             last_refreshed,
+            last_suite: None,
         };
         if !handle.restore_pin(peer, pin) {
             return Err(format!(
@@ -693,6 +694,10 @@ fn audit_json(event: &AuditEvent<PeerId>) -> String {
         }
         EventKind::StoreFull => "store_full",
         EventKind::Unauthenticated => "unauthenticated",
+        EventKind::SuiteChanged { from } => {
+            fields.push_str(&format!(",\"from\":{}", quote(&format!("0x{from:04x}"))));
+            "suite_changed"
+        }
     };
 
     format!(

@@ -94,7 +94,7 @@
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
-          "peer-a": { "level": 3, "binding": false, "last_refreshed": 2 }
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 2, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -105,7 +105,7 @@
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
-          "peer-a": { "level": 3, "binding": false, "last_refreshed": 2 }
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 2, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -131,7 +131,7 @@
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0 }
+          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": "0x001d" }
         } } },
         { "op": "query", "peer": "peer-b", "time": 1, "expect": {
           "required_pq_level": 0,
@@ -146,7 +146,7 @@
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
-          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0 }
+          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": "0x001d" }
         } } },
         {
           "op": "observe",
@@ -155,7 +155,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
-          "peer-b": { "level": 0, "binding": true, "last_refreshed": 5 }
+          "peer-b": { "level": 0, "binding": true, "last_refreshed": 5, "last_suite": "0x001d" }
         } } }
       ]
     },
@@ -181,24 +181,27 @@
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "peer-c": { "level": 1, "binding": false, "last_refreshed": 0 }
+          "peer-c": { "level": 1, "binding": false, "last_refreshed": 0, "last_suite": "0x0200" }
         } } },
         {
           "op": "observe",
           "peer": "peer-c",
           "session": { "time": 10, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-c", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 1, "to": 3 }
+            { "peer": "peer-c", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 1, "to": 3 },
+            { "peer": "peer-c", "time": 10, "suite": "0x11ec", "binding_verified": false, "kind": "SuiteChanged", "from": "0x0200" }
           ] }
         },
         {
           "op": "observe",
           "peer": "peer-c",
           "session": { "time": 20, "identity_authenticated": true, "suite": "0x0201", "binding_verified": false },
-          "expect": { "verdict": "Accept", "events": [] }
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-c", "time": 20, "suite": "0x0201", "binding_verified": false, "kind": "SuiteChanged", "from": "0x11ec" }
+          ] }
         },
         { "op": "check_pins", "time": 20, "expect": { "pins": {
-          "peer-c": { "level": 3, "binding": false, "last_refreshed": 20 }
+          "peer-c": { "level": 3, "binding": false, "last_refreshed": 20, "last_suite": "0x0201" }
         } } },
         {
           "op": "observe",
@@ -213,11 +216,12 @@
           "peer": "peer-c",
           "session": { "time": 40, "identity_authenticated": true, "suite": "0x0202", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-c", "time": 40, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 3, "to": 5 }
+            { "peer": "peer-c", "time": 40, "suite": "0x0202", "binding_verified": false, "kind": "Raised", "from": 3, "to": 5 },
+            { "peer": "peer-c", "time": 40, "suite": "0x0202", "binding_verified": false, "kind": "SuiteChanged", "from": "0x0201" }
           ] }
         },
         { "op": "check_pins", "time": 40, "expect": { "pins": {
-          "peer-c": { "level": 5, "binding": false, "last_refreshed": 40 }
+          "peer-c": { "level": 5, "binding": false, "last_refreshed": 40, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -251,7 +255,7 @@
           ] }
         },
         { "op": "check_pins", "time": 4, "expect": { "pins": {
-          "peer-d": { "level": 3, "binding": false, "last_refreshed": 0 }
+          "peer-d": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -262,7 +266,7 @@
           ] }
         },
         { "op": "check_pins", "time": 6, "expect": { "pins": {
-          "peer-d": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-d": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -271,7 +275,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 8, "expect": { "pins": {
-          "peer-d": { "level": 3, "binding": true, "last_refreshed": 8 }
+          "peer-d": { "level": 3, "binding": true, "last_refreshed": 8, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -280,7 +284,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 7, "expect": { "pins": {
-          "peer-d": { "level": 3, "binding": true, "last_refreshed": 8 }
+          "peer-d": { "level": 3, "binding": true, "last_refreshed": 8, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -291,7 +295,7 @@
           ] }
         },
         { "op": "check_pins", "time": 9, "expect": { "pins": {
-          "peer-d": { "level": 3, "binding": true, "last_refreshed": 9 }
+          "peer-d": { "level": 3, "binding": true, "last_refreshed": 9, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -318,7 +322,7 @@
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "peer-e": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-e": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -327,7 +331,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
-          "peer-e": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-e": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -339,7 +343,7 @@
           ] }
         },
         { "op": "check_pins", "time": 6, "expect": { "pins": {
-          "peer-e": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-e": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -374,7 +378,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-f": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-f": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -383,7 +387,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 11, "expect": { "pins": {
-          "peer-f": { "level": 3, "binding": true, "last_refreshed": 11 }
+          "peer-f": { "level": 3, "binding": true, "last_refreshed": 11, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -419,7 +423,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-g": { "level": 1, "binding": false, "last_refreshed": 10 }
+          "peer-g": { "level": 1, "binding": false, "last_refreshed": 10, "last_suite": "0x0200" }
         } } }
       ]
     },
@@ -457,7 +461,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-h": { "level": 1, "binding": false, "last_refreshed": 10 }
+          "peer-h": { "level": 1, "binding": false, "last_refreshed": 10, "last_suite": "0x0200" }
         } } }
       ]
     },
@@ -493,7 +497,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-i": { "level": 3, "binding": false, "last_refreshed": 0 }
+          "peer-i": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         { "op": "query", "peer": "peer-i", "time": 10, "expect": {
           "required_pq_level": 1,
@@ -537,7 +541,7 @@
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
-          "peer-j": { "level": 3, "binding": true, "last_refreshed": 1 }
+          "peer-j": { "level": 3, "binding": true, "last_refreshed": 1, "last_suite": "0x11ec" }
         } } },
         { "op": "query", "peer": "peer-j", "time": 2, "expect": {
           "required_pq_level": 3,
@@ -606,7 +610,7 @@
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
-          "peer-k": { "level": 3, "binding": false, "last_refreshed": 2 }
+          "peer-k": { "level": 3, "binding": false, "last_refreshed": 2, "last_suite": "0x11ec" }
         } } },
         { "op": "query", "peer": "peer-k", "time": 3, "expect": {
           "required_pq_level": 3,
@@ -687,7 +691,7 @@
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
-          "peer-o": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-o": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -722,7 +726,7 @@
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
-          "peer-p": { "level": 3, "binding": false, "last_refreshed": 0 }
+          "peer-p": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -762,8 +766,8 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 9, "expect": { "pins": {
-          "old": { "level": 3, "binding": false, "last_refreshed": 0 },
-          "live": { "level": 3, "binding": false, "last_refreshed": 9 }
+          "old": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" },
+          "live": { "level": 3, "binding": false, "last_refreshed": 9, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -775,8 +779,8 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "live": { "level": 3, "binding": false, "last_refreshed": 9 },
-          "new": { "level": 5, "binding": false, "last_refreshed": 10 }
+          "live": { "level": 3, "binding": false, "last_refreshed": 9, "last_suite": "0x11ec" },
+          "new": { "level": 5, "binding": false, "last_refreshed": 10, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -816,7 +820,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
-          "first": { "level": 3, "binding": false, "last_refreshed": 0 }
+          "first": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -843,7 +847,7 @@
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "peer-r": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-r": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "reset",
@@ -904,9 +908,9 @@
           "expect": { "ok": true }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "peer-ok": { "level": 3, "binding": true, "last_refreshed": 0 },
-          "peer-bind": { "level": 0, "binding": true, "last_refreshed": 0 },
-          "peer-pq": { "level": 1, "binding": false, "last_refreshed": 0 }
+          "peer-ok": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": null },
+          "peer-bind": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": null },
+          "peer-pq": { "level": 1, "binding": false, "last_refreshed": 0, "last_suite": null }
         } } }
       ]
     },
@@ -974,8 +978,8 @@
           "expect": { "ok": true }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
-          "peer-ok": { "level": 2, "binding": false, "last_refreshed": 1 },
-          "peer-bind": { "level": 0, "binding": true, "last_refreshed": 0 }
+          "peer-ok": { "level": 2, "binding": false, "last_refreshed": 1, "last_suite": null },
+          "peer-bind": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": null }
         } } }
       ]
     },
@@ -1014,7 +1018,7 @@
           "binding_expected": false
         } },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-q": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-q": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -1028,7 +1032,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-q": { "level": 1, "binding": false, "last_refreshed": 10 }
+          "peer-q": { "level": 1, "binding": false, "last_refreshed": 10, "last_suite": "0x0200" }
         } } },
         { "op": "query", "peer": "peer-q", "time": 11, "expect": {
           "required_pq_level": 1,
@@ -1071,7 +1075,8 @@
           "session": { "time": 5, "identity_authenticated": true, "suite": "0x0202", "binding_verified": true },
           "expect": { "verdict": "Accept", "events": [
             { "peer": "peer-a", "time": 5, "suite": "0x0202", "binding_verified": true, "kind": "Raised", "from": 3, "to": 5 },
-            { "peer": "peer-a", "time": 5, "suite": "0x0202", "binding_verified": true, "kind": "BindingPinned" }
+            { "peer": "peer-a", "time": 5, "suite": "0x0202", "binding_verified": true, "kind": "BindingPinned" },
+            { "peer": "peer-a", "time": 5, "suite": "0x0202", "binding_verified": true, "kind": "SuiteChanged", "from": "0x11ec" }
           ] }
         },
         {
@@ -1081,8 +1086,8 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 6, "expect": { "pins": {
-          "peer-a": { "level": 5, "binding": true, "last_refreshed": 5 },
-          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0 }
+          "peer-a": { "level": 5, "binding": true, "last_refreshed": 5, "last_suite": "0x0202" },
+          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": "0x001d" }
         } } },
         { "op": "query", "peer": "peer-a", "time": 16, "expect": {
           "required_pq_level": 0,
@@ -1093,8 +1098,8 @@
           "binding_expected": false
         } },
         { "op": "check_pins", "time": 16, "expect": { "pins": {
-          "peer-a": { "level": 5, "binding": true, "last_refreshed": 5 },
-          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0 }
+          "peer-a": { "level": 5, "binding": true, "last_refreshed": 5, "last_suite": "0x0202" },
+          "peer-b": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": "0x001d" }
         } } },
         {
           "op": "reset",
@@ -1105,7 +1110,7 @@
           ] }
         },
         { "op": "check_pins", "time": 17, "expect": { "pins": {
-          "peer-a": { "level": 5, "binding": true, "last_refreshed": 5 }
+          "peer-a": { "level": 5, "binding": true, "last_refreshed": 5, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -1140,7 +1145,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-u": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-u": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -1187,7 +1192,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-v": { "level": 0, "binding": true, "last_refreshed": 10 }
+          "peer-v": { "level": 0, "binding": true, "last_refreshed": 10, "last_suite": "0x001d" }
         } } }
       ]
     },
@@ -1224,7 +1229,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-w": { "level": 3, "binding": false, "last_refreshed": 10 }
+          "peer-w": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -1292,7 +1297,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-y": { "level": 1, "binding": false, "last_refreshed": 10 }
+          "peer-y": { "level": 1, "binding": false, "last_refreshed": 10, "last_suite": "0x0200" }
         } } }
       ]
     },
@@ -1323,7 +1328,7 @@
           "binding_expected": false
         } },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-z": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-z": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -1336,7 +1341,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-z": { "level": 3, "binding": false, "last_refreshed": 10 }
+          "peer-z": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" }
         } } },
         { "op": "query", "peer": "peer-z", "time": 11, "expect": {
           "required_pq_level": 3,
@@ -1374,7 +1379,7 @@
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
-          "first": { "level": 3, "binding": false, "last_refreshed": 0 }
+          "first": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -1424,8 +1429,8 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "other": { "level": 3, "binding": false, "last_refreshed": 9 },
-          "new": { "level": 5, "binding": false, "last_refreshed": 10 }
+          "other": { "level": 3, "binding": false, "last_refreshed": 9, "last_suite": "0x11ec" },
+          "new": { "level": 5, "binding": false, "last_refreshed": 10, "last_suite": "0x0202" }
         } } },
         {
           "op": "observe",
@@ -1434,8 +1439,8 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 11, "expect": { "pins": {
-          "other": { "level": 3, "binding": false, "last_refreshed": 9 },
-          "new": { "level": 5, "binding": false, "last_refreshed": 10 }
+          "other": { "level": 3, "binding": false, "last_refreshed": 9, "last_suite": "0x11ec" },
+          "new": { "level": 5, "binding": false, "last_refreshed": 10, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -1477,7 +1482,7 @@
           ] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
-          "peer-aa": { "level": 5, "binding": false, "last_refreshed": 0 }
+          "peer-aa": { "level": 5, "binding": false, "last_refreshed": 0, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -1512,7 +1517,7 @@
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {
-          "peer-ab": { "level": 3, "binding": true, "last_refreshed": 1 }
+          "peer-ab": { "level": 3, "binding": true, "last_refreshed": 1, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -1521,7 +1526,7 @@
           "expect": { "verdict": "Accept", "events": [] }
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {
-          "peer-ab": { "level": 3, "binding": true, "last_refreshed": 1 }
+          "peer-ab": { "level": 3, "binding": true, "last_refreshed": 1, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -1556,8 +1561,8 @@
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "old-a": { "level": 3, "binding": false, "last_refreshed": 0 },
-          "old-b": { "level": 1, "binding": true, "last_refreshed": 0 }
+          "old-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" },
+          "old-b": { "level": 1, "binding": true, "last_refreshed": 0, "last_suite": "0x0200" }
         } } },
         {
           "op": "observe",
@@ -1570,7 +1575,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "new": { "level": 5, "binding": false, "last_refreshed": 10 }
+          "new": { "level": 5, "binding": false, "last_refreshed": 10, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -1613,9 +1618,9 @@
           ] }
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {
-          "old-a": { "level": 1, "binding": false, "last_refreshed": 0 },
-          "old-b": { "level": 3, "binding": true, "last_refreshed": 0 },
-          "old-c": { "level": 5, "binding": false, "last_refreshed": 0 }
+          "old-a": { "level": 1, "binding": false, "last_refreshed": 0, "last_suite": "0x0200" },
+          "old-b": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" },
+          "old-c": { "level": 5, "binding": false, "last_refreshed": 0, "last_suite": "0x0202" }
         } } },
         {
           "op": "observe",
@@ -1629,7 +1634,7 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "new": { "level": 3, "binding": false, "last_refreshed": 10 }
+          "new": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" }
         } } }
       ]
     },
@@ -1673,8 +1678,8 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-a": { "level": 3, "binding": false, "last_refreshed": 10 },
-          "peer-b": { "level": 3, "binding": true, "last_refreshed": 0 }
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" },
+          "peer-b": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -1686,8 +1691,8 @@
           ] }
         },
         { "op": "check_pins", "time": 10, "expect": { "pins": {
-          "peer-a": { "level": 3, "binding": false, "last_refreshed": 10 },
-          "peer-c": { "level": 5, "binding": false, "last_refreshed": 10 }
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" },
+          "peer-c": { "level": 5, "binding": false, "last_refreshed": 10, "last_suite": "0x0202" }
         } } }
       ]
     },
@@ -1714,7 +1719,7 @@
           ] }
         },
         { "op": "check_pins", "time": 18446744073709551610, "expect": { "pins": {
-          "peer-t": { "level": 3, "binding": true, "last_refreshed": 18446744073709551610 }
+          "peer-t": { "level": 3, "binding": true, "last_refreshed": 18446744073709551610, "last_suite": "0x11ec" }
         } } },
         {
           "op": "observe",
@@ -1728,7 +1733,7 @@
           ] }
         },
         { "op": "check_pins", "time": 18446744073709551614, "expect": { "pins": {
-          "peer-t": { "level": 1, "binding": false, "last_refreshed": 18446744073709551614 }
+          "peer-t": { "level": 1, "binding": false, "last_refreshed": 18446744073709551614, "last_suite": "0x0200" }
         } } }
       ]
     }

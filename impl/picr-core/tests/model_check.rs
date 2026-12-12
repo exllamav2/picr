@@ -30,17 +30,17 @@
 //! The registry has three known entries, while the standard operation universe
 //! has a fourth suite id that is unknown. The test uses `max_age = 2` so both
 //! a single maximum step and repeated unit steps can reach expiry at the
-//! default depth. The standard universe has 141 operations at every node: 120
-//! observations, 6 resets, 14 restores, and 1 backward clock step. Depth 3
-//! visits 2,823,244 states per standard policy including the root.
+//! default depth. The standard universe has 147 operations at every node: 120
+//! observations, 6 resets, 20 restores, and 1 backward clock step. Depth 3
+//! visits 3,198,280 states per standard policy including the root.
 //!
 //! The capacity-2 policy uses a third peer and a reduced operation universe so
 //! depth 4 remains practical. Its observations are authenticated bound
-//! classical sessions and authenticated unbound PQ level 5 sessions for all
+//! classical sessions and authenticated unbound PQ level 3 sessions for all
 //! three peers and all three forward time steps. It omits resets, but keeps
 //! every restore record for all three peers and the backward clock step. That
-//! universe has 40 operations at every node: 18 observations, 21 restores,
-//! and 1 backward clock step. Depth 4 visits 2,625,641 states including the
+//! universe has 49 operations at every node: 18 observations, 30 restores,
+//! and 1 backward clock step. Depth 4 visits 5,884,901 states including the
 //! root. Depth 4 is needed there because the purge bound defect requires one
 //! purge that leaves a live survivor, then a later insert after that survivor
 //! expires. The same sequences also exercise purges that remove one record
@@ -110,9 +110,9 @@ use picr_core::{
     SuiteRegistry, Time, Verdict,
 };
 
-const CLASSICAL: SuiteId = 0x3001;
-const HYBRID3: SuiteId = 0x3002;
-const PQ5: SuiteId = 0x3003;
+const CLASSICAL: SuiteId = 0x001d;
+const HYBRID3: SuiteId = 0x11ec;
+const PQ3: SuiteId = 0x0201;
 const UNKNOWN: SuiteId = 0x3fff;
 
 const PEERS: [u8; 3] = [0, 1, 2];
@@ -124,7 +124,7 @@ fn registry() -> SuiteRegistry {
     SuiteRegistry::new(vec![
         (CLASSICAL, SuiteInfo::classical()),
         (HYBRID3, SuiteInfo::hybrid(3)),
-        (PQ5, SuiteInfo::pq_only(5)),
+        (PQ3, SuiteInfo::pq_only(3)),
     ])
 }
 
@@ -134,7 +134,7 @@ fn model_suite_level(suite: Option<SuiteId>) -> Option<u8> {
     match suite {
         Some(CLASSICAL) => Some(0),
         Some(HYBRID3) => Some(3),
-        Some(PQ5) => Some(5),
+        Some(PQ3) => Some(3),
         _ => None,
     }
 }
@@ -203,7 +203,7 @@ fn is_stale(policy: &PinPolicy, pin: &Pin, now: Time) -> bool {
 enum SuiteChoice {
     Classical,
     Hybrid3,
-    Pq5,
+    Pq3,
     Unknown,
     None,
 }
@@ -212,7 +212,7 @@ impl SuiteChoice {
     const ALL: [Self; 5] = [
         Self::Classical,
         Self::Hybrid3,
-        Self::Pq5,
+        Self::Pq3,
         Self::Unknown,
         Self::None,
     ];
@@ -221,7 +221,7 @@ impl SuiteChoice {
         match self {
             Self::Classical => Some(CLASSICAL),
             Self::Hybrid3 => Some(HYBRID3),
-            Self::Pq5 => Some(PQ5),
+            Self::Pq3 => Some(PQ3),
             Self::Unknown => Some(UNKNOWN),
             Self::None => None,
         }
@@ -233,7 +233,7 @@ impl fmt::Display for SuiteChoice {
         let name = match self {
             Self::Classical => "classical0",
             Self::Hybrid3 => "hybrid3",
-            Self::Pq5 => "pq5",
+            Self::Pq3 => "pq3",
             Self::Unknown => "unknown",
             Self::None => "none",
         };
@@ -280,10 +280,18 @@ enum RestoreChoice {
     InvalidUnboundLevel0,
     FutureLevel3,
     StaleBoundLevel4,
+    /// The pre-`last_suite` record shape: no recorded suite at all.
+    LegacyLevel3,
+    /// A recorded suite the registry does not know. `restore` accepts it
+    /// as stored; only later sessions compare it.
+    UnknownSuiteLevel3,
+    /// A recorded suite at a different level than the record, which no
+    /// `observe` could produce but `restore` accepts as stored.
+    SuiteSkewLevel3,
 }
 
 impl RestoreChoice {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
         Self::BoundClassical,
         Self::Level3,
         Self::BoundLevel5,
@@ -291,6 +299,9 @@ impl RestoreChoice {
         Self::InvalidUnboundLevel0,
         Self::FutureLevel3,
         Self::StaleBoundLevel4,
+        Self::LegacyLevel3,
+        Self::UnknownSuiteLevel3,
+        Self::SuiteSkewLevel3,
     ];
 
     fn pin(self, now: Time, max_age: Time) -> Pin {
@@ -299,31 +310,37 @@ impl RestoreChoice {
                 level: 0,
                 binding: true,
                 last_refreshed: now,
+                last_suite: Some(CLASSICAL),
             },
             Self::Level3 => Pin {
                 level: 3,
                 binding: false,
                 last_refreshed: now,
+                last_suite: Some(HYBRID3),
             },
             Self::BoundLevel5 => Pin {
                 level: 5,
                 binding: true,
                 last_refreshed: now,
+                last_suite: Some(UNKNOWN),
             },
             Self::InvalidLevel6 => Pin {
                 level: 6,
                 binding: false,
                 last_refreshed: now,
+                last_suite: None,
             },
             Self::InvalidUnboundLevel0 => Pin {
                 level: 0,
                 binding: false,
                 last_refreshed: now,
+                last_suite: None,
             },
             Self::FutureLevel3 => Pin {
                 level: 3,
                 binding: false,
                 last_refreshed: now.saturating_add(1),
+                last_suite: None,
             },
             Self::StaleBoundLevel4 => {
                 let far_past = max_age.saturating_mul(2).saturating_add(1);
@@ -331,8 +348,27 @@ impl RestoreChoice {
                     level: 4,
                     binding: true,
                     last_refreshed: now.saturating_sub(far_past),
+                    last_suite: Some(HYBRID3),
                 }
             }
+            Self::LegacyLevel3 => Pin {
+                level: 3,
+                binding: false,
+                last_refreshed: now,
+                last_suite: None,
+            },
+            Self::UnknownSuiteLevel3 => Pin {
+                level: 3,
+                binding: false,
+                last_refreshed: now,
+                last_suite: Some(UNKNOWN),
+            },
+            Self::SuiteSkewLevel3 => Pin {
+                level: 3,
+                binding: false,
+                last_refreshed: now,
+                last_suite: Some(PQ3),
+            },
         }
     }
 }
@@ -347,6 +383,9 @@ impl fmt::Display for RestoreChoice {
             Self::InvalidUnboundLevel0 => "invalid_level0_unbound",
             Self::FutureLevel3 => "future_level3",
             Self::StaleBoundLevel4 => "stale_level4_binding",
+            Self::LegacyLevel3 => "legacy_level3",
+            Self::UnknownSuiteLevel3 => "unknown_suite_level3",
+            Self::SuiteSkewLevel3 => "suite_skew_level3",
         };
         f.write_str(name)
     }
@@ -447,7 +486,7 @@ fn operation_universe(universe: Universe) -> Vec<Op> {
             for peer in peers.iter().copied() {
                 for step in TimeStep::ALL {
                     for (suite, binding_verified) in
-                        [(SuiteChoice::Classical, true), (SuiteChoice::Pq5, false)]
+                        [(SuiteChoice::Classical, true), (SuiteChoice::Pq3, false)]
                     {
                         ops.push(Op::Observe {
                             peer,
@@ -853,6 +892,7 @@ impl ReferenceModel {
                 level: 0,
                 binding: false,
                 last_refreshed: now,
+                last_suite: session.suite,
             });
         }
 
@@ -874,6 +914,18 @@ impl ReferenceModel {
             events.push(model_session_event(peer, session, EventKind::BindingPinned));
         }
         if level >= old_watermark {
+            if pin.last_suite != session.suite {
+                // A pin restored without a last_suite adopts one
+                // silently; only a change between known suites is news.
+                if let Some(from) = pin.last_suite {
+                    events.push(model_session_event(
+                        peer,
+                        session,
+                        EventKind::SuiteChanged { from },
+                    ));
+                }
+                pin.last_suite = session.suite;
+            }
             pin.last_refreshed = pin.last_refreshed.max(now);
         }
         self.records[record_index] = Some(pin);
@@ -1388,8 +1440,8 @@ fn run_policy(scenario: PolicyScenario, extra_depth: usize) -> Result<PolicyRepo
     let depth = scenario.depth + extra_depth;
     let ops = operation_universe(scenario.universe);
     let expected_branching = match scenario.universe {
-        Universe::Standard => 141,
-        Universe::Capacity2Reduced => 40,
+        Universe::Standard => 147,
+        Universe::Capacity2Reduced => 49,
     };
     assert_eq!(
         ops.len(),

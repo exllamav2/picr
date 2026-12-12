@@ -414,13 +414,20 @@ fn upgrade_raises_immediately_after_lower_pin() {
     let lower = store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
     assert_eq!(kinds(&lower), vec![EventKind::Raised { from: 0, to: 3 }]);
     let higher = store.observe(&"peer", &session(1, Some(HYBRID5), true, false), &reg);
-    assert_eq!(kinds(&higher), vec![EventKind::Raised { from: 3, to: 5 }]);
+    assert_eq!(
+        kinds(&higher),
+        vec![
+            EventKind::Raised { from: 3, to: 5 },
+            EventKind::SuiteChanged { from: HYBRID3 },
+        ]
+    );
     assert_eq!(
         store.pin(&"peer", 1),
         Some(Pin {
             level: 5,
             binding: false,
             last_refreshed: 1,
+            last_suite: Some(HYBRID5),
         })
     );
 }
@@ -477,6 +484,7 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             level: 3,
             binding: false,
             last_refreshed: 11,
+            last_suite: None,
         },
         10,
     ));
@@ -486,6 +494,7 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             level: 0,
             binding: false,
             last_refreshed: 0,
+            last_suite: None,
         },
         0,
     ));
@@ -496,6 +505,7 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         },
         0,
     ));
@@ -569,6 +579,7 @@ fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         })
     );
 
@@ -584,6 +595,7 @@ fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
             level: 0,
             binding: true,
             last_refreshed: 0,
+            last_suite: Some(CLASSICAL),
         })
     );
 }
@@ -670,6 +682,7 @@ fn clear_static_pin_removes_only_that_peers_refusal() {
             level: 3,
             binding: false,
             last_refreshed: 0,
+            last_suite: Some(HYBRID3),
         })
     );
 
@@ -709,6 +722,7 @@ fn purge_bound_covers_restored_stale_record() {
         level: 5,
         binding: true,
         last_refreshed: 0,
+        last_suite: Some(HYBRID5),
     };
     assert!(store.restore("old", old, 20));
     let out = store.observe(&"new", &session(20, Some(HYBRID5), true, true), &reg);

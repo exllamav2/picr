@@ -257,6 +257,7 @@ fn pin_record(v: &Value) -> Pin {
         level: v["level"].as_u64().unwrap() as u8,
         binding: v["binding"].as_bool().unwrap(),
         last_refreshed: v["last_refreshed"].as_u64().unwrap(),
+        last_suite: v["last_suite"].as_str().map(|_| suite_id(&v["last_suite"])),
     }
 }
 
@@ -265,6 +266,10 @@ fn pin_json(pin: &Pin) -> Value {
         "level": pin.level,
         "binding": pin.binding,
         "last_refreshed": pin.last_refreshed,
+        "last_suite": match pin.last_suite {
+            Some(id) => json!(format!("0x{id:04x}")),
+            None => Value::Null,
+        },
     })
 }
 
@@ -330,6 +335,10 @@ fn event_json(event: &AuditEvent<String>) -> Value {
         }
         EventKind::BindingPinned => {
             obj.insert("kind".to_string(), json!("BindingPinned"));
+        }
+        EventKind::SuiteChanged { from } => {
+            obj.insert("kind".to_string(), json!("SuiteChanged"));
+            obj.insert("from".to_string(), json!(format!("0x{from:04x}")));
         }
         EventKind::Expired { level, binding } | EventKind::Reset { level, binding } => {
             let kind = match event.kind {

@@ -199,6 +199,13 @@ pub enum EventKind {
         to: u8,
     },
     BindingPinned,
+    /// The suite that last vouched for the pin's level changed. Audit
+    /// only: the session's own suite is the new value, `from` is the
+    /// suite the pin had recorded. Never fired for a suite the registry
+    /// does not know, and never on a refused session.
+    SuiteChanged {
+        from: SuiteId,
+    },
     Expired {
         level: u8,
         binding: bool,
@@ -241,6 +248,12 @@ pub struct Pin {
     pub binding: bool,
     /// Last session that met the pin's level. Only ever moves forward.
     pub last_refreshed: Time,
+    /// The suite that last vouched for the current level: the suite of
+    /// the most recent session that created or refreshed the pin. Audit
+    /// data, not a security fact: a session at the pin's level can be
+    /// attacker-influenced just like the level itself. `None` only on a
+    /// record restored without one.
+    pub last_suite: Option<SuiteId>,
 }
 
 #[derive(Clone)]
@@ -440,6 +453,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                 level: 0,
                 binding: false,
                 last_refreshed: now,
+                last_suite: s.suite,
             };
             self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &fresh));
             self.pins.insert(peer.clone(), fresh);
@@ -457,6 +471,14 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             out.events.push(event(peer, s, EventKind::BindingPinned));
         }
         if level >= pin.level {
+            if pin.last_suite != s.suite {
+                // A pin restored without a last_suite adopts one
+                // silently; only a change between known suites is news.
+                if let Some(from) = pin.last_suite {
+                    out.events.push(event(peer, s, EventKind::SuiteChanged { from }));
+                }
+                pin.last_suite = s.suite;
+            }
             pin.last_refreshed = pin.last_refreshed.max(now);
         }
     }
