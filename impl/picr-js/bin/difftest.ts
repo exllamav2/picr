@@ -15,7 +15,7 @@ import {
   pqOnlySuiteInfo,
   verify,
 } from "../src/index.ts";
-import type { Offer, PinPolicy, Session, SuiteEntry } from "../src/index.ts";
+import type { Offer, Pin, PinPolicy, Session, SuiteEntry } from "../src/index.ts";
 import {
   auditEventToJson,
   compareJsonValues,
@@ -134,6 +134,37 @@ function makeSession(value: JsonValue): Session {
   };
 }
 
+function makePin(value: JsonValue, context: string): Pin {
+  const object = asObject(value, context);
+  const lastSuite = object.last_suite;
+  return {
+    level: asNumber(object.level, `${context}.level`),
+    binding: asBoolean(object.binding, `${context}.binding`),
+    lastRefreshed: asU64(object.last_refreshed, `${context}.last_refreshed`),
+    lastSuite:
+      lastSuite === undefined || lastSuite === null
+        ? null
+        : parseSuiteHex(asString(lastSuite, `${context}.last_suite`)),
+  };
+}
+
+function pinToJson(pin: Pin): JsonValue {
+  return {
+    level: pin.level,
+    binding: pin.binding,
+    last_refreshed: pin.lastRefreshed,
+    last_suite: pin.lastSuite === null || pin.lastSuite === undefined ? null : suiteHex(pin.lastSuite),
+  };
+}
+
+function exportPinsJson(store: PinStore): { [key: string]: JsonValue } {
+  const pins: { [key: string]: JsonValue } = Object.create(null);
+  for (const [peer, pin] of store.export()) {
+    pins[peer] = pinToJson(pin);
+  }
+  return pins;
+}
+
 function makeOffer(value: JsonValue): Offer {
   const object = asObject(value, "offer");
   return newOffer(
@@ -152,7 +183,7 @@ function compareStep(want: JsonValue, actual: JsonValue, context: string): void 
 function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
   const pinCase = asObject(value, "pin case");
   const name = asString(pinCase.name, "pin case name");
-  const store = new PinStore(makePolicy(pinCase.policy));
+  let store = new PinStore(makePolicy(pinCase.policy));
   const staticPins = asObject(pinCase.static_pins, `pin case ${name} static_pins`);
   for (const [peer, level] of Object.entries(staticPins)) {
     store.setStaticPin(peer, asNumber(level, `static pin for ${peer}`));
@@ -163,6 +194,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
     const op = asString(step.op, `pin case ${name} step ${index} op`);
     const context = `pin case ${name} step ${index} (${op})`;
     let actual: JsonValue;
+    let replacementStore: PinStore | null = null;
     if (op === "observe") {
       const outcome = store.observe(
         asString(step.peer, `${context} peer`),
@@ -180,20 +212,10 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
       );
       actual = { events: event === null ? [] : [auditEventToJson(event)] };
     } else if (op === "restore") {
-      const pin = asObject(step.pin, `${context} pin`);
-      const lastSuite = pin.last_suite;
       actual = {
         ok: store.restore(
           asString(step.peer, `${context} peer`),
-          {
-            level: asNumber(pin.level, `${context} pin.level`),
-            binding: asBoolean(pin.binding, `${context} pin.binding`),
-            lastRefreshed: asU64(pin.last_refreshed, `${context} pin.last_refreshed`),
-            lastSuite:
-              lastSuite === undefined || lastSuite === null
-                ? null
-                : parseSuiteHex(asString(lastSuite, `${context} pin.last_suite`)),
-          },
+          makePin(step.pin, `${context} pin`),
           asU64(step.time, `${context} time`),
         ),
       };
@@ -205,20 +227,52 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         binding_expected: store.bindingExpected(peer, now),
       };
     } else if (op === "check_pins") {
-      const pins: { [key: string]: JsonValue } = Object.create(null);
-      for (const [peer, pin] of store.export()) {
-        pins[peer] = {
-          level: pin.level,
-          binding: pin.binding,
-          last_refreshed: pin.lastRefreshed,
-          last_suite: pin.lastSuite === null || pin.lastSuite === undefined ? null : suiteHex(pin.lastSuite),
-        };
+      actual = { pins: exportPinsJson(store) };
+    } else if (op === "export_restore") {
+      const now = asU64(step.time, `${context} time`);
+      const exported = exportPinsJson(store);
+      const migrated = new PinStore(makePolicy(pinCase.policy));
+      for (const [peer, level] of Object.entries(staticPins)) {
+        migrated.setStaticPin(peer, asNumber(level, `static pin for ${peer}`));
       }
-      actual = { pins };
+
+      const restore: JsonValue[] = [];
+      for (const peer of Object.keys(exported).sort()) {
+        restore.push({
+          peer,
+          ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`), now),
+        });
+      }
+      const extraPins = asArray(step.extra_pins, `${context} extra_pins`);
+      for (const [extraIndex, extraItem] of extraPins.entries()) {
+        const extra = asObject(extraItem, `${context} extra_pins[${extraIndex}]`);
+        const peer = asString(extra.peer, `${context} extra_pins[${extraIndex}].peer`);
+        restore.push({
+          peer,
+          ok: migrated.restore(peer, makePin(extra.pin, `${context} extra_pins[${extraIndex}].pin`), now),
+        });
+      }
+
+      const outcome = migrated.observe(
+        asString(step.probe_peer, `${context} probe_peer`),
+        makeSession(step.probe),
+        registry,
+      );
+      actual = {
+        exported,
+        restore,
+        verdict: outcome.verdict,
+        events: outcome.events.map((event) => auditEventToJson(event)),
+        pins: exportPinsJson(migrated),
+      };
+      replacementStore = migrated;
     } else {
       throw new Error(`${context}: unknown op`);
     }
     compareStep(step.expect, actual, context);
+    if (replacementStore !== null) {
+      store = replacementStore;
+    }
   }
   return steps.length;
 }
