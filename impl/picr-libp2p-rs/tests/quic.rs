@@ -23,7 +23,11 @@ fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
 }
 
 fn observed_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::default())
+    observed_handle_with_policy(PinPolicy::default())
+}
+
+fn observed_handle_with_policy(policy: PinPolicy) -> PicrHandle {
+    PicrHandle::new(policy)
         .expect("valid policy")
         .with_observe_unguarded_transports(true)
 }
@@ -77,6 +81,35 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm) {
     .expect("connection was not established");
 }
 
+async fn dial_error_before_registration(
+    listener: &mut TestSwarm,
+    dialer: &mut TestSwarm,
+) -> String {
+    let address = listen_addr(listener).await;
+    dialer.dial(address).expect("dial listener");
+
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            tokio::select! {
+                _event = listener.select_next_some() => {}
+                event = dialer.select_next_some() => {
+                    match event {
+                        SwarmEvent::ConnectionEstablished { .. } => {
+                            panic!("refused QUIC connection was registered on the dialer")
+                        }
+                        SwarmEvent::OutgoingConnectionError { error, .. } => {
+                            break format!("{error} {error:?}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("dial did not fail")
+}
+
 fn assert_suite_unknown(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
     assert!(
         events.iter().any(|event| {
@@ -107,29 +140,7 @@ async fn setting_on_static_pin_refuses_quic_before_registration() {
 
     let mut listener = quic_swarm(listener_key, listener_handle);
     let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
-    let address = listen_addr(&mut listener).await;
-    dialer.dial(address).expect("dial listener");
-
-    let error = tokio::time::timeout(TIMEOUT, async {
-        loop {
-            tokio::select! {
-                _event = listener.select_next_some() => {}
-                event = dialer.select_next_some() => {
-                    match event {
-                        SwarmEvent::ConnectionEstablished { .. } => {
-                            panic!("refused QUIC connection was registered on the dialer")
-                        }
-                        SwarmEvent::OutgoingConnectionError { error, .. } => {
-                            break format!("{error} {error:?}");
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    })
-    .await
-    .expect("dial did not fail");
+    let error = dial_error_before_registration(&mut listener, &mut dialer).await;
 
     assert!(
         error.contains("PICR pin store refused"),
@@ -151,6 +162,46 @@ async fn setting_on_static_pin_refuses_quic_before_registration() {
                 )
         }),
         "expected a refused BelowStaticPin event, got {events:?}"
+    );
+    assert_suite_unknown(&events, &listener_peer);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setting_on_global_floor_refuses_quic_before_registration() {
+    let listener_key = identity::Keypair::generate_ed25519();
+    let dialer_key = identity::Keypair::generate_ed25519();
+    let listener_peer = listener_key.public().to_peer_id();
+    let listener_handle = observed_handle();
+    let policy = PinPolicy {
+        global_min_pq_level: 1,
+        ..PinPolicy::default()
+    };
+    let dialer_handle = observed_handle_with_policy(policy);
+
+    let mut listener = quic_swarm(listener_key, listener_handle);
+    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let error = dial_error_before_registration(&mut listener, &mut dialer).await;
+
+    assert!(
+        error.contains("PICR pin store refused"),
+        "expected a PICR refusal in the dial error, got {error}"
+    );
+    let events = dialer_handle.drain_events();
+    assert!(
+        events.iter().any(|event| {
+            event.peer == listener_peer
+                && matches!(
+                    event.kind,
+                    EventKind::Finding {
+                        finding: Finding::BelowGlobalFloor {
+                            floor: 1,
+                            actual: 0
+                        },
+                        action: Action::Refuse
+                    }
+                )
+        }),
+        "expected a refused BelowGlobalFloor event, got {events:?}"
     );
     assert_suite_unknown(&events, &listener_peer);
 }

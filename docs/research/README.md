@@ -18,5 +18,6 @@ Numbered in order of writing, not importance.
 - `014-go-libp2p-integration.md`: go-libp2p read closely: remote NoiseExtensions are already public (EarlyDataHandler), every transport can report a negotiated suite today via tls.ConnectionState.CurveID, where the pin store hooks (SecureTransport wrapper plus the gater), and why BP-T for Noise still waits on a hybrid pattern.
 - `015-js-libp2p-integration.md`: js-libp2p read closely: security selection keeps the protocol id on Connection, Noise already exposes authenticated remoteExtensions but clean BP-T needs an in-handshake hook, Node v26 exposes hybrid TLS groups client-side only while v27 alpha exposes both sides, browser transports are blind, and the first PR is a Noise extension plus verification hook.
 - `016-py-libp2p-quic.md`: py-libp2p QUIC runs on aioquic 1.9.3, which supports X25519MLKEM768 but exposes no negotiated group after the handshake; the group is readable only inside private key exchange methods, and `Swarm.add_conn` is the hook before stream dispatch.
+- `019-guard-hardening-audit.md`: unknown-suite behaviour coverage across the four libp2p guards, the expired-pin accept/refuse edges, and the planted-bug checks for each added regression test.
 
 Notes 003 to 010 fed `../../spec/draft-v0.1.md`; 011 drives `../../spec/draft-v0.2.md`.

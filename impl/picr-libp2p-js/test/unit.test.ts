@@ -11,6 +11,7 @@ import type {
 import {
   Action,
   GROUP,
+  Verdict,
   defaultPinPolicy,
 } from "picr-js";
 
@@ -102,6 +103,145 @@ test("bounded audit queue drops new events and counts them", () => {
   assert.equal(events.length, 1);
   assert.equal(events[0].peer, "one");
   assert.equal(guard.drainEvents().length, 0);
+});
+
+test("global floor refuses an unknown suite", () => {
+  const policy = { ...defaultPinPolicy(), globalMinPqLevel: 1 };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const peer = fakePeer("floor-unknown");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "floor-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowGlobalFloor"
+      && event.kind.finding.floor === 1
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "floor-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+});
+
+test("static pin refuses an unknown suite", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("static-unknown");
+  guard.setStaticPin(peer, 3);
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "static-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowStaticPin"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "static-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+});
+
+test("unknown suite does not create or refresh a pin", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("unknown-not-evidence");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "unknown-not-evidence"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+  assert.equal(guard.pin(peer), null);
+  assert.equal(guard.requiredPqLevel(peer), 0);
+});
+
+test("unknown suite action refuses session", () => {
+  const policy = { ...defaultPinPolicy(), onUnknownSuite: Action.Refuse };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const peer = fakePeer("action-unknown");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "action-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.equal(guard.pin(peer), null);
+});
+
+test("accepted unknown session consumes an expired pin", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("expiry-unknown");
+
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-unknown"
+      && event.kind.kind === "Expired"
+      && event.kind.level === 3
+      && event.kind.binding === false,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+  assert.equal(guard.pin(peer), null);
+  assert.equal(guard.exportPins().length, 0);
+});
+
+
+test("refused unknown session preserves an expired pin", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("expiry-refused");
+  guard.setStaticPin(peer, 3);
+
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-refused"
+      && event.kind.kind === "Expired"
+      && event.kind.level === 3
+      && event.kind.binding === false,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-refused"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowStaticPin"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(guard.exportPins().some(([storedPeer, pin]) =>
+    storedPeer === "expiry-refused" && pin.level === 3,
+  ));
 });
 
 test("wrapper aborts the secured stream when session observation fails", async () => {
