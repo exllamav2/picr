@@ -155,7 +155,7 @@ inbound TLS sessions report no suite; see `picr-libp2p-js/README.md`
 and `docs/research/015-js-libp2p-integration.md`.
 
 ```
-cd picr-libp2p-js && npm ci && node --test
+cd picr-libp2p-js && npm ci --ignore-scripts && node --test
 ```
 
 ## picr-libp2p-py
