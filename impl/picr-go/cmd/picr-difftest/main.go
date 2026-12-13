@@ -70,10 +70,11 @@ type pinStepInput struct {
 }
 
 type pinCaseInput struct {
-	Name       *string           `json:"name"`
-	Policy     *pinPolicyInput   `json:"policy"`
-	StaticPins *map[string]uint8 `json:"static_pins"`
-	Steps      *[]pinStepInput   `json:"steps"`
+	Name        *string           `json:"name"`
+	Policy      *pinPolicyInput   `json:"policy"`
+	PolicyError json.RawMessage   `json:"policy_error"`
+	StaticPins  *map[string]uint8 `json:"static_pins"`
+	Steps       *[]pinStepInput   `json:"steps"`
 }
 
 type offerInput struct {
@@ -531,6 +532,29 @@ func canonicalizeExpiredRuns(value any) {
 	}
 }
 
+func configErrorJSON(err error) (map[string]any, error) {
+	out := make(map[string]any)
+	var globalMin *picr.GlobalMinAboveMaxError
+	var staticPin *picr.StaticPinAboveMaxError
+	var zeroMaxAge *picr.ZeroMaxAgeError
+	var zeroCapacity *picr.ZeroCapacityError
+	switch {
+	case errors.As(err, &globalMin):
+		out["kind"] = "GlobalMinAboveMax"
+		out["level"] = globalMin.Level
+	case errors.As(err, &staticPin):
+		out["kind"] = "StaticPinAboveMax"
+		out["level"] = staticPin.Level
+	case errors.As(err, &zeroMaxAge):
+		out["kind"] = "ZeroMaxAge"
+	case errors.As(err, &zeroCapacity):
+		out["kind"] = "ZeroCapacity"
+	default:
+		return nil, fmt.Errorf("unknown config error type %T", err)
+	}
+	return out, nil
+}
+
 func compareJSON(wantRaw json.RawMessage, actual any) error {
 	if len(wantRaw) == 0 {
 		return errors.New("missing expected JSON")
@@ -565,22 +589,41 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	store, err := picr.NewPinStore[string](policy)
-	if err != nil {
-		return fmt.Errorf("policy: %w", err)
-	}
 	staticPins, err := required(caseContext, "static_pins", input.StaticPins)
 	if err != nil {
 		return err
+	}
+	steps, err := required(caseContext, "steps", input.Steps)
+	if err != nil {
+		return err
+	}
+	store, err := picr.NewPinStore[string](policy)
+	if len(input.PolicyError) != 0 {
+		if err == nil {
+			return errors.New("pin store constructor unexpectedly accepted invalid policy")
+		}
+		actual, conversionErr := configErrorJSON(err)
+		if conversionErr != nil {
+			return fmt.Errorf("policy: %w", conversionErr)
+		}
+		if err := compareJSON(input.PolicyError, actual); err != nil {
+			return fmt.Errorf("policy error: %w", err)
+		}
+		if len(staticPins) != 0 {
+			return errors.New("invalid-policy case has static pins")
+		}
+		if len(steps) != 0 {
+			return errors.New("invalid-policy case has replay steps")
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
 	}
 	for peer, level := range staticPins {
 		if err := store.SetStaticPin(peer, level); err != nil {
 			return fmt.Errorf("static pin for %q: %w", peer, err)
 		}
-	}
-	steps, err := required(caseContext, "steps", input.Steps)
-	if err != nil {
-		return err
 	}
 
 	for index, step := range steps {

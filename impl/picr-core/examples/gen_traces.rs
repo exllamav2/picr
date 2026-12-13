@@ -6,9 +6,9 @@ use std::env;
 use std::io::{self, Write};
 
 use picr_core::{
-    Action, AuditEvent, AuthenticatedPeer, EventKind, Finding, MAX_SUITES, NegoError, Offer,
-    OfferError, PICR_VERSION, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry,
-    Verdict, expected, verify, verify_binding,
+    Action, AuditEvent, AuthenticatedPeer, ConfigError, EventKind, Finding, MAX_SUITES, NegoError,
+    Offer, OfferError, PICR_VERSION, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo,
+    SuiteRegistry, Verdict, expected, verify, verify_binding,
 };
 use serde_json::{Map, Value, json};
 
@@ -101,6 +101,7 @@ enum StepSpec {
 struct CaseSpec {
     name: String,
     time_mode: TimeMode,
+    edge_mode: Option<EdgeMode>,
     policy: PinPolicy,
     static_pins: Vec<(String, u8)>,
     steps: Vec<StepSpec>,
@@ -145,6 +146,73 @@ enum TimeMode {
     NearMax,
     /// Backward time steps much more often than usual.
     Backward,
+    Edge,
+}
+
+#[derive(Clone, Copy)]
+enum EdgeMode {
+    ZeroMaxAge,
+    ZeroCapacity,
+    ClockZeroOne,
+    ClockU32Boundary,
+    ClockU32LastBoundary,
+    ClockU53Precision,
+    MaxAgeU53Boundary,
+    ClockU64Saturating,
+    ClockU64LastBoundary,
+    MaxAgeIntegerWidth,
+    BackwardClock,
+    CapacityOne,
+    FloorMin,
+    FloorMax,
+    DuplicatePeers,
+    PeerIdExtremes,
+    RestoreBoundary,
+    ExpiryExactBoundary,
+}
+
+const EDGE_MODES: &[EdgeMode] = &[
+    EdgeMode::ZeroMaxAge,
+    EdgeMode::ZeroCapacity,
+    EdgeMode::ClockZeroOne,
+    EdgeMode::ClockU32Boundary,
+    EdgeMode::ClockU32LastBoundary,
+    EdgeMode::ClockU53Precision,
+    EdgeMode::MaxAgeU53Boundary,
+    EdgeMode::ClockU64Saturating,
+    EdgeMode::ClockU64LastBoundary,
+    EdgeMode::MaxAgeIntegerWidth,
+    EdgeMode::BackwardClock,
+    EdgeMode::CapacityOne,
+    EdgeMode::FloorMin,
+    EdgeMode::FloorMax,
+    EdgeMode::DuplicatePeers,
+    EdgeMode::PeerIdExtremes,
+    EdgeMode::RestoreBoundary,
+    EdgeMode::ExpiryExactBoundary,
+];
+
+fn edge_mode_name(mode: EdgeMode) -> &'static str {
+    match mode {
+        EdgeMode::ZeroMaxAge => "zero_max_age_rejected",
+        EdgeMode::ZeroCapacity => "zero_capacity_rejected",
+        EdgeMode::ClockZeroOne => "clock_zero_one",
+        EdgeMode::ClockU32Boundary => "clock_u32_boundary",
+        EdgeMode::ClockU32LastBoundary => "clock_u32_last_boundary",
+        EdgeMode::ClockU53Precision => "clock_u53_precision",
+        EdgeMode::MaxAgeU53Boundary => "max_age_u53_boundary",
+        EdgeMode::ClockU64Saturating => "clock_u64_saturating",
+        EdgeMode::ClockU64LastBoundary => "clock_u64_last_boundary",
+        EdgeMode::MaxAgeIntegerWidth => "max_age_integer_width",
+        EdgeMode::BackwardClock => "backward_clock",
+        EdgeMode::CapacityOne => "capacity_one",
+        EdgeMode::FloorMin => "floor_min",
+        EdgeMode::FloorMax => "floor_max",
+        EdgeMode::DuplicatePeers => "duplicate_peers",
+        EdgeMode::PeerIdExtremes => "peer_id_extremes",
+        EdgeMode::RestoreBoundary => "restore_boundary",
+        EdgeMode::ExpiryExactBoundary => "expiry_exact_boundary",
+    }
 }
 
 fn time_mode_name(mode: TimeMode) -> &'static str {
@@ -152,6 +220,7 @@ fn time_mode_name(mode: TimeMode) -> &'static str {
         TimeMode::Small => "small",
         TimeMode::NearMax => "near_u64_max",
         TimeMode::Backward => "backward",
+        TimeMode::Edge => "edge_values",
     }
 }
 
@@ -540,6 +609,13 @@ fn sorted_store_pins(store: &PinStore<String>) -> Vec<(String, Pin)> {
 }
 
 fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
+    if spec.policy.validate().is_err() {
+        assert!(
+            spec.steps.is_empty(),
+            "invalid-policy edge cases carry no replay steps"
+        );
+        return Vec::new();
+    }
     let mut store =
         PinStore::<String>::new(spec.policy.clone()).expect("generated policy is valid");
     for (peer, level) in &spec.static_pins {
@@ -637,6 +713,21 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
     outcomes
 }
 
+fn config_error_json(error: &ConfigError) -> Value {
+    match error {
+        ConfigError::GlobalMinAboveMax(level) => json!({
+            "kind": "GlobalMinAboveMax",
+            "level": level,
+        }),
+        ConfigError::StaticPinAboveMax(level) => json!({
+            "kind": "StaticPinAboveMax",
+            "level": level,
+        }),
+        ConfigError::ZeroMaxAge => json!({ "kind": "ZeroMaxAge" }),
+        ConfigError::ZeroCapacity => json!({ "kind": "ZeroCapacity" }),
+    }
+}
+
 fn case_json(spec: &CaseSpec, outcomes: &[StepOutcome]) -> Value {
     assert_eq!(spec.steps.len(), outcomes.len());
     let mut static_pins = spec.static_pins.clone();
@@ -651,18 +742,31 @@ fn case_json(spec: &CaseSpec, outcomes: &[StepOutcome]) -> Value {
         .zip(outcomes)
         .map(|(step, outcome)| step_json(step, outcome))
         .collect::<Vec<_>>();
-    json!({
+    let comment = if spec.edge_mode.is_some() {
+        "scripted edge-value differential case"
+    } else {
+        "randomly generated differential case"
+    };
+    let mut obj = json!({
         "name": spec.name,
-        "comment": "randomly generated differential case",
+        "comment": comment,
         "time_mode": time_mode_name(spec.time_mode),
         "policy": policy_json(&spec.policy),
         "static_pins": Value::Object(static_obj),
         "steps": steps,
-    })
+    });
+    if let Some(edge_mode) = spec.edge_mode {
+        obj["edge_mode"] = json!(edge_mode_name(edge_mode));
+    }
+    if let Err(error) = spec.policy.validate() {
+        obj["policy_error"] = config_error_json(&error);
+    }
+    obj
 }
 
 fn advance_time(rng: &mut Rng, now: &mut u64, max_age: u64, mode: TimeMode) {
     match mode {
+        TimeMode::Edge => unreachable!("edge-value cases use scripted times"),
         TimeMode::NearMax => match rng.below(100) {
             // Forward, saturating at u64::MAX.
             0..=49 => *now = now.saturating_add(1 + rng.below(64)),
@@ -868,6 +972,462 @@ fn hostile_roundtrip_entries(
     entries
 }
 
+const U32_MAX_TIME: u64 = u32::MAX as u64;
+const U53_MAX_TIME: u64 = (1_u64 << 53) - 1;
+
+fn edge_policy(global_min_pq_level: u8, max_age: u64, capacity: usize) -> PinPolicy {
+    PinPolicy {
+        global_min_pq_level,
+        on_weakened: Action::Log,
+        on_binding_lost: Action::Log,
+        on_unknown_suite: Action::Log,
+        max_age,
+        capacity,
+    }
+}
+
+fn edge_session(time: u64, suite: Option<SuiteId>, binding_verified: bool) -> SessionSpec {
+    SessionSpec {
+        time,
+        identity_authenticated: true,
+        suite,
+        binding_verified,
+        unobservable: false,
+    }
+}
+
+fn edge_observe(peer: &str, time: u64, suite: Option<SuiteId>, binding_verified: bool) -> StepSpec {
+    StepSpec::Observe {
+        peer: peer.to_string(),
+        session: edge_session(time, suite, binding_verified),
+    }
+}
+
+fn edge_pin(level: u8, binding: bool, last_refreshed: u64, last_suite: Option<SuiteId>) -> Pin {
+    Pin {
+        level,
+        binding,
+        last_refreshed,
+        last_suite,
+    }
+}
+
+fn edge_restore(
+    peer: &str,
+    time: u64,
+    level: u8,
+    binding: bool,
+    last_refreshed: u64,
+    last_suite: Option<SuiteId>,
+) -> StepSpec {
+    StepSpec::Restore {
+        peer: peer.to_string(),
+        time,
+        pin: edge_pin(level, binding, last_refreshed, last_suite),
+    }
+}
+
+fn edge_query(peer: &str, time: u64) -> StepSpec {
+    StepSpec::Query {
+        peer: peer.to_string(),
+        time,
+    }
+}
+
+fn edge_check(time: u64) -> StepSpec {
+    StepSpec::CheckPins { time }
+}
+
+fn edge_spec(
+    seed: u64,
+    index: usize,
+    edge_mode: EdgeMode,
+    policy: PinPolicy,
+    static_pins: Vec<(&str, u8)>,
+    steps: Vec<StepSpec>,
+) -> CaseSpec {
+    CaseSpec {
+        name: format!("s{seed}_c{index}"),
+        time_mode: TimeMode::Edge,
+        edge_mode: Some(edge_mode),
+        policy,
+        static_pins: static_pins
+            .into_iter()
+            .map(|(peer, level)| (peer.to_string(), level))
+            .collect(),
+        steps,
+    }
+}
+
+fn edge_case(seed: u64, index: usize, ordinal: usize) -> CaseSpec {
+    let edge_mode = EDGE_MODES[ordinal % EDGE_MODES.len()];
+    match edge_mode {
+        EdgeMode::ZeroMaxAge => edge_spec(
+            seed,
+            index,
+            edge_mode,
+            edge_policy(0, 0, 1),
+            Vec::new(),
+            Vec::new(),
+        ),
+        EdgeMode::ZeroCapacity => edge_spec(
+            seed,
+            index,
+            edge_mode,
+            edge_policy(0, 1, 0),
+            Vec::new(),
+            Vec::new(),
+        ),
+        EdgeMode::ClockZeroOne => {
+            let peer = "peer-zero-one";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 1, 1),
+                Vec::new(),
+                vec![
+                    edge_restore(peer, 0, 5, true, 0, Some(0x0202)),
+                    edge_query(peer, 0),
+                    edge_query(peer, 1),
+                    edge_observe(peer, 1, Some(0x001d), false),
+                    edge_restore(peer, 1, 3, false, 1, Some(0x0201)),
+                    edge_query(peer, 0),
+                    edge_check(0),
+                ],
+            )
+        }
+        EdgeMode::ClockU32Boundary => {
+            let at_zero = "peer-u32-last-zero";
+            let at_one = "peer-u32-last-one";
+            let at_two = "peer-u32-last-two";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, U32_MAX_TIME, 4),
+                Vec::new(),
+                vec![
+                    edge_restore(at_zero, 0, 5, true, 0, Some(0x0202)),
+                    edge_restore(at_one, 1, 5, true, 1, Some(0x0202)),
+                    edge_restore(at_two, 2, 5, true, 2, Some(0x0202)),
+                    edge_query(at_zero, U32_MAX_TIME),
+                    edge_query(at_one, U32_MAX_TIME + 1),
+                    edge_query(at_two, U32_MAX_TIME + 1),
+                    edge_check(U32_MAX_TIME + 1),
+                ],
+            )
+        }
+        EdgeMode::ClockU53Precision => {
+            let minus_one = "peer-u53-minus-one";
+            let exact_power = "peer-u53-exact-power";
+            let plus_one = "peer-u53-plus-one";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 1, 4),
+                Vec::new(),
+                vec![
+                    edge_restore(minus_one, U53_MAX_TIME, 5, true, U53_MAX_TIME, Some(0x0202)),
+                    edge_query(minus_one, U53_MAX_TIME + 1),
+                    edge_restore(
+                        exact_power,
+                        U53_MAX_TIME + 1,
+                        5,
+                        true,
+                        U53_MAX_TIME + 1,
+                        Some(0x0202),
+                    ),
+                    edge_query(exact_power, U53_MAX_TIME + 2),
+                    edge_restore(
+                        plus_one,
+                        U53_MAX_TIME + 2,
+                        5,
+                        true,
+                        U53_MAX_TIME + 2,
+                        Some(0x0202),
+                    ),
+                    edge_query(plus_one, U53_MAX_TIME + 2),
+                    edge_query(plus_one, U53_MAX_TIME + 3),
+                    edge_check(U53_MAX_TIME + 3),
+                ],
+            )
+        }
+        EdgeMode::ClockU64Saturating => {
+            let oldest = "peer-u64-last-zero";
+            let newest = "peer-u64-last-max";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, u64::MAX, 4),
+                Vec::new(),
+                vec![
+                    edge_restore(oldest, 0, 5, true, 0, Some(0x0202)),
+                    edge_query(oldest, u64::MAX - 1),
+                    edge_query(oldest, u64::MAX),
+                    edge_restore(newest, u64::MAX, 5, true, u64::MAX, Some(0x0202)),
+                    edge_query(newest, u64::MAX),
+                    edge_check(u64::MAX),
+                ],
+            )
+        }
+        EdgeMode::ClockU32LastBoundary => {
+            let boundary = U32_MAX_TIME;
+            let peers = [
+                ("peer-u32-last-minus-one", boundary - 1),
+                ("peer-u32-last-exact", boundary),
+                ("peer-u32-last-plus-one", boundary + 1),
+            ];
+            let mut steps = Vec::new();
+            for (peer, last_refreshed) in peers {
+                steps.push(edge_restore(
+                    peer,
+                    last_refreshed,
+                    5,
+                    true,
+                    last_refreshed,
+                    Some(0x0202),
+                ));
+                steps.push(edge_query(peer, last_refreshed));
+                steps.push(edge_query(peer, last_refreshed + 1));
+            }
+            steps.push(edge_check(boundary + 2));
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 1, 4),
+                Vec::new(),
+                steps,
+            )
+        }
+        EdgeMode::MaxAgeU53Boundary => {
+            let cycle = ordinal / EDGE_MODES.len();
+            let max_age = U53_MAX_TIME + (cycle % 3) as u64;
+            let oldest = "peer-u53-max-age-last-zero";
+            let at_one = "peer-u53-max-age-last-one";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, max_age, 4),
+                Vec::new(),
+                vec![
+                    edge_restore(oldest, 0, 5, true, 0, Some(0x0202)),
+                    edge_query(oldest, max_age - 1),
+                    edge_query(oldest, max_age),
+                    edge_restore(at_one, 1, 5, true, 1, Some(0x0202)),
+                    edge_query(at_one, max_age),
+                    edge_query(at_one, max_age + 1),
+                    edge_check(max_age + 1),
+                ],
+            )
+        }
+        EdgeMode::ClockU64LastBoundary => {
+            let minus_one = "peer-u64-last-minus-one";
+            let exact_max = "peer-u64-last-exact-max";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 1, 3),
+                Vec::new(),
+                vec![
+                    edge_restore(minus_one, u64::MAX - 1, 5, true, u64::MAX - 1, Some(0x0202)),
+                    edge_query(minus_one, u64::MAX - 1),
+                    edge_query(minus_one, u64::MAX),
+                    edge_restore(exact_max, u64::MAX, 5, true, u64::MAX, Some(0x0202)),
+                    edge_query(exact_max, u64::MAX),
+                    edge_query(exact_max, 0),
+                    edge_check(u64::MAX),
+                ],
+            )
+        }
+        EdgeMode::MaxAgeIntegerWidth => {
+            let cycle = ordinal / EDGE_MODES.len();
+            let max_age = if cycle.is_multiple_of(2) {
+                U32_MAX_TIME + 1
+            } else {
+                u64::MAX - 1
+            };
+            let oldest = "peer-width-max-age-last-zero";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, max_age, 3),
+                Vec::new(),
+                vec![
+                    edge_restore(oldest, 0, 5, true, 0, Some(0x0202)),
+                    edge_query(oldest, max_age - 1),
+                    edge_query(oldest, max_age),
+                    edge_check(max_age),
+                ],
+            )
+        }
+        EdgeMode::BackwardClock => {
+            let peer = "peer-backward";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 10, 2),
+                Vec::new(),
+                vec![
+                    edge_observe(peer, 100, Some(0x0202), true),
+                    edge_query(peer, 99),
+                    edge_query(peer, 0),
+                    edge_observe(peer, 50, Some(0x0202), true),
+                    edge_check(0),
+                ],
+            )
+        }
+        EdgeMode::CapacityOne => {
+            let first = "peer-capacity-first";
+            let second = "peer-capacity-second";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 10, 1),
+                Vec::new(),
+                vec![
+                    edge_observe(first, 0, Some(0x0202), true),
+                    edge_observe(second, 1, Some(0x0202), true),
+                    edge_restore(first, 1, 3, false, 1, Some(0x0201)),
+                    edge_restore(second, 1, 5, true, 1, Some(0x0202)),
+                    edge_query(first, 1),
+                    edge_observe(second, 11, Some(0x0202), true),
+                    edge_query(first, 11),
+                    edge_query(second, 11),
+                    edge_check(11),
+                ],
+            )
+        }
+        EdgeMode::FloorMin => edge_spec(
+            seed,
+            index,
+            edge_mode,
+            edge_policy(0, 100, 4),
+            vec![("peer-static-zero", 0), ("peer-static-max", 5)],
+            vec![
+                edge_observe("peer-static-zero", 0, Some(0x001d), false),
+                edge_observe("peer-static-max", 1, Some(0x0201), false),
+                edge_query("peer-static-zero", 2),
+                edge_query("peer-static-max", 2),
+                edge_check(2),
+            ],
+        ),
+        EdgeMode::FloorMax => edge_spec(
+            seed,
+            index,
+            edge_mode,
+            edge_policy(5, 100, 5),
+            vec![("peer-static-zero", 0), ("peer-static-max", 5)],
+            vec![
+                edge_observe("peer-exact-five", 0, Some(0x0202), false),
+                edge_observe("peer-static-max", 1, Some(0x0202), false),
+                edge_observe("peer-static-zero", 2, Some(0x001d), false),
+                edge_observe("peer-below-five", 3, Some(0x0201), false),
+                edge_query("peer-exact-five", 4),
+                edge_query("peer-static-max", 4),
+                edge_query("peer-static-zero", 4),
+                edge_check(4),
+            ],
+        ),
+        EdgeMode::DuplicatePeers => {
+            let peer = "peer-duplicate";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 10, 1),
+                Vec::new(),
+                vec![
+                    edge_restore(peer, 0, 5, true, 0, Some(0x0202)),
+                    edge_restore(peer, 0, 3, false, 0, Some(0x0201)),
+                    edge_check(0),
+                    StepSpec::ExportRestore {
+                        time: 2,
+                        probe_peer: "peer-duplicate-probe".to_string(),
+                        probe: edge_session(2, Some(0x0202), true),
+                        extra_pins: vec![
+                            (peer.to_string(), edge_pin(5, true, 2, Some(0x0202))),
+                            (peer.to_string(), edge_pin(1, true, 2, None)),
+                        ],
+                    },
+                    edge_check(2),
+                ],
+            )
+        }
+        EdgeMode::PeerIdExtremes => {
+            let empty = "";
+            let huge = format!("peer-huge-s{seed}-c{index}-{}", "x".repeat(4096));
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 10, 4),
+                Vec::new(),
+                vec![
+                    edge_observe(empty, 0, Some(0x0202), true),
+                    edge_query(empty, 1),
+                    edge_observe(&huge, 1, Some(0x0201), true),
+                    edge_query(&huge, 2),
+                    edge_restore(empty, 2, 3, false, 2, Some(0x0201)),
+                    edge_check(2),
+                ],
+            )
+        }
+        EdgeMode::RestoreBoundary => edge_spec(
+            seed,
+            index,
+            edge_mode,
+            edge_policy(0, 10, 6),
+            Vec::new(),
+            vec![
+                edge_restore("peer-restore-equal", 50, 5, true, 50, Some(0x0202)),
+                edge_restore("peer-restore-future", 50, 5, true, 51, Some(0x0202)),
+                edge_restore("peer-restore-empty", 50, 0, false, 0, None),
+                edge_restore("peer-restore-max-level", 50, 5, true, 0, Some(0x0202)),
+                edge_restore("peer-restore-bad-level", 50, 6, true, 0, Some(0x0202)),
+                edge_restore(
+                    "peer-restore-u64-equal",
+                    u64::MAX,
+                    5,
+                    true,
+                    u64::MAX,
+                    Some(0x0202),
+                ),
+                edge_check(u64::MAX),
+            ],
+        ),
+        EdgeMode::ExpiryExactBoundary => {
+            let at_zero = "peer-expiry-last-zero";
+            let at_one = "peer-expiry-last-one";
+            edge_spec(
+                seed,
+                index,
+                edge_mode,
+                edge_policy(0, 100, 4),
+                Vec::new(),
+                vec![
+                    edge_restore(at_zero, 0, 5, true, 0, Some(0x0202)),
+                    edge_restore(at_one, 1, 5, true, 1, Some(0x0202)),
+                    edge_query(at_zero, 99),
+                    edge_query(at_zero, 100),
+                    edge_query(at_one, 100),
+                    edge_query(at_one, 101),
+                    edge_query(at_one, 0),
+                    edge_check(101),
+                ],
+            )
+        }
+    }
+}
+
 fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> CaseSpec {
     let peer_count = 2 + rng.usize_below(3);
     let peers = (0..peer_count)
@@ -960,6 +1520,7 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> Ca
     CaseSpec {
         name: format!("s{seed}_c{index}"),
         time_mode,
+        edge_mode: None,
         policy,
         static_pins,
         steps,
@@ -973,7 +1534,11 @@ fn generated_case_json(
     reg: &SuiteRegistry,
     unobservable: bool,
 ) -> Value {
-    let spec = random_case(rng, seed, index, unobservable);
+    let spec = if index % 5 == 4 {
+        edge_case(seed, index, index / 5)
+    } else {
+        random_case(rng, seed, index, unobservable)
+    };
     let outcomes = simulate_case(&spec, reg);
     case_json(&spec, &outcomes)
 }
@@ -1267,33 +1832,140 @@ fn random_nego_suite(rng: &mut Rng) -> SuiteId {
     NEGO_POOL[rng.usize_below(NEGO_POOL.len())]
 }
 
+fn edge_nego_case(ordinal: usize) -> (Offer, Offer, SuiteId, &'static str) {
+    match ordinal % 12 {
+        0 => (
+            Offer::new(0, vec![0x001d]),
+            Offer::new(0, vec![0x001d]),
+            0x001d,
+            "nego_floor_min_zero",
+        ),
+        1 => (
+            Offer::new(5, vec![0x0202]),
+            Offer::new(5, vec![0x0202]),
+            0x0202,
+            "nego_floor_max_equal",
+        ),
+        2 => (
+            Offer::new(5, vec![0x0201]),
+            Offer::new(5, vec![0x0201]),
+            0x0201,
+            "nego_floor_max_blocks_level3",
+        ),
+        3 => (
+            Offer::new(0, vec![0x0202]),
+            Offer::new(5, vec![0x0202]),
+            0x0202,
+            "nego_floor_asymmetric_max",
+        ),
+        4 => (
+            Offer::new(0, vec![0x0000]),
+            Offer::new(0, vec![0x0000]),
+            0x0000,
+            "nego_unknown_suite_zero",
+        ),
+        5 => (
+            Offer::new(0, vec![0xffff]),
+            Offer::new(0, vec![0xffff]),
+            0xffff,
+            "nego_unknown_suite_u16_max",
+        ),
+        6 => (
+            Offer::new(5, vec![0xffff, 0x0202]),
+            Offer::new(5, vec![0xffff, 0x0202]),
+            0xffff,
+            "nego_unknown_u16_max_skipped",
+        ),
+        7 => (
+            Offer::new(6, vec![0x0202]),
+            Offer::new(5, vec![0x0202]),
+            0x0202,
+            "nego_min_level_above_max",
+        ),
+        8 => (
+            Offer::new(5, vec![0x0202]),
+            Offer::new(255, vec![0x0202]),
+            0x0202,
+            "nego_min_level_u8_max",
+        ),
+        9 => {
+            let mut suites = (0..63)
+                .map(|index| 0x1000 + index as SuiteId)
+                .collect::<Vec<_>>();
+            suites.push(0x001d);
+            (
+                Offer::new(0, suites.clone()),
+                Offer::new(0, suites),
+                0x001d,
+                "nego_exact_max_suites",
+            )
+        }
+        10 => {
+            let mut suites = (0..64)
+                .map(|index| 0x1000 + index as SuiteId)
+                .collect::<Vec<_>>();
+            suites.push(0x001d);
+            (
+                Offer::new(0, suites.clone()),
+                Offer::new(0, suites),
+                0x001d,
+                "nego_above_max_suites",
+            )
+        }
+        _ => (
+            Offer::new(0, vec![0xffff, 0xffff]),
+            Offer::new(0, vec![0xffff]),
+            0xffff,
+            "nego_duplicate_u16_max",
+        ),
+    }
+}
+
 fn generate_nego(rng: &mut Rng, count: usize, seed: u64, reg: &SuiteRegistry) -> Value {
     let mut expected_cases = Vec::with_capacity(count);
     let mut verify_cases = Vec::with_capacity(count);
     for index in 0..count {
-        let initiator = random_offer(rng);
-        let responder = random_offer(rng);
+        let edge = if index % 5 == 4 {
+            Some(edge_nego_case(index / 5))
+        } else {
+            None
+        };
+        let (initiator, responder, forced_actual, edge_mode) = match edge {
+            Some((initiator, responder, actual, mode)) => {
+                (initiator, responder, Some(actual), Some(mode))
+            }
+            None => (random_offer(rng), random_offer(rng), None, None),
+        };
         let expected_result = expected(&initiator, &responder, reg);
         let expected_ok = expected_result.as_ref().ok().copied();
-        let actual = match expected_ok {
-            Some(suite) if rng.percent(55) => suite,
-            _ => random_nego_suite(rng),
+        let actual = match forced_actual {
+            Some(suite) => suite,
+            None => match expected_ok {
+                Some(suite) if rng.percent(55) => suite,
+                _ => random_nego_suite(rng),
+            },
         };
         let verify_result = verify(&initiator, &responder, actual, reg);
         let name = format!("s{seed}_n{index}");
-        expected_cases.push(json!({
+        let mut expected_case = json!({
             "name": name,
             "initiator": offer_json(&initiator),
             "responder": offer_json(&responder),
             "result": nego_result_json(expected_result),
-        }));
-        verify_cases.push(json!({
+        });
+        let mut verify_case = json!({
             "name": name,
             "initiator": offer_json(&initiator),
             "responder": offer_json(&responder),
             "actual": suite_hex(actual),
             "result": nego_result_json(verify_result),
-        }));
+        });
+        if let Some(edge_mode) = edge_mode {
+            expected_case["edge_mode"] = json!(edge_mode);
+            verify_case["edge_mode"] = json!(edge_mode);
+        }
+        expected_cases.push(expected_case);
+        verify_cases.push(verify_case);
     }
     json!({
         "expected": expected_cases,

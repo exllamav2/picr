@@ -5,8 +5,12 @@ import process from "node:process";
 
 import {
   Action,
+  GlobalMinAboveMaxError,
   PinStore,
+  StaticPinAboveMaxError,
   SuiteRegistry,
+  ZeroCapacityError,
+  ZeroMaxAgeError,
   decodeOffer,
   encodeOffer,
   expected,
@@ -180,15 +184,49 @@ function compareStep(want: JsonValue, actual: JsonValue, context: string): void 
   }
 }
 
+function configErrorToJson(error: unknown): JsonValue {
+  if (error instanceof GlobalMinAboveMaxError) {
+    return { kind: "GlobalMinAboveMax", level: error.level };
+  }
+  if (error instanceof StaticPinAboveMaxError) {
+    return { kind: "StaticPinAboveMax", level: error.level };
+  }
+  if (error instanceof ZeroMaxAgeError) {
+    return { kind: "ZeroMaxAge" };
+  }
+  if (error instanceof ZeroCapacityError) {
+    return { kind: "ZeroCapacity" };
+  }
+  throw error;
+}
+
 function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
   const pinCase = asObject(value, "pin case");
   const name = asString(pinCase.name, "pin case name");
-  let store = new PinStore(makePolicy(pinCase.policy));
   const staticPins = asObject(pinCase.static_pins, `pin case ${name} static_pins`);
+  const steps = asArray(pinCase.steps, `pin case ${name} steps`);
+  let store: PinStore;
+  try {
+    store = new PinStore(makePolicy(pinCase.policy));
+  } catch (error) {
+    if (pinCase.policy_error === undefined) {
+      throw error;
+    }
+    compareStep(pinCase.policy_error, configErrorToJson(error), `pin case ${name} policy error`);
+    if (Object.keys(staticPins).length !== 0) {
+      throw new Error(`pin case ${name}: invalid-policy case has static pins`);
+    }
+    if (steps.length !== 0) {
+      throw new Error(`pin case ${name}: invalid-policy case has replay steps`);
+    }
+    return 0;
+  }
+  if (pinCase.policy_error !== undefined) {
+    throw new Error(`pin case ${name}: constructor unexpectedly accepted invalid policy`);
+  }
   for (const [peer, level] of Object.entries(staticPins)) {
     store.setStaticPin(peer, asNumber(level, `static pin for ${peer}`));
   }
-  const steps = asArray(pinCase.steps, `pin case ${name} steps`);
   for (const [index, stepItem] of steps.entries()) {
     const step = asObject(stepItem, `pin case ${name} step ${index}`);
     const op = asString(step.op, `pin case ${name} step ${index} op`);

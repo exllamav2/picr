@@ -67,7 +67,31 @@ def _policy(spec) -> picr.PinPolicy:
     )
 
 
+def _config_error_json(exc: picr.ConfigError) -> dict:
+    if isinstance(exc, picr.GlobalMinAboveMax):
+        return {"kind": "GlobalMinAboveMax", "level": exc.level}
+    if isinstance(exc, picr.StaticPinAboveMax):
+        return {"kind": "StaticPinAboveMax", "level": exc.level}
+    if isinstance(exc, picr.ZeroMaxAge):
+        return {"kind": "ZeroMaxAge"}
+    if isinstance(exc, picr.ZeroCapacity):
+        return {"kind": "ZeroCapacity"}
+    raise AssertionError(f"unsupported config error type {type(exc).__name__}")
+
+
 def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
+    if "policy_error" in case:
+        policy_error = case["policy_error"]
+        try:
+            picr.PinStore(_policy(case["policy"]))
+        except picr.ConfigError as exc:
+            tc.assertEqual(_config_error_json(exc), policy_error)
+        else:
+            tc.fail("pin store constructor unexpectedly accepted invalid policy")
+        tc.assertEqual(case["static_pins"], {})
+        tc.assertEqual(case["steps"], [])
+        return
+
     store = picr.PinStore(_policy(case["policy"]))
     for peer, level in case["static_pins"].items():
         store.set_static_pin(peer, level)

@@ -54,7 +54,13 @@ suite `0xfe00`. Each case has `name`, `comment`, `policy`,
 `policy` always has `global_min_pq_level`, `on_weakened`,
 `on_binding_lost`, `on_unknown_suite`, `max_age`, and `capacity`.
 The three action fields are `"Log"` or `"Refuse"`. `static_pins`
-maps a peer name to a required PQ level.
+maps a peer name to a required PQ level. Generated invalid-policy
+edge cases additionally carry `policy_error`, the exact store
+constructor error object (for example `{"kind":"ZeroMaxAge"}` or
+`{"kind":"ZeroCapacity"}`). When `policy_error` is present,
+`static_pins` must be empty, `steps` must be empty, and a replay
+must compare the constructor error exactly instead of building a
+store.
 
 Each step is one operation:
 
@@ -184,7 +190,28 @@ canonicalized as described above. Each case also records a
 `time_mode`: `small` keeps times below a few thousand,
 `near_u64_max` places `now`, `max_age`, and `last_refreshed` near
 2^64 - 1 to exercise the saturating arithmetic and the purge bound,
-and `backward` makes the clock step backwards much more often. Each
+and `backward` makes the clock step backwards much more often.
+Every fifth generated pin case instead uses `edge_values` and an
+`edge_mode` label. Edge-value cases are scripted rather than random:
+`zero_max_age_rejected` and `zero_capacity_rejected` compare exact
+constructor errors; the clock modes hit 0, 1, the u32 and u53
+boundaries (including 2^53 + 1, the first positive integer outside
+JavaScript's exact Number range), and the end of u64 for `now`,
+`last_refreshed`, and `max_age`; `backward_clock` moves time in
+reverse; `capacity_one` forces same-peer replacement, new-peer
+rejection, and exact-expiry purging in a one-record store;
+`floor_min`/`floor_max` compare levels 0 and 5 at equality and one
+below; `duplicate_peers` repeats restore entries for one peer,
+including inside `export_restore`; `peer_id_extremes` uses an empty
+peer id and a peer id over four thousand characters long;
+`restore_boundary` checks equality, future times, impossible levels,
+and u64 endpoints; and `expiry_exact_boundary` checks one second
+before and exactly at expiry. Every fifth generated negotiation case
+likewise carries an `edge_mode` label and uses deterministic offers
+covering minimum/maximum floors, unknown suite ids 0x0000 and
+0xffff, exact 64/65 suite-count boundaries, minimum PQ levels 6 and
+255, duplicate boundary suite ids, unknown-suite skipping, and a
+verify-time mismatch whose actual suite is 0xffff. Each
 `decode` entry has `hex`, `mutation`, and `result`; `mutation` is the
 generator's label for the byte-level mutation class, and `result` is
 either the decoded offer fields (`version`, `min_pq_level`, and
