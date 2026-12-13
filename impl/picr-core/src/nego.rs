@@ -16,6 +16,43 @@
 use crate::offer::{Offer, OfferError};
 use crate::suite::{SuiteId, SuiteRegistry};
 
+/// Evidence that the recompute-and-compare check passed when this token
+/// was produced.
+///
+/// There is no public constructor. The only public way to obtain this
+/// token is [`verify_binding`] or [`verify_binding_as`], and both return
+/// it only after the check succeeds. The suite inside is therefore the
+/// suite the check confirmed, not a separate host claim.
+///
+/// The token does not carry a transcript or connection freshness marker.
+/// It prevents accidentally writing a binding flag without running the
+/// check. It cannot prevent deliberate reuse across connections, so hosts
+/// must use the token returned by the check for the connection being
+/// observed.
+///
+/// ```compile_fail
+/// use picr_core::VerifiedBinding;
+/// // This does not compile outside the crate: the fields are private.
+/// let token = VerifiedBinding { suite: 0x001d, picr_version: 2 };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedBinding {
+    suite: SuiteId,
+    picr_version: u16,
+}
+
+impl VerifiedBinding {
+    /// The suite the check confirmed.
+    pub fn suite(&self) -> SuiteId {
+        self.suite
+    }
+
+    /// The PICR version in the verified offers.
+    pub fn picr_version(&self) -> u16 {
+        self.picr_version
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NegoError {
     InitiatorMalformed(OfferError),
@@ -43,27 +80,47 @@ pub fn expected(i: &Offer, r: &Offer, reg: &SuiteRegistry) -> Result<SuiteId, Ne
         .ok_or(NegoError::NoMutualSuite)
 }
 
-/// Check the transport's actual choice against `expected`. Returns the
-/// verified suite on success.
+/// Check the transport's actual choice against `expected` and return
+/// proof of the verified binding on success.
 ///
 /// Arguments are always (initiator's offer, responder's offer), whichever
-/// side calls it. Hosts should normally call [`verify_as`], which takes
-/// the local role and orders them correctly.
-pub fn verify(
+/// side calls it. Hosts should normally call [`verify_binding_as`], which
+/// takes the local role and orders them correctly.
+pub fn verify_binding(
     i: &Offer,
     r: &Offer,
     actual: SuiteId,
     reg: &SuiteRegistry,
-) -> Result<SuiteId, NegoError> {
+) -> Result<VerifiedBinding, NegoError> {
     let e = expected(i, r, reg)?;
     if e == actual {
-        Ok(e)
+        Ok(VerifiedBinding {
+            suite: e,
+            picr_version: i.picr_version,
+        })
     } else {
         Err(NegoError::Mismatch {
             expected: e,
             actual,
         })
     }
+}
+
+/// Check the transport's actual choice against `expected`. Returns the
+/// verified suite on success.
+///
+/// Arguments are always (initiator's offer, responder's offer), whichever
+/// side calls it. Hosts should normally call [`verify_as`], which takes
+/// the local role and orders them correctly. When the result will be fed
+/// to a [`crate::PinStore`], call [`verify_binding_as`] instead and keep
+/// its token.
+pub fn verify(
+    i: &Offer,
+    r: &Offer,
+    actual: SuiteId,
+    reg: &SuiteRegistry,
+) -> Result<SuiteId, NegoError> {
+    verify_binding(i, r, actual, reg).map(|binding| binding.suite())
 }
 
 impl std::fmt::Display for NegoError {
@@ -89,10 +146,30 @@ pub enum Role {
     Responder,
 }
 
+/// [`verify_binding`] from one side's point of view. Takes this host's
+/// own offer and the peer's, and puts them in initiator, responder order.
+/// Prefer this to calling `verify_binding` directly: passing
+/// `(mine, theirs)` on both sides makes the two peers check different
+/// things.
+pub fn verify_binding_as(
+    role: Role,
+    local: &Offer,
+    remote: &Offer,
+    actual: SuiteId,
+    reg: &SuiteRegistry,
+) -> Result<VerifiedBinding, NegoError> {
+    match role {
+        Role::Initiator => verify_binding(local, remote, actual, reg),
+        Role::Responder => verify_binding(remote, local, actual, reg),
+    }
+}
+
 /// [`verify`] from one side's point of view. Takes this host's own offer
 /// and the peer's, and puts them in initiator, responder order. Prefer
 /// this to calling `verify` directly: passing `(mine, theirs)` to
 /// `verify` on both sides makes the two peers check different things.
+/// When the result will be fed to a [`crate::PinStore`], call
+/// [`verify_binding_as`] instead and keep its token.
 pub fn verify_as(
     role: Role,
     local: &Offer,
@@ -100,8 +177,5 @@ pub fn verify_as(
     actual: SuiteId,
     reg: &SuiteRegistry,
 ) -> Result<SuiteId, NegoError> {
-    match role {
-        Role::Initiator => verify(local, remote, actual, reg),
-        Role::Responder => verify(remote, local, actual, reg),
-    }
+    verify_binding_as(role, local, remote, actual, reg).map(|binding| binding.suite())
 }

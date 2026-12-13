@@ -10,15 +10,17 @@ host transport carries the offers inside its authenticated handshake
 (a binding profile, spec §6) and does the key exchange. The crate
 answers two questions before the first application byte:
 
-1. `verify(initiator_offer, responder_offer, actual_suite, &registry)`:
-   did this handshake negotiate what both authenticated offers say it
-   should have? This is the recompute-and-compare check from spec §5.
-2. `PinStore::observe(&peer, &session, &registry)`: given the highest
-   PQ level this authenticated peer has actually run with us, and whether
-   it has bound its offer before, is this session weaker? Returns accept or refuse and the audit events
-   to store. This is the pin store from spec §7 and docs/research/011.
-   Before dialing, `required_pq_level` and `binding_expected` tell the
-   dialer what to insist on.
+1. `verify_binding(initiator_offer, responder_offer, actual_suite,
+   &registry)`: did this handshake negotiate what both authenticated
+   offers say it should have? On success it returns a `VerifiedBinding`
+   token. This is the recompute-and-compare check from spec §5.
+2. `PinStore::observe(&authenticated_peer, &session, &registry)`: given
+   the highest PQ level this authenticated peer has actually run with us,
+   and whether it has bound its offer before, is this session weaker?
+   Returns accept or refuse and the audit events to store. This is the
+   pin store from spec §7 and docs/research/011. Before dialing,
+   `required_pq_level` and `binding_expected` tell the dialer what to
+   insist on.
 
 Modules:
 
@@ -26,9 +28,48 @@ Modules:
   and the registry of their attributes (PQ level, hybrid or not).
   `SuiteRegistry::standard()` is the table to start from.
 - `offer`: `Offer` with a strict, injective encoding and validation.
-- `nego`: `expected`, `verify`, and `verify_as`, which takes this
-  host's role and puts the two offers in the right order for it.
-- `pin`: `PinStore`, `PinPolicy`, sessions, findings and audit events.
+- `nego`: `expected`, `verify`, and `verify_as`, plus `verify_binding`
+  and `verify_binding_as`. The `verify_binding` forms return the token
+  used as pin store evidence.
+- `pin`: `PinStore`, `PinPolicy`, typed session evidence, findings and
+  audit events.
+
+### Typed session evidence
+
+`verify` and `verify_as` keep their old suite return type for callers
+that only need the negotiation check. When the result will be fed to a
+pin store, call `verify_binding` or `verify_binding_as` instead. These
+are the only public producers of `VerifiedBinding`. `Session::bound`
+requires that token, and the token carries the verified suite. A session
+with a claimed binding but no suite, or with a suite the verifying
+registry does not know, cannot be constructed when verification and
+observation use the same registry. The pin store still checks its own
+registry, so a token verified under a different registry is ineffective
+when its suite is unknown there. Use `Session::unbound` when no binding
+was verified.
+
+Peer identity is typed separately. Transport adapter code calls
+`AuthenticatedPeer::authenticate_with(&key, check)`, where `check` is the
+transport's identity verification. The constructor borrows the key, so
+the caller still has it when authentication fails. `PinStore::observe`
+requires the resulting token. If the transport did not authenticate the
+identity, call `PinStore::observe_unauthenticated` with the peer label.
+That path applies global findings and neither reads nor writes per-peer
+state, exactly as the old unauthenticated session path did. Neither token
+carries connection freshness: use the `AuthenticatedPeer` and
+`VerifiedBinding` values produced for the connection being observed.
+
+Migration breakage is deliberate:
+
+- old `Session` struct literals do not compile; use `Session::bound` or
+  `Session::unbound`
+- `observe` no longer accepts a bare peer key; use an
+  `AuthenticatedPeer` or `observe_unauthenticated`
+- a legacy `binding_verified = true` input with no known suite has no
+  typed migration, because `verify` could never produce it; treating it
+  as unbound matches how the old logic decided findings and pin state
+
+See `picr-core/MIGRATION.md` for the old-to-new call pairs.
 
 ```
 cargo test -p picr-core

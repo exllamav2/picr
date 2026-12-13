@@ -50,8 +50,9 @@ them, and compare the result against the suite that actually ran.
 suite the responder also offered, that the shared registry knows, and
 whose post quantum level meets the larger of the two `min_pq_level`
 values. `verify` takes the offers in (initiator, responder) order on
-both sides, so hosts call `verify_as` with their own role and it puts
-them in that order. If the result does not match, the handshake aborts
+both sides. Rust hosts call `verify_binding_as` with their own role;
+it puts the offers in that order and returns the evidence token the pin
+store consumes. If the result does not match, the handshake aborts
 before any application data. Nothing is transmitted as a claim; the selection is
 recomputed, never signalled.
 
@@ -69,8 +70,8 @@ sequenceDiagram
     A->>B: Noise msg 1
     B->>A: msg 2 + responder offer (authenticated)
     A->>B: msg 3 + initiator offer (authenticated)
-    A->>A: verify_as(Initiator, own offer, peer offer, actual)
-    B->>B: verify_as(Responder, own offer, peer offer, actual)
+    A->>A: verify_binding_as(Initiator, own offer, peer offer, actual)
+    B->>B: verify_binding_as(Responder, own offer, peer offer, actual)
     alt offers match what ran
         A->>B: application data
     else stripped or tampered
@@ -95,11 +96,12 @@ remembers two things.
   bound its offer and later shows up without it is the stripped
   extension case.
 
-Each completed session is described to `PinStore::observe` by a
-`Session` record: the time, the suite that actually ran, whether the
-transport authenticated the peer identity, and whether `verify`
-passed. Sessions whose identity was not authenticated read and write
-no per peer state.
+In Rust each completed session is typed evidence:
+`Session::bound(time, binding)` when the binding check passed, or
+`Session::unbound(time, suite)` when it did not. `PinStore::observe`
+receives the peer identity in an `AuthenticatedPeer` token produced
+after transport authentication. `observe_unauthenticated` handles the
+remaining sessions, which read and write no per peer state.
 
 After every handshake the store may report findings. Exact names from
 `pin.rs`:

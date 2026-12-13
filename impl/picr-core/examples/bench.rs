@@ -20,13 +20,18 @@ fn key(i: usize) -> Key {
     k
 }
 
-fn sess(suite: SuiteId, bound: bool) -> Session {
-    Session {
-        time: NOW + 200,
-        identity_authenticated: true,
-        suite: Some(suite),
-        binding_verified: bound,
+fn sess(reg: &SuiteRegistry, suite: SuiteId, bound: bool) -> Session {
+    if bound {
+        let offer = Offer::new(0, vec![suite]);
+        let binding = verify_binding(&offer, &offer, suite, reg).expect("bench binding verifies");
+        Session::bound(NOW + 200, binding)
+    } else {
+        Session::unbound(NOW + 200, Some(suite))
     }
+}
+
+fn auth(key: Key) -> AuthenticatedPeer<Key> {
+    AuthenticatedPeer::authenticate_with(&key, |_| true).expect("bench peer is authenticated")
 }
 
 fn median(samples: &mut [f64]) -> f64 {
@@ -128,8 +133,8 @@ fn verify_bench() {
 
 fn observe_bench() {
     let reg = SuiteRegistry::standard();
-    let hybrid = sess(group::X25519_MLKEM768, true);
-    let classical = sess(group::X25519, false);
+    let hybrid = sess(&reg, group::X25519_MLKEM768, true);
+    let classical = sess(&reg, group::X25519, false);
     let k0 = key(0);
 
     let new_peer = |size: usize| {
@@ -137,17 +142,20 @@ fn observe_bench() {
         bench_store(size, 2_000, 200, true, BIG_CAPACITY, |st| {
             let k = key(next.get());
             next.set(next.get() + 1);
-            st.observe(&k, &hybrid, &reg);
+            let authenticated = auth(k);
+            st.observe(&authenticated, &hybrid, &reg);
         })
     };
     let accept = |size: usize| {
+        let authenticated = auth(k0);
         bench_store(size, 50_000, 1_000, true, BIG_CAPACITY, |st| {
-            st.observe(&k0, &hybrid, &reg);
+            st.observe(&authenticated, &hybrid, &reg);
         })
     };
     let weakened = |size: usize| {
+        let authenticated = auth(k0);
         bench_store(size, 20_000, 1_000, true, BIG_CAPACITY, |st| {
-            st.observe(&k0, &classical, &reg);
+            st.observe(&authenticated, &classical, &reg);
         })
     };
     println!("PinStore::observe, ns/op (median of {REPS} reps)");
@@ -166,7 +174,7 @@ fn observe_bench() {
 /// sample is one `observe`, not a batch.
 fn capacity_edge_bench() {
     let reg = SuiteRegistry::standard();
-    let s = sess(group::X25519_MLKEM768, true);
+    let s = sess(&reg, group::X25519_MLKEM768, true);
     let size = 100_000; // default PinPolicy::capacity
     let edge = |live: bool| {
         let policy = PinPolicy::default();
@@ -174,8 +182,9 @@ fn capacity_edge_bench() {
         for _ in 0..=REPS {
             let mut st = PinStore::new(policy.clone()).unwrap();
             fill(&mut st, size, live);
+            let authenticated = auth(key(size));
             let t = Instant::now();
-            let out = st.observe(&key(size), &s, &reg);
+            let out = st.observe(&authenticated, &s, &reg);
             black_box(&out);
             samples.push(t.elapsed().as_nanos() as f64);
         }

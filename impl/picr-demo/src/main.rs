@@ -226,11 +226,12 @@ impl fmt::Display for Abort {
 /// What one side can honestly claim about a completed handshake.
 struct Side {
     /// Noise finished and the remote static key matched the pinned key
-    /// for the expected peer identity. Nothing else counts.
-    authenticated: bool,
-    /// Both offers were present, decoded, and picr_core::verify
-    /// passed. False on the legacy path and on any abort.
-    binding_verified: bool,
+    /// for the expected peer identity. The token exists only when that
+    /// transport identity check passed.
+    peer: Option<AuthenticatedPeer<&'static str>>,
+    /// Both offers were present, decoded, and the recompute-and-compare
+    /// check passed. None on the legacy path and on any abort.
+    binding: Option<VerifiedBinding>,
 }
 
 /// What each side ended up holding after the wire exchange.
@@ -339,7 +340,7 @@ fn run(
     // The dialer's check: immediately after message 2, before message
     // 3 or any data. A present but malformed offer aborts with an
     // explicit reason; an absent offer is the distinct legacy path and
-    // leaves binding_verified false.
+    // leaves the session unbound.
     let init_peer_offer = if rbytes.is_empty() {
         None
     } else {
@@ -348,24 +349,26 @@ fn run(
             err,
         })?)
     };
-    let mut init_binding = false;
+    let mut init_binding = None;
     match (&init_offer, &init_peer_offer) {
-        (Some(mine), Some(theirs)) => match verify_as(Role::Initiator, mine, theirs, suite, reg) {
-            Ok(v) => {
-                println!(
-                    "{} check   : verify ok, expected == actual == {}",
-                    init.name,
-                    suite_label(v)
-                );
-                init_binding = true;
+        (Some(mine), Some(theirs)) => {
+            match verify_binding_as(Role::Initiator, mine, theirs, suite, reg) {
+                Ok(binding) => {
+                    println!(
+                        "{} check   : verify ok, expected == actual == {}",
+                        init.name,
+                        suite_label(binding.suite())
+                    );
+                    init_binding = Some(binding);
+                }
+                Err(err) => {
+                    return Err(Abort::Binding {
+                        side: init.name,
+                        err,
+                    });
+                }
             }
-            Err(err) => {
-                return Err(Abort::Binding {
-                    side: init.name,
-                    err,
-                });
-            }
-        },
+        }
         _ => println!(
             "{} check   : peer sent no offer (legacy path); binding stays unverified",
             init.name
@@ -383,24 +386,26 @@ fn run(
             err,
         })?)
     };
-    let mut resp_binding = false;
+    let mut resp_binding = None;
     match (&resp_offer, &resp_peer_offer) {
-        (Some(mine), Some(theirs)) => match verify_as(Role::Responder, mine, theirs, suite, reg) {
-            Ok(v) => {
-                println!(
-                    "{} check   : verify ok, expected == actual == {}",
-                    resp.name,
-                    suite_label(v)
-                );
-                resp_binding = true;
+        (Some(mine), Some(theirs)) => {
+            match verify_binding_as(Role::Responder, mine, theirs, suite, reg) {
+                Ok(binding) => {
+                    println!(
+                        "{} check   : verify ok, expected == actual == {}",
+                        resp.name,
+                        suite_label(binding.suite())
+                    );
+                    resp_binding = Some(binding);
+                }
+                Err(err) => {
+                    return Err(Abort::Binding {
+                        side: resp.name,
+                        err,
+                    });
+                }
             }
-            Err(err) => {
-                return Err(Abort::Binding {
-                    side: resp.name,
-                    err,
-                });
-            }
-        },
+        }
         _ => println!(
             "{} check   : peer sent no offer (legacy path); binding stays unverified",
             resp.name
@@ -413,16 +418,26 @@ fn run(
     // here, exactly like a libp2p peer-ID check.
     let init_remote = ih.get_remote_static().unwrap_or_default().to_vec();
     let resp_remote = rh.get_remote_static().unwrap_or_default().to_vec();
-    let init_auth = ih.is_handshake_finished()
-        && init
-            .known_keys
-            .get(init_peer)
-            .is_some_and(|k| k.as_slice() == init_remote.as_slice());
-    let resp_auth = rh.is_handshake_finished()
-        && resp
-            .known_keys
-            .get(resp_peer)
-            .is_some_and(|k| k.as_slice() == resp_remote.as_slice());
+    let init_authenticated = if ih.is_handshake_finished() {
+        AuthenticatedPeer::authenticate_with(&init_peer, |expected| {
+            init.known_keys
+                .get(*expected)
+                .is_some_and(|k| k.as_slice() == init_remote.as_slice())
+        })
+    } else {
+        None
+    };
+    let resp_authenticated = if rh.is_handshake_finished() {
+        AuthenticatedPeer::authenticate_with(&resp_peer, |expected| {
+            resp.known_keys
+                .get(*expected)
+                .is_some_and(|k| k.as_slice() == resp_remote.as_slice())
+        })
+    } else {
+        None
+    };
+    let init_auth = init_authenticated.is_some();
+    let resp_auth = resp_authenticated.is_some();
 
     println!("handshake  : {} complete", suite_params(suite));
     println!(
@@ -439,20 +454,20 @@ fn run(
     Ok(Done {
         suite,
         init: Side {
-            authenticated: init_auth,
-            binding_verified: init_binding,
+            peer: init_authenticated,
+            binding: init_binding,
         },
         resp: Side {
-            authenticated: resp_auth,
-            binding_verified: resp_binding,
+            peer: resp_authenticated,
+            binding: resp_binding,
         },
     })
 }
 
 // Feed one completed handshake into the host's PinStore for the peer
-// and print the verdict plus every audit event. Honest Session
-// evidence only: the suite snow actually ran, true identity
-// authentication, and a binding flag that is never synthesized.
+// and print the verdict plus every audit event. The session evidence is
+// the suite snow actually ran, the identity token produced by the Noise
+// identity check, and the binding token returned by verification.
 fn settle(
     host: &mut Host,
     peer: &'static str,
@@ -461,23 +476,24 @@ fn settle(
     time: Time,
     reg: &SuiteRegistry,
 ) -> Verdict {
-    let s = Session {
-        time,
-        identity_authenticated: side.authenticated,
-        suite: Some(suite),
-        binding_verified: side.binding_verified,
+    let s = side.binding.map_or_else(
+        || Session::unbound(time, Some(suite)),
+        |binding| Session::bound(time, binding),
+    );
+    let out = match &side.peer {
+        Some(authenticated) => host.pins.observe(authenticated, &s, reg),
+        None => host.pins.observe_unauthenticated(&peer, &s, reg),
     };
-    let out = host.pins.observe(&peer, &s, reg);
     println!(
         "{} pins    : {} -> {:?} (auth={} suite={} binding={})",
         host.name,
         peer,
         out.verdict,
-        s.identity_authenticated,
-        s.suite
+        side.peer.is_some(),
+        s.suite()
             .map(|x| format!("{x:#06x}"))
             .unwrap_or_else(|| "none".into()),
-        s.binding_verified
+        s.binding_verified()
     );
     if out.events.is_empty() {
         println!("  audit    : (none)");
@@ -516,6 +532,9 @@ fn show_kind(k: &EventKind) -> String {
         EventKind::StoreFull => "store full, peer not pinned".into(),
         EventKind::Unauthenticated => {
             "identity not authenticated; no per-peer state read or written".into()
+        }
+        EventKind::TransportUnobserved => {
+            "transport cannot report the suite; peer record untouched".into()
         }
     }
 }

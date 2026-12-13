@@ -26,13 +26,22 @@ fn registry() -> SuiteRegistry {
     ])
 }
 
-fn session(time: Time, suite: Option<SuiteId>, authenticated: bool, binding: bool) -> Session {
-    Session {
-        time,
-        identity_authenticated: authenticated,
-        suite,
-        binding_verified: binding,
+fn binding_for(reg: &SuiteRegistry, suite: SuiteId) -> VerifiedBinding {
+    let offer = Offer::new(0, vec![suite]);
+    verify_binding(&offer, &offer, suite, reg).expect("test binding must verify")
+}
+
+fn session(reg: &SuiteRegistry, time: Time, suite: Option<SuiteId>, binding: bool) -> Session {
+    if binding {
+        let suite = suite.expect("a bound test session needs a suite");
+        Session::bound(time, binding_for(reg, suite))
+    } else {
+        Session::unbound(time, suite)
     }
+}
+
+fn auth_peer<K: Clone>(key: K) -> AuthenticatedPeer<K> {
+    AuthenticatedPeer::authenticate_with(&key, |_| true).expect("test peer is authenticated")
 }
 
 fn snapshot(store: &TestStore) -> BTreeMap<&'static str, Pin> {
@@ -449,6 +458,31 @@ fn verify_as_places_local_and_remote_offers_in_role_order() {
 }
 
 #[test]
+fn authenticated_peer_result_follows_transport_check_and_caller_keeps_key() {
+    let key = String::from("peer");
+    assert!(AuthenticatedPeer::authenticate_with(&key, |_| false).is_none());
+    assert_eq!(key, "peer");
+    let authenticated = AuthenticatedPeer::authenticate_with(&key, |candidate| candidate == &key)
+        .expect("matching transport check authenticates");
+    assert_eq!(authenticated.key(), &key);
+}
+
+#[test]
+fn verified_binding_carries_verified_suite_and_picr_version() {
+    let reg = registry();
+    let initiator = Offer::new(0, vec![HYBRID5, HYBRID3]);
+    let responder = Offer::new(0, vec![HYBRID3, HYBRID5]);
+
+    let binding = verify_binding_as(Role::Initiator, &initiator, &responder, HYBRID5, &reg)
+        .expect("matching suite must verify");
+    assert_eq!(binding.suite(), HYBRID5);
+    assert_eq!(binding.picr_version(), PICR_VERSION);
+    let session = Session::bound(7, binding);
+    assert_eq!(session.suite(), Some(HYBRID5));
+    assert!(session.binding_verified());
+}
+
+#[test]
 fn pin_unauthenticated_session_touches_no_state_but_global_floor_refuses() {
     let reg = registry();
     let policy = PinPolicy {
@@ -457,18 +491,18 @@ fn pin_unauthenticated_session_touches_no_state_but_global_floor_refuses() {
     };
     let mut store = new_store(policy);
 
-    let unauthenticated_strong = session(0, Some(HYBRID3), false, false);
-    let outcome = store.observe(&"peer", &unauthenticated_strong, &reg);
+    let unauthenticated_strong = session(&reg, 0, Some(HYBRID3), false);
+    let outcome = store.observe_unauthenticated(&"peer", &unauthenticated_strong, &reg);
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(kinds(&outcome), vec![EventKind::Unauthenticated]);
     assert!(store.is_empty());
 
-    let authenticated_strong = session(1, Some(HYBRID3), true, false);
-    store.observe(&"peer", &authenticated_strong, &reg);
+    let authenticated_strong = session(&reg, 1, Some(HYBRID3), false);
+    store.observe(&auth_peer("peer"), &authenticated_strong, &reg);
     let before = snapshot(&store);
 
-    let unauthenticated_weak = session(2, Some(CLASSICAL), false, false);
-    let outcome = store.observe(&"peer", &unauthenticated_weak, &reg);
+    let unauthenticated_weak = session(&reg, 2, Some(CLASSICAL), false);
+    let outcome = store.observe_unauthenticated(&"peer", &unauthenticated_weak, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(
         kinds(&outcome),
@@ -492,13 +526,13 @@ fn pin_static_pin_is_not_applied_to_unauthenticated_sessions() {
     let mut store = new_store(PinPolicy::default());
     store.set_static_pin("peer", 5).unwrap();
 
-    let unauthenticated = session(0, Some(CLASSICAL), false, false);
-    let outcome = store.observe(&"peer", &unauthenticated, &reg);
+    let unauthenticated = session(&reg, 0, Some(CLASSICAL), false);
+    let outcome = store.observe_unauthenticated(&"peer", &unauthenticated, &reg);
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(kinds(&outcome), vec![EventKind::Unauthenticated]);
 
-    let authenticated = session(1, Some(CLASSICAL), true, false);
-    let outcome = store.observe(&"peer", &authenticated, &reg);
+    let authenticated = session(&reg, 1, Some(CLASSICAL), false);
+    let outcome = store.observe(&auth_peer("peer"), &authenticated, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(
         finding_actions(&outcome),
@@ -521,22 +555,22 @@ fn pin_level_zero_without_binding_is_not_evidence() {
         ..PinPolicy::default()
     });
 
-    let classical = session(0, Some(CLASSICAL), true, false);
-    let outcome = store.observe(&"peer", &classical, &reg);
+    let classical = session(&reg, 0, Some(CLASSICAL), false);
+    let outcome = store.observe(&auth_peer("peer"), &classical, &reg);
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert!(outcome.events.is_empty());
     assert!(store.is_empty());
 
-    let first_pq = session(1, Some(HYBRID1), true, false);
-    store.observe(&"peer", &first_pq, &reg);
+    let first_pq = session(&reg, 1, Some(HYBRID1), false);
+    store.observe(&auth_peer("peer"), &first_pq, &reg);
     assert_eq!(store.pin(&"peer", 1).unwrap().last_refreshed, 1);
 
-    let classical_later = session(5, Some(CLASSICAL), true, false);
-    store.observe(&"peer", &classical_later, &reg);
+    let classical_later = session(&reg, 5, Some(CLASSICAL), false);
+    store.observe(&auth_peer("peer"), &classical_later, &reg);
     assert_eq!(store.pin(&"peer", 9).unwrap().last_refreshed, 1);
 
-    let at_expiry = session(11, Some(HYBRID1), true, false);
-    let outcome = store.observe(&"peer", &at_expiry, &reg);
+    let at_expiry = session(&reg, 11, Some(HYBRID1), false);
+    let outcome = store.observe(&auth_peer("peer"), &at_expiry, &reg);
     assert!(kinds(&outcome).iter().any(|kind| matches!(
         kind,
         EventKind::Expired {
@@ -554,17 +588,17 @@ fn pin_pq_session_without_binding_refreshes_watermark() {
         ..PinPolicy::default()
     });
 
-    let first = session(0, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"peer", &first, &reg);
+    let first = session(&reg, 0, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("peer"), &first, &reg);
     assert_eq!(kinds(&outcome), vec![EventKind::Raised { from: 0, to: 3 }]);
 
-    let refresh = session(50, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"peer", &refresh, &reg);
+    let refresh = session(&reg, 50, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("peer"), &refresh, &reg);
     assert!(outcome.events.is_empty());
     assert_eq!(store.pin(&"peer", 50).unwrap().last_refreshed, 50);
 
-    let later = session(101, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"peer", &later, &reg);
+    let later = session(&reg, 101, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("peer"), &later, &reg);
     assert!(
         !kinds(&outcome)
             .iter()
@@ -578,8 +612,8 @@ fn pin_binding_is_evidence_independently_of_pq_level() {
     let reg = registry();
     let mut store = new_store(PinPolicy::default());
 
-    let classical_bound = session(0, Some(CLASSICAL), true, true);
-    let outcome = store.observe(&"classical-peer", &classical_bound, &reg);
+    let classical_bound = session(&reg, 0, Some(CLASSICAL), true);
+    let outcome = store.observe(&auth_peer("classical-peer"), &classical_bound, &reg);
     assert_eq!(kinds(&outcome), vec![EventKind::BindingPinned]);
     assert_eq!(
         store.pin(&"classical-peer", 0),
@@ -591,13 +625,13 @@ fn pin_binding_is_evidence_independently_of_pq_level() {
         })
     );
 
-    let pq_unbound = session(1, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"pq-peer", &pq_unbound, &reg);
+    let pq_unbound = session(&reg, 1, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("pq-peer"), &pq_unbound, &reg);
     assert_eq!(kinds(&outcome), vec![EventKind::Raised { from: 0, to: 3 }]);
     assert!(!store.pin(&"pq-peer", 1).unwrap().binding);
 
-    let pq_bound = session(2, Some(HYBRID3), true, true);
-    let outcome = store.observe(&"pq-peer", &pq_bound, &reg);
+    let pq_bound = session(&reg, 2, Some(HYBRID3), true);
+    let outcome = store.observe(&auth_peer("pq-peer"), &pq_bound, &reg);
     assert_eq!(kinds(&outcome), vec![EventKind::BindingPinned]);
     assert!(store.pin(&"pq-peer", 2).unwrap().binding);
 }
@@ -610,19 +644,35 @@ fn pin_bound_classical_refreshes_level_zero_binding_pin() {
         ..PinPolicy::default()
     });
 
-    store.observe(&"peer", &session(0, Some(CLASSICAL), true, true), &reg);
-    let unbound = store.observe(&"peer", &session(1, Some(CLASSICAL), true, false), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(CLASSICAL), true),
+        &reg,
+    );
+    let unbound = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(CLASSICAL), false),
+        &reg,
+    );
     assert_eq!(
         finding_actions(&unbound),
         vec![(Finding::BindingLost, Action::Log)]
     );
     assert_eq!(store.pin(&"peer", 1).unwrap().last_refreshed, 0);
 
-    let bound = store.observe(&"peer", &session(5, Some(CLASSICAL), true, true), &reg);
+    let bound = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 5, Some(CLASSICAL), true),
+        &reg,
+    );
     assert!(bound.events.is_empty());
     assert_eq!(store.pin(&"peer", 5).unwrap().last_refreshed, 5);
 
-    let live = store.observe(&"peer", &session(14, Some(CLASSICAL), true, true), &reg);
+    let live = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 14, Some(CLASSICAL), true),
+        &reg,
+    );
     assert!(
         !kinds(&live)
             .iter()
@@ -638,14 +688,26 @@ fn pin_bound_session_below_watermark_is_not_a_finding_and_does_not_refresh() {
         ..PinPolicy::default()
     });
 
-    store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
     // Both offers were authenticated, so classical here is the peers'
     // honest choice (for example the initiator prefers it), not a downgrade.
-    let low_bound = store.observe(&"peer", &session(5, Some(CLASSICAL), true, true), &reg);
+    let low_bound = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 5, Some(CLASSICAL), true),
+        &reg,
+    );
     assert_eq!(kinds(&low_bound), vec![EventKind::BindingPinned]);
     assert_eq!(store.pin(&"peer", 5).unwrap().last_refreshed, 0);
 
-    let at_expiry = store.observe(&"peer", &session(10, Some(HYBRID3), true, false), &reg);
+    let at_expiry = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 10, Some(HYBRID3), false),
+        &reg,
+    );
     assert_eq!(
         kinds(&at_expiry),
         vec![
@@ -670,11 +732,11 @@ fn pin_binding_lost_is_logged_but_still_refreshes_when_logged() {
         ..PinPolicy::default()
     });
 
-    let bound = session(0, Some(HYBRID3), true, true);
-    store.observe(&"peer", &bound, &reg);
+    let bound = session(&reg, 0, Some(HYBRID3), true);
+    store.observe(&auth_peer("peer"), &bound, &reg);
 
-    let unbound = session(50, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"peer", &unbound, &reg);
+    let unbound = session(&reg, 50, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("peer"), &unbound, &reg);
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(
         kinds(&outcome),
@@ -695,12 +757,12 @@ fn pin_binding_lost_refuse_prevents_refresh() {
         ..PinPolicy::default()
     });
 
-    let bound = session(0, Some(HYBRID3), true, true);
-    store.observe(&"peer", &bound, &reg);
+    let bound = session(&reg, 0, Some(HYBRID3), true);
+    store.observe(&auth_peer("peer"), &bound, &reg);
     let before = snapshot(&store);
 
-    let unbound = session(50, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"peer", &unbound, &reg);
+    let unbound = session(&reg, 50, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("peer"), &unbound, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(
         kinds(&outcome),
@@ -721,13 +783,13 @@ fn pin_refused_session_changes_nothing() {
         ..PinPolicy::default()
     });
 
-    let first = session(0, Some(HYBRID3), true, false);
-    store.observe(&"peer", &first, &reg);
+    let first = session(&reg, 0, Some(HYBRID3), false);
+    store.observe(&auth_peer("peer"), &first, &reg);
     let before = snapshot(&store);
 
     // Unbound: a bound, verified session below the pin is never a finding.
-    let weakened = session(1, Some(HYBRID1), true, false);
-    let outcome = store.observe(&"peer", &weakened, &reg);
+    let weakened = session(&reg, 1, Some(HYBRID1), false);
+    let outcome = store.observe(&auth_peer("peer"), &weakened, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(
         kinds(&outcome),
@@ -751,12 +813,12 @@ fn pin_refused_session_does_not_delete_stale_record() {
         ..PinPolicy::default()
     });
 
-    let first = session(0, Some(HYBRID3), true, false);
-    store.observe(&"peer", &first, &reg);
+    let first = session(&reg, 0, Some(HYBRID3), false);
+    store.observe(&auth_peer("peer"), &first, &reg);
     let before = snapshot(&store);
 
-    let refused = session(10, Some(CLASSICAL), true, false);
-    let outcome = store.observe(&"peer", &refused, &reg);
+    let refused = session(&reg, 10, Some(CLASSICAL), false);
+    let outcome = store.observe(&auth_peer("peer"), &refused, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(snapshot(&store), before);
 }
@@ -769,11 +831,11 @@ fn pin_lazy_expiry_deletes_record_and_reports_post_expiry() {
         ..PinPolicy::default()
     });
 
-    let first = session(0, Some(HYBRID3), true, false);
-    store.observe(&"peer", &first, &reg);
+    let first = session(&reg, 0, Some(HYBRID3), false);
+    store.observe(&auth_peer("peer"), &first, &reg);
 
-    let expired_contact = session(10, Some(CLASSICAL), true, false);
-    let outcome = store.observe(&"peer", &expired_contact, &reg);
+    let expired_contact = session(&reg, 10, Some(CLASSICAL), false);
+    let outcome = store.observe(&auth_peer("peer"), &expired_contact, &reg);
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(
         kinds(&outcome),
@@ -804,8 +866,16 @@ fn pin_post_expiry_below_prior_is_always_logged_not_refused() {
         ..PinPolicy::default()
     });
 
-    store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
-    let outcome = store.observe(&"peer", &session(10, Some(HYBRID1), true, false), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    let outcome = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 10, Some(HYBRID1), false),
+        &reg,
+    );
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(
         kinds(&outcome),
@@ -836,11 +906,27 @@ fn pin_capacity_purges_stale_records_before_accepting_new_peer() {
         ..PinPolicy::default()
     });
 
-    store.observe(&"old", &session(0, Some(HYBRID3), true, false), &reg);
-    store.observe(&"live", &session(0, Some(HYBRID3), true, false), &reg);
-    store.observe(&"live", &session(9, Some(HYBRID3), true, false), &reg);
+    store.observe(
+        &auth_peer("old"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    store.observe(
+        &auth_peer("live"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    store.observe(
+        &auth_peer("live"),
+        &session(&reg, 9, Some(HYBRID3), false),
+        &reg,
+    );
 
-    let outcome = store.observe(&"new", &session(10, Some(HYBRID3), true, false), &reg);
+    let outcome = store.observe(
+        &auth_peer("new"),
+        &session(&reg, 10, Some(HYBRID3), false),
+        &reg,
+    );
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(outcome.events.len(), 2);
     assert_eq!(outcome.events[0].peer, "old");
@@ -872,11 +958,15 @@ fn pin_capacity_never_evicts_live_pin_and_emits_store_full() {
         ..PinPolicy::default()
     });
 
-    store.observe(&"first", &session(0, Some(HYBRID3), true, false), &reg);
+    store.observe(
+        &auth_peer("first"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
     let before = snapshot(&store);
 
-    let newcomer = session(1, Some(HYBRID3), true, false);
-    let outcome = store.observe(&"new", &newcomer, &reg);
+    let newcomer = session(&reg, 1, Some(HYBRID3), false);
+    let outcome = store.observe(&auth_peer("new"), &newcomer, &reg);
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(outcome.events.len(), 1);
     assert_eq!(outcome.events[0].peer, "new");
@@ -896,7 +986,11 @@ fn pin_reset_deletes_record_but_leaves_static_pin() {
     let mut store = new_store(PinPolicy::default());
     store.set_static_pin("peer", 2).unwrap();
 
-    store.observe(&"peer", &session(0, Some(HYBRID3), true, true), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), true),
+        &reg,
+    );
     let reset = store.reset(&"peer", 5);
     assert_eq!(
         reset,
@@ -915,7 +1009,11 @@ fn pin_reset_deletes_record_but_leaves_static_pin() {
     assert!(store.is_empty());
     assert_eq!(store.required_pq_level(&"peer", 5), 2);
 
-    let outcome = store.observe(&"peer", &session(6, Some(CLASSICAL), true, false), &reg);
+    let outcome = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 6, Some(CLASSICAL), false),
+        &reg,
+    );
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(
         finding_actions(&outcome),
@@ -937,7 +1035,11 @@ fn pin_static_pin_violation_always_refuses() {
     store.set_static_pin("peer", 2).unwrap();
 
     for time in [0, 1_000_000] {
-        let outcome = store.observe(&"peer", &session(time, Some(HYBRID1), true, false), &reg);
+        let outcome = store.observe(
+            &auth_peer("peer"),
+            &session(&reg, time, Some(HYBRID1), false),
+            &reg,
+        );
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert_eq!(
             kinds(&outcome),
@@ -966,7 +1068,11 @@ fn pin_required_pq_level_and_binding_expected_use_live_state() {
     assert_eq!(store.required_pq_level(&"stranger", 0), 1);
     assert!(!store.binding_expected(&"stranger", 0));
 
-    store.observe(&"peer", &session(0, Some(HYBRID3), true, true), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), true),
+        &reg,
+    );
     assert_eq!(store.required_pq_level(&"peer", 1), 3);
     assert!(store.binding_expected(&"peer", 1));
 
@@ -1068,14 +1174,30 @@ fn pin_last_refreshed_never_moves_backwards() {
         ..PinPolicy::default()
     });
 
-    store.observe(&"peer", &session(0, Some(HYBRID3), true, false), &reg);
-    store.observe(&"peer", &session(90, Some(HYBRID3), true, false), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 90, Some(HYBRID3), false),
+        &reg,
+    );
     assert_eq!(store.pin(&"peer", 90).unwrap().last_refreshed, 90);
 
-    store.observe(&"peer", &session(50, Some(HYBRID3), true, false), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 50, Some(HYBRID3), false),
+        &reg,
+    );
     assert_eq!(store.pin(&"peer", 90).unwrap().last_refreshed, 90);
 
-    let outcome = store.observe(&"peer", &session(149, Some(HYBRID3), true, false), &reg);
+    let outcome = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 149, Some(HYBRID3), false),
+        &reg,
+    );
     assert!(
         !kinds(&outcome)
             .iter()
@@ -1090,7 +1212,7 @@ fn pin_unknown_suite_is_level_zero() {
     let mut store = new_store(PinPolicy::default());
 
     for (peer, suite) in [("unbound-unknown", Some(UNKNOWN)), ("unbound-none", None)] {
-        let outcome = store.observe(&peer, &session(0, suite, true, false), &reg);
+        let outcome = store.observe(&auth_peer(peer), &session(&reg, 0, suite, false), &reg);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert_eq!(
             kinds(&outcome),
@@ -1102,26 +1224,24 @@ fn pin_unknown_suite_is_level_zero() {
         assert!(store.pin(&peer, 0).is_none());
     }
 
-    for (peer, suite) in [("bound-unknown", Some(UNKNOWN)), ("bound-none", None)] {
-        let outcome = store.observe(&peer, &session(1, suite, true, true), &reg);
-        assert_eq!(outcome.verdict, Verdict::Accept);
-        // verify() cannot pass on a suite the registry does not know, so a
-        // claimed binding here is a host bug and is treated as unbound.
-        assert_eq!(
-            kinds(&outcome),
-            vec![EventKind::Finding {
-                finding: Finding::SuiteUnknown,
-                action: Action::Log,
-            }]
-        );
-        assert!(store.pin(&peer, 1).is_none());
-    }
+    // The old API's bound-unknown and bound-none inputs cannot be built:
+    // verification refuses the unknown suite, and no token exists for a
+    // missing suite. The old logic already decided findings and pin state as if they were unbound.
+    let unknown_offer = Offer::new(0, vec![UNKNOWN]);
+    assert_eq!(
+        verify_binding(&unknown_offer, &unknown_offer, UNKNOWN, &reg),
+        Err(NegoError::NoMutualSuite)
+    );
 
     let mut refusing = new_store(PinPolicy {
         on_unknown_suite: Action::Refuse,
         ..PinPolicy::default()
     });
-    let outcome = refusing.observe(&"peer", &session(0, Some(UNKNOWN), true, true), &reg);
+    let outcome = refusing.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(UNKNOWN), false),
+        &reg,
+    );
     assert_eq!(outcome.verdict, Verdict::Refuse);
     assert_eq!(
         finding_actions(&outcome),
@@ -1135,8 +1255,16 @@ fn pin_suite_weakened_reports_exact_levels() {
     let reg = registry();
     let mut store = new_store(PinPolicy::default());
 
-    store.observe(&"peer", &session(0, Some(HYBRID5), true, false), &reg);
-    let outcome = store.observe(&"peer", &session(1, Some(HYBRID1), true, false), &reg);
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID5), false),
+        &reg,
+    );
+    let outcome = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(HYBRID1), false),
+        &reg,
+    );
     assert_eq!(outcome.verdict, Verdict::Accept);
     assert_eq!(
         kinds(&outcome),
@@ -1157,9 +1285,9 @@ fn pin_suite_weakened_reports_exact_levels() {
 fn pin_audit_events_carry_session_context() {
     let reg = registry();
     let mut store = new_store(PinPolicy::default());
-    let bound = session(42, Some(HYBRID3), true, true);
+    let bound = session(&reg, 42, Some(HYBRID3), true);
 
-    let outcome = store.observe(&"peer", &bound, &reg);
+    let outcome = store.observe(&auth_peer("peer"), &bound, &reg);
     assert_eq!(outcome.events.len(), 2);
     for event in &outcome.events {
         assert_eq!(event.peer, "peer");

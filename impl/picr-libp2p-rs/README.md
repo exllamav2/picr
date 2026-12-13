@@ -25,10 +25,11 @@ stream)`, and before muxer negotiation, the wrapper:
 3. maps the protocol id to a PICR suite;
 4. for `/tls/1.0.0`, reads the negotiated key exchange group from the
    `libp2p-tls` stream through rustls;
-5. calls `PinStore::observe` with `identity_authenticated: true` and
-   `binding_verified: false` (true is only correct because Noise and
-   TLS prove the `PeerId`; do not wrap a plaintext or other
-   non authenticating upgrade with `PicrSecurity`);
+5. builds an `AuthenticatedPeer` from the returned `PeerId` and calls
+   `PinStore::observe` with `Session::unbound` (the authenticated
+   mapping is only correct because Noise and TLS prove the `PeerId`;
+   do not wrap a plaintext or other non authenticating upgrade with
+   `PicrSecurity`);
 6. queues the audit events on the shared handle; and
 7. returns a `PicrError::Refused` upgrade error on `Verdict::Refuse`,
    which closes the connection before the muxer and before application
@@ -178,10 +179,10 @@ that can be patched around in this crate.
 ### No binding exists
 
 Current rust-libp2p Noise does not carry a PICR offer in
-`NoiseHandshakePayload`, does not run `verify_as` inside the XX message
-sequence, and does not surface a verification result or the remote Noise
-extensions. TLS has no PICR BP-T or BP-C profile either. Therefore this
-wrapper always reports `binding_verified: false`.
+`NoiseHandshakePayload`, does not run `verify_binding_as` inside the XX
+message sequence, and does not surface a verification result or the
+remote Noise extensions. TLS has no PICR BP-T or BP-C profile either.
+Therefore this wrapper always uses `Session::unbound`.
 
 Consequences:
 

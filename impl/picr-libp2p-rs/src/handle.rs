@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libp2p::PeerId;
 use picr_core::{
-    AuditEvent, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteRegistry, Time, group,
+    AuditEvent, AuthenticatedPeer, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId,
+    SuiteRegistry, Time, group,
 };
 
 use crate::SessionEvidence;
@@ -226,14 +227,23 @@ impl PicrHandle {
     /// Observe one authenticated session whose transport cannot report a
     /// key-exchange suite. Use this only after the transport itself has
     /// authenticated `peer`; never use it for plaintext or self-described
-    /// identities. The session is recorded unbound because no current
-    /// rust-libp2p bypassing transport carries and verifies PICR offers.
+    /// identities. The session is recorded unobservable because quinn
+    /// cannot report which key exchange group ran.
     ///
-    /// Call this exactly once per session. The suite is `None`, so the
-    /// store treats the session as level 0 and reports `SuiteUnknown`,
-    /// but the session cannot create or refresh a learned pin.
+    /// Call this exactly once per session. The store counts the session
+    /// as level 0 for floors and reports `SuiteUnknown` plus a
+    /// `TransportUnobserved` marker, but it never reads or writes the
+    /// peer's learned record for it.
     pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
-        self.observe_suite(peer, None)
+        let session = picr_core::Session::unobservable(self.now());
+        let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+            .expect("the QUIC handshake authenticated this peer");
+        let mut shared = lock(&self.shared);
+        let outcome = shared
+            .store
+            .observe(&authenticated, &session, &self.registry);
+        shared.events.extend(outcome.events.iter().cloned());
+        outcome
     }
 
     pub(crate) fn observe<E>(
@@ -249,17 +259,18 @@ impl PicrHandle {
     }
 
     fn observe_suite(&self, peer: &PeerId, suite: Option<SuiteId>) -> picr_core::Outcome<PeerId> {
-        let session = Session {
-            time: self.now(),
-            identity_authenticated: true,
-            suite,
-            // rust-libp2p 0.57.1 does not carry PICR offers in Noise,
-            // TLS or QUIC and does not surface a verification result. No
-            // binding exists for this wrapper to report.
-            binding_verified: false,
-        };
+        // The inner Noise, TLS or QUIC upgrade returned this peer identity
+        // only after authenticating it. rust-libp2p 0.57.1 does not carry
+        // PICR offers in those handshakes and does not surface a
+        // verification result, so the session evidence is necessarily
+        // unbound.
+        let session = Session::unbound(self.now(), suite);
+        let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+            .expect("the inner libp2p security upgrade authenticated this peer");
         let mut shared = lock(&self.shared);
-        let outcome = shared.store.observe(peer, &session, &self.registry);
+        let outcome = shared
+            .store
+            .observe(&authenticated, &session, &self.registry);
         shared.events.extend(outcome.events.iter().cloned());
         outcome
     }

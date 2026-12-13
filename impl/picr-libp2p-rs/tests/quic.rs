@@ -127,6 +127,15 @@ fn assert_suite_unknown(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId)
     );
 }
 
+fn assert_transport_unobserved(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
+    assert!(
+        events.iter().any(|event| {
+            event.peer == *peer && matches!(event.kind, EventKind::TransportUnobserved)
+        }),
+        "expected a TransportUnobserved event for {peer}, got {events:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setting_on_static_pin_refuses_quic_before_registration() {
     let listener_key = identity::Keypair::generate_ed25519();
@@ -223,10 +232,12 @@ async fn setting_on_floor_zero_accepts_and_logs_unknown() {
     assert!(dialer_handle.pin(&listener_peer).is_none());
     let listener_events = listener_handle.drain_events();
     let dialer_events = dialer_handle.drain_events();
-    assert_eq!(listener_events.len(), 1, "listener observed twice");
-    assert_eq!(dialer_events.len(), 1, "dialer observed twice");
+    assert_eq!(listener_events.len(), 2, "listener observed twice");
+    assert_eq!(dialer_events.len(), 2, "dialer observed twice");
     assert_suite_unknown(&listener_events, &dialer_peer);
     assert_suite_unknown(&dialer_events, &listener_peer);
+    assert_transport_unobserved(&listener_events, &dialer_peer);
+    assert_transport_unobserved(&dialer_events, &listener_peer);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
