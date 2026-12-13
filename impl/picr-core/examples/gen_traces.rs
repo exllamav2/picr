@@ -70,11 +70,32 @@ struct SessionSpec {
 }
 
 enum StepSpec {
-    Observe { peer: String, session: SessionSpec },
-    Reset { peer: String, time: u64 },
-    Restore { peer: String, time: u64, pin: Pin },
-    Query { peer: String, time: u64 },
-    CheckPins { time: u64 },
+    Observe {
+        peer: String,
+        session: SessionSpec,
+    },
+    Reset {
+        peer: String,
+        time: u64,
+    },
+    Restore {
+        peer: String,
+        time: u64,
+        pin: Pin,
+    },
+    Query {
+        peer: String,
+        time: u64,
+    },
+    CheckPins {
+        time: u64,
+    },
+    ExportRestore {
+        time: u64,
+        probe_peer: String,
+        probe: SessionSpec,
+        extra_pins: Vec<(String, Pin)>,
+    },
 }
 
 struct CaseSpec {
@@ -83,6 +104,14 @@ struct CaseSpec {
     policy: PinPolicy,
     static_pins: Vec<(String, u8)>,
     steps: Vec<StepSpec>,
+}
+
+struct ExportRestoreOutcome {
+    exported: Vec<(String, Pin)>,
+    restore: Vec<(String, bool)>,
+    verdict: Verdict,
+    events: Vec<AuditEvent<String>>,
+    pins: Vec<(String, Pin)>,
 }
 
 enum StepOutcome {
@@ -103,6 +132,7 @@ enum StepOutcome {
     CheckPins {
         pins: Vec<(String, Pin)>,
     },
+    ExportRestore(ExportRestoreOutcome),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,6 +162,7 @@ enum Op {
     Restore,
     Query,
     CheckPins,
+    ExportRestore,
 }
 
 struct Config {
@@ -211,6 +242,14 @@ fn pin_json(pin: &Pin) -> Value {
             None => Value::Null,
         },
     })
+}
+
+fn pins_json(pins: &[(String, Pin)]) -> Value {
+    let mut obj = Map::new();
+    for (peer, pin) in pins {
+        obj.insert(peer.clone(), pin_json(pin));
+    }
+    Value::Object(obj)
 }
 
 fn finding_json(obj: &mut Map<String, Value>, finding: &Finding, action: Action) {
@@ -354,6 +393,31 @@ fn step_input_object(step: &StepSpec) -> Map<String, Value> {
             obj.insert("op".to_string(), json!("check_pins"));
             obj.insert("time".to_string(), json!(time));
         }
+        StepSpec::ExportRestore {
+            time,
+            probe_peer,
+            probe,
+            extra_pins,
+        } => {
+            obj.insert("op".to_string(), json!("export_restore"));
+            obj.insert("time".to_string(), json!(time));
+            obj.insert("probe_peer".to_string(), json!(probe_peer));
+            obj.insert("probe".to_string(), session_json(probe));
+            obj.insert(
+                "extra_pins".to_string(),
+                Value::Array(
+                    extra_pins
+                        .iter()
+                        .map(|(peer, pin)| {
+                            json!({
+                                "peer": peer,
+                                "pin": pin_json(pin),
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
     }
     obj
 }
@@ -378,12 +442,24 @@ fn expect_json(outcome: &StepOutcome) -> Value {
             "binding_expected": binding_expected,
         }),
         StepOutcome::CheckPins { pins } => {
-            let mut obj = Map::new();
-            for (peer, pin) in pins {
-                obj.insert(peer.clone(), pin_json(pin));
-            }
             json!({
-                "pins": Value::Object(obj),
+                "pins": pins_json(pins),
+            })
+        }
+        StepOutcome::ExportRestore(outcome) => {
+            json!({
+                "exported": pins_json(&outcome.exported),
+                "restore": outcome
+                    .restore
+                    .iter()
+                    .map(|(peer, ok)| json!({
+                        "peer": peer,
+                        "ok": ok,
+                    }))
+                    .collect::<Vec<_>>(),
+                "verdict": verdict_name(outcome.verdict),
+                "events": events_json(&outcome.events),
+                "pins": pins_json(&outcome.pins),
             })
         }
     }
@@ -454,6 +530,15 @@ fn session_from_spec(spec: &SessionSpec, reg: &SuiteRegistry) -> Session {
     Session::unbound(spec.time, spec.suite)
 }
 
+fn sorted_store_pins(store: &PinStore<String>) -> Vec<(String, Pin)> {
+    let mut pins: Vec<_> = store
+        .iter()
+        .map(|(peer, pin)| (peer.clone(), *pin))
+        .collect();
+    pins.sort_by(|a, b| a.0.cmp(&b.0));
+    pins
+}
+
 fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
     let mut store =
         PinStore::<String>::new(spec.policy.clone()).expect("generated policy is valid");
@@ -500,12 +585,52 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
                 });
             }
             StepSpec::CheckPins { .. } => {
-                let mut pins: Vec<_> = store
-                    .iter()
-                    .map(|(peer, pin)| (peer.clone(), *pin))
-                    .collect();
-                pins.sort_by(|a, b| a.0.cmp(&b.0));
-                outcomes.push(StepOutcome::CheckPins { pins });
+                outcomes.push(StepOutcome::CheckPins {
+                    pins: sorted_store_pins(&store),
+                });
+            }
+            StepSpec::ExportRestore {
+                time,
+                probe_peer,
+                probe,
+                extra_pins,
+            } => {
+                let exported = sorted_store_pins(&store);
+                let mut migrated = PinStore::<String>::new(spec.policy.clone())
+                    .expect("generated policy is valid");
+                for (peer, level) in &spec.static_pins {
+                    migrated
+                        .set_static_pin(peer.clone(), *level)
+                        .expect("generated static pin is valid");
+                }
+
+                let mut restore_results = Vec::new();
+                for (peer, pin) in &exported {
+                    let ok = migrated.restore(peer.clone(), *pin, *time);
+                    restore_results.push((peer.clone(), ok));
+                }
+                for (peer, pin) in extra_pins {
+                    let ok = migrated.restore(peer.clone(), *pin, *time);
+                    restore_results.push((peer.clone(), ok));
+                }
+
+                let session = session_from_spec(probe, reg);
+                let out = if probe.identity_authenticated {
+                    let authenticated = AuthenticatedPeer::authenticate_with(probe_peer, |_| true)
+                        .expect("generated probe peer is authenticated");
+                    migrated.observe(&authenticated, &session, reg)
+                } else {
+                    migrated.observe_unauthenticated(probe_peer, &session, reg)
+                };
+                let outcome = ExportRestoreOutcome {
+                    exported,
+                    restore: restore_results,
+                    verdict: out.verdict,
+                    events: canonical_events(&out.events),
+                    pins: sorted_store_pins(&migrated),
+                };
+                outcomes.push(StepOutcome::ExportRestore(outcome));
+                store = migrated;
             }
         }
     }
@@ -572,14 +697,16 @@ fn op_sequence(rng: &mut Rng, count: usize) -> Vec<Op> {
         Op::Restore,
         Op::Query,
         Op::CheckPins,
+        Op::ExportRestore,
     ];
     while ops.len() < count {
         let op = match rng.below(100) {
-            0..=64 => Op::Observe,
-            65..=72 => Op::Reset,
-            73..=82 => Op::Restore,
-            83..=90 => Op::Query,
-            _ => Op::CheckPins,
+            0..=62 => Op::Observe,
+            63..=70 => Op::Reset,
+            71..=80 => Op::Restore,
+            81..=87 => Op::Query,
+            88..=93 => Op::CheckPins,
+            _ => Op::ExportRestore,
         };
         ops.push(op);
     }
@@ -685,6 +812,62 @@ fn random_restore_pin(rng: &mut Rng, now: u64, max_age: u64, mode: TimeMode) -> 
     }
 }
 
+fn roundtrip_probe_session(rng: &mut Rng, time: u64, unobservable: bool) -> SessionSpec {
+    let mut probe = random_session(rng, time, unobservable);
+    // The probe is how a migration mistake becomes visible as a verdict or
+    // audit-event difference, so bias it toward an authenticated known-suite
+    // session while keeping some negative and unknown-suite cases.
+    if rng.percent(90) {
+        probe.identity_authenticated = true;
+    }
+    if rng.percent(85) {
+        probe.suite = Some(KNOWN_SUITES[rng.usize_below(KNOWN_SUITES.len())]);
+        probe.binding_verified = rng.percent(70);
+        probe.unobservable = false;
+    }
+    probe
+}
+
+fn hostile_roundtrip_entries(
+    rng: &mut Rng,
+    now: u64,
+    max_age: u64,
+    mode: TimeMode,
+    peers: &[String],
+    capacity: usize,
+) -> Vec<(String, Pin)> {
+    let first = rng.usize_below(peers.len());
+    let second = (first + 1) % peers.len();
+    let mut entries = Vec::new();
+
+    // F3: a suite outside the registry is accepted by registry-free restore
+    // and can later mint or suppress SuiteChanged audit.
+    let mut foreign = random_valid_pin(rng, now, max_age, mode);
+    foreign.last_suite = Some(0xffff);
+    entries.push((peers[first].clone(), foreign));
+
+    // F3: a registry-known suite whose level contradicts the pin's level.
+    let mut inconsistent = random_valid_pin(rng, now, max_age, mode);
+    inconsistent.level = 5;
+    inconsistent.last_suite = Some(0x001d);
+    entries.push((peers[second].clone(), inconsistent));
+
+    // F3b: already-stale records are accepted and expire lazily later. The
+    // caller adjusts small-time clocks so this really is at or beyond max_age.
+    let mut stale = random_valid_pin(rng, now, max_age, mode);
+    stale.last_refreshed = now.saturating_sub(max_age);
+    entries.push(("peer-import-stale".to_string(), stale));
+
+    // F3b: enough fresh new-peer records to overflow capacity no matter how
+    // many live records the exported half of the round trip carried. Restore
+    // never purges them; only same-peer replacement remains possible.
+    for index in 0..=capacity {
+        let filler = random_valid_pin(rng, now, max_age, mode);
+        entries.push((format!("peer-import-{index}"), filler));
+    }
+    entries
+}
+
 fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> CaseSpec {
     let peer_count = 2 + rng.usize_below(3);
     let peers = (0..peer_count)
@@ -750,6 +933,27 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> Ca
                 time: now,
             }),
             Op::CheckPins => steps.push(StepSpec::CheckPins { time: now }),
+            Op::ExportRestore => {
+                let probe_peer = peer();
+                // Make the deliberately stale import stale even in a case
+                // whose clock has not yet reached max_age.
+                if now < policy.max_age {
+                    now = policy.max_age.saturating_add(rng.below(4));
+                }
+                steps.push(StepSpec::ExportRestore {
+                    time: now,
+                    probe: roundtrip_probe_session(rng, now, unobservable),
+                    probe_peer,
+                    extra_pins: hostile_roundtrip_entries(
+                        rng,
+                        now,
+                        policy.max_age,
+                        time_mode,
+                        &peers,
+                        policy.capacity,
+                    ),
+                });
+            }
         }
     }
 
