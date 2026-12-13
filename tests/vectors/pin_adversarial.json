@@ -1496,7 +1496,7 @@
     },
     {
       "name": "adv_forged_last_suite_suppresses_suite_changed",
-      "comment": "G1: a forged last_suite does not only mint SuiteChanged events, it can SUPPRESS one. learn() emits SuiteChanged only when pin.last_suite != session.suite, so pre-seeding last_suite with the upcoming suite makes a real same-level suite move silent. peer-q is the attack (restore last_suite=0x0201, then a real 0x0201 session emits nothing); peer-q2 is the truthful control (same restore but last_suite kept at 0x11ec, so the same move emits SuiteChanged). Both stay inside the trusted-storage model; spec 7.5/9 now pin that this is audit suppression, never a verdict.",
+      "comment": "G1: a forged last_suite does not only mint SuiteChanged events, it can SUPPRESS one. learn() emits SuiteChanged only when pin.last_suite != session.suite, so pre-seeding last_suite with the upcoming suite makes a real same-level suite move silent. peer-q is the attack (restore last_suite=0x0201, then a real 0x0201 session emits nothing); peer-q2 is the truthful control (same restore but last_suite kept at 0x11ec, so the same move emits SuiteChanged). Both stay inside the trusted-storage model; spec draft-v0.2 §7.5/§9 now pins 'mint or suppress audit, never a verdict'.",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -1638,7 +1638,7 @@
     },
     {
       "name": "adv_restore_at_capacity_with_stale_occupant",
-      "comment": "G2: restore checks capacity before any purge and never purges (pin.rs:574-576), while observe's learn() purges stale records on insert (pin.rs:488-503). At capacity=1 with a stale occupant, restore of a new peer is refused and the dead record stays; the next observe of a new peer purges it (Expired maintenance event) and inserts. Spec 7.2/7.5 now pin this refusal as normative: restore never purges, while observe's insertion path owns the capacity purge.",
+      "comment": "G2: restore checks capacity before any purge and never purges (pin.rs:574-576), while observe's learn() purges stale records on insert (pin.rs:488-503). At capacity=1 with a stale occupant, restore of a new peer is refused and the dead record stays; the next observe of a new peer purges it (Expired maintenance event) and inserts. Spec draft-v0.2 now pins this split: the §7.2 capacity purge belongs only to observe's insertion path, and §7.5 gives restore its own rule (never purges, counts stale occupants, refuses only new-peer overflow).",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",

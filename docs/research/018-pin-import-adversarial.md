@@ -17,11 +17,13 @@ runner: `impl/picr-core/tests/pin_adversarial.rs`,
 record's `level`, or whether the record is self-consistent. It validates
 only what it can check without a registry (level <= `MAX_PQ_LEVEL`,
 `level == 0` requires `binding`, `last_refreshed <= now`, capacity) and
-otherwise trusts the storage it reads. Spec 7.5 treats `last_suite`
-as audit-only, and spec 9 now states that a forged `last_suite` can
-mint or suppress `SuiteChanged` audit entries but cannot itself change
-a verdict. Spec 9 accepts that any accepted session at the pin's level
-can rewrite `last_suite` (bound or not). Spec 7.6 makes a non-decreasing
+otherwise trusts the storage it reads. Spec 7.5 already accepts that a
+forged `last_suite` can mint a `SuiteChanged` Log event and, as F2b
+below shows, can also suppress one; it can never mint a verdict.
+Spec draft-v0.2 §7.5/§9 now says exactly that ("mint or suppress audit,
+never a verdict"; feat/spec-pin-wording). Spec 9 accepts that any accepted session
+at the pin's level can
+rewrite `last_suite` (bound or not). Spec 7.6 makes a non-decreasing
 clock a host obligation; the store does not defend it.
 
 Everything below is consistent with that model. The cases document the
@@ -112,8 +114,8 @@ peer-q arm observes 0x11ec then restores `last_suite=0x0201` then runs
 a real level-3 0x0201 session and gets zero events, while the peer-q2
 control with a truthful `last_suite` emits `SuiteChanged{from:0x11ec}`
 for the identical transition. Still inside the trusted-storage model
-(spec 7.5); the impact is audit suppression, never a verdict. The
-merged spec wording now states this explicitly.
+(spec draft-v0.2 §7.5/§9, which now pins "mint or suppress audit,
+never a verdict"); the impact is audit suppression, never a verdict.
 
 ### F3b (documented): `restore` accepts already-stale records and bypasses capacity for existing peers
 
