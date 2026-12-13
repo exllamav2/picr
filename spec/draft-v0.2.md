@@ -541,10 +541,12 @@ handshake, before any application data, and returns `Accept` or
    the record stale, including one that is refused; only the
    deletion waits for an `Accept`. Until then each new session that
    finds the record stale reports them again.
-6. **Capacity.** When the store is full, stale records are purged on
-   the next insert. A live pin is never evicted; if the store is
-   still full, the new peer simply does not get pinned and a
-   `StoreFull` event says so.
+6. **Capacity.** When `observe` is about to insert a record for a new
+   peer into a full store, stale records are purged first. A live pin
+   is never evicted; if the store is still full, the new peer simply
+   does not get pinned and a `StoreFull` event says so. This capacity
+   purge belongs only to `observe`; `restore` never purges stale
+   records and has its own capacity rule in §7.5.
 7. **`reset` deletes the record.** It is the audited per-peer forget,
    the answer to "this peer's history is wrong". The `Reset` event
    carries the record's level and binding. Static pins are operator
@@ -617,12 +619,24 @@ reads as absent.
 `iter` exposes all records and `restore` loads them back, for hosts
 that want protection to survive a restart. `restore` rejects a record
 the store could never have produced: a level above 5, a record with
-level 0 and no binding, a `last_refreshed` in the future relative to
-the supplied time, or one that would exceed capacity. `last_suite`
-is optional on restore: a record exported before it existed has none,
-takes the suite of its next refreshing session silently, and a value
-the registry does not know is kept as stored and only compared later.
-Otherwise it
+level 0 and no binding, or a `last_refreshed` in the future relative
+to the supplied time. It also rejects a record for a new peer when the
+store is already at capacity. Replacing an existing peer's record does
+not increase occupancy and is not rejected for capacity.
+
+`restore` never purges stale records. For a new peer, its capacity
+check counts every record already present, including stale records
+that lazy deletion has not yet removed. Therefore a full store rejects a
+restored record for a new peer even when a stale occupant exists; only
+`observe` performs the capacity purge described in §7.2 rule 6.
+
+`last_suite` is optional on restore: a record exported before it
+existed has none, takes the suite of its next refreshing session
+silently, and a value the registry does not know is kept as stored and
+only compared later. It is not used to accept or refuse a session: a
+forged value can mint a `SuiteChanged` audit entry by naming a false
+old suite, or suppress one by naming the suite of the next refreshing
+session, but cannot itself change the verdict. Otherwise `restore`
 trusts the storage it reads from; anyone who can write it can lower
 pins (see §9).
 
@@ -750,8 +764,9 @@ What PICR does not claim:
   can write `last_suite` just as it can write `level`, so an attacker
   who can run an at-level session can rewrite it; the difference is
   that the change now shows up in the audit trail. The same applies
-  to storage: a forged `last_suite` on restore can only mint a
-  `SuiteChanged` log entry, never a verdict (§7.5).
+  to storage: `last_suite` is not used to accept or refuse a session,
+  so a forged value on restore can mint or suppress `SuiteChanged`
+  audit entries but cannot itself change the verdict (§7.5).
 
 Known weaknesses:
 
