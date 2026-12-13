@@ -3,10 +3,14 @@
 ## Unreleased
 
 Nothing on this branch has been released. The entries below describe the
-content integrated on `merge-rehearsal`: `night-2026-12-11` plus the
-rehearsal-only branches. `docs/design/merge-plan.md` records the exact
-branch topology and merge order. Where the implementation is ahead of the
-spec draft, the entry says so explicitly.
+content on this branch: `night-2026-12-11`, the rehearsal-only branches
+integrated into `merge-rehearsal`, and subsequent release-readiness and
+differential-test hardening. `docs/design/merge-plan.md` records the exact
+rehearsal branch topology and merge order. Parenthesized hashes are
+development provenance; for content that entered through the rewritten
+rehearsal line, they identify the original commits rather than ancestors
+of this branch. Where the implementation is ahead of the spec draft, the
+entry says so explicitly.
 
 ### Implementations
 
@@ -56,11 +60,11 @@ spec draft, the entry says so explicitly.
 - Mutation testing: a 150-mutant pass over `impl/picr-core/src/pin.rs` and `impl/picr-core/src/nego.rs` found three killable coverage gaps, now pinned by regression tests for diagnostic strings and the policy accessor; two remaining mutants are documented as behaviorally equivalent (e7424fb)
 - Model check: a bounded exhaustive check of the pin store against an independent reference model from spec section 7; extended with restore, a backwards clock, a third peer, full audit event comparison, exact dialer query comparison, and unobservable evidence coverage (83a14ec, e0d3a30, 9261e09, e96adb2)
 - Differential: `gen_traces` generates random pin store, negotiation, and `Offer::decode` cases that the Python, Go, and TypeScript ports replay; compares full audit events, multi expiry purges, and times near `u64::MAX` with frequent backwards clock steps (1ac43d4, f422d46, f12a377)
-- Differential: generated pin cases now include export-restore migrations that compare the exact export, per-record restore results, post-migration probe verdict/events, and final store contents across all ports; hostile imports cover registry-unknown `last_suite`, level-inconsistent suite trails, already-stale records, and capacity overflow
+- Differential: generated pin cases now include export-restore migrations that compare the exact export, per-record restore results, post-migration probe verdict/events, and final store contents across all ports; hostile imports cover registry-unknown `last_suite`, level-inconsistent suite trails, already-stale records, and capacity overflow (fbe22d7)
 - Fuzz: Go offer decoding fuzz test (12.5M executions, no panic) and 6000 random JS decode inputs that must round trip or raise `OfferError` (9fb0368, 0aebe99)
 - Guard hardening: all four guards pin unknown-suite floor, static-pin, policy-refusal, evidence, and expired-pin consumption/retention edges; Rust also proves an unreported TLS group is unknown rather than hybrid evidence (adf49f8, 546d9d5, 4a44969, f56129a, f6244d3, a7e63f7, 0f69de0, 4cf0e17, d58b639, 6f7255d, 5b201c9, 08d47b3, 2d05c4a)
 - CI: new jobs for the Python port, the Rust and Go libp2p prototypes, the Go port, the interop harness, and Node 26; `PICR_REQUIRE_ALL_REPLAYS=1` makes a skipped Go or JS replay fail the run (a47420a, ddef88c, 9fb0368, 22f58e6, 0aebe99, 04b1a5d, bd27178)
-- Documentation CI: `tools/check_docs.sh` validates relative Markdown links and anchors across the repository, and the `docs` CI job runs it
+- Documentation CI: `tools/check_docs.sh` validates relative Markdown links and anchors across the repository, and the `docs` CI job runs it (4535fb5)
 
 ### Documentation and research notes
 
