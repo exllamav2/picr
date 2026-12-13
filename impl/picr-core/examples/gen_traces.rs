@@ -1,14 +1,14 @@
-//! Generate randomized pin store and negotiation traces in the shared JSON
-//! vector format. The expected values are produced by running the generated
-//! operations through the Rust reference implementation.
+//! Generate randomized pin store, negotiation, and offer decode traces in the
+//! shared JSON vector format. The expected values are produced by running the
+//! generated operations through the Rust reference implementation.
 
 use std::env;
 use std::io::{self, Write};
 
 use picr_core::{
-    Action, AuditEvent, AuthenticatedPeer, EventKind, Finding, NegoError, Offer, OfferError,
-    PICR_VERSION, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry, Verdict,
-    expected, verify, verify_binding,
+    Action, AuditEvent, AuthenticatedPeer, EventKind, Finding, MAX_SUITES, NegoError, Offer,
+    OfferError, PICR_VERSION, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteInfo, SuiteRegistry,
+    Verdict, expected, verify, verify_binding,
 };
 use serde_json::{Map, Value, json};
 
@@ -1056,15 +1056,15 @@ fn decode_result_json(bytes: &[u8]) -> Value {
     }
 }
 
-fn decode_case_json(bytes: &[u8]) -> Value {
+fn decode_case_json(bytes: &[u8], mutation: &str) -> Value {
     json!({
         "hex": hex_encode(bytes),
+        "mutation": mutation,
         "result": decode_result_json(bytes),
     })
 }
 
-fn random_valid_offer_bytes(rng: &mut Rng) -> Vec<u8> {
-    let count = 1 + rng.usize_below(24);
+fn random_unique_suites(rng: &mut Rng, count: usize) -> Vec<SuiteId> {
     let mut suites = Vec::with_capacity(count);
     while suites.len() < count {
         let id = if rng.percent(75) {
@@ -1080,10 +1080,26 @@ fn random_valid_offer_bytes(rng: &mut Rng) -> Vec<u8> {
             suites.push(id);
         }
     }
+    suites
+}
+
+fn random_valid_offer_bytes(rng: &mut Rng) -> Vec<u8> {
+    let count = 1 + rng.usize_below(24);
+    let suites = random_unique_suites(rng, count);
     let min_pq_level = rng.below(6) as u8;
     Offer::new(min_pq_level, suites)
         .encode()
         .expect("generated decode base offer is valid")
+}
+
+fn unchecked_offer_bytes(rng: &mut Rng, count: u8, suites: &[SuiteId]) -> Vec<u8> {
+    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
+    bytes.push(rng.below(6) as u8);
+    bytes.push(count);
+    for suite in suites {
+        bytes.extend_from_slice(&suite.to_be_bytes());
+    }
+    bytes
 }
 
 fn random_decode_bytes(rng: &mut Rng) -> Vec<u8> {
@@ -1099,10 +1115,27 @@ fn flipped_decode_bytes(rng: &mut Rng) -> Vec<u8> {
     bytes
 }
 
+fn multi_flipped_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let flips = 2 + rng.usize_below(3);
+    for _ in 0..flips {
+        let pos = rng.usize_below(bytes.len());
+        let bit = 1u8 << rng.usize_below(8);
+        bytes[pos] ^= bit;
+    }
+    bytes
+}
+
 fn truncated_decode_bytes(rng: &mut Rng) -> Vec<u8> {
     let mut bytes = random_valid_offer_bytes(rng);
     let len = rng.usize_below(bytes.len());
     bytes.truncate(len);
+    bytes
+}
+
+fn truncated_header_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    bytes.truncate(rng.usize_below(4));
     bytes
 }
 
@@ -1124,22 +1157,51 @@ fn wrong_version_decode_bytes(rng: &mut Rng) -> Vec<u8> {
 }
 
 fn count_prefixed_decode_bytes(rng: &mut Rng, count: u8) -> Vec<u8> {
-    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
-    bytes.push(rng.below(6) as u8);
-    bytes.push(count);
+    unchecked_offer_bytes(rng, count, &[])
+}
+
+fn inflated_count_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let original = bytes[3] as usize;
+    let inflation = 1 + rng.usize_below(MAX_SUITES - original);
+    bytes[3] = (original + inflation) as u8;
+    bytes
+}
+
+fn deflated_count_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = random_valid_offer_bytes(rng);
+    let original = bytes[3] as usize;
+    bytes[3] = rng.usize_below(original) as u8;
     bytes
 }
 
 fn duplicate_suite_decode_bytes(rng: &mut Rng) -> Vec<u8> {
     let count = 2 + rng.usize_below(4);
-    let mut bytes = PICR_VERSION.to_be_bytes().to_vec();
-    bytes.push(rng.below(6) as u8);
-    bytes.push(count as u8);
     let suite = rng.next_u64() as SuiteId;
-    for _ in 0..count {
-        bytes.extend_from_slice(&suite.to_be_bytes());
-    }
-    bytes
+    let suites = vec![suite; count];
+    unchecked_offer_bytes(rng, count as u8, &suites)
+}
+
+fn unsorted_suite_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let count = 3 + rng.usize_below(22);
+    let mut suites = random_unique_suites(rng, count);
+    suites.sort_unstable();
+    suites.swap(0, 1);
+    Offer::new(rng.below(6) as u8, suites)
+        .encode()
+        .expect("unsorted suite order is still a valid preference order")
+}
+
+fn oversize_suite_decode_bytes(rng: &mut Rng, count: u8) -> Vec<u8> {
+    let suites = random_unique_suites(rng, count as usize);
+    unchecked_offer_bytes(rng, count, &suites)
+}
+
+fn max_count_decode_bytes(rng: &mut Rng) -> Vec<u8> {
+    let suites = random_unique_suites(rng, MAX_SUITES);
+    Offer::new(rng.below(6) as u8, suites)
+        .encode()
+        .expect("the suite-count maximum is valid")
 }
 
 fn min_pq_level_decode_bytes(rng: &mut Rng, level: u8) -> Vec<u8> {
@@ -1151,19 +1213,27 @@ fn min_pq_level_decode_bytes(rng: &mut Rng, level: u8) -> Vec<u8> {
 fn generate_decode(rng: &mut Rng, count: usize) -> Value {
     let mut cases = Vec::with_capacity(count);
     for index in 0..count {
-        let bytes = match index % 10 {
-            0 => random_decode_bytes(rng),
-            1 => flipped_decode_bytes(rng),
-            2 => truncated_decode_bytes(rng),
-            3 => trailing_decode_bytes(rng),
-            4 => wrong_version_decode_bytes(rng),
-            5 => count_prefixed_decode_bytes(rng, 0),
-            6 => count_prefixed_decode_bytes(rng, 65),
-            7 => duplicate_suite_decode_bytes(rng),
-            8 => min_pq_level_decode_bytes(rng, 6),
-            _ => min_pq_level_decode_bytes(rng, 255),
+        let (bytes, mutation) = match index % 18 {
+            0 => (random_decode_bytes(rng), "random_bytes"),
+            1 => (flipped_decode_bytes(rng), "bit_flip"),
+            2 => (multi_flipped_decode_bytes(rng), "multi_bit_flip"),
+            3 => (truncated_decode_bytes(rng), "truncation"),
+            4 => (truncated_header_decode_bytes(rng), "truncated_header"),
+            5 => (trailing_decode_bytes(rng), "trailing_garbage"),
+            6 => (wrong_version_decode_bytes(rng), "wrong_version"),
+            7 => (count_prefixed_decode_bytes(rng, 0), "count_zero"),
+            8 => (inflated_count_decode_bytes(rng), "count_inflated"),
+            9 => (deflated_count_decode_bytes(rng), "count_deflated"),
+            10 => (duplicate_suite_decode_bytes(rng), "duplicate_suite"),
+            11 => (unsorted_suite_decode_bytes(rng), "unsorted_suite_valid"),
+            12 => (count_prefixed_decode_bytes(rng, 65), "oversize_count_only"),
+            13 => (oversize_suite_decode_bytes(rng, 65), "oversize_65"),
+            14 => (oversize_suite_decode_bytes(rng, 255), "oversize_255"),
+            15 => (max_count_decode_bytes(rng), "max_count_64_valid"),
+            16 => (min_pq_level_decode_bytes(rng, 6), "min_pq_level_6"),
+            _ => (min_pq_level_decode_bytes(rng, 255), "min_pq_level_255"),
         };
-        cases.push(decode_case_json(&bytes));
+        cases.push(decode_case_json(&bytes, mutation));
     }
     Value::Array(cases)
 }

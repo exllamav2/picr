@@ -185,10 +185,14 @@ canonicalized as described above. Each case also records a
 `near_u64_max` places `now`, `max_age`, and `last_refreshed` near
 2^64 - 1 to exercise the saturating arithmetic and the purge bound,
 and `backward` makes the clock step backwards much more often. Each
-`decode` entry has `hex` and `result`; `result` is either the decoded
-offer fields
-(`version`, `min_pq_level`, and `suites`) or an `OfferError` object.
-The decode inputs cycle through fully random byte strings, single bit
-flips in valid encodings, truncations, trailing bytes, wrong versions,
-zero and oversized suite counts, duplicate suites, and out of range
-minimum PQ levels. CI runs 20 seeds of 200 cases.
+`decode` entry has `hex`, `mutation`, and `result`; `mutation` is the
+generator's label for the byte-level mutation class, and `result` is
+either the decoded offer fields (`version`, `min_pq_level`, and
+`suites`) or an `OfferError` object. The decode inputs cycle through
+fully random byte strings, single and multiple bit flips in valid
+encodings, body and header truncations, trailing bytes, wrong versions,
+zero, inflated, and deflated suite-count fields, duplicate suites,
+valid suite orders that are not numeric sorted order, an oversized
+count prefix without its body, fully materialized 65- and 255-entry
+oversized offers, a valid exact 64-entry boundary offer, and out of
+range minimum PQ levels. CI runs 20 seeds of 200 cases.
