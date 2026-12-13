@@ -74,7 +74,7 @@ design to change.
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
 | `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
-| `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `draft-v0.1.md` is kept for history. |
+| `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
 | `impl/picr-py` | Python port of the core, checked against the same vectors. |
@@ -86,7 +86,7 @@ design to change.
 | `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
 | `tests/vectors/` | Language neutral JSON test vectors every implementation runs. |
 | `tools/interop/` | Runs the Go and Rust guards against each other over real TLS: both pin X25519MLKEM768, then both refuse a Noise downgrade. |
-| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014 and 015 for rust-libp2p, go-libp2p and js-libp2p. |
+| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks; 018-021 record the adversarial, guard-hardening, fuzzing and mutation passes. |
 
 ## Background
 

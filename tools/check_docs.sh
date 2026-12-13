@@ -1,0 +1,156 @@
+#!/bin/sh
+# Check relative links in the repository's documentation.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PICR_DOCS_ROOT="$ROOT"
+
+python3 - <<'PY'
+import os
+import re
+import sys
+import urllib.parse
+from pathlib import Path
+
+root = Path(os.environ["PICR_DOCS_ROOT"]).resolve()
+
+
+def scoped_files() -> list[Path]:
+    ignored = {".git", "node_modules", "target", "venv"}
+    return sorted(
+        path
+        for path in root.rglob("*.md")
+        if not any(part in ignored for part in path.relative_to(root).parts)
+    )
+
+
+def markdown_lines(text: str) -> list[tuple[int, str]]:
+    """Return outside-fence lines with inline code masked, keeping line numbers."""
+    result: list[tuple[int, str]] = []
+    in_fence = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        # Markdown links are not parsed inside inline code. The documentation
+        # uses single backticks for file and symbol references that are not
+        # Markdown links, so masking them here also keeps code such as
+        # NewPinStore[string](policy) from looking like a link.
+        masked = re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), line)
+        result.append((number, masked))
+    return result
+
+
+def link_target(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("<") and ">" in raw:
+        return raw[1 : raw.index(">")]
+    match = re.match(r"([^\s]+)", raw)
+    return match.group(1) if match else ""
+
+
+def split_target(target: str) -> tuple[str, str]:
+    without_query = target.split("?", 1)[0]
+    path, sep, fragment = without_query.partition("#")
+    return urllib.parse.unquote(path), fragment if sep else ""
+
+
+def external_or_nonfile(target: str) -> bool:
+    return (
+        not target
+        or target.startswith("//")
+        or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target) is not None
+    )
+
+
+def slugify_heading(heading: str) -> str:
+    heading = re.sub(r"<[^>]+>", "", heading)
+    heading = re.sub(r"[`*_~\[\]()]", "", heading)
+    heading = heading.strip().lower()
+    heading = re.sub(r"[^\w\s-]", "", heading, flags=re.UNICODE)
+    return re.sub(r"[\s-]+", "-", heading).strip("-")
+
+
+def anchors_for(path: Path) -> set[str]:
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if not match:
+            continue
+        base = slugify_heading(match.group(1))
+        if not base:
+            continue
+        index = counts.get(base, 0)
+        counts[base] = index + 1
+        anchors.add(base if index == 0 else f"{base}-{index}")
+    return anchors
+
+
+anchor_cache: dict[Path, set[str]] = {}
+problems: list[str] = []
+checked = 0
+
+
+def check_target(source: Path, line: int, target: str, kind: str) -> None:
+    global checked
+    if external_or_nonfile(target):
+        return
+    path_text, fragment = split_target(target)
+    if not path_text:
+        destination = source
+    else:
+        destination = (source.parent / path_text).resolve()
+    try:
+        destination.relative_to(root)
+    except ValueError:
+        problems.append(
+            f"{source.relative_to(root)}:{line}: {kind} link escapes the repository: {target}"
+        )
+        return
+    if not destination.exists():
+        problems.append(
+            f"{source.relative_to(root)}:{line}: broken {kind} link: {target}"
+        )
+        return
+    checked += 1
+    if fragment and destination.is_file() and destination.suffix == ".md":
+        if destination not in anchor_cache:
+            anchor_cache[destination] = anchors_for(destination)
+        if urllib.parse.unquote(fragment) not in anchor_cache[destination]:
+            problems.append(
+                f"{source.relative_to(root)}:{line}: broken {kind} link anchor: {target}"
+            )
+
+
+inline_link = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
+reference_definition = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)")
+html_attribute = re.compile(r"\b(?:href|src)=[\"']([^\"']+)[\"']")
+
+for markdown in scoped_files():
+    text = markdown.read_text(encoding="utf-8", errors="replace")
+    for line_number, line in markdown_lines(text):
+        for match in inline_link.finditer(line):
+            check_target(markdown, line_number, link_target(match.group(1)), "markdown")
+        definition = reference_definition.match(line)
+        if definition:
+            check_target(markdown, line_number, link_target(definition.group(1)), "reference")
+        for match in html_attribute.finditer(line):
+            check_target(markdown, line_number, match.group(1), "html")
+
+if problems:
+    print("documentation link check failed:", file=sys.stderr)
+    for problem in problems:
+        print(f"  {problem}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"documentation link check passed: {checked} relative links across {len(scoped_files())} files")
+PY

@@ -1,10 +1,11 @@
 # Conformance vectors
 
-Language neutral test vectors for PICR, exported from spec draft v0.2
-section 10. The Python, Go and TypeScript ports run the same cases.
-`impl/picr-core/tests/json_vectors.rs` checks every case here against
-the Rust reference code, so the JSON cannot drift from
-`impl/picr-core/src`.
+Language neutral test vectors for PICR. The core vectors are exported
+from spec draft v0.2 section 10, and the Python, Go and TypeScript ports
+run the same cases. `impl/picr-core/tests/json_vectors.rs` checks every
+core case here against the Rust reference code, so the JSON cannot drift
+from `impl/picr-core/src`. The guard mapping oracle is shared by the
+four libp2p guard prototypes.
 
 These vectors cover the offer record and the pin store: encoding,
 decode rejections, the `expected`/`verify` negotiation check, and the
@@ -79,8 +80,8 @@ Finding events also carry `finding` and `action`, plus `floor` and
 `actual`, `pinned` and `actual`, or `prior` and `actual` when the
 finding has them. Other kinds are `Raised` (`from`, `to`),
 `BindingPinned`, `SuiteChanged` (`from`, a suite id), `Expired`
-(`level`, `binding`), `Reset` (`level`, `binding`), `StoreFull`, and
-`Unauthenticated`. Every event also
+(`level`, `binding`), `Reset` (`level`, `binding`), `StoreFull`,
+`Unauthenticated`, and `TransportUnobserved`. Every event also
 carries `time`, `suite` (a suite id or `null`), and
 `binding_verified`, matching the remaining audit event fields, and
 replays compare them. Session triggered events copy the session's
@@ -108,6 +109,40 @@ canonicalized by sorting on (peer, time, suite, binding_verified,
 level, binding). The trace generator records the run in canonical
 order and each replay canonicalizes its own events the same way.
 
+## pin_adversarial.json
+
+Adversarial pin-store cases for `last_suite`, `SuiteChanged`, restore
+trust boundaries, expiry, capacity, and audit suppression. The file uses
+the same step and event format as `pin.json`. These cases document and
+pin behavior the spec already accepts; they are conformance regression
+vectors, not new wire requirements. Each core port has a thin runner for
+this file.
+
+## guard_mapping.json
+
+Shared conformance oracle for the libp2p guard prototypes. It is not a
+core pin-store vector: it records how security protocol ids, QUIC-family
+transport ids, and TLS group names map to PICR suite evidence.
+
+- `securityProtocols` covers fixed protocol-id rows
+  (`/noise` and the hybrid Noise ids) and the `/tls/1.0.0` row whose
+  suite must come from the negotiated TLS group when the runtime reports
+  one.
+- `transportProtocols` covers transports such as QUIC that bypass the
+  security-upgrade interface. Their per-implementation `support` cells
+  are honest capability statements (for example Rust's
+  `opt-in-unobservable` and JavaScript's `unguarded` browser rows), not
+  permission to guess a suite.
+- `tlsGroups` maps runtime TLS group names to IANA suite ids.
+- `unknownExamples` names protocol ids and TLS group names that must
+  remain unknown.
+- `provenance` distinguishes observed per-session cryptographic evidence
+  from identifier or specification assertions.
+
+Every guard test suite checks the vector in both directions: vector rows
+must match production behavior, production protocol rows must be present,
+and unlisted inputs must not receive suite credit.
+
 ## Formats
 
 - Suite ids are strings of the form `"0x"` followed by exactly 4
@@ -124,8 +159,9 @@ order and each replay canonicalizes its own events the same way.
 store, negotiation, and offer decode cases in the formats above with
 `impl/picr-core/examples/gen_traces.rs`, records what the Rust code
 does, and replays them through the Python port
-(`impl/picr-py/tests/test_differential.py`) and the Go port
-(`impl/picr-go/cmd/picr-difftest`). Pin cases where one purge expires
+(`impl/picr-py/tests/test_differential.py`), the Go port
+(`impl/picr-go/cmd/picr-difftest`), and the TypeScript port
+(`impl/picr-js/bin/difftest.ts`). Pin cases where one purge expires
 several records are kept; the simultaneous `Expired` run is
 canonicalized as described above. Each case also records a
 `time_mode`: `small` keeps times below a few thousand,

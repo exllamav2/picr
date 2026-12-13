@@ -2,11 +2,23 @@
 
 Status: working document, December 2026. Turns the section 11 open
 questions of spec draft v0.2 into concrete, comparable options so the
-authors can pick. Nothing here is implemented or decided. Companion to
-011 (where the questions come from) and 012 (the rust-libp2p hook
-points). Each section states the problem, the options with costs, the
-wire or API change each needs, a recommendation, and the test that
-would show it works.
+authors can pick. Companion to 011 (where the questions come from) and
+012 (the rust-libp2p hook points). Each section states the problem, the
+options with costs, the wire or API change each needs, a recommendation,
+and the test that would show it works.
+
+Integration update, 2026-12-13: section 2's typed-evidence proposal was
+adopted in the Rust core on `merge-rehearsal`, but in a different final
+shape than the sketch below: `verify_binding`/`verify_binding_as` are
+additive rather than replacing `verify`/`verify_as`, the unauthenticated
+method is `observe_unauthenticated`, and `Session::unobservable` was
+added as a third evidence kind. The section 1 version watermark and
+`BindingWeakened` proposal were not adopted: the final `VerifiedBinding`
+carries the verified offer's PICR version as evidence metadata, but the
+pin store does not watermark versions. Python, Go and TypeScript still
+use the legacy session fields. See `impl/picr-core/MIGRATION.md` and
+`docs/design/typed-evidence-spec-draft.md`. The other sections remain
+proposals unless their own notes say otherwise.
 
 ---
 
@@ -122,7 +134,7 @@ between-versions case.
 
 ### Test
 
-`pin.json`-style sequence: peer completes a bound session at version 3,
+A `tests/vectors/pin.json`-style sequence: peer completes a bound session at version 3,
 then a bound session at version 2. Expect `BindingWeakened { pinned: 3,
 actual: 2 }` logged. A peer pinned at 2 that later binds at 2 produces
 nothing. A pinned-at-3 peer that shows up unbound produces

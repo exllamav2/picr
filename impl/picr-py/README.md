@@ -2,8 +2,9 @@
 
 Python port of the PICR reference core, `impl/picr-core` in Rust. Rust
 is the reference implementation; this package mirrors it so the logic
-is available to Python hosts, for example a future py-libp2p downgrade
-guard. Where the two ever disagree, the Rust code is correct.
+is available to Python hosts and backs the prototype py-libp2p downgrade
+guard in `impl/picr-libp2p-py`. Where the two ever disagree, the Rust code
+is correct.
 
 Standard library only, no dependencies, Python 3.11 or newer.
 
@@ -15,10 +16,12 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests replay every case in `tests/vectors/` at the repo root
-(`offer.json`, `registry.json`, `nego.json`, `pin.json` and
-`standard_registry.json`,
-the same files the Rust crate is checked against), plus handwritten
-ports of the important Rust regression tests.
+(`tests/vectors/offer.json`, `tests/vectors/registry.json`,
+`tests/vectors/nego.json`, `tests/vectors/pin.json`,
+`tests/vectors/pin_adversarial.json`, and
+`tests/vectors/standard_registry.json`, the same files the Rust crate
+is checked against), plus handwritten ports of the important Rust
+regression tests.
 
 ## Input validation
 
@@ -41,20 +44,21 @@ object cannot change store behavior.
 
 Module by module, mirroring `impl/picr-core/src`:
 
-- `picr/suite.py` vs `suite.rs`: suite ids (IANA TLS Supported Groups
-  codepoints), `SuiteInfo`, `SuiteRegistry` (`try_new`, `new`,
-  `standard`, `standard_with`, `check_own_offer`), `RegistryError`,
-  the `group` codepoint constants, `STANDARD_REGISTRY_VERSION`.
-- `picr/offer.py` vs `offer.rs`: `Offer` with the canonical big-endian
-  encoding (`encode`, `decode`, `validate`), `OfferError`,
-  `PICR_VERSION`, `MAX_SUITES`.
-- `picr/nego.py` vs `nego.rs`: `expected`, `verify`, `verify_as`,
-  `Role`, `NegoError`.
-- `picr/pin.py` vs `pin.rs`: `PinPolicy`, `Session`, `Finding`,
-  `EventKind`, `AuditEvent`, `Outcome`, `Pin`, `PinStore` (`observe`,
-  `reset`, `restore`, `pin`, `required_pq_level`, `binding_expected`,
-  `set_static_pin`, `clear_static_pin`, `iter`), `Action`, `Verdict`,
-  `ConfigError`.
+- `picr/suite.py` vs `impl/picr-core/src/suite.rs`: suite ids (IANA
+  TLS Supported Groups codepoints), `SuiteInfo`, `SuiteRegistry`
+  (`try_new`, `new`, `standard`, `standard_with`, `check_own_offer`),
+  `RegistryError`, the `group` codepoint constants,
+  `STANDARD_REGISTRY_VERSION`.
+- `picr/offer.py` vs `impl/picr-core/src/offer.rs`: `Offer` with the
+  canonical big-endian encoding (`encode`, `decode`, `validate`),
+  `OfferError`, `PICR_VERSION`, `MAX_SUITES`.
+- `picr/nego.py` vs `impl/picr-core/src/nego.rs`: `expected`,
+  `verify`, `verify_as`, `Role`, `NegoError`.
+- `picr/pin.py` vs `impl/picr-core/src/pin.rs`: `PinPolicy`,
+  `Session`, `Finding`, `EventKind`, `AuditEvent`, `Outcome`, `Pin`,
+  `PinStore` (`observe`, `reset`, `restore`, `pin`,
+  `required_pq_level`, `binding_expected`, `set_static_pin`,
+  `clear_static_pin`, `iter`), `Action`, `Verdict`, `ConfigError`.
 
 ## Mapping notes
 

@@ -1,9 +1,12 @@
 # Typed evidence — spec draft
 
-Status: draft for chair review. Codifies the `night-typed-evidence-v2`
-prototype (`9573555`, `0c928d9`) as candidate spec language, plus one
-open question: whether "unobservable transport" earns a third evidence
-kind. All line references are to the v2 prototype tree unless noted.
+Status: implemented design draft. It codified the
+`night-typed-evidence-v2` prototype (`9573555`, `0c928d9`) as candidate
+spec language, plus one then-open question: whether "unobservable
+transport" earns a third evidence kind. The proposal was adopted into
+`merge-rehearsal @436d16f`; line references here are refreshed against
+that implementation in this tree. Python, Go, and TypeScript still use
+the legacy boolean session shape.
 
 ## 1. Evidence kinds
 
@@ -11,7 +14,7 @@ The store takes evidence, not claims. Three producers:
 
 | Kind | Constructor | Carries | Constructed only when |
 |---|---|---|---|
-| `Bound` | `Session::bound(time, binding)` | `VerifiedBinding` | `verify_binding`/`verify_binding_as` returned `Ok` (nego.rs:94, :160). The token names the suite it confirmed, so a bound claim can never pair with a missing or unrelated suite. |
+| `Bound` | `Session::bound(time, binding)` | `VerifiedBinding` | `verify_binding`/`verify_binding_as` returned `Ok` (`impl/picr-core/src/nego.rs:89-107`, `impl/picr-core/src/nego.rs:154-165`). The token names the suite it confirmed, so a bound claim can never pair with a missing or unrelated suite. |
 | `Unbound` | `Session::unbound(time, suite)` | `Option<SuiteId>` | The handshake ran and the offers were not bound-and-verified. `Some(id)` = a suite id was observed (mapped or not). `None` = the transport reported no suite for this session. |
 | `Unobservable` | `Session::unobservable(time)` | nothing session-specific | The transport class *cannot* report what ran (Rust QUIC today: quinn exposes no negotiated key-exchange group). Distinct from `Unbound{None}`: `None` says "this session had no suite to report"; `Unobservable` says "the host never had the ability to report". |
 
@@ -22,18 +25,18 @@ disallowed.
 ## 2. Mapping to level, verdict, findings, pin state
 
 `level = suite().and_then(|id| reg.pq_level(id)).unwrap_or(0)`
-(pin.rs:465-466). All three kinds resolve the same level table; anything
+(`impl/picr-core/src/pin.rs:505-506`). All three kinds resolve the same level table; anything
 that produces no known suite is today's level 0.
 
 | | `Bound` | `Unbound{Some}` / `Unbound{None}` | `Unobservable` |
 |---|---|---|---|
 | level | registry level of bound suite | registry level, else 0 | 0 |
 | `bound` flag | true (token = proof) | false | false |
-| Global floor `BelowGlobalFloor` (pin.rs:476-481) | applies | applies (level 0 < floor refuses) | applies |
-| `SuiteUnknown` (pin.rs:472-474) | never | `known.is_none()` → minted | minted (its doc already names this case, pin.rs:81-82) |
-| Static pin `BelowStaticPin` (pin.rs:488-496) | applies | applies | **applies** — a static pin is a host-asserted floor; inability to observe cannot waive it |
-| Learned-pin evidence findings: `SuiteWeakened`, `BindingLost`, `Expired`, `PostExpiryBelowPrior`, `PostExpiryBindingLost` (pin.rs:500-545) | applies | applies | **never** — see §3 |
-| `learn()` write path (pin.rs:557-560) | refreshes pin, may raise level, sets `binding` | refreshes only if `level >= pin.level`; `level==0 && !bound` returns early | never reads or writes per-peer state |
+| Global floor `BelowGlobalFloor` (`impl/picr-core/src/pin.rs:516-523`) | applies | applies (level 0 < floor refuses) | applies |
+| `SuiteUnknown` (`impl/picr-core/src/pin.rs:512-515`) | never | `known.is_none()` → minted | minted (its doc already names this case, impl/picr-core/src/pin.rs:80-82) |
+| Static pin `BelowStaticPin` (`impl/picr-core/src/pin.rs:529-537`) | applies | applies | **applies** — a static pin is a host-asserted floor; inability to observe cannot waive it |
+| Learned-pin evidence findings: `SuiteWeakened`, `BindingLost`, `Expired`, `PostExpiryBelowPrior`, `PostExpiryBindingLost` (`impl/picr-core/src/pin.rs:552-597`) | applies | applies | **never** — see §3 |
+| `learn()` write path (`impl/picr-core/src/pin.rs:610-655`) | refreshes pin, may raise level, sets `binding` | refreshes only if `level >= pin.level`; `level==0 && !bound` returns early | never reads or writes per-peer state |
 | Audit event | `Raised`/`BindingPinned`/`SuiteChanged` per B-rules | findings + `Expired`/`StoreFull` | one host-provenance event (`TransportUnobserved`) + `SuiteUnknown`; no per-peer evidence findings |
 
 ## 3. The chair's bar: a case where `Unobservable` ≠ `Unbound{None}`
@@ -43,22 +46,22 @@ verdicts for identical wire behavior. It needs one legal policy and one
 live pin:
 
 - Policy: `on_weakened: Action::Refuse`. `Action::Refuse` is a real
-  variant (pin.rs:57-60), `on_weakened` is a public policy field
-  (pin.rs:76), `PinPolicy::validate` places no restriction on it, and
-  `flag()` turns it into `Verdict::Refuse` (pin.rs:391-392).
+  variant (`impl/picr-core/src/pin.rs:56-60`), `on_weakened` is a public policy field
+  (`impl/picr-core/src/pin.rs:73-76`), `PinPolicy::validate` places no restriction on it, and
+  `flag()` turns it into `Verdict::Refuse` (`impl/picr-core/src/pin.rs:430-436`).
 - State: peer P has a live, non-stale learned pin at level 3.
 - Session: QUIC session through the unguarded-transport path (Track A's
-  `observe_unknown_suite`, `impl/picr-libp2p-rs/src/handle.rs:235` on
-  feat/guard-unguarded-transports). Quinn cannot report the negotiated
+  `observe_unknown_suite`, `impl/picr-libp2p-rs/src/handle.rs:239-247` on
+  `merge-rehearsal`). Quinn cannot report the negotiated
   group; the transport measured *nothing*.
 
 **Encoding as `Unbound{None}` (today):** the session reaches the
 per-peer block. `bound == false`, `level 0 < pin.level 3`, so
 `Finding::SuiteWeakened { pinned: 3, actual: 0 }` is minted at
-pin.rs:535-539 and `flag()` sets `Verdict::Refuse`. If `pin.binding`,
-`BindingLost` also fires (pin.rs:541-545). The session is **refused on
+`impl/picr-core/src/pin.rs:587-593` and `flag()` sets `Verdict::Refuse`. If `pin.binding`,
+`BindingLost` also fires (`impl/picr-core/src/pin.rs:594-597`). The session is **refused on
 a downgrade measurement that never happened** — `actual: 0` is
-fabricated; spec rule at draft-v0.2.md:508-509 says only an unbound
+fabricated; spec rule at spec/draft-v0.2.md:508-516 says only an unbound
 session *below the level* produces `SuiteWeakened`, presuming the
 session's suite was actually measured.
 
@@ -87,12 +90,12 @@ see. `Unobservable` writes a host-side provenance event only. This
 matters post-#727: when Noise 0.2.x acquires a registry id, an
 "unobservable" record was never a downgrade, while a genuine
 `Unbound{Some(0x0302)}` was — and `unbound+Some(unmapped)` remains the
-honest encoding for "observed but unmapped" (level 0 via pin.rs:465,
-`SuiteUnknown` via :474), unchanged by this kind.
+honest encoding for "observed but unmapped" (level 0 via `impl/picr-core/src/pin.rs:505`,
+`SuiteUnknown` via `impl/picr-core/src/pin.rs:512-515`), unchanged by this kind.
 
 ### Why not just provenance (ruling 6)?
 
-Recording "why unknown" in `guard_mapping.json`/audit provenance
+Recording "why unknown" in `tests/vectors/guard_mapping.json`/audit provenance
 yesterday was the right call for a *field* — but provenance notes ride
 on events that still mint `SuiteWeakened{actual:0}` and can still
 refuse under `on_weakened`. The kind exists precisely to remove the
@@ -109,8 +112,8 @@ not ship.
 
 - `SessionEvidence` gains `Unobservable`; `Session::suite()` returns
   `None` for it; `binding()`/`binding_verified()` return `None`/`false`.
-- `observe_inner` (pin.rs:453) gains an early branch parallel to
-  `!authenticated` (pin.rs:483-486): after global findings and the
+- `observe_inner` (`impl/picr-core/src/pin.rs:493-499`) gains an early branch parallel to
+  `!authenticated` (`impl/picr-core/src/pin.rs:524-527`): after global findings and the
   static-pin check, an unobservable session pushes
   `EventKind::TransportUnobserved` and returns before the learned-record
   block. It therefore also never triggers lazy expiry or `PostExpiry*`
@@ -125,12 +128,17 @@ not ship.
   the peer's offers. A distinct kind name keeps that distinction
   grep-able; the alternative is a `provenance` field on the existing
   event.
-- `observe_unauthenticated` (pin.rs:444) is **not** a substitute: QUIC
+- `observe_unauthenticated` (`impl/picr-core/src/pin.rs:484-491`) is **not** a substitute: QUIC
   sessions are identity-authenticated, so they must reach the store via
   `observe(&AuthenticatedPeer, …)`; the unauthenticated path would
   wrongly suppress the static-pin check too (it returns before it).
 
 ## 5. Questions for the chair
+
+These were the open questions when the draft was written. The merged
+implementation chose the draft's answers: `Unobservable` does not skip
+`BelowStaticPin`, and the audit shape is a distinct
+`EventKind::TransportUnobserved`.
 
 1. Does `Unobservable` skip `BelowStaticPin`? Draft says no — a static
    pin is a hard host requirement. Alternative: skip, on "no measurement
@@ -141,16 +149,17 @@ not ship.
 
 Resolved on this branch, not a chair question:
 
-- Vector shape: `pin.json` session entries
+- Vector shape: `tests/vectors/pin.json` session entries
    gain one optional `"unobservable": true` marker (suite must be
    `null`, `binding_verified` must be `false`); existing entries are
    unchanged and the marker is additive. The Rust runner implements it
-   (json_vectors.rs:250-260). Shared `unobservable` cases are deferred
+   (`impl/picr-core/tests/json_vectors.rs:250-260`). Shared `unobservable` cases are deferred
    until the py/go/js ports implement the same evidence model, since an
    untyped port cannot mint `TransportUnobserved` and would fail the
    expectation; until then each typed port covers the kind in its own
    tests. The legacy translation the runner already performs
    (`binding_verified: true` with no known suite becomes an unbound
    session and expected event metadata is rewritten to `false`,
-   json_vectors.rs:264-283,530-547) is now a written rule in
-   tests/vectors/README.md and MIGRATION.md.
+   `impl/picr-core/tests/json_vectors.rs:264-283`,
+   `impl/picr-core/tests/json_vectors.rs:530-547`) is now a written rule in
+   `tests/vectors/README.md` and `impl/picr-core/MIGRATION.md`.

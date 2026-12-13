@@ -77,5 +77,6 @@ Ten mutants, all killed by the fast suite; the shared vectors in
 - cargo-mutants covers syntactic operators only; the manual pass adds
   swaps but cannot prove the absence of higher order mutants (for
   example reordering whole finding blocks).
-- The mutation surface was pin.rs and nego.rs; `handle.rs` guard wiring
-  and the other ports were out of scope this pass.
+- The mutation surface was `impl/picr-core/src/pin.rs` and
+  `impl/picr-core/src/nego.rs`; `impl/picr-libp2p-rs/src/handle.rs`
+  guard wiring and the other ports were out of scope this pass.

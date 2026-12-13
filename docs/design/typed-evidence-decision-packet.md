@@ -1,5 +1,10 @@
 # Typed evidence: decision packet
 
+Status update, 2026-12-13: this proposal was adopted into
+`merge-rehearsal` at `436d16f`. The text below is the pre-merge decision
+record; "proposal branch" wording is historical. Python, Go and
+TypeScript still use the legacy session shape in that integration.
+
 For Reddux. One page of context, one concrete example, then cost and a
 recommendation.
 
@@ -18,8 +23,9 @@ per peer path by presenting a token that says the transport really did
 authenticate this peer. One honest limit up front: these tokens prove
 that a check was run, not that it was run for this connection. They
 carry no transcript binding or freshness marker, and nothing stops a
-host from reusing one. That is stated plainly in MIGRATION.md, and it
-is a non goal of the design, which enforces type level bookkeeping,
+host from reusing one. That is stated plainly in
+`impl/picr-core/MIGRATION.md`, and it is a non goal of the design, which
+enforces type level bookkeeping,
 not cryptographic freshness.
 
 ## The one concrete example
@@ -35,8 +41,8 @@ Then let a QUIC session arrive. On plain night-2026-12-11 the session
 is refused with `SuiteWeakened { pinned: 3, actual: 0 }`. That is a
 downgrade accusation against the peer. Nothing was measured. The
 `actual: 0` is fabricated. The test proving this runs green on night:
-`unobservable_session_refuses_on_a_measurement_that_never_happened`,
-shown to the meeting on 2026-12-12.
+a temporary pre-change regression shown to the meeting on 2026-12-12
+and not retained in the final tree.
 
 On this proposal branch the same bytes encode differently. The guard
 sends `Session::unobservable`. The store logs `SuiteUnknown` and a
@@ -46,7 +52,7 @@ Same wire behavior, different verdict, and the difference is the point
 of the kind: a host can now say "punish measured downgrades, merely
 log what I could not see", which is unexpressible today. The proof is
 `unobservable_session_logs_instead_of_weakening` in
-impl/picr-core/tests/regressions.rs, and a planted bug that collapses
+`impl/picr-core/tests/regressions.rs`, and a planted bug that collapses
 the new kind back into `unbound + None` fails it.
 
 ## What adopting costs
@@ -61,27 +67,27 @@ Rust is already done on this branch and green.
 - picr-go, picr-js, picr-py: each needs the same three types in its own
   idiom, plus its vector runner and difftest serializer updated.
   Roughly 150 to 300 lines each, plus test churn.
-- The pin.json session schema gains one optional `"unobservable": true`
-  marker. It is additive and existing entries are unchanged. The Rust
+- The `tests/vectors/pin.json` session schema gains one optional
+  `"unobservable": true` marker. It is additive and existing entries are unchanged. The Rust
   runner implements it today; shared vector cases using it land when
   the other ports implement the same evidence model, because an untyped
   port cannot produce the `TransportUnobserved` event. The difftest
-  trace schema shares the marker: gen_traces mints unobservable
-  sessions only under its `--unobservable` flag, off by default until
+  trace schema shares the marker: `impl/picr-core/examples/gen_traces.rs`
+  mints unobservable sessions only under its `--unobservable` flag, off by default until
   the ports catch up. One caveat is now written down as a rule: legacy
   entries with `binding_verified: true` and no known suite cannot be
   represented under the typed API, so runners translate them to unbound
   sessions and rewrite the expected metadata. That rule is in
-  tests/vectors/README.md and MIGRATION.md.
+  `tests/vectors/README.md` and `impl/picr-core/MIGRATION.md`.
 - One new audit event kind (`TransportUnobserved`) needs a line in each
   port's event serializer.
 - The spec needs a short section describing the evidence kinds and the
-  mapping. A draft exists at docs/design/typed-evidence-spec-draft.md.
+  mapping. A draft exists at `docs/design/typed-evidence-spec-draft.md`.
 
 ## What breaks for existing users
 
-This is an API change, not a wire change. impl/picr-core/MIGRATION.md
-covers it. Callers that only need the negotiated suite keep `verify`
+This is an API change, not a wire change.
+`impl/picr-core/MIGRATION.md` covers it. Callers that only need the negotiated suite keep `verify`
 and `verify_as`. Callers feeding the pin store switch to
 `verify_binding` or `verify_binding_as` and get a token. Sessions are
 built with `Session::bound` or `Session::unbound` instead of field
