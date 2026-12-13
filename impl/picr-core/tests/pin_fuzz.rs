@@ -33,6 +33,14 @@
 //! the skew-robust invariants above; it does not assume monotonicity.
 //! Any counterexample proptest finds should be minimized and pinned as a
 //! vector in tests/vectors/pin_adversarial.json.
+//!
+//! The typed evidence API decides which binding claims are representable:
+//! a generated binding flag becomes `Session::bound` only for a suite the
+//! registry knows; a missing or unknown suite necessarily yields
+//! `Session::unbound`, matching the shared-vector translation. This is an
+//! observable-session harness. `Session::unobservable` is covered by the
+//! exhaustive model check, the typed JSON-vector runner, and the Rust
+//! guard tests rather than being folded into this legacy operation shape.
 
 use std::collections::BTreeMap;
 
@@ -72,6 +80,28 @@ fn registry() -> SuiteRegistry {
         (0xfe00u16, SuiteInfo::hybrid(5)),
     ];
     SuiteRegistry::new(entries.to_vec())
+}
+
+/// Build the strongest session evidence the typed API can represent for
+/// this generated claim. A binding claim is meaningful only for a suite
+/// the registry knows; otherwise the typed API represents the session as
+/// unbound, just as the shared-vector translation does.
+fn typed_session(
+    time: Time,
+    suite: Option<SuiteId>,
+    binding: bool,
+    reg: &SuiteRegistry,
+) -> Session {
+    if binding
+        && let Some(suite) = suite
+        && reg.pq_level(suite).is_some()
+    {
+        let offer = Offer::new(0, vec![suite]);
+        let verified = verify_binding(&offer, &offer, suite, reg)
+            .expect("a known suite in a matching offer must verify");
+        return Session::bound(time, verified);
+    }
+    Session::unbound(time, suite)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -210,18 +240,19 @@ proptest! {
                     let time = now as u64;
                     let ctx = format!("op {index} Observe peer={peer} t={time}");
                     let suite = SUITES[suite_idx as usize];
-                    let session = Session {
-                        time,
-                        identity_authenticated: auth,
-                        suite,
-                        binding_verified: binding,
-                    };
+                    let session = typed_session(time, suite, binding, &reg);
                     let before = pin_map(&store);
                     let prior = before.get(&peer).copied();
                     let stale = prior.is_some_and(|p| {
                         time.saturating_sub(p.last_refreshed) >= policy.max_age
                     });
-                    let outcome = store.observe(&peer, &session, &reg);
+                    let outcome = if auth {
+                        let peer = AuthenticatedPeer::authenticate_with(&peer, |_| true)
+                            .expect("the generated peer is authenticated");
+                        store.observe(&peer, &session, &reg)
+                    } else {
+                        store.observe_unauthenticated(&peer, &session, &reg)
+                    };
 
                     // Audit-field invariant: every event for the observed
                     // peer is a session event carrying the session's
@@ -230,9 +261,9 @@ proptest! {
                     for e in &outcome.events {
                         if e.peer == peer {
                             prop_assert_eq!(e.time, time, "{}: event time", ctx);
-                            prop_assert_eq!(e.suite, session.suite, "{}: event suite", ctx);
+                            prop_assert_eq!(e.suite, session.suite(), "{}: event suite", ctx);
                             prop_assert_eq!(
-                                e.binding_verified, session.binding_verified,
+                                e.binding_verified, session.binding_verified(),
                                 "{}: event binding_verified", ctx
                             );
                         } else {
@@ -246,12 +277,12 @@ proptest! {
                     // snapshot, mirroring observe()/learn() in pin.rs.
                     let known = suite.and_then(|id| reg.pq_level(id));
                     let level = known.unwrap_or(0);
-                    let bound = session.binding_verified && known.is_some();
+                    let bound = session.binding_verified() && known.is_some();
                     // observe() returns before the stale-delete/learn block
                     // for unauthenticated sessions, so nothing is deleted
                     // and learn() never runs for them.
                     let reached_learn =
-                        outcome.verdict == Verdict::Accept && session.identity_authenticated;
+                        outcome.verdict == Verdict::Accept && auth;
                     let self_deleted = reached_learn && stale;
                     let learn_prior = if self_deleted { None } else { prior };
                     // learn() early-returns for level 0 unbound sessions,
@@ -322,10 +353,10 @@ proptest! {
                             && learn_prior.is_some_and(|p| {
                                 level >= p.level
                                     && p.last_suite.is_some()
-                                    && p.last_suite != session.suite
+                                    && p.last_suite != session.suite()
                             })) as usize,
                         "{}: SuiteChanged count (prior={:?} suite={:?} level={})",
-                        ctx, learn_prior, session.suite, level
+                        ctx, learn_prior, session.suite(), level
                     );
                     if let Some(EventKind::SuiteChanged { from }) = changed.first().map(|e| e.kind) {
                         prop_assert_eq!(
@@ -347,7 +378,7 @@ proptest! {
                         .collect();
                     prop_assert_eq!(
                         expired_self.len(),
-                        usize::from(stale && session.identity_authenticated),
+                        usize::from(stale && auth),
                         "{}: lazy Expired count", ctx
                     );
                     if let (Some(p), Some(e)) = (prior, expired_self.first())
@@ -386,7 +417,7 @@ proptest! {
                     // Unauthenticated sessions return before per-peer
                     // state, and refused sessions change nothing at all.
                     let after = pin_map(&store);
-                    if !session.identity_authenticated {
+                    if !auth {
                         prop_assert_eq!(
                             &after,
                             &before,
@@ -414,7 +445,7 @@ proptest! {
                                 level,
                                 binding: bound,
                                 last_refreshed: time,
-                                last_suite: session.suite,
+                                last_suite: session.suite(),
                             };
                             prop_assert_eq!(
                                 actual,

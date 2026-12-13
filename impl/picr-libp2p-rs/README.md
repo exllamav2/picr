@@ -115,7 +115,7 @@ rust-libp2p 0.57.1 has no offer on the wire in which to place
 `required_pq_level`. The query is still useful for local policy, address
 selection and future offer support.
 
-### Optional unknown-suite QUIC observation
+### Optional unobservable QUIC observation
 
 QUIC does not use the security-upgrade wrapper: libp2p-quic authenticates
 the peer and multiplexes inside the transport itself. `quic_transport`
@@ -149,21 +149,21 @@ quinn 0.11 has no stable public accessor for the negotiated key-exchange
 group, and libp2p-quic does not expose the inner quinn connection. This
 observer therefore never infers a suite from configuration or from the
 offered group list. With the setting on it reports every QUIC session as
-`suite: None`, exactly once per endpoint. That is a policy change:
+`Session::unobservable`, exactly once per endpoint. That is a policy
+change:
 
 - any nonzero global floor, or a static pin above level 0, refuses the
   session (`BelowGlobalFloor` or `BelowStaticPin`);
-- against a learned pin it produces both `SuiteUnknown` and
-  `SuiteWeakened` findings;
-- because unknown unbound evidence is level 0, the session never creates
-  or refreshes a learned pin.
+- the store emits `SuiteUnknown` plus a `TransportUnobserved` marker;
+- because no key-exchange evidence was observed, the session never reads
+  or writes the learned record: no `SuiteWeakened` or post-expiry finding
+  is minted, no refresh happens, and lazy expiry is not triggered.
 
-A peer reached only over observed-as-unknown QUIC therefore cannot keep a
-learned pin alive. The pin expires after `max_age`; the first accepted
-post-expiry session is reported once (for example with
-`PostExpiryBelowPrior`) and deletes the expired record, so the finding
-stops because no pin remains. If policy keeps refusing those sessions,
-the record is not consumed and the report can repeat.
+A peer reached only over observed QUIC therefore cannot keep a learned
+pin alive, but it also cannot consume or downgrade that pin. The record
+ages in place; a later observable session after `max_age` performs the
+normal lazy-expiry checks, while reset and capacity purge remain the
+other deletion paths.
 
 QUIC packets and stream bytes can reach the local QUIC stack before this
 decision. The guarantee is no normal libp2p swarm registration or

@@ -53,21 +53,19 @@ func requireStoredSuite(t *testing.T, store *PinStore[string], peer string, want
 	}
 }
 
-// TestPinLastSuiteAlias documents a Go-only aliasing divergence found by
-// the adversarial review (docs/research/018-pin-import-adversarial.md):
-// Restore stores the caller's *SuiteID, and Pin/Pins return pointers into
-// live store state, so mutating a SuiteID after the call silently rewrites
-// the stored last_suite with no audit event. learn() already clones suite
-// ids on write (cloneSuiteID); these entry points do not. The Rust port
-// stores Option<SuiteId> by value and is immune; JS copies on restore
-// (copyPin) and Python's Pin is a frozen dataclass.
+// TestPinLastSuiteAlias is the regression test for a Go-only aliasing
+// divergence found by the adversarial review
+// (docs/research/018-pin-import-adversarial.md): Restore used to store the
+// caller's *SuiteID, and Pin/Pins used to return pointers into live store
+// state, so mutating a SuiteID after the call silently rewrote the stored
+// last_suite with no audit event. learn() already clones suite ids on write
+// (cloneSuiteID); the store now does the same at these entry points. The
+// Rust port stores Option<SuiteId> by value and is immune; JS copies on
+// restore (copyPin) and Python's Pin is a frozen dataclass.
 //
 // Each arm asserts the safe behavior (stored last_suite unchanged after
-// the caller mutates its SuiteID). They currently FAIL; the test stays
-// skipped until the port clones LastSuite in Restore, Pin and Pins.
+// the caller mutates its SuiteID).
 func TestPinLastSuiteAlias(t *testing.T) {
-	t.Skip("known divergence: Restore/Pin/Pins alias *SuiteID; see docs/research/018-pin-import-adversarial.md")
-
 	t.Run("restore_aliased_suite_id", func(t *testing.T) {
 		store := newAliasTestStore(t)
 		suite := SuiteID(0x11ec)

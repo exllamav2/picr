@@ -514,8 +514,7 @@ func (s *PinStore[K]) Reset(peer K, now Time) (AuditEvent[K], bool) {
 	return maintenanceEvent(peer, now, Reset{Level: pin.Level, Binding: pin.Binding}), true
 }
 
-// Pin returns the live pin for this peer, if any.
-func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
+func (s *PinStore[K]) livePin(peer K, now Time) (Pin, bool) {
 	pin, ok := s.pins[peer]
 	if !ok || isStale(s.policy, pin, now) {
 		return Pin{}, false
@@ -523,12 +522,21 @@ func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
 	return pin, true
 }
 
+// Pin returns a copy of the live pin for this peer, if any.
+func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
+	pin, ok := s.livePin(peer, now)
+	if !ok {
+		return Pin{}, false
+	}
+	return clonePin(pin), true
+}
+
 // RequiredPQLevel is the lowest PQ level this peer may run at without a level
 // finding: the maximum of the global floor, the live learned pin, and
 // the static pin.
 func (s *PinStore[K]) RequiredPQLevel(peer K, now Time) uint8 {
 	learned := uint8(0)
-	if pin, ok := s.Pin(peer, now); ok {
+	if pin, ok := s.livePin(peer, now); ok {
 		learned = pin.Level
 	}
 	static := s.staticPins[peer]
@@ -544,7 +552,7 @@ func (s *PinStore[K]) RequiredPQLevel(peer K, now Time) uint8 {
 
 // BindingExpected reports whether this peer is expected to bind its offer.
 func (s *PinStore[K]) BindingExpected(peer K, now Time) bool {
-	pin, ok := s.Pin(peer, now)
+	pin, ok := s.livePin(peer, now)
 	return ok && pin.Binding
 }
 
@@ -561,10 +569,11 @@ func (s *PinStore[K]) IsEmpty() bool {
 
 // Pins returns a copy of all records for persistence. It includes stale
 // records that have not yet been deleted, matching the Rust iterator.
+// LastSuite values are cloned so the export cannot rewrite live state.
 func (s *PinStore[K]) Pins() map[K]Pin {
 	out := make(map[K]Pin, len(s.pins))
 	for peer, pin := range s.pins {
-		out[peer] = pin
+		out[peer] = clonePin(pin)
 	}
 	return out
 }
@@ -575,6 +584,7 @@ func (s *PinStore[K]) Pins() map[K]Pin {
 // exceed capacity. Otherwise restoring trusts the storage it reads
 // from: anyone who can write it can lower pins.
 func (s *PinStore[K]) Restore(peer K, pin Pin, now Time) bool {
+	pin = clonePin(pin)
 	impossible := pin.Level > MaxPQLevel ||
 		(pin.Level == 0 && !pin.Binding) ||
 		pin.LastRefreshed > now
@@ -632,6 +642,11 @@ func cloneSuiteID(suite *SuiteID) *SuiteID {
 	}
 	value := *suite
 	return &value
+}
+
+func clonePin(pin Pin) Pin {
+	pin.LastSuite = cloneSuiteID(pin.LastSuite)
+	return pin
 }
 
 func sessionEvent[K comparable](peer K, session Session, kind EventKind) AuditEvent[K] {

@@ -13,6 +13,15 @@ choices cover level 0/1/3/5, hybrid and PQ-only, unknown ids (0xffff,
 full store — and therefore the capacity purge and `StoreFull` paths —
 is reachable in every run.
 
+Typed-evidence merge note: the harness now mints `Session::bound` through
+`verify_binding` when the generated binding flag accompanies a known
+suite. A binding flag with a missing or unknown suite is not representable
+in the typed API and becomes `Session::unbound`, exactly like the shared
+JSON-vector translation. The generated sessions remain observable;
+`Session::unobservable` is covered by the exhaustive model check, the
+typed JSON-vector runner, and the Rust guard tests rather than by this
+legacy operation shape.
+
 ## Invariants asserted
 
 1. **Capacity**: `iter().count() <= policy.capacity` after every op.

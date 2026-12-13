@@ -74,17 +74,57 @@ fn pin_policy(v: &Value) -> PinPolicy {
     }
 }
 
-fn pin_session(v: &Value) -> Session {
-    Session {
-        time: v["time"].as_u64().unwrap(),
-        identity_authenticated: v["identity_authenticated"].as_bool().unwrap(),
-        suite: if v["suite"].is_null() {
-            None
-        } else {
-            Some(suite_id(&v["suite"]))
-        },
-        binding_verified: v["binding_verified"].as_bool().unwrap(),
+fn pin_session(v: &Value, reg: &SuiteRegistry) -> (Session, bool) {
+    let time = v["time"].as_u64().unwrap();
+    let suite = if v["suite"].is_null() {
+        None
+    } else {
+        Some(suite_id(&v["suite"]))
+    };
+    let binding_claimed = v["binding_verified"].as_bool().unwrap();
+    if v.get("unobservable").and_then(Value::as_bool) == Some(true) {
+        assert!(
+            suite.is_none(),
+            "unobservable sessions carry no suite field"
+        );
+        assert!(
+            !binding_claimed,
+            "unobservable sessions carry no binding claim"
+        );
+        return (Session::unobservable(time), false);
     }
+    if binding_claimed && let Some(suite) = suite {
+        let offer = Offer::new(0, vec![suite]);
+        if reg.pq_level(suite).is_some() {
+            let binding = verify_binding(&offer, &offer, suite, reg)
+                .expect("a known suite in a matching offer must verify");
+            return (Session::bound(time, binding), false);
+        }
+        assert!(
+            verify_binding(&offer, &offer, suite, reg).is_err(),
+            "the vector's unknown-suite binding claim must fail verification"
+        );
+    }
+    // These vectors still use the legacy shared session shape so every
+    // port can read them. A binding claim with no known suite was always
+    // unbound for pin state; the typed API cannot represent the claim, so
+    // report whether the audit metadata expectation must drop it.
+    (Session::unbound(time, suite), binding_claimed)
+}
+
+fn typed_expect_events(v: &Value, dropped_binding_claim: bool) -> Value {
+    let mut events = v.clone();
+    if dropped_binding_claim {
+        for event in events
+            .as_array_mut()
+            .expect("expect.events must be an array")
+        {
+            if let Some(binding_verified) = event.get_mut("binding_verified") {
+                *binding_verified = Value::Bool(false);
+            }
+        }
+    }
+    events
 }
 
 fn pin_record(v: &Value) -> Pin {
@@ -197,6 +237,9 @@ fn event_json(event: &AuditEvent<String>) -> Value {
         EventKind::Unauthenticated => {
             obj.insert("kind".to_string(), json!("Unauthenticated"));
         }
+        EventKind::TransportUnobserved => {
+            obj.insert("kind".to_string(), json!("TransportUnobserved"));
+        }
     }
     Value::Object(obj)
 }
@@ -242,8 +285,16 @@ fn json_pin_adversarial_cases() {
             match step["op"].as_str().expect("step needs an op") {
                 "observe" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
-                    let session = pin_session(&step["session"]);
-                    let out = store.observe(&peer, &session, &reg);
+                    let (session, dropped_binding_claim) = pin_session(&step["session"], &reg);
+                    let authenticated =
+                        step["session"]["identity_authenticated"].as_bool().unwrap();
+                    let out = if authenticated {
+                        let peer = AuthenticatedPeer::authenticate_with(&peer, |_| true)
+                            .expect("vector peer is authenticated");
+                        store.observe(&peer, &session, &reg)
+                    } else {
+                        store.observe_unauthenticated(&peer, &session, &reg)
+                    };
                     let verdict = match out.verdict {
                         Verdict::Accept => "Accept",
                         Verdict::Refuse => "Refuse",
@@ -253,7 +304,9 @@ fn json_pin_adversarial_cases() {
                         step["expect"]["verdict"].as_str().unwrap(),
                         "{context} verdict"
                     );
-                    assert_events(&out.events, &step["expect"]["events"], &context);
+                    let expected_events =
+                        typed_expect_events(&step["expect"]["events"], dropped_binding_claim);
+                    assert_events(&out.events, &expected_events, &context);
                 }
                 "reset" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
