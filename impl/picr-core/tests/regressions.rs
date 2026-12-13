@@ -1103,8 +1103,9 @@ fn unobservable_session_logs_instead_of_weakening() {
 }
 
 /// Mutation survivor: `PinStore::policy()` returned the configured
-/// policy and nothing asserted on it. A dialer reading the wrong
-/// policy would enforce floors that were never configured.
+/// policy and nothing asserted on it. The accessor is public API, so
+/// returning a default policy would silently mislead hosts inspecting
+/// the store configuration.
 #[test]
 fn store_policy_accessor_returns_the_configured_policy() {
     let policy = PinPolicy {
