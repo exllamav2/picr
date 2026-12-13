@@ -28,7 +28,7 @@ cd picr-js
 node bin/difftest.ts /tmp/picr-trace.json
 ```
 
-The replay prints `ok: 2 pin cases, 23 pin steps, 2 nego expected, 2
+The replay prints `ok: 2 pin cases, 30 pin steps, 2 nego expected, 2
 nego verify, 2 decode cases` for that seed. The general usage is
 `node bin/difftest.ts TRACE.json`.
 
