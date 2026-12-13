@@ -97,14 +97,18 @@ remembers two things.
   extension case.
 
 In Rust each completed session is typed evidence:
-`Session::bound(time, binding)` when the binding check passed, or
-`Session::unbound(time, suite)` when it did not. `PinStore::observe`
-receives the peer identity in an `AuthenticatedPeer` token produced
-after transport authentication. `observe_unauthenticated` handles the
-remaining sessions, which read and write no per peer state.
+`Session::bound(time, binding)` when the binding check passed,
+`Session::unbound(time, suite)` when it did not, or
+`Session::unobservable(time)` when the transport class cannot report
+what ran at all. `PinStore::observe` receives the peer identity in an
+`AuthenticatedPeer` token produced after transport authentication.
+`observe_unauthenticated` handles the remaining sessions, which read and
+write no per peer state. An unobservable session still counts as level 0
+for floors, but it also leaves the learned record unread and unwritten;
+it is host provenance, not a measured downgrade.
 
 After every handshake the store may report findings. Exact names from
-`pin.rs`:
+`impl/picr-core/src/pin.rs`:
 
 | Finding | Meaning |
 |---|---|
@@ -144,9 +148,11 @@ This is early research, and the honest limits matter.
   connection since the beginning is indistinguishable from a weak
   peer. This is the HSTS preload problem; static pins are the answer
   for peers that matter.
-- **No real libp2p integration yet.** `picr-core` is pure logic: no
-  cryptography, no I/O, no sockets. It answers `verify` and
-  `observe`; the host transport does the rest.
+- **No upstream libp2p integration or offer carriage yet.** `picr-core`
+  is pure logic: no cryptography, no I/O, no sockets. It answers `verify`
+  and `observe`; the host transport does the rest. Prototype guards exist
+  for the four libp2p stacks below, but no stack carries PICR offers yet,
+  so they cannot produce a verified binding.
 - **No outside review yet.** The design went through several rounds
   of adversarial review (see note 011), but nothing independent has
   looked at it, there is no formal verification, and the design may
@@ -185,10 +191,13 @@ session reports `BindingLost`.
 
 Ports and prototypes:
 
-- `impl/picr-go`: Go port of `picr-core`, run against the same
-  conformance vectors.
-- `impl/picr-libp2p-go`: go-libp2p prototype that puts the learned pin
-  store inside a `sec.SecureTransport` wrapper.
+- `impl/picr-py`, `impl/picr-go`, and `impl/picr-js`: Python, Go, and
+  TypeScript ports of `picr-core`, run against the same conformance
+  vectors and randomized Rust traces.
+- `impl/picr-libp2p-rs`, `impl/picr-libp2p-go`, `impl/picr-libp2p-js`,
+  and `impl/picr-libp2p-py`: prototype guards for the four libp2p
+  stacks. They exercise the learned-floor half over real localhost
+  transports; none is upstream or production ready.
 
 ## Further reading
 

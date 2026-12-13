@@ -1,10 +1,10 @@
-# Guard hardening audit: unknown suites and expiry edges
+# Guard hardening audit: unknown suites, unobservable evidence, and expiry edges
 
 Date: 2026-12-12. Branch: `feat/guard-hardening`, based on
 `night-2026-12-11` at `1a9d054`.
 
-This note is the coverage audit for the Rust unknown-only QUIC observation
-setting and the shared `tests/vectors/guard_mapping.json` conformance oracle.
+This note is the coverage audit for the Rust QUIC observation setting
+and the shared `tests/vectors/guard_mapping.json` conformance oracle.
 It records which behaviours were already proven, which were missing, and the
 bite checks for the tests added on this branch.
 
@@ -17,7 +17,9 @@ bite checks for the tests added on this branch.
 > behavior in Rust because those tests drive an unknown security-protocol id
 > through the normal guarded-transport path; they no longer use
 > `observe_unknown_suite`. Treat the Rust QUIC paragraphs and historical bite
-> table in that light.
+> table in that light. File line references in the applicability and coverage
+> sections are to the current merge-rehearsal tree; the bite-check table is a
+> historical record of the branch-time plants.
 
 ## Applicability
 
@@ -47,20 +49,20 @@ suite `None`: the session is on a guarded transport, but the negotiated-group
 row still yields no suite. Go, JavaScript and Python already had
 unreported-group mapping or guard coverage; this branch adds the Rust
 handle-level regression `unreported_tls_group_is_unknown_below_global_floor`
-(`impl/picr-libp2p-rs/src/handle.rs:600`).
+(`impl/picr-libp2p-rs/src/handle.rs:702`).
 
 ## Coverage matrix
 
 | Behaviour | Rust | Go | JavaScript | Python |
 | --- | --- | --- | --- | --- |
-| unobservable-only observation off by default | real QUIC test `setting_off_accepts_without_calling_the_pin_store`, `impl/picr-libp2p-rs/tests/quic.rs:233` | not applicable: no unobservable-only setting | not applicable: unguarded | not applicable: no unobservable-only setting |
-| nonzero global floor refuses suite-less evidence | real QUIC test `setting_on_global_floor_refuses_quic_before_registration`, `impl/picr-libp2p-rs/tests/quic.rs:170` (added) | `TestGlobalFloorRefusesUnknownSuite`, `impl/picr-libp2p-go/guard_test.go:225` (added) | `global floor refuses an unknown suite`, `impl/picr-libp2p-js/test/unit.test.ts:108` (added) | `test_global_floor_refuses_unknown_suite`, `impl/picr-libp2p-py/tests/test_guard.py:159` (added) |
-| static pin refuses suite-less evidence | real QUIC test `setting_on_static_pin_refuses_quic_before_registration`, `impl/picr-libp2p-rs/tests/quic.rs:131` | `TestStaticPinRefusesUnknownSuite`, `impl/picr-libp2p-go/guard_test.go:251` (added) | `static pin refuses an unknown suite`, `impl/picr-libp2p-js/test/unit.test.ts:131` (added) | `test_static_pin_refuses_unknown_suite`, `impl/picr-libp2p-py/tests/test_guard.py:177` (added) |
-| unknown-suite action refuses an unknown suite | `unknown_suite_action_refuses_session`, `impl/picr-libp2p-rs/src/handle.rs:649` (added) | `TestUnknownSuiteActionRefusesSession`, `impl/picr-libp2p-go/guard_test.go:203` (added) | `unknown suite action refuses session`, `impl/picr-libp2p-js/test/unit.test.ts:170` (added) | `test_unknown_suite_action_refuses_session`, `impl/picr-libp2p-py/tests/test_guard.py:194` (added) |
-| suite-less transport evidence is never recorded as hybrid evidence | by construction `observe_unknown_suite` uses `Session::unobservable`, whose suite is `None`; real QUIC accepts log unknown/unobserved and leaves no pin (`impl/picr-libp2p-rs/tests/quic.rs:210`) | `TestUnknownProtocolReportsUnknownSuite`, `impl/picr-libp2p-go/guard_test.go:186` | `unknown suite does not create or refresh a pin`, `impl/picr-libp2p-js/test/unit.test.ts:154` (added) | `test_unknown_protocol_not_evidence`, `impl/picr-libp2p-py/tests/test_guard.py:101` |
-| Noise 0.2.0 and 0.3.0 map to unknown | direct mapping loop `impl/picr-libp2p-rs/src/handle.rs:318`, plus shared-vector two-way check `impl/picr-libp2p-rs/src/handle.rs:342` | `TestDefaultSuiteMapper`, `impl/picr-libp2p-go/mapping_test.go:58`, plus `TestSharedGuardMappingConformance`, `impl/picr-libp2p-go/mapping_conformance_test.go:64` | `default protocol mapping covers Noise, hybrid Noise ids, TLS and unknown protocols`, `impl/picr-libp2p-js/test/unit.test.ts:48`, plus `impl/picr-libp2p-js/test/mapping-conformance.test.ts:62` | behavioural test `test_unsettled_hybrid_noise_ids_are_unknown`, `impl/picr-libp2p-py/tests/test_guard.py:108`, plus `impl/picr-libp2p-py/tests/test_mapping_conformance.py:35` |
-| accepted unknown session consumes an expired pin | `accepted_unknown_session_consumes_expired_pin`, `impl/picr-libp2p-rs/src/handle.rs:510` (added) | `TestAcceptedUnknownSessionConsumesExpiredPin`, `impl/picr-libp2p-go/guard_test.go:278` (added) | `accepted unknown session consumes an expired pin`, `impl/picr-libp2p-js/test/unit.test.ts:186` (added) | `test_accepted_unknown_session_consumes_expired_pin`, `impl/picr-libp2p-py/tests/test_guard.py:215` (added) |
-| refused unknown session does not consume the expired record | `refused_unknown_session_preserves_expired_pin`, `impl/picr-libp2p-rs/src/handle.rs:551` (added) | `TestRefusedUnknownSessionPreservesExpiredPin`, `impl/picr-libp2p-go/guard_test.go:325` (added) | `refused unknown session preserves an expired pin`, `impl/picr-libp2p-js/test/unit.test.ts:215` (added) | `test_refused_unknown_session_preserves_expired_pin`, `impl/picr-libp2p-py/tests/test_guard.py:242` (added) |
+| unobservable-only observation off by default | real QUIC test `setting_off_accepts_without_calling_the_pin_store`, `impl/picr-libp2p-rs/tests/quic.rs:244` | not applicable: no unobservable-only setting | not applicable: unguarded | not applicable: no unobservable-only setting |
+| nonzero global floor refuses suite-less evidence | real QUIC test `setting_on_global_floor_refuses_quic_before_registration`, `impl/picr-libp2p-rs/tests/quic.rs:179` (added) | `TestGlobalFloorRefusesUnknownSuite`, `impl/picr-libp2p-go/guard_test.go:225` (added) | `global floor refuses an unknown suite`, `impl/picr-libp2p-js/test/unit.test.ts:109` (added) | `test_global_floor_refuses_unknown_suite`, `impl/picr-libp2p-py/tests/test_guard.py:160` (added) |
+| static pin refuses suite-less evidence | real QUIC test `setting_on_static_pin_refuses_quic_before_registration`, `impl/picr-libp2p-rs/tests/quic.rs:140` | `TestStaticPinRefusesUnknownSuite`, `impl/picr-libp2p-go/guard_test.go:251` (added) | `static pin refuses an unknown suite`, `impl/picr-libp2p-js/test/unit.test.ts:132` (added) | `test_static_pin_refuses_unknown_suite`, `impl/picr-libp2p-py/tests/test_guard.py:178` (added) |
+| unknown-suite action refuses an unknown suite | `unknown_suite_action_refuses_session`, `impl/picr-libp2p-rs/src/handle.rs:751` (added) | `TestUnknownSuiteActionRefusesSession`, `impl/picr-libp2p-go/guard_test.go:203` (added) | `unknown suite action refuses session`, `impl/picr-libp2p-js/test/unit.test.ts:171` (added) | `test_unknown_suite_action_refuses_session`, `impl/picr-libp2p-py/tests/test_guard.py:195` (added) |
+| suite-less transport evidence is never recorded as hybrid evidence | by construction `observe_unknown_suite` uses `Session::unobservable`, whose suite is `None`; real QUIC accepts log unknown/unobserved and leaves no pin (`impl/picr-libp2p-rs/tests/quic.rs:219`) | `TestUnknownProtocolReportsUnknownSuite`, `impl/picr-libp2p-go/guard_test.go:186` | `unknown suite does not create or refresh a pin`, `impl/picr-libp2p-js/test/unit.test.ts:155` (added) | `test_unknown_protocol_not_evidence`, `impl/picr-libp2p-py/tests/test_guard.py:102` |
+| Noise 0.2.0 and 0.3.0 map to unknown | direct mapping loop `impl/picr-libp2p-rs/src/handle.rs:322`, plus shared-vector two-way check `impl/picr-libp2p-rs/src/handle.rs:355` | `TestDefaultSuiteMapper`, `impl/picr-libp2p-go/mapping_test.go:58`, plus `TestSharedGuardMappingConformance`, `impl/picr-libp2p-go/mapping_conformance_test.go:64` | `default protocol mapping covers Noise, hybrid Noise ids, TLS and unknown protocols`, `impl/picr-libp2p-js/test/unit.test.ts:49`, plus `impl/picr-libp2p-js/test/mapping-conformance.test.ts:62` | behavioural test `test_unsettled_hybrid_noise_ids_are_unknown`, `impl/picr-libp2p-py/tests/test_guard.py:109`, plus `impl/picr-libp2p-py/tests/test_mapping_conformance.py:35` |
+| accepted unknown session consumes an expired pin | `accepted_unknown_session_consumes_expired_pin`, `impl/picr-libp2p-rs/src/handle.rs:555` (added) | `TestAcceptedUnknownSessionConsumesExpiredPin`, `impl/picr-libp2p-go/guard_test.go:278` (added) | `accepted unknown session consumes an expired pin`, `impl/picr-libp2p-js/test/unit.test.ts:187` (added) | `test_accepted_unknown_session_consumes_expired_pin`, `impl/picr-libp2p-py/tests/test_guard.py:216` (added) |
+| refused unknown session does not consume the expired record | `refused_unknown_session_preserves_expired_pin`, `impl/picr-libp2p-rs/src/handle.rs:596` (added) | `TestRefusedUnknownSessionPreservesExpiredPin`, `impl/picr-libp2p-go/guard_test.go:325` (added) | `refused unknown session preserves an expired pin`, `impl/picr-libp2p-js/test/unit.test.ts:216` (added) | `test_refused_unknown_session_preserves_expired_pin`, `impl/picr-libp2p-py/tests/test_guard.py:243` (added) |
 
 ## Gaps found and closed
 

@@ -75,12 +75,16 @@ See `picr-core/MIGRATION.md` for the old-to-new call pairs.
 cargo test -p picr-core
 ```
 
-Tests live in `picr-core/tests/`: `vectors.rs` (conformance cases from
-the spec), `json_vectors.rs` (keeps `tests/vectors/*.json` in sync with
-the code), `regressions.rs` (one test per bug found in review, so they
-stay fixed), `properties.rs` (property tests with proptest) and
-`model_check.rs` (bounded exhaustive check of the pin store against an
-independent reference model).
+Tests live in `picr-core/tests/`: `picr-core/tests/vectors.rs`
+(conformance cases from the spec), `picr-core/tests/json_vectors.rs`
+(keeps `tests/vectors/*.json` in sync with the code),
+`picr-core/tests/regressions.rs` (one test per bug found in review, so
+they stay fixed), `picr-core/tests/properties.rs` (property tests with
+proptest), `picr-core/tests/pin_adversarial.rs` and
+`picr-core/tests/pin_fuzz.rs` (adversarial vectors and generative pin
+store invariants), and `picr-core/tests/model_check.rs` (bounded
+exhaustive check of the pin store against an independent reference
+model).
 
 ## picr-demo
 

@@ -74,7 +74,8 @@ obligation, so only skew-robust invariants are asserted.
 
 ## Results
 
-512 generated cases per run pass on the unmodified `pin.rs` in this branch.
+512 generated cases per run pass on the unmodified
+`impl/picr-core/src/pin.rs` in this branch.
 Bite checks (each planted, observed failing, then reverted):
 
 - suppressing the `SuiteChanged` emission -> `SuiteChanged count`
@@ -102,4 +103,4 @@ The proptest regression file `pin_fuzz.proptest-regressions` keeps the
 seeds.
 
 No store counterexamples were found; no new vectors were needed beyond
-`pin_adversarial.json`.
+`tests/vectors/pin_adversarial.json`.

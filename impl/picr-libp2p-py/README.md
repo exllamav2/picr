@@ -34,12 +34,19 @@ The tests import `picr` by `sys.path` from the sibling `impl/picr-py`
 directory, the same way `impl/picr-py/tests/common.py` does. With only
 the stdlib, `test_integration.py` and `test_quic_integration.py` report
 `skipped 'py-libp2p not installed'` or the QUIC dependency skip. To run
-them, install py-libp2p into a venv and run with that python:
+them, install the tested py-libp2p and aioquic releases into a venv
+and run with that python:
 
 ```sh
-uv venv venv && uv pip install --python venv/bin/python /path/to/py-libp2p
+uv venv --python 3.12 venv
+uv pip install --python venv/bin/python libp2p==0.8.3 aioquic==1.9.3
 venv/bin/python -m unittest discover -s tests -v
 ```
+
+That exact pair was run from a fresh clone with cryptography 51.0.1:
+all 58 tests passed, including the real in-process Noise and QUIC
+integration tests. The QUIC test skips instead if the installed
+cryptography backend does not support ML-KEM.
 
 ## How it hooks in
 

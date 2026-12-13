@@ -278,7 +278,7 @@ when `onWeakened` is `Action.Refuse`. The operator escape is `reset`.
 Run inside this directory:
 
 ```sh
-npm install --ignore-scripts
+npm ci --ignore-scripts
 node --test
 ```
 

@@ -224,7 +224,7 @@ model; the spec also allows per-transport keys.
 
 QUIC is a complete libp2p transport and does not pass through the
 security upgrade authenticate step. The optional `quic_transport` hook
-above can observe it only as an unknown suite. It cannot prove that
+above can observe it only as unobservable evidence. It cannot prove that
 X25519MLKEM768 or any other group actually ran: quinn does not expose the
 negotiated key-exchange group through a stable public API, libp2p-quic
 keeps the inner connection private, and enabling quinn's test-only
@@ -240,9 +240,9 @@ classical-only peer, a different QUIC stack, or a future implementation
 change is indistinguishable here from the honest current case.
 
 A host that needs level 3 on every session should not rely on
-observe-as-unknown alone: with a floor or static pin it refuses all QUIC
-sessions, even honest hybrid ones. With libp2p 0.57.1 the stronger
-choices are to disable QUIC or use a rust-libp2p release containing
+unobservable observation alone: with a floor or static pin it refuses
+all QUIC sessions, even honest hybrid ones. With libp2p 0.57.1 the
+stronger choices are to disable QUIC or use a rust-libp2p release containing
 `Config::require_post_quantum`, which restricts the QUIC handshake itself
 (note 012). rust-libp2p WebRTC remains unguarded by this crate.
 
@@ -287,9 +287,9 @@ Test coverage:
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
-| `setting_on_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts; a static pin at level 3 refuses the unknown-suite session before dialer swarm registration | Nothing |
-| `setting_on_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts; a nonzero global floor refuses the unknown-suite session before dialer swarm registration | Nothing |
-| `setting_on_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts connect with floor 0 and log exactly one `SuiteUnknown` per endpoint | Nothing |
+| `setting_on_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
+| `setting_on_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
+| `setting_on_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
 | `setting_off_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts connect while observation is off and both audit queues stay empty | Nothing |
 
 The Noise test with simulated mapping exists because the requested
