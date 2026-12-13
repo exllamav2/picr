@@ -25,9 +25,10 @@ is reachable in every run.
    levels equal to the stored record's level, `SuiteChanged.from`
    equal to the stored `last_suite`. This is the check that would catch
    a forged-`last_suite` audit suppression or a minted event.
-4. **Maintenance-event counts** (added after swe-2-1's review): the
-   model also predicts the events `learn()`/`purge()` emit outside the
-   level events, and each is counted exactly —
+4. **Maintenance-event counts and deletion effects** (added after
+   swe-2-1's review): the model also predicts the events
+   `learn()`/`purge()` emit outside the level events, and each is
+   counted exactly —
    - one lazy `Expired` for the observed peer iff its record was stale
      and the session was authenticated (its `level`/`binding` fields
      must equal the expired record's);
@@ -35,14 +36,20 @@ is reachable in every run.
      ran the capacity purge (`learn()` reached, evidence present,
      peer absent, store full at insert time), else zero;
    - one `StoreFull` iff the post-purge store was still full.
-   A record that disappears from the store without a matching
-   `Expired`/`Reset` signal fails the run, so silently deleted records
-   cannot hide behind a missing event.
+   Audit emission is not treated as proof of deletion. Refused and
+   unauthenticated observations must leave the pin map byte-identical;
+   an accepted stale record must become exactly the fresh record implied
+   by the learn model or stay absent; purge victims must be gone; and
+   `reset` must remove exactly its target record with the matching
+   event. A record that disappears without an authorized deletion fails
+   the run, so silently deleted records cannot hide behind a missing or
+   premature event.
 5. **Level floor**: a record's `level` never decreases during its
-   lifetime. Floors are cleared only on record-death signals the
-   harness can see (`Expired`/`Reset` events for that peer, its own
-   `reset`, or a successful `restore` overwrite) and re-raised from
-   the stored record.
+   lifetime. Floors are cleared only at deletion points authorized by
+   the state machine — accepted stale deletion, capacity purge, `reset`,
+   or a successful `restore` overwrite — and re-raised from the stored
+   record. A lazy `Expired` emitted on a refused session does not clear
+   the floor, because the record is reported but deliberately retained.
 6. **`restore` acceptance and effect**: `restore` returns true exactly
    for the records spec 7.5 says it must accept (level <= 5, level 0
    requires binding, `last_refreshed <= now`, capacity-or-existing-
@@ -58,7 +65,7 @@ obligation, so only skew-robust invariants are asserted.
 
 ## Results
 
-512 generated cases per run pass on `pin.rs` at the pre-change head.
+512 generated cases per run pass on the unmodified `pin.rs` in this branch.
 Bite checks (each planted, observed failing, then reverted):
 
 - suppressing the `SuiteChanged` emission -> `SuiteChanged count`
@@ -71,11 +78,17 @@ Bite checks (each planted, observed failing, then reverted):
   the record -> `purge Expired count` counterexample (swe-2-1's plant);
 - making `restore` return `true` without overwriting an existing
   record whose level is >= the incoming one -> `restore reported ok
-  but stored a different record` counterexample (swe-2-1's plant).
+  but stored a different record` counterexample (swe-2-1's plant);
+- deleting the stale record anyway on a refused observation ->
+  `refused observe changed the pin map` counterexample (swe-2-1's
+  plant; before the fix it triggered 248 times in one passing run).
 
-During harness development two model bugs (not store bugs) were found
-and fixed: `observe` early-returns for unauthenticated sessions before
-`learn()`, and `prop_assert!` format strings cannot capture variables.
+During harness development three model bugs (not store bugs) were
+found and fixed: `observe` early-returns for unauthenticated sessions
+before `learn()`, `prop_assert!` format strings cannot capture
+variables, and a lazy `Expired` was incorrectly treated as a record
+death even when its session was refused and deletion therefore did not
+happen.
 The proptest regression file `pin_fuzz.proptest-regressions` keeps the
 seeds.
 

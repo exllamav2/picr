@@ -12,13 +12,17 @@
 //!   for the observed peer iff its record was stale and the session was
 //!   authenticated, `stale_others` purge `Expired` events iff the insert
 //!   path ran the capacity purge, and one `StoreFull` iff the post-purge
-//!   store was still full. A record that disappears without a matching
-//!   `Expired`/`Reset` signal fails the run;
+//!   store was still full. Audit emission and deletion are checked as
+//!   separate effects: a refused or unauthenticated session must leave
+//!   the pin map untouched, an accepted stale record is actually replaced
+//!   or absent as the learn model implies, purge victims are actually
+//!   gone, and a record that disappears without an authorized deletion
+//!   fails the run;
 //! - a record's `level` never decreases during its lifetime. The only
 //!   ways a level can drop are expiry-delete, `reset`, `restore`
-//!   overwrite, or capacity purge; every one surfaces as an `Expired` or
-//!   `Reset` event this harness observes or an operation it issued
-//!   itself;
+//!   overwrite, or capacity purge. Floors are cleared from the state
+//!   machine's authorized deletion points, not merely from `Expired`
+//!   events, because a refused session reports expiry without deleting;
 //! - `restore` accepts exactly the records spec 7.5 says it must accept,
 //!   and a successful restore leaves the store holding exactly the
 //!   restored `Pin` while a rejected restore leaves the map untouched;
@@ -130,10 +134,6 @@ fn pin_map(store: &PinStore<u8>) -> BTreeMap<u8, Pin> {
     store.iter().map(|(k, p)| (*k, *p)).collect()
 }
 
-fn is_record_death(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Expired { .. } | EventKind::Reset { .. })
-}
-
 /// Re-raise or clear the level floor for every peer from the records the
 /// store actually holds, asserting the floor was never undercut.
 fn resync(
@@ -172,14 +172,6 @@ fn resync(
         }
     }
     Ok(())
-}
-
-fn clear_floors(events: &[AuditEvent<u8>], floor: &mut [Option<u8>; N_PEERS]) {
-    for e in events {
-        if is_record_death(&e.kind) {
-            floor[e.peer as usize] = None;
-        }
-    }
 }
 
 proptest! {
@@ -271,13 +263,15 @@ proptest! {
                     // observed peer's own record, if any, was already
                     // deleted above, so the purge set is exactly the other
                     // stale records.
-                    let stale_others = before
+                    let stale_other_peers: Vec<u8> = before
                         .iter()
                         .filter(|(k, p)| {
                             **k != peer
                                 && time.saturating_sub(p.last_refreshed) >= policy.max_age
                         })
-                        .count();
+                        .map(|(k, _)| *k)
+                        .collect();
+                    let stale_others = stale_other_peers.len();
                     // learn() purges only when inserting a record for an
                     // absent peer into a full store, then refuses with
                     // StoreFull if still full afterwards.
@@ -388,7 +382,81 @@ proptest! {
                         "{}: StoreFull count", ctx
                     );
 
-                    clear_floors(&outcome.events, &mut floor);
+                    // State effects are separate from audit emission.
+                    // Unauthenticated sessions return before per-peer
+                    // state, and refused sessions change nothing at all.
+                    let after = pin_map(&store);
+                    if !session.identity_authenticated {
+                        prop_assert_eq!(
+                            &after,
+                            &before,
+                            "{}: unauthenticated observe changed the pin map",
+                            ctx
+                        );
+                    }
+                    if outcome.verdict == Verdict::Refuse {
+                        prop_assert_eq!(
+                            &after,
+                            &before,
+                            "{}: refused observe changed the pin map",
+                            ctx
+                        );
+                    }
+
+                    // When learn sees no prior record, it either inserts
+                    // exactly one fresh record or leaves the peer absent.
+                    // This makes a missing stale-record deletion visible:
+                    // reusing the old record cannot have these exact fields.
+                    if learn_prior.is_none() {
+                        let actual = after.get(&peer).copied();
+                        if learn_ran {
+                            let expected_pin = Pin {
+                                level,
+                                binding: bound,
+                                last_refreshed: time,
+                                last_suite: session.suite,
+                            };
+                            prop_assert_eq!(
+                                actual,
+                                Some(expected_pin),
+                                "{}: fresh learn stored the wrong record",
+                                ctx
+                            );
+                        } else {
+                            prop_assert_eq!(
+                                actual,
+                                None,
+                                "{}: absent-peer learn left a record behind",
+                                ctx
+                            );
+                        }
+                    }
+
+                    // Purge events and purge deletion are separate effects.
+                    // Every stale other record the model says purge must
+                    // remove has to be gone afterwards.
+                    if purge_ran {
+                        for dead_peer in &stale_other_peers {
+                            prop_assert!(
+                                !after.contains_key(dead_peer),
+                                "{}: purge victim peer {} was not deleted",
+                                ctx,
+                                dead_peer
+                            );
+                        }
+                    }
+
+                    // Clear floors only at deletion points authorized by
+                    // the state machine. In particular, a lazy Expired
+                    // emitted on a refused session is not a deletion.
+                    if self_deleted {
+                        floor[peer as usize] = None;
+                    }
+                    if purge_ran {
+                        for dead_peer in &stale_other_peers {
+                            floor[*dead_peer as usize] = None;
+                        }
+                    }
                     resync(&store, &mut floor, &ctx)?;
                     prop_assert!(
                         store.iter().count() <= policy.capacity,
@@ -448,13 +516,42 @@ proptest! {
                     now = (now + i64::from(dt)).clamp(0, i64::MAX);
                     let time = now as u64;
                     let ctx = format!("op {index} Reset peer={peer} t={time}");
+                    let before = pin_map(&store);
+                    let prior = before.get(&peer).copied();
                     let event = store.reset(&peer, time);
-                    if let Some(e) = &event {
+                    if let Some(p) = prior {
+                        let e = event.as_ref().unwrap_or_else(|| {
+                            panic!("{}: reset of an existing record returned no event", ctx)
+                        });
                         prop_assert_eq!(e.peer, peer, "{}: Reset peer", ctx);
                         prop_assert_eq!(e.time, time, "{}: Reset time", ctx);
                         prop_assert!(e.suite.is_none() && !e.binding_verified);
-                        let is_reset = matches!(e.kind, EventKind::Reset { .. });
-                        prop_assert!(is_reset, "{}: expected Reset kind", ctx);
+                        if let EventKind::Reset { level, binding } = e.kind {
+                            prop_assert_eq!(level, p.level, "{}: Reset.level", ctx);
+                            prop_assert_eq!(binding, p.binding, "{}: Reset.binding", ctx);
+                        } else {
+                            prop_assert!(false, "{}: expected Reset kind", ctx);
+                        }
+                        let mut want = before.clone();
+                        want.remove(&peer);
+                        prop_assert_eq!(
+                            &pin_map(&store),
+                            &want,
+                            "{}: reset did not remove exactly its peer record",
+                            ctx
+                        );
+                    } else {
+                        prop_assert!(
+                            event.is_none(),
+                            "{}: reset of an absent peer emitted an event",
+                            ctx
+                        );
+                        prop_assert_eq!(
+                            &pin_map(&store),
+                            &before,
+                            "{}: reset of an absent peer changed the pin map",
+                            ctx
+                        );
                     }
                     floor[peer as usize] = None;
                     resync(&store, &mut floor, &ctx)?;
