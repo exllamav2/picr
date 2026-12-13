@@ -17,7 +17,7 @@ import {
   verify,
   verifyAs,
 } from "../src/index.ts";
-import type { AuditEvent, PinPolicy, Session } from "../src/index.ts";
+import type { AuditEvent, Pin, PinPolicy, Session } from "../src/index.ts";
 
 const CLASSICAL = 0x001d;
 const HYBRID1 = 0x0201;
@@ -102,6 +102,47 @@ test("purge bound is recomputed after purge", () => {
   const second = store.observe("d", session(150n, HYBRID5, true, true), registry);
   assert.equal(kindNames(second.events).includes("StoreFull"), false);
   assert.notEqual(store.pin("d", 150n), null);
+});
+
+function corruptPin(pin: Pin): void {
+  pin.level = 0;
+  pin.binding = false;
+  pin.lastRefreshed = 999n;
+  pin.lastSuite = HYBRID5;
+}
+
+test("pin restore getter and exports copy state", () => {
+  const store = new PinStore(defaultPinPolicy());
+  const original: Pin = {
+    level: 3,
+    binding: true,
+    lastRefreshed: 0n,
+    lastSuite: HYBRID3,
+  };
+
+  const input: Pin = { ...original };
+  assert.equal(store.restore("peer", input, 0n), true);
+  corruptPin(input);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+
+  const returned = store.pin("peer", 0n);
+  if (returned === null) {
+    assert.fail("restored pin missing");
+  }
+  corruptPin(returned);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+
+  const exported = store.export();
+  assert.equal(exported.length, 1);
+  corruptPin(exported[0][1]);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+
+  const mapped = store.pins().get("peer");
+  if (mapped === undefined) {
+    assert.fail("exported pin missing");
+  }
+  corruptPin(mapped);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
 });
 
 test("verify reports malformed offers before checking the actual suite", () => {

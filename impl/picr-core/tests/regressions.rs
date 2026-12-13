@@ -1165,3 +1165,40 @@ fn error_display_messages_stay_informative() {
         "responder offer malformed: offer lists no suites"
     );
 }
+
+// Cross-port aliasing audit: pin records are value types in Rust. Mutating
+// a restore input, getter result, or copied iterator value cannot rewrite
+// the store through a shared reference.
+#[test]
+fn pin_restore_getter_and_iter_do_not_alias_store_state() {
+    fn corrupt(pin: &mut Pin) {
+        pin.level = 0;
+        pin.binding = false;
+        pin.last_refreshed = 999;
+        pin.last_suite = Some(HYBRID5);
+    }
+
+    let mut store = new_store(PinPolicy::default());
+    let original = Pin {
+        level: 3,
+        binding: true,
+        last_refreshed: 0,
+        last_suite: Some(HYBRID3),
+    };
+
+    let mut input = original;
+    assert!(store.restore("peer", input, 0));
+    corrupt(&mut input);
+    assert_eq!(store.pin(&"peer", 0), Some(original));
+
+    let mut returned = store.pin(&"peer", 0).expect("restored pin is live");
+    corrupt(&mut returned);
+    assert_eq!(store.pin(&"peer", 0), Some(original));
+
+    let mut exported = {
+        let (_, pin) = store.iter().next().expect("one stored pin");
+        *pin
+    };
+    corrupt(&mut exported);
+    assert_eq!(store.pin(&"peer", 0), Some(original));
+}

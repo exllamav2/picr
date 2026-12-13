@@ -7,6 +7,7 @@ picr_libp2p from this package's root.
 
 import sys
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -381,6 +382,44 @@ class GuardTest(unittest.TestCase):
         fresh = self.make_guard()
         self.assertTrue(fresh.restore_pin(peer, pins[peer], now=T0 + 1))
         self.assertEqual(fresh.before_dial(peer, now=T0 + 1).required_pq_level, 3)
+
+    def test_pin_boundaries_are_immutable(self) -> None:
+        """The guard exposes the core's frozen Pin records without a
+        mutable alias into the store."""
+        guard = self.make_guard()
+        peer = "peer-alias"
+        source = picr.Pin(
+            level=3,
+            binding=True,
+            last_refreshed=T0,
+            last_suite=X25519_MLKEM768,
+        )
+        want = picr.Pin(
+            level=3,
+            binding=True,
+            last_refreshed=T0,
+            last_suite=X25519_MLKEM768,
+        )
+        self.assertTrue(guard.restore_pin(peer, source, now=T0))
+
+        exported = dict(guard.export_pins())[peer]
+        returned = guard.pin(peer, now=T0)
+        self.assertIsNotNone(returned)
+        for label, pin in [
+            ("restore input", source),
+            ("pin getter", returned),
+            ("export", exported),
+        ]:
+            for field, bad in [
+                ("level", 0),
+                ("binding", False),
+                ("last_refreshed", T0 + 999),
+                ("last_suite", X25519),
+            ]:
+                with self.subTest(boundary=label, field=field):
+                    with self.assertRaises(FrozenInstanceError):
+                        setattr(pin, field, bad)
+        self.assertEqual(guard.pin(peer, now=T0), want)
 
     def test_reset_returns_audit_event(self) -> None:
         """reset hands back the Reset event, like the other guards'
