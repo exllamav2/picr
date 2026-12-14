@@ -62,9 +62,10 @@ Reddux.
 
 - [ ] Replace the remaining local-only dependency wiring where artifacts
       are meant to be published: npm currently uses `file:../picr-js`,
-      the Go guard uses a local `replace`, and the Python guard
-      intentionally does not declare its unpublished `picr` dependency.
-      Rust path dependencies now carry the `0.2.0-alpha` version
+      the Go guard uses a local `replace`, and the Python guard declares
+      `picr==0.2.0a0` even though that package is not yet available from
+      a registry. Rust path dependencies now carry the `0.2.0-alpha`
+      version
       requirement, but dependent crates still require `picr-core` to be
       available from the selected registry in publish order.
 - [ ] Repeat the artifact build and inspection at the exact commit

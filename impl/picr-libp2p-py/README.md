@@ -32,8 +32,10 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests import `picr` by `sys.path` from the sibling `impl/picr-py`
-directory, the same way `impl/picr-py/tests/common.py` does. With only
-the stdlib, `test_integration.py` and `test_quic_integration.py` report
+directory, the same way `impl/picr-py/tests/common.py` does. That is a
+local-development arrangement only: the package metadata declares the
+exact `picr==0.2.0a0` alpha dependency needed by a published artifact.
+With only the stdlib, `test_integration.py` and `test_quic_integration.py` report
 `skipped 'py-libp2p not installed'` or the QUIC dependency skip. To run
 them, install the tested py-libp2p and aioquic releases into a venv
 and run with that python:

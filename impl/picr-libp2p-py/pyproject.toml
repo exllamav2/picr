@@ -8,10 +8,10 @@ version = "0.2.0a0"
 description = "Prototype PICR learned floor guard for py-libp2p"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-# Needs impl/picr-py installed from this repository. It is not listed
-# as a dependency because picr is not published on PyPI yet, so pip
-# could not resolve it.
-dependencies = []
+# The tests below import the sibling source checkout because picr is not
+# published yet. Package metadata still declares the exact alpha dependency
+# that a published guard artifact needs.
+dependencies = ["picr==0.2.0a0"]
 
 [project.optional-dependencies]
 libp2p = ["libp2p"]
