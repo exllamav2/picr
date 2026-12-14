@@ -130,7 +130,7 @@ suite id commits to its parameter sizes, so two strengths never share
 an id.
 
 The standard table is `SuiteRegistry::standard()` in the reference
-implementation, at `STANDARD_REGISTRY_VERSION = 1`:
+implementation, at `STANDARD_REGISTRY_VERSION = 2`:
 
 | Codepoint | Name | pq_level | hybrid |
 |---|---|---|---|
@@ -145,6 +145,13 @@ implementation, at `STANDARD_REGISTRY_VERSION = 1`:
 | 0x11eb | secp256r1_mlkem768 | 3 | yes |
 | 0x11ec | x25519_mlkem768 | 3 | yes |
 | 0x11ed | secp384r1_mlkem1024 | 5 | yes |
+| 0x11e9 | secp256r1_mlkem512 | 1 | yes |
+| 0x11ea | mlkem512_x25519 | 1 | yes |
+| 0x11ee | curvesm2_mlkem768 | 3 | yes |
+| 0x11ef | mlkem1024_x448 | 5 | yes |
+
+These four cite individual drafts; the level records only the ML-KEM
+parameter set.
 
 The normative libp2p mapping is:
 

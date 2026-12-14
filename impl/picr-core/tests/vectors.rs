@@ -97,9 +97,13 @@ fn standard_registry_contains_every_assigned_group_with_its_level() {
         (group::SECP256R1_MLKEM768, SuiteInfo::hybrid(3)),
         (group::X25519_MLKEM768, SuiteInfo::hybrid(3)),
         (group::SECP384R1_MLKEM1024, SuiteInfo::hybrid(5)),
+        (group::SECP256R1_MLKEM512, SuiteInfo::hybrid(1)),
+        (group::MLKEM512_X25519, SuiteInfo::hybrid(1)),
+        (group::CURVESM2_MLKEM768, SuiteInfo::hybrid(3)),
+        (group::MLKEM1024_X448, SuiteInfo::hybrid(5)),
     ];
 
-    assert_eq!(STANDARD_REGISTRY_VERSION, 1);
+    assert_eq!(STANDARD_REGISTRY_VERSION, 2);
     for (id, info) in entries {
         assert_eq!(reg.get(id), Some(info), "group {id:#06x}");
     }
@@ -125,8 +129,8 @@ fn standard_with_accepts_private_use_suite() {
 #[test]
 fn standard_with_accepts_newly_assigned_group_but_not_a_redefinition() {
     // A public group the standard table does not list yet can be added.
-    let reg = SuiteRegistry::standard_with(vec![(0x11ee, SuiteInfo::hybrid(3))]).unwrap();
-    assert_eq!(reg.pq_level(0x11ee), Some(3));
+    let reg = SuiteRegistry::standard_with(vec![(0x11f0, SuiteInfo::hybrid(3))]).unwrap();
+    assert_eq!(reg.pq_level(0x11f0), Some(3));
     // A standard entry can never be redefined, e.g. to claim more strength.
     assert_eq!(
         SuiteRegistry::standard_with(vec![(group::X25519, SuiteInfo::hybrid(5))]).err(),
@@ -1282,6 +1286,67 @@ fn pin_suite_weakened_reports_exact_levels() {
     let pin = store.pin(&"peer", 1).unwrap();
     assert_eq!(pin.level, 5);
     assert_eq!(pin.last_refreshed, 0);
+}
+
+#[test]
+fn mlkem1024x448_raises_pin() {
+    // 0x11ef (MLKEM1024X448, level 5) is in the standard table, so a pin
+    // at level 3 set by X25519MLKEM768 is raised, not refused.
+    let reg = SuiteRegistry::standard();
+    let mut store = new_store(PinPolicy::default());
+
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(0x11ec), false),
+        &reg,
+    );
+    assert_eq!(store.pin(&"peer", 0).unwrap().level, 3);
+
+    let outcome = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(0x11ef), false),
+        &reg,
+    );
+    assert_eq!(outcome.verdict, Verdict::Accept);
+    assert_eq!(
+        kinds(&outcome),
+        vec![
+            EventKind::Raised { from: 3, to: 5 },
+            EventKind::SuiteChanged { from: 0x11ec },
+        ]
+    );
+    assert_eq!(store.pin(&"peer", 1).unwrap().level, 5);
+}
+
+#[test]
+fn mlkem512_after_level3_pin_is_still_refused() {
+    // 0x11e9 (SecP256r1MLKEM512, level 1) is below a level 3 pin set by
+    // 0x11ec, so the default block stays in force.
+    let reg = SuiteRegistry::standard();
+    let mut store = new_store(PinPolicy::default());
+
+    store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(0x11ec), false),
+        &reg,
+    );
+    let outcome = store.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(0x11e9), false),
+        &reg,
+    );
+    assert_eq!(outcome.verdict, Verdict::Refuse);
+    assert_eq!(
+        finding_actions(&outcome),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 1,
+            },
+            Action::Refuse,
+        )]
+    );
+    assert_eq!(store.pin(&"peer", 1).unwrap().level, 3);
 }
 
 #[test]

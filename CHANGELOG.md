@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Standard suite registry gains four assigned TLS groups:
+  0x11e9 SecP256r1MLKEM512 (level 1), 0x11ea MLKEM512X25519 (level 1),
+  0x11ee curveSM2MLKEM768 (level 3), and 0x11ef MLKEM1024X448 (level 5).
+  `STANDARD_REGISTRY_VERSION` and `standard_registry.json` move to 2.
+  A pinned peer that moves to one of these groups is now classified at
+  its real level instead of level 0; pins are still never lowered by
+  default (`on_weakened` stays `Refuse`).
+
 ## 0.2.0-alpha — local pre-release preparation
 
 Status: prepared locally on 2026-12-14. This alpha has **not** been
