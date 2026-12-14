@@ -105,6 +105,7 @@ _EVENT_KIND_NAMES = {
     picr.Reset: "Reset",
     picr.StoreFull: "StoreFull",
     picr.Unauthenticated: "Unauthenticated",
+    picr.TransportUnobserved: "TransportUnobserved",
 }
 
 

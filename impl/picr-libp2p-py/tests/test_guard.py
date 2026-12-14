@@ -306,6 +306,43 @@ class GuardTest(unittest.TestCase):
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteUnknown, kinds)
 
+    def test_unreported_tls_group_after_pin_not_refused(self) -> None:
+        """A pin at level 3 from a reported X25519MLKEM768 group survives
+        an unreported /tls/1.0.0 session: it is Unobservable, logged as
+        an unknown suite, neither refused nor refreshed. Default policy."""
+        guard = self.make_guard()
+        peer = "peer-tls-unreported-pin"
+        guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        before = guard.pin(peer, now=T0)
+        self.assertEqual(before.level, 3)
+
+        out = guard.after_handshake(peer, TLS, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+        self.assertTrue(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
+        self.assertEqual(dict(guard.export_pins())[peer], before)
+
+    def test_reported_weaker_group_after_pin_still_refused(self) -> None:
+        """Only an unreported group is exempt: a reported weaker group
+        (X25519) below the learned level 3 is still refused."""
+        guard = self.make_guard()
+        peer = "peer-tls-weaker-pin"
+        guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        out = guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.SuiteWeakened, {type(f) for f in findings(out)})
+        self.assertFalse(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
+
     def test_quic_group_reported(self) -> None:
         """QUIC takes its suite from the negotiated TLS group."""
         guard = self.make_guard()

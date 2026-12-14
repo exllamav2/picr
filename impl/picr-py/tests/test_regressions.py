@@ -984,5 +984,55 @@ class PolicyTests(unittest.TestCase):
         store.set_static_pin("peer", picr.MAX_PQ_LEVEL)
 
 
+class UnobservableTests(unittest.TestCase):
+    def test_unobservable_session_neither_reads_nor_writes_record(self) -> None:
+        """Spec 7.2 rule 8: an unobservable session is level 0 for floors
+        but never touches the learned record, even a stale one."""
+        reg = registry()
+        store = new_store(policy(max_age=100))
+        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        before = dict(store.iter())
+
+        unobserved = picr.Session(
+            time=200,
+            identity_authenticated=True,
+            suite=None,
+            binding_verified=False,
+            unobservable=True,
+        )
+        outcome = store.observe("peer", unobserved, reg)
+        self.assertEqual(outcome.verdict, Verdict.Accept)
+        self.assertEqual(
+            kinds(outcome),
+            [
+                picr.FindingEvent(
+                    finding=picr.SuiteUnknown(), action=Action.Log
+                ),
+                picr.TransportUnobserved(),
+            ],
+        )
+        self.assertEqual(dict(store.iter()), before)
+
+    def test_unobservable_session_rejects_suite_or_binding_claim(self) -> None:
+        """Unobservable sessions carry no suite and no binding claim,
+        as the Rust Session::unobservable constructor makes impossible."""
+        with self.assertRaises(ValueError):
+            picr.Session(
+                time=0,
+                identity_authenticated=True,
+                suite=HYBRID3,
+                binding_verified=False,
+                unobservable=True,
+            )
+        with self.assertRaises(ValueError):
+            picr.Session(
+                time=0,
+                identity_authenticated=True,
+                suite=None,
+                binding_verified=True,
+                unobservable=True,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

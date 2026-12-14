@@ -25,6 +25,7 @@ def _session(spec) -> picr.Session:
         identity_authenticated=spec["identity_authenticated"],
         suite=None if suite is None else common.suite_id(suite),
         binding_verified=spec["binding_verified"],
+        unobservable=spec.get("unobservable", False),
     )
 
 

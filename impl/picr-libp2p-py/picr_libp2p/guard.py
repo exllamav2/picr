@@ -239,16 +239,30 @@ class DowngradeGuard:
         Verdict.Refuse.
         """
         t = self._clock() if now is None else now
+        # A per-session protocol (/tls/1.0.0, QUIC) whose negotiated group
+        # was not reported is unobservable: the transport cannot say what
+        # ran, so the session is not evidence about the peer and must not
+        # be refused for the lack of a suite. An unknown protocol id stays
+        # an unknown suite.
+        unobservable = (
+            protocol_id is not None
+            and protocol_id in self.protocol_suites
+            and self.protocol_suites[protocol_id] is None
+            and tls_group is None
+        )
         suite = (
             self.suite_for(protocol_id, tls_group)
-            if protocol_id is not None
+            if protocol_id is not None and not unobservable
             else None
         )
         session = Session(
             time=t,
             identity_authenticated=authenticated,
             suite=suite,
-            binding_verified=binding_verified,
+            # A claimed binding without a suite is a host bug, treated as
+            # unbound (as PinStore.observe does). Session rejects it.
+            binding_verified=binding_verified and not unobservable,
+            unobservable=unobservable,
         )
         return self.store.observe(peer_id, session, self.registry)
 
