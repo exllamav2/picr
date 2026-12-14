@@ -1749,6 +1749,451 @@
           }
         }
       ]
+    },
+    {
+      "name": "adv_truncated_evidence_cannot_satisfy_binding_or_refresh",
+      "comment": "Truncated evidence cannot vouch for the peer. A binding claim with a missing or registry-unknown suite is unbound for findings and pin state: it reports SuiteUnknown, SuiteWeakened, and BindingLost under a live strong pin but neither refreshes nor mutates the record. In the legacy shared encoding those rows carry binding_verified=true; typed Rust drops that unrepresentable claim before observation.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-truncated",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-truncated",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": true,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": true,
+                "kind": "BindingPinned"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-truncated",
+          "session": {
+            "time": 1,
+            "identity_authenticated": true,
+            "suite": null,
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-truncated",
+                "time": 1,
+                "suite": null,
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "SuiteUnknown",
+                "action": "Log"
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 1,
+                "suite": null,
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Log"
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 1,
+                "suite": null,
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "BindingLost",
+                "action": "Log"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-truncated",
+          "session": {
+            "time": 2,
+            "identity_authenticated": true,
+            "suite": "0x9999",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-truncated",
+                "time": 2,
+                "suite": "0x9999",
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "SuiteUnknown",
+                "action": "Log"
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 2,
+                "suite": "0x9999",
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Log"
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 2,
+                "suite": "0x9999",
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "BindingLost",
+                "action": "Log"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 2,
+          "expect": {
+            "pins": {
+              "peer-truncated": {
+                "level": 3,
+                "binding": true,
+                "last_refreshed": 0,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-truncated",
+          "session": {
+            "time": 3,
+            "identity_authenticated": true,
+            "suite": null,
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-truncated",
+                "time": 3,
+                "suite": null,
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "SuiteUnknown",
+                "action": "Log"
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 3,
+                "suite": null,
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Log"
+              },
+              {
+                "peer": "peer-truncated",
+                "time": 3,
+                "suite": null,
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "BindingLost",
+                "action": "Log"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 3,
+          "expect": {
+            "pins": {
+              "peer-truncated": {
+                "level": 3,
+                "binding": true,
+                "last_refreshed": 0,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-truncated",
+          "session": {
+            "time": 4,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": []
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 4,
+          "expect": {
+            "pins": {
+              "peer-truncated": {
+                "level": 3,
+                "binding": true,
+                "last_refreshed": 4,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "adv_replayed_identical_evidence_is_idempotent",
+      "comment": "After evidence has been learned, replaying bit-identical session evidence at the same timestamp does not mint duplicate audit events or mutate the pin. Transport transcript binding, not this store, is what prevents a replayed handshake from becoming a new session.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-replay",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-replay",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": true,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              },
+              {
+                "peer": "peer-replay",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": true,
+                "kind": "BindingPinned"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-replay",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": []
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-replay",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": []
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 0,
+          "expect": {
+            "pins": {
+              "peer-replay": {
+                "level": 3,
+                "binding": true,
+                "last_refreshed": 0,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "adv_same_timestamp_reordered_evidence_uses_arrival_order",
+      "comment": "The store does not reorder evidence. With equal timestamps, strong-then-classical order makes the classical session a SuiteWeakened finding, while classical-then-strong order has no pin yet and therefore no finding. Final positive evidence can converge even when the audit trail differs.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-strong-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-strong-first",
+                "time": 10,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-strong-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x001d",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-strong-first",
+                "time": 10,
+                "suite": "0x001d",
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Log"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-weak-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x001d",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": []
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-weak-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-weak-first",
+                "time": 10,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 10,
+          "expect": {
+            "pins": {
+              "peer-strong-first": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 10,
+                "last_suite": "0x11ec"
+              },
+              "peer-weak-first": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 10,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }
