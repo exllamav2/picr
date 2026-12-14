@@ -171,6 +171,15 @@ func TestSharedGuardMappingConformance(t *testing.T) {
 	if len(vector.TransportProtocols) == 0 {
 		t.Fatal("guard mapping vector has no transport protocol rows")
 	}
+	transportIDs := make(map[string]bool)
+	for _, row := range vector.TransportProtocols {
+		transportIDs[row.ID] = true
+	}
+	for _, required := range []string{"/quic", "/quic-v1", "/webtransport"} {
+		if !transportIDs[required] {
+			t.Fatalf("missing transport row %s", required)
+		}
+	}
 	for _, row := range vector.TransportProtocols {
 		if row.Kind != "tls-negotiated-group" {
 			t.Fatalf("transport %s kind %q; want tls-negotiated-group", row.ID, row.Kind)

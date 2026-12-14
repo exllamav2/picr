@@ -442,14 +442,28 @@ mod tests {
             assert_eq!(hex_suite(row["suite"].as_str().expect("suite")), suite);
         }
 
-        for row in json["transportProtocols"]
+        let rows = json["transportProtocols"]
             .as_array()
-            .expect("transport protocol rows")
-        {
+            .expect("transport protocol rows");
+        assert!(!rows.is_empty(), "transport protocol rows are empty");
+        let ids: HashSet<&str> = rows
+            .iter()
+            .map(|row| row["id"].as_str().expect("transport protocol id"))
+            .collect();
+        for required in ["/quic", "/quic-v1", "/webtransport"] {
+            assert!(ids.contains(required), "missing transport row {required}");
+        }
+        for row in rows {
             assert_eq!(row["kind"], "tls-negotiated-group");
+            let id = row["id"].as_str().expect("transport protocol id");
+            let expected = match id {
+                "/quic" | "/quic-v1" => "opt-in-unobservable",
+                "/webtransport" => "unguarded",
+                other => panic!("unreviewed Rust support row for {other}"),
+            };
             assert_eq!(
-                row["support"]["rust"], "opt-in-unobservable",
-                "Rust QUIC support must honestly report unobservable-only observation"
+                row["support"]["rust"], expected,
+                "Rust support state for {id}"
             );
         }
     }

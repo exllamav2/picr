@@ -199,16 +199,26 @@ transport ids, and TLS group names map to PICR suite evidence.
   security-upgrade interface. Their per-implementation `support` cells
   are honest capability statements (for example Rust's
   `opt-in-unobservable` and JavaScript's `unguarded` browser rows), not
-  permission to guess a suite.
-- `tlsGroups` maps runtime TLS group names to IANA suite ids.
+  permission to guess a suite. An `unguarded` row is inventory of a
+  bypassing transport; it does not require a production mapping key in
+  that implementation.
+- `tlsGroups` maps runtime TLS group names to IANA suite ids. Only a
+  runtime that reports names uses this alias table; runtimes that report
+  numeric IANA codepoints pass them through directly. In both cases the
+  suite registry, not this mapping table, decides whether the suite is
+  known and what PQ credit it has.
 - `unknownExamples` names protocol ids and TLS group names that must
   remain unknown.
 - `provenance` distinguishes observed per-session cryptographic evidence
   from identifier or specification assertions.
 
-Every guard test suite checks the vector in both directions: vector rows
-must match production behavior, production protocol rows must be present,
-and unlisted inputs must not receive suite credit.
+Every guard test suite checks the vector in both directions where a
+production mapping exists: security-protocol rows must match production
+behavior, production security-protocol rows must be present, transport
+support cells must match the implementation's honest capability, TLS
+name aliases in the vector and the production name table must match
+exactly, and `unknownExamples` inputs must not receive a fixed protocol
+or alias mapping.
 
 ## Formats
 

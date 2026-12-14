@@ -132,6 +132,10 @@ test("shared TLS group aliases exactly match the production name table", () => {
 test("shared transport rows state js browser transports honestly", () => {
   const mapping = vector();
   assert.notEqual(mapping.transportProtocols.length, 0);
+  const ids = new Set(mapping.transportProtocols.map((row) => row.id));
+  for (const required of ["/quic", "/quic-v1", "/webtransport"]) {
+    assert.equal(ids.has(required), true, `missing transport row ${required}`);
+  }
   for (const row of mapping.transportProtocols) {
     assert.equal(row.kind, "tls-negotiated-group");
     for (const implementation of ["rust", "go", "python", "js"]) {
