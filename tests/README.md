@@ -33,6 +33,11 @@ suite table, so other implementations can run them; the Python port
 in `impl/picr-py`, the Go port in `impl/picr-go` and the TypeScript
 port in `impl/picr-js` do. `impl/picr-core/tests/json_vectors.rs`
 checks every case against the Rust code so the files cannot drift.
+The same directory also contains test-only MITM decoder oracles for
+multistream frames and TLS ClientHello rewrite inputs; those are harness
+contracts, not PICR core wire formats, and are run by
+`tools/mitm/test_decode_robustness.py`.
+
 `impl/picr-core/tests/model_check.rs` is a bounded exhaustive check of
 the pin store against an independent reference model; its deeper run is
 `#[ignore]`d and run by hand.

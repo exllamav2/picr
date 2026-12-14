@@ -34,6 +34,41 @@ Every multistream frame is logged with its full payload hex. Every spliced
 chunk is logged with its length and full byte hex. The raw JSONL logs are
 kept under `tools/mitm/out/cases/` when the runner is executed.
 
+## Decode robustness
+
+The plaintext parsers are part of the proof surface. They are not general
+TLS or multistream implementations: fragmented, coalesced, or malformed
+input fails closed without a rewrite. They are tested with exact vectors
+and deterministic mutation fuzzing:
+
+```sh
+python3 -m unittest tools/mitm/test_decode_robustness.py -v
+```
+
+`tests/vectors/clienthello.json` contains 51 TLS ClientHello cases: exact
+success rewrites plus malformed, truncated, and oversized handshake inputs
+and hybrid/classical key-share length boundaries. X25519MLKEM768 key shares
+must be exactly 1216 bytes (an 1184-byte ML-KEM-768 encapsulation key followed
+by a 32-byte X25519 public key); X25519 must be exactly 32 bytes; every
+standardized key-share size known to the parser is boundary-tested likewise.
+Correct-length ML-KEM key bytes are additionally checked through the FIPS 203
+modulus rule for their ByteEncode12 representation, including the hybrid
+segment order used by each TLS group. This is input validation, not endpoint
+key validation: the proxy does not prove ECDH point membership, perform scalar
+multiplication, or reject low-order classical public keys; those checks remain
+with the terminating TLS endpoint. Malformed input must raise the typed
+`ClientHelloError` with an exact machine-readable `kind`, never an incidental
+`IndexError` or another untyped exception.
+
+`tests/vectors/multistream_decode.json` contains 11 multistream frame cases
+covering the valid 4096-byte boundary, truncated varints and bodies, overlong
+varints, zero-length frames, and oversized lengths. These raise the typed
+`MultistreamDecodeError`. The same test file exhaustively checks every
+truncated prefix of the valid hybrid ClientHello vector and `/noise` frame,
+then runs 8,000 deterministic ClientHello mutations and 4,000 deterministic
+multistream mutations. Accepted ClientHello input must rewrite only to input
+that the parser itself accepts again.
+
 ## Relation to prior work and strict transport modes
 
 The first cross-language multistream-select downgrade demonstration we know

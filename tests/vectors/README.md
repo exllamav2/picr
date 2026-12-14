@@ -36,6 +36,43 @@ Two arrays.
 - `decode_reject`: cases for `Offer::decode`. Fields: `name`, `hex`
   (the input bytes as lowercase hex, no `0x` prefix), and `error`.
 
+## clienthello.json
+
+Test-only decode/rewrite oracle for the TLS ClientHello parser used by the
+loopback MITM harness. It is not a PICR core wire format and the four core
+ports do not implement it. Inputs are TLS record payloads containing exactly
+one handshake message; the five-byte TLS record header is outside the input.
+Each case has `name`, `hex`, `comment`, and `expect`. The file-level
+provenance is `asserted`: these are synthetic structure oracles, not captured
+or production key material.
+
+- `expect.ok` compares the exact rewritten handshake hex plus the original
+  and retained `supported_groups`/`key_share` group metadata.
+- `expect.error.kind` compares the exact stable `ClientHelloError.kind`.
+
+The cases cover malformed, truncated, and oversized handshake envelopes;
+fixed-field truncation and invalid vector lengths; extension header/body
+truncation and duplicates; malformed `supported_groups`; missing classical
+fallback; malformed or duplicate key-share entries; shares not advertised in
+`supported_groups`; exact X25519 boundaries; exact X25519MLKEM768 hybrid key
+boundaries around the required 1184+32=1216 bytes (ML-KEM first, then
+X25519); pure MLKEM768 boundaries; and an oversized TLS plaintext record.
+Correct-length non-canonical ML-KEM encapsulation-key encodings are rejected
+through the FIPS 203 modulus check. Every error kind produced by the parser
+has at least one vector. Unknown or GREASE groups remain extensibility input:
+their key-share bytes may have any nonzero length.
+
+## multistream_decode.json
+
+Test-only frame decoder oracle for the multistream-select framing used by
+the same MITM harness. Inputs are a stream prefix containing one
+length-delimited frame. Its provenance is likewise `asserted` synthetic
+structure. Success cases compare exact payload bytes; error cases compare
+exact `MultistreamDecodeError.kind` values. The cases cover the valid
+4096-byte maximum, empty streams, unterminated and overlong varints,
+zero-length frames, the first oversized length, very large varints, and
+truncated frame bodies.
+
 ## nego.json
 
 Two arrays, `expected` (for `expected`) and `verify` (for `verify`).

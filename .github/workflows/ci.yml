@@ -139,6 +139,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
+      - run: python3 -m unittest tools/mitm/test_decode_robustness.py -v
       - run: tools/interop/run.sh
       - run: tools/mitm/run.sh
       - uses: actions/upload-artifact@v4
