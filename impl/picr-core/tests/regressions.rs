@@ -157,8 +157,6 @@ fn within_class_downgrade_is_visible_as_pq_level_drop() {
     assert_eq!(store.pin(&"peer", 1).unwrap().level, 5);
 }
 
-// Default policy decision: a live pin blocks regression unless the host
-// deliberately opts back into measurement-only logging.
 #[test]
 fn default_pinned_weakening_refuses_and_log_is_explicit_opt_out() {
     let reg = registry();

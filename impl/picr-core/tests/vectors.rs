@@ -1253,7 +1253,10 @@ fn pin_unknown_suite_is_level_zero() {
 #[test]
 fn pin_suite_weakened_reports_exact_levels() {
     let reg = registry();
-    let mut store = new_store(PinPolicy::default());
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    });
 
     store.observe(
         &auth_peer("peer"),
