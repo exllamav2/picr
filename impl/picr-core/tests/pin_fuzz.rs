@@ -1,6 +1,6 @@
 //! Generative pin-store harness: randomized observe/restore/reset and
 //! export/restore round-trip sequences over a skewed clock, asserting
-//! the invariants docs/research/018-pin-import-adversarial.md pins down:
+//! the invariants documented in docs/testing.md:
 //!
 //! - capacity is never exceeded (`iter().count() <= capacity`);
 //! - `learn()` emits `Raised`, `BindingPinned` and `SuiteChanged` exactly

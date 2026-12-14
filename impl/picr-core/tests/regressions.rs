@@ -1072,8 +1072,8 @@ fn purge_bound_is_recomputed_after_a_purge() {
     assert!(store.pin(&"d", 150).is_some());
 }
 
-// The chair's bar for the typed evidence proposal: a host must be able
-// to say "refuse a measured downgrade, but only log a session the
+// The key typed-evidence requirement: a host must be able to say
+// "refuse a measured downgrade, but only log a session the
 // transport cannot observe". The two inputs share one wire behavior, so
 // they need different encodings. An unobservable session is not a
 // measured level 0, so it must not mint SuiteWeakened or BindingLost.

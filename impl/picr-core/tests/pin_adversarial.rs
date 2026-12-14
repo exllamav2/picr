@@ -4,7 +4,7 @@
 //! separate file so the shared conformance suites are untouched. These
 //! cases document current `last_suite` / `SuiteChanged` behavior on
 //! hostile imports, expiry, reset and clock edges; see
-//! docs/research/018-pin-import-adversarial.md.
+//! docs/testing.md.
 //!
 //! Unlike `json_vectors.rs` this runner compares event lists directly:
 //! no case here produces a simultaneous run of `Expired` events, so the

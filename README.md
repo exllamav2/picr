@@ -94,7 +94,8 @@ design to change.
 | `tests/vectors/` | Language neutral JSON test vectors every implementation runs. |
 | `tools/interop/` | Runs the Go and Rust guards against each other over real TLS: both pin X25519MLKEM768, then both refuse a Noise downgrade. |
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
-| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks; 018-021 record the adversarial, guard-hardening, fuzzing and mutation passes. |
+| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
+| `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
 
 ## Reproduce the active downgrade proof
 

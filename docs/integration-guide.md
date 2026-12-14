@@ -399,7 +399,9 @@ reference, and `go test ./...` in `impl/picr-go` runs the same vector
 files against the Go port. Guard implementations also check
 `tests/vectors/guard_mapping.json`. If you port the core to another
 language, run `tools/difftest.sh` to replay recorded Rust pin store
-and negotiation traces through the port.
+and negotiation traces through the port. `docs/testing.md` summarizes
+the invariants behind the adversarial, fuzz, mutation, and guard-edge
+coverage.
 
 ## 6. Per-stack notes
 

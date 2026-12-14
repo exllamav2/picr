@@ -3,7 +3,7 @@ package picr
 import "testing"
 
 // Adversarial pin-store vectors in tests/vectors/pin_adversarial.json.
-// Same runner as TestPinVectors; see docs/research/018-pin-import-adversarial.md.
+// Same runner as TestPinVectors; see docs/testing.md.
 func TestPinAdversarialVectors(t *testing.T) {
 	var vectors pinVectorFile
 	loadVectorJSON(t, "pin_adversarial.json", &vectors)
@@ -54,8 +54,8 @@ func requireStoredSuite(t *testing.T, store *PinStore[string], peer string, want
 }
 
 // TestPinLastSuiteAlias is the regression test for a Go-only aliasing
-// divergence found by the adversarial review
-// (docs/research/018-pin-import-adversarial.md): Restore used to store the
+// divergence pinned down by adversarial review
+// (now summarized in docs/testing.md): Restore used to store the
 // caller's *SuiteID, and Pin/Pins used to return pointers into live store
 // state, so mutating a SuiteID after the call silently rewrote the stored
 // last_suite with no audit event. learn() already clones suite ids on write

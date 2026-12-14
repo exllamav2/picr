@@ -186,7 +186,9 @@ trust boundaries, expiry, capacity, audit suppression, truncated evidence
 reordered equal-time evidence. The file uses the same step and event
 format as `pin.json`. These cases document and pin behavior the spec
 already accepts; they are conformance regression vectors, not new wire
-requirements. Each core port has a thin runner for this file.
+requirements. Each core port has a thin runner for this file. The
+invariants these cases protect are summarized in
+[../../docs/testing.md](../../docs/testing.md).
 
 ## guard_mapping.json
 

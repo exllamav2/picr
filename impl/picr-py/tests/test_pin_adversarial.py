@@ -1,7 +1,6 @@
 """Adversarial pin-store vectors for tests/vectors/pin_adversarial.json.
 
-Same format and runner as test_pin_vectors.py; see
-docs/research/018-pin-import-adversarial.md.
+Same format and runner as test_pin_vectors.py; see docs/testing.md.
 """
 
 import sys

@@ -26,7 +26,7 @@ function assertJsonMatches(want: JsonValue, actual: JsonValue, context: string):
 
 // Adversarial pin-store vectors in tests/vectors/pin_adversarial.json.
 // Same step format and runner as the pin.json block in vectors.test.ts;
-// see docs/research/018-pin-import-adversarial.md.
+// see docs/testing.md.
 test("pin adversarial vectors", async (t) => {
   const root = asObject(loadVector("pin_adversarial.json"), "pin_adversarial.json");
   const registryEntries = asArray(root.registry, "pin adversarial registry");

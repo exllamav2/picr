@@ -217,4 +217,5 @@ Ports and prototypes:
 - [Test vectors](../tests/vectors/): language neutral JSON vectors,
   and [vectors.rs](../impl/picr-core/tests/vectors.rs), the Rust
   conformance tests. The spec's section 10 tables are the normative
-  text.
+  text. [Verification and adversarial testing](testing.md) summarizes
+  the wider oracle.
