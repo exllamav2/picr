@@ -51,6 +51,23 @@ detect-downgrade**. PICR can compare later evidence with authenticated
 evidence it has already pinned. It cannot know whether a weak first session
 is the peer's honest maximum or an attacker's imposed minimum.
 
+This positioning matters because strict transport controls already exist in
+some stacks. rust-libp2p's `require_post_quantum` mode
+([libp2p/rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854))
+offers and accepts only X25519MLKEM768 in TLS, so it refuses classical TLS
+sessions outright. Deployments that can require post-quantum cryptography
+should prefer that direct control. PICR is for migration deployments that
+must retain classical fallback and need evidence about regression.
+
+The active loopback proof in `tools/mitm` is also not the first
+multistream-select strip demonstration.
+[`paschal533/pq-noise-artifacts/experiments/downgrade-demo-xlang`](https://github.com/paschal533/pq-noise-artifacts/tree/main/experiments/downgrade-demo-xlang)
+previously demonstrated the attack between js-libp2p and py-libp2p with
+transcript binding. PICR's distinct claim is narrower and complementary:
+real TLS X25519MLKEM768 on stock rust-libp2p and go-libp2p endpoints, a
+cross-implementation classical Noise fallback after a pin, application-layer
+pin detection, and explicit false-positive/first-contact controls.
+
 ## Evidence and findings
 
 The pin store is deliberately conservative about evidence:

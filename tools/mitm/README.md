@@ -34,6 +34,30 @@ Every multistream frame is logged with its full payload hex. Every spliced
 chunk is logged with its length and full byte hex. The raw JSONL logs are
 kept under `tools/mitm/out/cases/` when the runner is executed.
 
+## Relation to prior work and strict transport modes
+
+The first cross-language multistream-select downgrade demonstration we know
+of is
+[`paschal533/pq-noise-artifacts/experiments/downgrade-demo-xlang`](https://github.com/paschal533/pq-noise-artifacts/tree/main/experiments/downgrade-demo-xlang).
+That experiment uses js-libp2p and py-libp2p, rewrites the plaintext hybrid
+Noise proposal, and refuses the resulting downgrade through transcript
+binding. This harness does not claim to be the first multistream-select
+strip. Its distinct evidence is different: stock rust-libp2p and go-libp2p
+endpoints negotiate real TLS X25519MLKEM768 (`0x11ec`) in both directions,
+an active proxy forces end-to-end classical Noise after a pin exists, and
+PICR detects that change at the application layer from per-peer evidence.
+The matrix also measures the two boundaries that the cited transcript-binding
+demo does not: first contact under the attacker and a legitimately
+classical-only peer.
+
+[rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854) adds a
+strict rust-libp2p TLS mode, `require_post_quantum`, which offers and accepts
+only X25519MLKEM768. Deployments that can require post-quantum TLS should use
+that direct transport control; it already refuses classical sessions. PICR
+targets the deployments that cannot make that hard cutover and must keep a
+classical fallback for interoperability while still detecting a peer that
+regresses after stronger evidence exists.
+
 ## Cases
 
 `tools/mitm/run.sh` builds the Go and Rust interop helpers and runs the
