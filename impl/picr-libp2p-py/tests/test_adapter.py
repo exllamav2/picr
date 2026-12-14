@@ -145,6 +145,18 @@ class FakeTlsIo:
         return self._cert
 
 
+class RecordingGuard(DowngradeGuard):
+    """DowngradeGuard that records every pin-store observation call."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.observations = []
+
+    def after_handshake(self, *args, **kwargs):
+        self.observations.append((args, dict(kwargs)))
+        return super().after_handshake(*args, **kwargs)
+
+
 class FakeUpgrader:
     """Duck-typed stand-in for TransportUpgrader."""
 
@@ -238,6 +250,42 @@ class AdapterTest(unittest.TestCase):
         with self.assertRaises(OfferVerificationFailed):
             run(wrapped.upgrade_security(object(), True, "peer-mismatch"))
         self.assertTrue(conn.closed)
+
+    def test_picr_offers_mismatch_aborts_before_pin_store(self) -> None:
+        """A well-formed offer pair whose implied suite differs from the
+        transport is an active-strip failure. verify() is acted on before
+        the pin-store question, so the victim's existing pin is not even
+        read as part of this session."""
+        peer = "peer-mismatch-strict"
+        initiator = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        conn = FakeSecureConn(
+            NOISE,
+            peer,
+            picr_offers=(picr.Role.Initiator, initiator, responder),
+        )
+        guard = RecordingGuard(
+            policy=picr.PinPolicy(
+                on_weakened=picr.Action.Refuse,
+                on_binding_lost=picr.Action.Refuse,
+            ),
+            clock=lambda: T0,
+        )
+        victim_pin = picr.Pin(
+            level=3,
+            binding=True,
+            last_refreshed=T0 - 1,
+            last_suite=X25519_MLKEM768,
+        )
+        self.assertTrue(guard.restore_pin(peer, victim_pin, T0 - 1))
+        wrapped, _ = self.wrap(conn, guard)
+
+        with self.assertRaises(OfferVerificationFailed):
+            run(wrapped.upgrade_security(object(), True, peer))
+
+        self.assertTrue(conn.closed)
+        self.assertEqual(guard.observations, [])
+        self.assertEqual(guard.pin(peer, now=T0), victim_pin)
 
     def test_binding_verified_attribute(self) -> None:
         """A transport that ran verify itself reports the boolean."""
