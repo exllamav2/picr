@@ -96,4 +96,6 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
+// Local development only. The Go tool ignores replace directives in
+// dependency modules, so consumers use the versioned requirement above.
 replace github.com/exllamav2/picr/impl/picr-go => ../picr-go

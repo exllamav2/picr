@@ -9,8 +9,11 @@ peer has actually run with us, then log or refuse a later session below
 that floor.
 
 The package uses `impl/picr-js` through the relative `file:../picr-js`
-dependency. It uses erasable TypeScript syntax only, so Node 26 runs the
-`.ts` files directly with type stripping. There is no build step.
+dependency. That keeps local `npm ci` reproducible before `picr-js` is
+published; it is not publishable dependency wiring and must be rewritten
+to the registry version as part of any actual npm publication. The
+package uses erasable TypeScript syntax only, so Node 26 runs the `.ts`
+files directly with type stripping. There is no build step.
 
 ## What it does
 

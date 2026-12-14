@@ -8,10 +8,14 @@ section 7: for each authenticated peer identity, remember the highest
 post-quantum level that peer has actually run with us, then log or refuse
 a later session below that floor.
 
-This is a standalone Go module. It uses `impl/picr-go` through a `replace`
-directive pointing at `../picr-go`, and it depends on the released
-`github.com/libp2p/go-libp2p` module. It is not part of `impl/picr-go`, so
-the pure core does not take a libp2p dependency.
+This is a standalone Go module. Its `require` records the intended
+`v0.2.0-alpha` core module. For local development only, a `replace`
+directive points that requirement at `../picr-go`; the Go tool ignores
+`replace` directives in dependency modules, so a published consumer uses
+the versioned requirement once the core module tag exists. The module
+also depends on the released `github.com/libp2p/go-libp2p` module. It is
+not part of `impl/picr-go`, so the pure core does not take a libp2p
+dependency.
 
 ## What it does
 
@@ -428,7 +432,7 @@ v0.52.0, so this module requires:
 | Module or toolchain | Version |
 |---|---|
 | `github.com/libp2p/go-libp2p` | v0.52.0 |
-| `github.com/exllamav2/picr/impl/picr-go` | local `../picr-go` through `replace` |
+| `github.com/exllamav2/picr/impl/picr-go` | `v0.2.0-alpha`; locally replaced with `../picr-go` |
 | Go language version in `go.mod` | 1.26.0 |
 | Go toolchains used for the tests here | go1.27.4 and go1.26.0 |
 | `github.com/flynn/noise` | v1.1.0 |
