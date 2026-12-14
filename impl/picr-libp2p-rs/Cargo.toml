@@ -9,7 +9,7 @@ description = "PICR learned-floor wrapper for rust-libp2p security upgrades"
 [workspace]
 
 [dependencies]
-picr-core = { path = "../picr-core" }
+picr-core = { path = "../picr-core", version = "0.2.0-alpha" }
 either = "1"
 libp2p = { version = "=0.57.1", default-features = false, features = [
     "tcp",
