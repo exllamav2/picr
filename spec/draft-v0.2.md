@@ -596,8 +596,12 @@ handshake, before any application data, and returns `Accept` or
      time, `suite` null, and `binding_verified` false. It is an
      observation about the transport, not a finding about the peer.
 
-   The verdict is `Refuse` exactly when a global floor or static pin
-   refused. A refused session changes nothing. Dialer queries (§7.4)
+   The verdict is `Refuse` exactly when a finding refused: a global
+   floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or
+   `SuiteUnknown` with `on_unknown_suite` set to `Refuse`. With the
+   default `on_unknown_suite` of `Log`, an unobservable session is
+   refused only by a floor or a static pin. A refused session changes
+   nothing. Dialer queries (§7.4)
    are computed from the stored record exactly as before; an
    unobservable session does not change them.
 

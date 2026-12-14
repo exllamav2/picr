@@ -2204,6 +2204,146 @@
         },
         { "op": "check_pins", "time": 0, "expect": { "pins": {} } }
       ]
+    },
+    {
+      "name": "unobservable_refused_by_global_floor",
+      "comment": "An unobservable session is level 0, so a global floor above 0 refuses it. The unknown-suite log comes first, then the floor, then the transport marker. Nothing is learned.",
+      "policy": {
+        "global_min_pq_level": 1,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {} } }
+      ]
+    },
+    {
+      "name": "unobservable_unauthenticated_stops_early",
+      "comment": "An unauthenticated unobservable session stops after the global findings (rule 1). The static pin and the learned record are not consulted, so a session that would be refused as authenticated is accepted here and the live pin is untouched.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": { "peer-a": 3 },
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 1, "identity_authenticated": false, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Unauthenticated" }
+          ] }
+        },
+        { "op": "check_pins", "time": 2, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } }
+      ]
+    },
+    {
+      "name": "unobservable_does_not_expire_stale_pin",
+      "comment": "An authenticated unobservable session at a stale time emits no Expired event and does not delete the record. A later classical session still sees the expired pin and reports it.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 100, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 100, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 100, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        { "op": "check_pins", "time": 100, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 101, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 101, "suite": "0x001d", "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "peer-a", "time": 101, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 0, "action": "Log" }
+          ] }
+        },
+        { "op": "check_pins", "time": 101, "expect": { "pins": {} } }
+      ]
+    },
+    {
+      "name": "unobservable_unknown_suite_refuse_policy",
+      "comment": "SuiteUnknown is governed by on_unknown_suite, so on_unknown_suite Refuse refuses an unobservable session on both the authenticated and the unauthenticated path. A refused session changes nothing.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Refuse",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse" },
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 1, "identity_authenticated": false, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Unauthenticated" }
+          ] }
+        },
+        { "op": "check_pins", "time": 2, "expect": { "pins": {} } }
+      ]
     }
   ]
 }
