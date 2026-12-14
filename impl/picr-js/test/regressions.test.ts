@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  Action,
   InitiatorMalformedError,
   InvalidRoleError,
   MismatchError,
@@ -9,6 +10,7 @@ import {
   ResponderMalformedError,
   Role,
   SuiteRegistry,
+  Verdict,
   classicalSuiteInfo,
   defaultPinPolicy,
   hybridSuiteInfo,
@@ -70,6 +72,44 @@ function thrown(fn: () => unknown): unknown {
   }
   assert.fail("expected an exception");
 }
+
+function findingActions(events: AuditEvent[]): unknown[] {
+  return events.flatMap((event) =>
+    event.kind.kind === "Finding"
+      ? [{ finding: event.kind.finding, action: event.kind.action }]
+      : [],
+  );
+}
+
+test("default pinned weakening refuses and Log is the explicit opt-out", () => {
+  const registry = regressionRegistry();
+
+  const strict = new PinStore(defaultPinPolicy());
+  strict.observe("peer", session(0n, HYBRID3, true, false), registry);
+  const before = strict.pin("peer", 0n);
+  assert.notEqual(before, null);
+  const refused = strict.observe("peer", session(1n, CLASSICAL, true, false), registry);
+  assert.equal(refused.verdict, Verdict.Refuse);
+  assert.deepStrictEqual(findingActions(refused.events), [
+    {
+      finding: { kind: "SuiteWeakened", pinned: 3, actual: 0 },
+      action: Action.Refuse,
+    },
+  ]);
+  assert.deepStrictEqual(strict.pin("peer", 1n), before);
+
+  const logging = new PinStore({ ...defaultPinPolicy(), onWeakened: Action.Log });
+  logging.observe("peer", session(0n, HYBRID3, true, false), registry);
+  const accepted = logging.observe("peer", session(1n, CLASSICAL, true, false), registry);
+  assert.equal(accepted.verdict, Verdict.Accept);
+  assert.deepStrictEqual(findingActions(accepted.events), [
+    {
+      finding: { kind: "SuiteWeakened", pinned: 3, actual: 0 },
+      action: Action.Log,
+    },
+  ]);
+  assert.equal(logging.pin("peer", 1n)?.level, 3);
+});
 
 test("purge bound covers restored stale record", () => {
   const registry = regressionRegistry();

@@ -91,7 +91,7 @@ impl Default for PinPolicy {
     fn default() -> Self {
         PinPolicy {
             global_min_pq_level: 0,
-            on_weakened: Action::Log,
+            on_weakened: Action::Refuse,
             on_binding_lost: Action::Log,
             on_unknown_suite: Action::Log,
             max_age: 180 * DAY,

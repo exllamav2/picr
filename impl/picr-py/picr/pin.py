@@ -167,7 +167,7 @@ class PinPolicy:
     # A live pin says the peer reached a higher level than this session,
     # and this session's offers were not bound and verified (a bound
     # session below the pin is the peers' honest choice, not a finding).
-    on_weakened: Action = Action.Log
+    on_weakened: Action = Action.Refuse
     # A live pin says the peer has bound its offer before, and this
     # time it did not.
     on_binding_lost: Action = Action.Log

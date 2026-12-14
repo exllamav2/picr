@@ -75,13 +75,12 @@ prefers it.
 import { createLibp2p } from "libp2p";
 import { tcp } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
-import { Action, defaultPinPolicy } from "picr-js";
+import { defaultPinPolicy } from "picr-js";
 import { Guard, guardedNoise, guardedTls } from "picr-libp2p-js";
 
-const policy = {
-  ...defaultPinPolicy(),
-  onWeakened: Action.Refuse,
-};
+// The default refuses a live pinned peer that weakens. Set
+// onWeakened to Action.Log explicitly for a measurement-only migration.
+const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 
 const node = await createLibp2p({
@@ -271,7 +270,8 @@ persists pins must provide a clock meeting spec section 7.6.
 Pins are keyed by peer identity string alone. Proof on one transport
 becomes a requirement on all transports. That is intentional downgrade
 protection, and it can also refuse an honest peer whose transports differ
-when `onWeakened` is `Action.Refuse`. The operator escape is `reset`.
+because `onWeakened` is `Action.Refuse` by default. The operator escape is
+`reset`, or an explicit `Action.Log` measurement policy.
 
 ## Tests
 

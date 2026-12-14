@@ -88,6 +88,46 @@ func newRegressionStore(t *testing.T, policy PinPolicy) *PinStore[string] {
 	return store
 }
 
+func TestDefaultPinnedWeakeningRefusesAndLogIsExplicitOptOut(t *testing.T) {
+	registry := regressionRegistry(t)
+
+	strict := newRegressionStore(t, DefaultPinPolicy())
+	strict.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	before, ok := strict.Pin("peer", 0)
+	if !ok {
+		t.Fatal("hybrid session did not create a pin")
+	}
+	refused := strict.Observe("peer", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	if refused.Verdict != VerdictRefuse {
+		t.Fatalf("default weakened verdict = %v, want Refuse", refused.Verdict)
+	}
+	if !hasEventKind(refused.Events, FindingEvent{Finding: SuiteWeakened{Pinned: 3, Actual: 0}, Action: ActionRefuse}) {
+		t.Fatalf("default weakened events lack SuiteWeakened/Refuse: %#v", eventKinds(refused.Events))
+	}
+	after, ok := strict.Pin("peer", 1)
+	if !ok || after.Level != before.Level || after.Binding != before.Binding || after.LastRefreshed != before.LastRefreshed {
+		t.Fatalf("refused session changed pin: before %#v after %#v ok %v", before, after, ok)
+	}
+	if (after.LastSuite == nil) != (before.LastSuite == nil) {
+		t.Fatalf("refused session changed last-suite presence: before %#v after %#v", before, after)
+	}
+	if after.LastSuite != nil && *after.LastSuite != *before.LastSuite {
+		t.Fatalf("refused session changed last suite: before %#v after %#v", before, after)
+	}
+
+	logPolicy := DefaultPinPolicy()
+	logPolicy.OnWeakened = ActionLog
+	logging := newRegressionStore(t, logPolicy)
+	logging.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	accepted := logging.Observe("peer", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	if accepted.Verdict != VerdictAccept {
+		t.Fatalf("log opt-out weakened verdict = %v, want Accept", accepted.Verdict)
+	}
+	if !hasEventKind(accepted.Events, FindingEvent{Finding: SuiteWeakened{Pinned: 3, Actual: 0}, Action: ActionLog}) {
+		t.Fatalf("log opt-out events lack SuiteWeakened/Log: %#v", eventKinds(accepted.Events))
+	}
+}
+
 func TestPurgeBoundCoversRestoredStaleRecord(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(1, 10))

@@ -75,12 +75,13 @@ type PinPolicy struct {
 	Capacity int
 }
 
-// DefaultPinPolicy returns the reference defaults: detection rather
-// than prevention, a 180 day pin lifetime, and 100,000 records.
+// DefaultPinPolicy returns the reference defaults: refusal for a live
+// pinned-peer weakening, logging for unknown-suite and binding-loss
+// findings, a 180 day pin lifetime, and 100,000 records.
 func DefaultPinPolicy() PinPolicy {
 	return PinPolicy{
 		GlobalMinPQLevel: 0,
-		OnWeakened:       ActionLog,
+		OnWeakened:       ActionRefuse,
 		OnBindingLost:    ActionLog,
 		OnUnknownSuite:   ActionLog,
 		MaxAge:           180 * Day,

@@ -72,16 +72,15 @@ learned floor.
    is logged: a first-contact strip is indistinguishable from an
    honestly weak peer, and no handshake mechanism can catch it.
 
-3. **Pinned peer, strip attack (default Log posture).** First the
-   attacker strips only the plaintext announcement: the bound offers
-   still let `verify` recompute the negotiation, and the dialer aborts
-   after message 2 with a Mismatch. A real attacker must therefore
-   also remove the binding by forcing `v0`. That session completes,
-   and the pin store logs SuiteWeakened and BindingLost for both
-   sides. Default posture is detection: findings are logged, the
-   connection is accepted.
+3. **Pinned peer, strip attack (explicit log-only measurement posture).**
+   First the attacker strips only the plaintext announcement: the bound
+   offers still let `verify` recompute the negotiation, and the dialer
+   aborts after message 2 with a Mismatch. A real attacker must therefore
+   also remove the binding by forcing `v0`. With `on_weakened = Log`
+   explicitly selected, that session completes and the pin store logs
+   SuiteWeakened and BindingLost for both sides.
 
-4. **Same attack, `on_weakened = Refuse`.** After a clean run
+4. **Same attack, default `on_weakened = Refuse`.** After a clean run
    establishes the pin, the strip is refused on both sides and the
    watermark stays at 5, because a refused session changes no state.
 
@@ -147,10 +146,10 @@ Kyber1024 code.
   peer. Learned watermarks only work from the second contact onward,
   and an attacker who blocks a relationship longer than `max_age` can
   wait a pin out. The audit trail detects this; it does not prevent it.
-- Detection is the default. Findings are logged, not refused, unless
-  the operator opts in: `Action::Refuse` per finding, static pins, or
-  a dialer putting `required_pq_level` into its offer's
-  `min_pq_level`.
+- A live pinned-peer weakening is refused by default. Unknown-suite and
+  binding-loss findings are logged unless their actions are tightened;
+  additional pre-history enforcement comes from static pins or a dialer
+  putting `required_pq_level` into its offer's `min_pq_level`.
 - Identity is only as strong as the transport's authentication. The
   demo pins a peer name to an x25519 static key; libp2p peer IDs are
   classical signatures today, so a future quantum attacker could

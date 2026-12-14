@@ -63,6 +63,7 @@ fn new_store(policy: PinPolicy) -> TestStore {
 fn unbound_hybrid_starvation_is_gone() {
     let reg = registry();
     let mut store = new_store(PinPolicy {
+        on_weakened: Action::Log,
         max_age: 10,
         ..PinPolicy::default()
     });
@@ -128,7 +129,10 @@ fn unauthenticated_epoch_poisoning_is_gone() {
 #[test]
 fn within_class_downgrade_is_visible_as_pq_level_drop() {
     let reg = registry();
-    let mut store = new_store(PinPolicy::default());
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    });
 
     store.observe(
         &auth_peer("peer"),
@@ -151,6 +155,65 @@ fn within_class_downgrade_is_visible_as_pq_level_drop() {
         )]
     );
     assert_eq!(store.pin(&"peer", 1).unwrap().level, 5);
+}
+
+// Default policy decision: a live pin blocks regression unless the host
+// deliberately opts back into measurement-only logging.
+#[test]
+fn default_pinned_weakening_refuses_and_log_is_explicit_opt_out() {
+    let reg = registry();
+
+    let mut strict = new_store(PinPolicy::default());
+    strict.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    let before = strict.pin(&"peer", 0).unwrap();
+    let refused = strict.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(CLASSICAL), false),
+        &reg,
+    );
+    assert_eq!(refused.verdict, Verdict::Refuse);
+    assert_eq!(
+        finding_actions(&refused),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Refuse
+        )]
+    );
+    assert_eq!(strict.pin(&"peer", 1), Some(before));
+
+    let mut logging = new_store(PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    });
+    logging.observe(
+        &auth_peer("peer"),
+        &session(&reg, 0, Some(HYBRID3), false),
+        &reg,
+    );
+    let accepted = logging.observe(
+        &auth_peer("peer"),
+        &session(&reg, 1, Some(CLASSICAL), false),
+        &reg,
+    );
+    assert_eq!(accepted.verdict, Verdict::Accept);
+    assert_eq!(
+        finding_actions(&accepted),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Log
+        )]
+    );
+    assert_eq!(logging.pin(&"peer", 1).unwrap().level, 3);
 }
 
 // Weakness: bounded nonce cache eviction made an old weak offer look new.
@@ -360,6 +423,7 @@ fn post_expiry_any_lower_level_is_reported() {
 fn weakened_finding_does_not_block_later_refresh() {
     let reg = registry();
     let mut store = new_store(PinPolicy {
+        on_weakened: Action::Log,
         max_age: 60,
         ..PinPolicy::default()
     });
@@ -409,7 +473,10 @@ fn weakened_finding_does_not_block_later_refresh() {
 #[test]
 fn strong_evidence_survives_forced_classical_session() {
     let reg = registry();
-    let mut store = new_store(PinPolicy::default());
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    });
 
     let strong = store.observe(
         &auth_peer("peer"),
@@ -485,7 +552,10 @@ fn binding_evidence_survives_next_unbound_session() {
 #[test]
 fn watermark_is_max_not_min_of_observed_levels() {
     let reg = registry();
-    let mut store = new_store(PinPolicy::default());
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    });
 
     store.observe(
         &auth_peer("peer"),

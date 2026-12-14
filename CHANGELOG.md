@@ -14,6 +14,10 @@ entry says so explicitly.
 
 ### Implementations
 
+- All four cores: the reference pin policy now defaults `on_weakened` to
+  `Refuse` for a live learned pin, while unknown-suite and binding-loss
+  findings remain log-only by default; each core has regression coverage
+  for both the strict default and the explicit `Log` measurement opt-out
 - Rust core: typed session evidence hardens the pin-store API ahead of the
   spec draft: `verify_binding`/`verify_binding_as` mint the only
   `VerifiedBinding` tokens, `AuthenticatedPeer` is the only way into the
@@ -57,7 +61,7 @@ entry says so explicitly.
 
 ### Testing and verification
 
-- MITM reproduction: the root README and adoption quickstart now have an exact active-downgrade reproduction section, and `tools/mitm/reproduce.sh` is the canonical no-argument one-command entry point for the same 66-case acceptance matrix run by CI
+- MITM reproduction: the root README and adoption quickstart now have an exact active-downgrade reproduction section, and `tools/mitm/reproduce.sh` is the canonical no-argument one-command entry point for the same 68-case acceptance matrix run by CI. The strip matrix explicitly contrasts enforcement off (`on_weakened=log`, downgrade accepted with the finding logged) with enforcement on (`on_weakened=refuse`, downgrade refused), and machine-readable `guard_contrast` assertions check that contrast in both directions
 - Interop harness: successful TLS helper shutdown is synchronized by a listener-written registration marker. The dialer keeps the connection open until the marker appears, so a fast dialer cannot race the listener's registration even on a loaded CI runner; manual helper use without the marker retains the older close wait fallback
 - MITM harness: `tools/mitm/run.sh` runs 20 direct controls per direction, both proxied strip directions, TLS tamper negative proofs, first-contact-under-MITM checks, and 20 classical-only controls with machine-readable assertions in `tools/mitm/out/results.json`; CI runs it immediately after the existing interop harness
 - MITM decode hardening: TLS ClientHello and multistream frame parsing now fail closed with typed, machine-readable errors; 67 fixed vectors plus deterministic truncation/mutation fuzzing cover malformed, truncated, oversized, and hybrid key-share boundary inputs, and CI runs the oracle before the interop/MITM harnesses
@@ -81,10 +85,10 @@ entry says so explicitly.
 
 ### Documentation and research notes
 
-- Default-enforcement proposal: `docs/design/learned-pin-default-enforcement.md`
-  weighs fail-closed learned pins against rollback and transport
-  heterogeneity, recommending explicit strict policy now and a narrow
-  future `on_weakened` default review after binding and coverage mature
+- Default-enforcement decision: `docs/design/learned-pin-default-enforcement.md`
+  records the narrow fail-closed default for live learned pins, its
+  rationale, exact per-implementation refusal behavior, and the explicit
+  log-only measurement opt-out
 - Security documentation: `docs/threat-model.md` states the
   implementation-current attacker model, detection and non-detection
   claims, per-guard transport coverage, and security-critical host
@@ -93,7 +97,7 @@ entry says so explicitly.
   detect-on-change/TOFU rather than first-contact downgrade detection
 - Explainer: a five minute `docs/explainer.md` for readers coming from libp2p/specs#727, linked from the README (f958b75, cc7f7e8)
 - Integration guide: `docs/integration-guide.md` with Rust, Python, and Go examples, common mistakes, a host checklist, and per stack rows for rust-libp2p, py-libp2p, go-libp2p, and js-libp2p (c1c2bb2, f1ae8b8, d21c6b1)
-- Adoption quickstart: `docs/ADOPTION.md` gives libp2p and CometBFT-style persistent-peer systems a conservative integration and rollout path, including transport inventory, log-first rollout, persistence/clock obligations, and the current detection/non-detection boundary
+- Adoption quickstart: `docs/ADOPTION.md` gives libp2p and CometBFT-style persistent-peer systems a conservative integration and rollout path, including transport inventory, explicit enforcement-versus-measurement posture selection, persistence/clock obligations, and the current detection/non-detection boundary
 - Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907), 016 py-libp2p QUIC (0b61a90), 018 adversarial pin import review (e8201b8), 019 guard hardening audit (aff6d1b), 020 pin-store generative fuzzing (9d00f6b), and 021 core mutation testing (e7424fb)
 - Design notes: `docs/design/typed-evidence-spec-draft.md` and `docs/design/typed-evidence-decision-packet.md` record the typed-evidence candidate semantics and open chair questions; `docs/design/merge-plan.md` records the integration rehearsal itself (a72b3b8, b0c0c6e)
 - Spec: section 10 points at the JSON vectors and both ports (8642baf); section 9 gains a SHOULD for skipping the stale scan (58d0e9f); ports listed in section 10 (9fb0368, 0aebe99)

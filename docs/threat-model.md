@@ -99,12 +99,15 @@ The pin store is deliberately conservative about evidence:
   does not evict live pins; new peers simply do not get pinned and the
   store emits `StoreFull`.
 
-The default learned-finding actions are `Log`, not `Refuse`, in all four
-core ports. `BelowGlobalFloor` and `BelowStaticPin` are different: those
-are explicit operator policy and always refuse. A host can opt into
-learned-floor prevention with `on_weakened = Refuse` (or the equivalent
-field in each language), or use a static pin for a peer that must be
-protected before any history exists.
+The decided v0.2 default is narrow fail-closed behavior for live learned
+pins: `on_weakened` is `Refuse` in all four core ports. A host can opt
+out back to measurement-only behavior with `on_weakened = Log` (or the
+equivalent field in each language). `on_binding_lost` and
+`on_unknown_suite` remain `Log` by default. `BelowGlobalFloor` and
+`BelowStaticPin` are different: those are explicit operator policy and
+always refuse. Use a static pin for a peer that must be protected before
+any history exists. The rationale and exact per-implementation behavior
+are in [the enforcement decision](design/learned-pin-default-enforcement.md).
 
 ## What PICR detects today
 
@@ -112,8 +115,8 @@ protected before any history exists.
 |---|---|
 | A bound offer is altered and the checked result no longer matches what ran | The core verification API rejects the session, and a transport using it must abort. This protection is present in the demo/core, but not in the current libp2p guards because no stock stack carries PICR offers. |
 | First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade. A weak peer and a stripped peer are indistinguishable without prior state; the session is accepted at level 0. |
-| A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; logged by default, refused when configured. The guards demonstrate this with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates the same result when an active loopback proxy forces the multistream-select fallback. |
-| A session uses a suite the registry or transport cannot report | `SuiteUnknown`; logged by default, refused when configured. Unknown suites never create positive evidence. |
+| A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; refused by default, or logged and accepted when the host explicitly sets `on_weakened = Log`. The guards demonstrate refusal with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates both the log-only and refusing outcomes when an active loopback proxy forces the multistream-select fallback. |
+| A session uses a suite the registry or transport cannot report | `SuiteUnknown`; logged by default, refused only when that separate action is configured. Unknown suites never create positive evidence. |
 | A peer that once bound its offer later stops binding | `BindingLost` in the core model. Not reachable from current guard observations because binding is never verified yet. |
 | A live pin expires and a later unbound session is below the old level | `Expired` plus best-effort `PostExpiryBelowPrior`, always logged rather than refused. |
 | A peer moves between two suites at the same PQ level | Not a downgrade finding. A refreshing session can produce `SuiteChanged` as audit evidence, but it is not a verdict-changing signal. |
@@ -153,13 +156,13 @@ already have reached the local transport. Refusal means the connection is
 not exposed to normal application handlers; it does not erase bytes that
 were already on the wire or inside the transport.
 
-Logging is weaker still. With the default policy, a downgrade can succeed
-while producing audit events. Go and JavaScript queue those events in
-bounded memory queues and drop excess events under backpressure; the
-Python adapter logs them at INFO; the Rust handle keeps them in an
-unbounded in-memory list until drained. In every stack the host must
-persist or otherwise process the audit trail itself if it wants a durable
-security record.
+Logging is weaker still. With the explicit `on_weakened = Log` opt-out,
+a downgrade can succeed while producing audit events. Go and JavaScript
+queue those events in bounded memory queues and drop excess events under
+backpressure; the Python adapter logs them at INFO; the Rust handle keeps
+them in an unbounded in-memory list until drained. In every stack the
+host must persist or otherwise process the audit trail itself if it wants
+a durable security record.
 
 ## What PICR does not protect
 
@@ -221,6 +224,7 @@ A host using these prototypes must:
 8. drain, persist, or otherwise process audit events before relying on
    them;
 9. close the connection on `Refuse`; and
-10. choose `Log` versus `Refuse` deliberately. The default is detection,
-    not prevention.
+10. choose `Log` versus `Refuse` deliberately. The default blocks a live
+    pinned-peer weakening; unknown-suite and binding-loss findings remain
+    detection-only unless separately configured.
 

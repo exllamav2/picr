@@ -76,7 +76,7 @@ design to change.
 | `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
 | `docs/ADOPTION.md` | Quickstart adoption path for libp2p and CometBFT-style persistent-peer systems, including rollout order and current claims. |
 | `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
-| `docs/design/learned-pin-default-enforcement.md` | Proposal on when learned downgrade findings should become fail-closed by default. |
+| `docs/design/learned-pin-default-enforcement.md` | Decision, rationale, exact implementation behavior, and measurement opt-out for fail-closed learned-pin enforcement. |
 | `SECURITY.md` | Security status, reporting guidance, and scope. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
@@ -102,11 +102,12 @@ From the repository root:
 ```
 
 The command builds the Go and Rust loopback helpers and runs the complete
-acceptance matrix. A successful run ends with `cases passed: 66/66` and
+acceptance matrix. A successful run ends with `cases passed: 68/68` and
 `all mitm checks passed`. It demonstrates a real multistream-select strip
 that forces authenticated end-to-end Noise fallback after an X25519MLKEM768
-pin exists, producing `SuiteWeakened{pinned:3,actual:0}` and refusal before
-muxer or application use. The same matrix also proves the boundaries: a TLS
+pin exists. The same evidence is accepted with action `log` when enforcement
+is explicitly off and refused before muxer or application use when
+enforcement is on. The matrix also proves the boundaries: a TLS
 ClientHello rewrite fails transcript integrity rather than becoming a
 classical session, first contact under the attacker is accepted under TOFU,
 and a legitimately classical-only peer produces no false alert. Byte-level

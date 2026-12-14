@@ -137,8 +137,9 @@ func newGuardedHost() (host.Host, *picrlibp2p.Guard, error) {
 		return nil, nil, err
 	}
 
+	// The default refuses a live pinned peer that weakens. Set
+	// policy.OnWeakened to picr.ActionLog explicitly for measurement-only migration.
 	policy := picr.DefaultPinPolicy()
-	policy.OnWeakened = picr.ActionRefuse
 	guard, err := picrlibp2p.NewGuard(policy)
 	if err != nil {
 		return nil, nil, err
@@ -363,8 +364,9 @@ for concurrent upgrades in go-libp2p.
 
 Pins are keyed by peer identity alone. Proof on one transport becomes a
 requirement on all transports. That is intentional downgrade protection,
-and it can also refuse an honest peer whose transports differ when
-`OnWeakened` is `ActionRefuse`. The operator escape is `Reset`.
+and it can also refuse an honest peer whose transports differ because
+`OnWeakened` is `ActionRefuse` by default. The operator escape is `Reset`,
+or an explicit `ActionLog` measurement policy.
 
 ### Do not wrap non-authenticating transports
 

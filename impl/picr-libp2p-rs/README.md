@@ -71,10 +71,11 @@ share one pin store.
 ```rust
 use libp2p::{SwarmBuilder, tcp, yamux};
 use picr_libp2p::{noise_config, tls_config, PicrHandle};
-use picr_libp2p::picr_core::{Action, PinPolicy};
+use picr_libp2p::picr_core::PinPolicy;
 
-let mut policy = PinPolicy::default();
-policy.on_weakened = Action::Refuse;
+// The default refuses a live pinned peer that weakens. Set
+// policy.on_weakened to Action::Log explicitly for a measurement-only migration.
+let policy = PinPolicy::default();
 let handle = PicrHandle::new(policy)?;
 let tls_handle = handle.clone();
 let noise_handle = handle.clone();
@@ -257,8 +258,9 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
   persists pins must provide a clock meeting spec section 7.6.
 - Keying by peer identity makes proof on one transport a requirement on
   all transports. That is intentional downgrade protection, and it can
-  also refuse an honest peer whose transports differ when
-  `on_weakened` is `Refuse`. The operator escape is `reset()`.
+  also refuse an honest peer whose transports differ because
+  `on_weakened` is `Refuse` by default. The operator escape is `reset()`,
+  or an explicit `Action::Log` measurement policy.
 - A custom protocol mapper must report the suite that actually ran.
   Reporting a stronger suite is store poisoning. The mapper is
   configurable for private protocols and tests, not for wishful labeling.

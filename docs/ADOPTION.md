@@ -42,8 +42,9 @@ install the gater if QUIC v1 or WebTransport is enabled:
 // Fragment inside host construction; pass nil instead of applicationGater
 // when the application has no connection gater of its own.
 policy := picr.DefaultPinPolicy()
-// Start log-only. Set policy.OnWeakened to picr.ActionRefuse only
-// after measurement.
+// The default already refuses a pinned peer that weakens. For a
+// measurement-first migration, explicitly opt out:
+// policy.OnWeakened = picr.ActionLog
 guard, err := picrlibp2p.NewGuard(policy)
 if err != nil {
 	return err
@@ -124,9 +125,11 @@ A conservative adoption sequence is:
 1. **Inventory transports.** List every inbound and outbound path. Mark
    paths that cannot report authenticated identity and negotiated suite
    as unguarded rather than pretending they are covered.
-2. **Run log-only.** Keep `OnWeakened`, `OnBindingLost`, and
-   `OnUnknownSuite` at `Log`. Measure how often unknown or weak evidence
-   occurs and whether transport coverage is what you expected.
+2. **Choose the learned-pin posture explicitly.** The default
+   `OnWeakened = Refuse` blocks a live pinned peer that later weakens.
+   If the first rollout is measurement-only, set `OnWeakened = Log`
+   deliberately rather than accidentally. Measure unknown or weak
+   evidence and whether transport coverage is what you expected.
 3. **Persist pins deliberately.** Store exports in host-protected state,
    restore them as trusted input, and use a clock that does not move
    backwards across restarts. Provide an operator reset path.
@@ -134,15 +137,18 @@ A conservative adoption sequence is:
    small set of operator-controlled persistent peers. A nonzero global
    floor suits a network that has already finished migration. Both can
    lock out honest peers during migration.
-5. **Opt into refusal narrowly.** `OnWeakened = Refuse` is the high-assurance
-   learned-pin setting, but an attacker who can keep a peer
-   weak can turn it into denial of service. `OnBindingLost = Refuse` is
-   narrower still: once the historical binding latch is set, it also refuses
-   later unbound sessions even when they are stronger than the current pin.
-   That is correct for an enforce-bind fleet and wrong for a mixed migration
-   that still produces unbound strong sessions. See
-   [the enforcement trade-off note](./design/learned-pin-default-enforcement.md)
-   before making either setting a fleet default.
+5. **Do not widen refusal blindly.** `OnWeakened = Refuse` is already the
+   default; an attacker who can keep a peer weak can turn it into denial
+   of service, so operators need reset and rollback procedures.
+   `OnBindingLost = Refuse` is narrower still and remains opt-in: once
+   the historical binding latch is set, it also refuses later unbound
+   sessions even when they are stronger than the current pin. That is
+   correct for an enforce-bind fleet and wrong for a mixed migration that
+   still produces unbound strong sessions. `OnUnknownSuite = Refuse` can
+   mean "the runtime could not report what ran" rather than measured
+   weakness. See
+   [the enforcement decision](./design/learned-pin-default-enforcement.md)
+   before changing any of these settings fleet-wide.
 6. **Test downgrade and false-positive cases.** At minimum test: strong
    evidence followed by weak unbound evidence, first contact with no pin,
    a legitimate classical-only peer, unknown-suite evidence, restart
@@ -151,8 +157,8 @@ A conservative adoption sequence is:
 
 ## Reproduce the active downgrade proof
 
-Before choosing refusal policy for an integration, run the repository's
-loopback active-attacker proof once:
+Before choosing the enforcement or measurement posture for an integration,
+run the repository's loopback active-attacker proof once:
 
 ```sh
 ./tools/mitm/reproduce.sh
@@ -160,20 +166,23 @@ loopback active-attacker proof once:
 
 The one-command reproduction uses real go-libp2p and rust-libp2p endpoints.
 Its default acceptance matrix runs 20 hybrid controls in each direction,
-performs the multistream-select strip in both directions, checks the TLS
+performs the multistream-select strip in both directions once with
+enforcement off and once with enforcement on, checks the TLS
 transcript-negative proof, checks first contact under the attacker, and runs
 20 legitimate classical-only controls. Success is exact:
-`cases passed: 66/66` followed by `all mitm checks passed`.
+`cases passed: 68/68` followed by `all mitm checks passed`.
 
 The central proof is intentionally narrow. Control connections negotiate
 TLS X25519MLKEM768 (`0x11ec`) and create level-3 pins. After the pin is
 restored, the proxy rejects TLS in the unauthenticated multistream-select
 negotiation and both sides fall back to authenticated end-to-end Noise
-(`0x001d`). PICR emits exactly `SuiteWeakened{pinned:3,actual:0}`, returns
-`Refuse`, and closes before muxer or application use. The proof does not
-claim first-contact downgrade detection: the first-contact-under-MITM case
-is accepted at level 0 by design, and the classical-only control measures
-that this honest weak peer produces no false alert.
+(`0x001d`). PICR emits exactly `SuiteWeakened{pinned:3,actual:0}` in both
+policy modes. With the documented measurement opt-out (`on_weakened = Log`)
+the downgrade succeeds; with enforcement on (`Refuse`, now the default) the
+connection closes before muxer or application use. The proof does not claim
+first-contact downgrade detection: the first-contact-under-MITM case is
+accepted at level 0 by design, and the classical-only control measures that
+this honest weak peer produces no false alert.
 
 Use the demo as a semantics oracle, not as a substitute for testing your own
 adapter. It does not exercise your transport hook, identity type, pin
@@ -189,7 +198,8 @@ With the integration wired correctly:
 - a verified binding mismatch aborts the handshake before application
   data;
 - a later authenticated unbound session below a live learned level emits
-  `SuiteWeakened` and is refused when configured;
+  `SuiteWeakened` and is refused by default unless the host explicitly
+  selects the log-only measurement posture;
 - loss of verified binding emits `BindingLost`;
 - unknown or unreported suites emit `SuiteUnknown` and never create
   positive learned evidence;

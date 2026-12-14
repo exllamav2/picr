@@ -285,23 +285,25 @@ Common mistakes, each a real failure mode:
 
 ## 4. Policy choices
 
-`PinPolicy` defaults to detection: `global_min_pq_level` 0, all three
-learned actions `Log`, `max_age` 180 days, `capacity` 100,000. Only
-`BelowGlobalFloor` and `BelowStaticPin` always refuse; learned
-findings log by default because refusing on a learned pin breaks
-connections when a peer legitimately rolls back (go-libp2p issue 142,
-spec §7.1).
+`PinPolicy` defaults to narrow enforcement: `global_min_pq_level` 0,
+`on_weakened` `Refuse`, `on_binding_lost` and `on_unknown_suite` `Log`,
+`max_age` 180 days, `capacity` 100,000. `BelowGlobalFloor` and
+`BelowStaticPin` always refuse. The exact decision and rationale are in
+[the enforcement decision](design/learned-pin-default-enforcement.md).
 
-- `on_weakened = Refuse`: enforce the learned watermark. Refuses a
-  peer that honestly rolled back, so pair it with `reset` as the
-  operator escape.
-- `on_binding_lost = Refuse`: refuse a peer that stops binding its
-  offer. Locks out peers whose transports differ in binding support
-  unless you key by `(peer, transport)`; see below.
-- `on_unknown_suite = Refuse`: refuse every session whose suite the
-  transport cannot report. On stacks where some transports cannot
-  report a suite (QUIC today, stdlib-ssl TLS in py-libp2p), this
-  refuses them all.
+- `on_weakened`: `Refuse` by default, enforcing the learned watermark.
+  This also refuses a peer that honestly rolled back or whose transports
+  differ before offer binding is available. Set it explicitly to `Log`
+  for measurement-first migration, and pair enforcement with `reset` as
+  the operator escape.
+- `on_binding_lost`: `Log` by default. Setting it to `Refuse` refuses a
+  peer that stops binding its offer. That locks out peers whose
+  transports differ in binding support unless you key by
+  `(peer, transport)`; see below.
+- `on_unknown_suite`: `Log` by default. Setting it to `Refuse` refuses
+  every session whose suite the transport cannot report. On stacks where
+  some transports cannot report a suite (QUIC today, stdlib-ssl TLS in
+  py-libp2p), this refuses them all.
 - `global_min_pq_level`: a hard floor for everyone, always enforced.
   A nonzero value refuses all classical peers.
 - `set_static_pin(peer, level)`: operator configuration, applies from

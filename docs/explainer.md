@@ -128,12 +128,15 @@ classical while the other runs hybrid. Both offers were authenticated,
 `expected` was satisfied, and flagging it would punish an honest peer.
 Only an unbound session below the level produces `SuiteWeakened`.
 
-By default every learned finding is `Log`, not `Refuse`. Refusing on a
-learned pin breaks connections when a peer legitimately rolls back,
-and libp2p has seen that kind of breakage before
-(libp2p/go-libp2p#142). Prevention is opt in: set `Action::Refuse`, set a static
-pin, or have the dialer put `required_pq_level` into its own offer's
-`min_pq_level` so the handshake itself cannot settle lower.
+For a live learned pin, `SuiteWeakened` is `Refuse` by default: PICR is
+fail-closed after positive evidence rather than silently continuing on a
+weaker session. Unknown-suite and binding-loss findings remain `Log` by
+default. A measurement or migration deployment can explicitly set
+`on_weakened` back to `Action::Log`; operators can also reset a peer
+after a verified honest rollback. Additional prevention comes from a
+static pin, stricter explicit actions, or having the dialer put
+`required_pq_level` into its own offer's `min_pq_level` so the handshake
+itself cannot settle lower.
 
 Pins are not forever. `max_age` (180 days by default) expires a pin
 that has not been refreshed, lazily, the next time the peer is seen.

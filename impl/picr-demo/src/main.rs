@@ -573,8 +573,12 @@ fn main() {
     let mut clock: Time = 1_000;
 
     section("Scenario 1: clean hybrid run, offers bound and verified");
-    let mut alice = Host::new("alice", PROTO_PICR, both.clone(), PinPolicy::default());
-    let mut bob = Host::new("bob", PROTO_PICR, both.clone(), PinPolicy::default());
+    let log_only = PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    };
+    let mut alice = Host::new("alice", PROTO_PICR, both.clone(), log_only.clone());
+    let mut bob = Host::new("bob", PROTO_PICR, both.clone(), log_only);
     alice.knows(&bob);
     bob.knows(&alice);
     preflight(&alice, "bob", clock);
@@ -606,7 +610,7 @@ fn main() {
         "result     : accepted, nothing logged. With no pin and no bound\n             offer there is nothing to recompute: a first-contact strip\n             is indistinguishable from an honestly weak peer."
     );
 
-    section("Scenario 3: pinned peer, strip attack (default posture: log)");
+    section("Scenario 3: pinned peer, strip attack (explicit log-only measurement posture)");
     println!("-- attacker strips the hybrid but leaves the binding alone");
     clock += 1;
     preflight(&alice, "bob", clock);
@@ -638,13 +642,9 @@ fn main() {
     settle(&mut bob, "alice", &d.resp, d.suite, clock, &reg);
     println!("result     : accepted; findings logged, not refused");
 
-    section("Scenario 4: pinned peer, strip attack, on_weakened = Refuse");
-    let strict = PinPolicy {
-        on_weakened: Action::Refuse,
-        ..PinPolicy::default()
-    };
-    let mut erin = Host::new("erin", PROTO_PICR, both.clone(), strict.clone());
-    let mut frank = Host::new("frank", PROTO_PICR, both.clone(), strict);
+    section("Scenario 4: pinned peer, strip attack, default on_weakened = Refuse");
+    let mut erin = Host::new("erin", PROTO_PICR, both.clone(), PinPolicy::default());
+    let mut frank = Host::new("frank", PROTO_PICR, both.clone(), PinPolicy::default());
     erin.knows(&frank);
     frank.knows(&erin);
     println!("-- first a clean run to establish the pin");

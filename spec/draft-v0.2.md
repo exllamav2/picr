@@ -26,9 +26,10 @@ machine is replaced by a pin store.
 - The per-peer state machine (DISCOVER, HYBRID, PQ_ONLY, DEGRADED,
   epochs, hysteresis, `max_age` refresh) is replaced by `PinStore`, a
   per-peer watermark with expiry and capacity rules.
-- Downgrade protection is now detection by default. Refusal happens
-  only where an operator opts in: static pins, `Refuse` actions, or a
-  dialer that raises its own `min_pq_level`.
+- Live pinned-peer weakening is fail-closed by default. Unknown-suite
+  and binding-loss findings are detection by default. Additional refusal
+  comes from static pins, `Refuse` actions, or a dialer that raises its
+  own `min_pq_level`.
 - `picr_version` is now 2. Offers with any other version are rejected.
 
 Revision note (December 2026, second review). Three sections changed
@@ -460,7 +461,7 @@ PinPolicy {
 | Field | Default |
 |---|---|
 | `global_min_pq_level` | 0 |
-| `on_weakened` | Log |
+| `on_weakened` | Refuse |
 | `on_binding_lost` | Log |
 | `on_unknown_suite` | Log |
 | `max_age` | 180 days |
@@ -470,12 +471,16 @@ PinPolicy {
 `global_min_pq_level` above 5, a zero `max_age`, or a zero `capacity`.
 `set_static_pin` returns an error for a level above 5.
 
-Logging by default follows the libp2p review: refusing on a learned
-pin breaks connections when a peer legitimately rolls back, and
-libp2p has an open issue from 2016 (go-libp2p #142) about exactly that
-kind of breakage. Operators who want prevention set the action to
-`Refuse`, or have the dialer use `required_pq_level` as its offer's
-`min_pq_level`, so the handshake itself cannot settle lower.
+Refusing `SuiteWeakened` by default is deliberate. Detection-only would
+let the stripped connection succeed even when the audit event is seen.
+The cost is real: before offer binding is ubiquitous, an honest rollback
+or a heterogeneous transport rollout can be indistinguishable from a
+strip and will be refused. Hosts running a measurement-first migration
+explicitly set `on_weakened` to `Log`; operators use `reset` after a
+verified honest rollback. This narrow default does not extend to unknown
+suites or binding loss. A dialer can also use `required_pq_level` as its
+own offer's `min_pq_level`, so the handshake itself cannot settle lower.
+See `docs/design/learned-pin-default-enforcement.md`.
 
 ### 7.2 Rules
 
@@ -568,7 +573,7 @@ session sets the pin, which `reset` and static pins exist to correct.
 |---|---|---|
 | `BelowGlobalFloor` | session level below `global_min_pq_level` | Refuse, always |
 | `BelowStaticPin` | authenticated session below this peer's static pin | Refuse, always |
-| `SuiteWeakened` | live pin says the peer reached a higher level, and this unbound session is below it | Log |
+| `SuiteWeakened` | live pin says the peer reached a higher level, and this unbound session is below it | Refuse |
 | `BindingLost` | live pin says offers were bound and verified, this session is unbound | Log |
 | `SuiteUnknown` | transport ran a suite the registry does not know, or could not report one | Log |
 | `PostExpiryBelowPrior` | pin had expired and this unbound session is below what it said | Log, always |
@@ -718,22 +723,22 @@ traffic analysis, implementation bugs.
 
 What PICR claims:
 
-- **Detection by default, within the granularity of `pq_level`.** An
-  unbound session below what a peer has actually run is a finding in
-  the audit log; a bound, verified session below the learned pin is
-  the peers' honest choice and is not a weakening finding. Not every
-  weakening is a finding: a move between two suites at the same level
-  is no finding (Q1), but the `SuiteChanged` event records it in the
-  audit trail so the strip is at least visible where it used to pass
-  silently. The post-expiry findings are best effort
-  because a capacity purge can remove the expired record first,
-  leaving only the purge's `Expired` event. Nothing is refused on a
-  learned pin unless the operator asks for it.
-- **Prevention where opted in.** Three mechanisms, combinable: static
-  pins (operator configuration, apply from first contact, always
-  refuse), `Refuse` actions on individual findings, and a dialer
-  that sets its offer's `min_pq_level` to `required_pq_level` so the
-  handshake itself cannot settle lower.
+- **Pinned-peer enforcement by default, within the granularity of
+  `pq_level`.** An unbound session below what a peer has actually run
+  is a `SuiteWeakened` finding and is refused by default; a bound,
+  verified session below the learned pin is the peers' honest choice
+  and is not a weakening finding. Not every weakening is a finding: a
+  move between two suites at the same level is no finding (Q1), but the
+  `SuiteChanged` event records it in the audit trail so the strip is at
+  least visible where it used to pass silently. The post-expiry findings
+  are best effort because a capacity purge can remove the expired record
+  first, leaving only the purge's `Expired` event.
+- **Detection where evidence is less specific.** Unknown-suite and
+  binding-loss findings log by default. Additional prevention is
+  explicit: static pins (operator configuration, apply from first
+  contact, always refuse), `Refuse` actions on those individual
+  findings, and a dialer that sets its offer's `min_pq_level` to
+  `required_pq_level` so the handshake itself cannot settle lower.
 - **Per-handshake correctness.** `verify` catches any session where
   the transport negotiated something other than what both
   authenticated offers imply, before application data.
@@ -770,9 +775,10 @@ What PICR does not claim:
 
 Known weaknesses:
 
-- **Decay.** Under the default log action, an attacker who strips
-  every connection to a peer for `max_age` lets its pin expire. The
-  applicable post-expiry findings are logged, but nothing is refused.
+- **Decay.** An attacker who can keep strong evidence from completing
+  for `max_age` lets the pin expire. Default refusal makes the attack
+  visible while the pin is live, but after expiry the applicable
+  post-expiry findings are logged and nothing is refused.
 - **Filling the store.** libp2p identities are free. A bound
   classical session creates a binding-only record, so an attacker who
   completes bound classical PICR sessions under many identities can

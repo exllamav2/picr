@@ -89,7 +89,7 @@ export interface PinPolicy {
 export function defaultPinPolicy(): PinPolicy {
   return {
     globalMinPqLevel: 0,
-    onWeakened: Action.Log,
+    onWeakened: Action.Refuse,
     onBindingLost: Action.Log,
     onUnknownSuite: Action.Log,
     maxAge: 180n * DAY,

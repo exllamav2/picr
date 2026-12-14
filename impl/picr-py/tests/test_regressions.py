@@ -294,9 +294,33 @@ class PinStoreTests(unittest.TestCase):
         again = store.observe("other", session(2, HYBRID3, True, False), reg)
         self.assertEqual(again.verdict, Verdict.Refuse)
 
+    def test_default_pinned_weakening_refuses_and_log_is_explicit_opt_out(self) -> None:
+        reg = registry()
+
+        strict = new_store(policy())
+        strict.observe("peer", session(0, HYBRID3, True, False), reg)
+        before = snapshot(strict)
+        refused = strict.observe("peer", session(1, CLASSICAL, True, False), reg)
+        self.assertEqual(refused.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(refused),
+            [(picr.SuiteWeakened(pinned=3, actual=0), Action.Refuse)],
+        )
+        self.assertEqual(snapshot(strict), before)
+
+        logging = new_store(policy(on_weakened=Action.Log))
+        logging.observe("peer", session(0, HYBRID3, True, False), reg)
+        accepted = logging.observe("peer", session(1, CLASSICAL, True, False), reg)
+        self.assertEqual(accepted.verdict, Verdict.Accept)
+        self.assertEqual(
+            finding_actions(accepted),
+            [(picr.SuiteWeakened(pinned=3, actual=0), Action.Log)],
+        )
+        self.assertEqual(logging.pin("peer", 1).level, 3)
+
     def test_unbound_hybrid_starvation_is_gone(self) -> None:
         reg = registry()
-        store = new_store(policy(max_age=10))
+        store = new_store(policy(on_weakened=Action.Log, max_age=10))
 
         for time in (0, 5):
             outcome = store.observe("peer", session(time, HYBRID3, True, False), reg)
@@ -314,7 +338,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_within_class_downgrade_is_visible_as_pq_level_drop(self) -> None:
         reg = registry()
-        store = new_store(policy())
+        store = new_store(policy(on_weakened=Action.Log))
 
         store.observe("peer", session(0, HYBRID5, True, False), reg)
         outcome = store.observe("peer", session(1, HYBRID1, True, False), reg)
@@ -326,7 +350,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_strong_evidence_survives_forced_classical_session(self) -> None:
         reg = registry()
-        store = new_store(policy())
+        store = new_store(policy(on_weakened=Action.Log))
 
         strong = store.observe("peer", session(0, HYBRID5, True, True), reg)
         self.assertEqual(
@@ -368,7 +392,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_watermark_is_max_not_min_of_observed_levels(self) -> None:
         reg = registry()
-        store = new_store(policy())
+        store = new_store(policy(on_weakened=Action.Log))
 
         store.observe("peer", session(0, HYBRID5, True, False), reg)
         lower = store.observe("peer", session(1, HYBRID3, True, False), reg)
@@ -587,7 +611,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_weakened_finding_does_not_block_later_refresh(self) -> None:
         reg = registry()
-        store = new_store(policy(max_age=60))
+        store = new_store(policy(on_weakened=Action.Log, max_age=60))
 
         store.observe("peer", session(0, HYBRID3, True, False), reg)
         weakened = store.observe("peer", session(1, HYBRID1, True, False), reg)

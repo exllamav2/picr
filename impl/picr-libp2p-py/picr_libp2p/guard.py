@@ -7,8 +7,9 @@ fall back to classical key exchange. This guard applies the
 cross-session half of PICR (spec draft v0.2 section 7): for each
 authenticated peer ID it remembers the highest post-quantum level the
 peer has actually run with us, and whether the peer has ever bound its
-offer into the handshake. A later session below either is a finding,
-logged by default and refused where the policy opts in.
+offer into the handshake. A later unbound session below the learned level
+is refused by default; binding-loss and unknown-suite findings are logged
+unless their separate policy actions are tightened.
 
 The guard is pure picr plus a protocol-id mapping. It does not import
 libp2p, so it can run and be tested without py-libp2p installed; the

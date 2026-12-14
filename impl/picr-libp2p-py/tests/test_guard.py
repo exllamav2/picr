@@ -40,9 +40,11 @@ class GuardTest(unittest.TestCase):
 
     def test_strip_scenario(self) -> None:
         """Hybrid bound session first, then plain unbound /noise: the
-        strip case. The second session reports SuiteWeakened and
-        BindingLost."""
-        guard = self.make_guard()
+        strip case. With the explicit measurement opt-out, the second
+        session reports SuiteWeakened and BindingLost."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_weakened=picr.Action.Log)
+        )
         peer = "peer-strip"
 
         out = guard.after_handshake(peer, HYBRID, True, True, now=T0)

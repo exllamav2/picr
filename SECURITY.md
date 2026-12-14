@@ -74,8 +74,8 @@ than new vulnerabilities by themselves:
 - documented audit delivery limits, including loss when a bounded audit
   queue is full or growth of the Rust prototype queue when a host never
   drains it;
-- denial of service caused by an operator intentionally choosing refusal
-  policy;
+- the documented availability trade-off of learned-pin refusal, whether
+  left at the default or further tightened by an operator;
 - vulnerabilities in upstream libp2p, TLS, QUIC, Node, Python, Go, or
   Rust dependencies. Those should also be reported upstream; a report
   here is appropriate when this repository integrates or interprets the
@@ -83,10 +83,16 @@ than new vulnerabilities by themselves:
 
 ## Operational warning
 
-The default pin policy logs learned downgrade findings rather than
-refusing them. Static pins and nonzero global floors refuse, but they are
-explicit operator configuration. Before relying on enforcement, read the
-trade-offs in `docs/threat-model.md` and the integration guide. A host
-must also persist pins, protect that storage, use a monotone clock, drain
-audit events, and ensure every enabled transport is actually observed;
+The default pin policy refuses a live pinned-peer suite weakening
+(`on_weakened = Refuse`). Unknown-suite and binding-loss findings still
+log by default, and a measurement or migration deployment can explicitly
+opt back into log-only learned weakening with `on_weakened = Log`. Static
+pins and nonzero global floors always refuse. Before relying on either
+posture, read the trade-offs in `docs/threat-model.md`,
+`docs/design/learned-pin-default-enforcement.md`, and the integration
+guide. Default blocking can deny service to a peer that honestly rolls
+back or whose transports differ; the operator escape is a deliberate
+log-only policy or a peer reset after verification. A host must also
+persist pins, protect that storage, use a monotone clock, drain audit
+events, and ensure every enabled transport is actually observed;
 otherwise the effective protection is weaker than the API shape suggests.
