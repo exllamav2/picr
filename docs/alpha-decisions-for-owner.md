@@ -1,78 +1,64 @@
 # Alpha decisions for the owner
 
-Status: unresolved. This document only enumerates the decisions Reddux
-must make before any external `0.2.0-alpha` release. The recommendations
+Status: unresolved. This document lists only the decisions Reddux must
+make before `0.2.0-alpha` can leave the local tree. The recommendations
 are release advice, not decisions already made. Nothing here authorizes
-a push, tag, GitHub release, package publication, or announcement.
+a push, tag, GitHub release, package publication, repository visibility
+change, or announcement.
 
-## 1. Default-refuse posture
+## 1. Whether to publish package artifacts
 
-**Recommendation: keep the current default.** Once an authenticated peer
-has established a live learned pin, a measurably weaker later session is
-refused by default (`on_weakened = Refuse`). Keep `Log` as an explicit
-measurement or migration opt-out, not as the default.
+Decision for Reddux: should any `0.2.0-alpha` artifacts be published to
+package registries, and if so which ecosystems and in what order?
+
+**Recommendation: do not publish registry artifacts for this alpha.**
+Keep `0.2.0-alpha` source-only unless Reddux explicitly chooses a later
+registry pre-release.
+
+Reasoning: the implementation is still research/prototype software with
+uneven transport binding coverage. Registry publication creates install
+artifacts users may treat as supported packages, claims or collides with
+package names, and imposes core-before-guard ordering. The local artifact
+rehearsal is useful preparation, but it is not a reason to publish. If
+Reddux overrides this recommendation, core artifacts must be available
+before guard artifacts, npm dependency wiring must be rewritten for
+publication, Go module-prefixed tags must exist for normal Go resolution,
+and the exact selected commit must be rechecked before upload.
+
+## 2. Whether and how to make the repository public
+
+Decision for Reddux: should the alpha source become visible outside this
+machine, and if so through which repository/branch/tag/release mechanism?
+
+**Recommendation: if Reddux wants the alpha shared, make it public as a
+source snapshot first, not as a package-registry release.** Do that only
+after Reddux reviews the security boundary, coverage table, verification
+evidence, and commit lineage.
+
+Reasoning: the source documentation is explicit that this is a
+detect-on-change/TOFU prototype, not a first-contact downgrade-defense
+system or production libp2p integration. A public source snapshot can be
+useful for review with those limits visible. Repository visibility,
+branch visibility, tags, and GitHub release text are all owner-controlled
+external actions and are outside the local preparation performed here.
+If Go module use is intended from the public source, module-prefixed tag
+placement is a required consequence rather than a separate design choice.
+
+## 3. Whether the default-block learned-pin posture stays
+
+Decision for Reddux: should `on_weakened = Refuse` remain the default for
+a live learned pin, with `Log` only as an explicit measurement/migration
+opt-out?
+
+**Recommendation: keep default-block.** Once an authenticated peer has a
+live learned pin, later measurably weaker evidence should continue to be
+refused by default.
 
 Reasoning: the downgrade this design is meant to stop can succeed in one
-session. A detect-and-report default is useful only if an operator reads
-and acts on the audit promptly; many deployments will not. Making the
-strict posture the default fails closed, while the explicit `Log` policy
-still permits controlled measurement. Unknown-suite and binding-loss
-actions should remain separately configurable because their evidence is
-weaker or more operationally nuanced.
-
-## 2. Detection boundary
-
-**Recommendation: publish the boundary exactly as detect-on-change/TOFU,
-with no first-contact downgrade-prevention claim.** Keep the transport
-coverage and non-coverage table in user-facing material.
-
-Reasoning: PICR's learned-floor evidence is meaningful only after an
-authenticated reference session or an operator-installed pin. A first
-contact that begins on a weak suite cannot be distinguished from an
-honest weak deployment by this mechanism. Overstating the guarantee
-would be worse than the narrower, accurate claim. The coverage table is
-part of the security claim because unobserved or unknown transport paths
-must not silently receive positive evidence.
-
-## 3. Tag scheme
-
-**Recommendation: use `v0.2.0-alpha` for the repository alpha tag. If
-the Go modules are made available through the Go module system, also
-create the module-prefixed tags `impl/picr-go/v0.2.0-alpha` and
-`impl/picr-libp2p-go/v0.2.0-alpha` at the same commit.**
-
-Reasoning: one repository tag gives the source snapshot a simple name.
-Go modules in repository subdirectories are versioned through
-module-prefixed tags; the unprefixed repository tag alone is not enough
-for normal Go module resolution. If the alpha remains source-only and Go
-module publication is not intended, the Go module tags can be deferred.
-
-## 4. Source-only versus registry artifacts
-
-**Recommendation: make `0.2.0-alpha` source-only.** Use the completed
-artifact rehearsal as preparation for a later pre-release, not as a
-reason to publish registries now.
-
-Reasoning: the implementation is still explicitly research/prototype
-software with uneven transport binding coverage. A source-only alpha
-communicates that status without creating registry artifacts that users
-may treat as supported package releases. It also avoids rushing package
-name claims and cross-package publish ordering. If registry publication
-is chosen instead, core artifacts should precede guard artifacts and the
-final clean-checkout matrix and artifact inspection must be repeated at
-the exact tagged commit.
-
-## 5. Package names
-
-**Recommendation: keep the current names if they are still available
-when Reddux decides:** Rust `picr-core` and `picr-libp2p`; npm `picr-js`
-and `picr-libp2p-js`; Python `picr` and `picr-libp2p`. Keep the Go
-module paths derived from the repository path.
-
-Reasoning: the names are short, consistent, and already used throughout
-the local metadata. Read-only public probes on 2026-12-14 found no
-existing npm or PyPI entries for these names and no crates.io search
-hits for the Rust names, but those probes are not reservations and the
-state can change. Reddux still needs to decide whether to claim them.
-If any name is unavailable, rename the family consistently rather than
-inventing a one-off spelling for only one ecosystem.
+session. A report-only default depends on operators noticing audit output
+quickly; many deployments will not. Failing closed is the safer alpha
+posture, while the explicit `Log` setting still supports measurement-first
+migration. The important boundary remains documented: unobservable
+sessions do not weaken or refresh learned pins, unknown-suite and
+binding-loss handling are separate policy decisions, and first contact
+with an honestly weak peer is not claimed as detected.
