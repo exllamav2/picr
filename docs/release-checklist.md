@@ -60,21 +60,24 @@ Reddux.
 
 ## Release blockers if publication is desired later
 
-- [ ] Replace local-only dependency wiring with publishable dependency
-      requirements where artifacts are meant to be published:
-      Rust path dependencies need version requirements, npm currently
-      uses `file:../picr-js`, the Go guard uses a local `replace`, and
-      the Python guard intentionally does not declare its unpublished
-      `picr` dependency.
-- [ ] Build and inspect the actual artifacts for every registry chosen
-      for publication. This preparation changed metadata only; it did
-      not create or audit publishable wheels, npm tarballs, or crate
-      packages.
+- [ ] Replace the remaining local-only dependency wiring where artifacts
+      are meant to be published: npm currently uses `file:../picr-js`,
+      the Go guard uses a local `replace`, and the Python guard
+      intentionally does not declare its unpublished `picr` dependency.
+      Rust path dependencies now carry the `0.2.0-alpha` version
+      requirement, but dependent crates still require `picr-core` to be
+      available from the selected registry in publish order.
+- [ ] Repeat the artifact build and inspection at the exact commit
+      selected for release and for every registry chosen. The local
+      rehearsal recorded below inspected cargo package lists, npm dry-run
+      contents, and locally built Python sdists/wheels without publishing;
+      it did not upload artifacts or validate registry rendering.
 - [ ] Confirm license, notice, README, and package metadata rendering on
       each registry artifact before upload.
 - [ ] Independently rerun the full verification matrix from a clean
-      checkout at the exact commit selected for release. Do not rely on
-      this working tree's artifacts alone.
+      checkout at the exact commit selected for release. The rehearsal
+      below verifies the current local preparation head; any later human
+      release commit or tag must be rechecked.
 - [ ] Independently verify commit authorship, committer identity, SSH
       signatures, and the absence of AI attribution/trailers on the
       selected release lineage.
@@ -93,43 +96,85 @@ Reddux.
 - [ ] Announce the alpha or coordinate it with downstream/upstream
       projects.
 
-## Verification evidence to attach before release
+## Verification evidence from the local independent rehearsal
 
-The final local matrix result should be recorded here before the
-preparation is considered complete. At minimum, Reddux should preserve
-the exact commit hash, command list, pass/fail counts, and any known
-skips or environmental caveats with the release decision record.
+This evidence is local release-rehearsal evidence only. It does not
+replace Reddux review and does not authorize a push, tag, release, or
+publication.
 
-2026-12-14 local matrix before the final alpha-preparation commit:
+2026-12-14 independent clean-checkout matrix:
 
-- Input head: `8eca688d931b3fa2e21663f1b16e66edf5aab7e5`; the worktree
-  was clean before the run, and the final commit after this evidence update
-  changes only this checklist.
+- Checkout: an independent local `--no-hardlinks` clone of
+  `feat/clean-lineage` was placed under `/tmp` and confirmed at exact
+  head `958e7ee45a22832cc8aad4db3b9acc1bf78cd369`. The checkout was
+  clean before verification. Matrix input and artifact inspection used
+  this head.
 - Result: 31/31 matrix steps passed, 0 failures.
-- Required lanes included `tools/check_docs.sh` (32 relative links across
-  48 files), `cargo fmt --all -- --check`,
+- Documentation: `tools/check_docs.sh` passed with 32 relative links
+  across 47 files.
+- Rust core: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, and `PICR_REQUIRE_ALL_REPLAYS=1
-  tools/difftest.sh 20 200`.
-- Differential result: 20/20 seeds passed; 4,000 pin cases and 60,982 pin
-  steps; 4,000 negotiation-expected, 4,000 negotiation-verify, and 4,000
-  offer-decode case groups; Go and JavaScript replay enabled.
-- Python core: 121 tests passed under both Python lanes with the known one
-  skipped fixture. Python guard: 58 tests passed in each dependency-limited
-  lane with dependency skips, and 58/58 passed in the full-dependency lane
-  with no dependency skips.
-- Go core and guard: vet passed, tests passed, race tests passed, and the
-  core decode fuzz target completed 4,314,191 executions in 30 seconds
-  with no failure. After the matrix, both modules also passed uncached
-  `go test -count=1 ./...` and `go test -race -count=1 ./...`.
-- JavaScript core: 493/493 tests passed. libp2p-js: 19/19 tests passed;
-  `npm ci --ignore-scripts` and TypeScript `--noEmit` also passed.
-- Rust workspace tests passed, including 33/33 regressions, 56/56 vector
-  tests, the default-depth exhaustive model check (the documented deeper
-  model-check test remains an explicit ignored long run), and compile-fail
-  typed-evidence doctests.
-- MITM decode robustness: 10/10 tests passed. Go/Rust interop passed.
-  MITM matrix: 68/68 cases passed, including both guard-contrast rows
-  (`guard_off=Accept/action=['log']`, `guard_on=Refuse/action=['refuse']`).
-- rust-libp2p guard: fmt/clippy/test passed; 14/14 library tests, 4/4 QUIC
-  tests, and 4/4 TCP tests passed.
+  `cargo test --workspace`, and `cargo run -p picr-demo` passed. Rust
+  results included 33/33 regressions, 56/56 vector tests, compile-fail
+  typed-evidence doctests, and the default-depth exhaustive model check;
+  the deeper model-check run remains explicitly ignored/long-running.
+- Differential test: `PICR_REQUIRE_ALL_REPLAYS=1 tools/difftest.sh 20
+  200` passed 20/20 seeds, 4,000 pin cases, 60,982 pin steps, 4,000
+  negotiation-expected cases, 4,000 negotiation-verify cases, and 4,000
+  offer-decode case groups, with Go and JavaScript replay enabled.
+- Python: core `python -m unittest discover -s tests -v` passed 121
+  tests under both Python lanes with the known one skipped fixture.
+  Guard lanes passed 58 tests with 7 dependency skips in each limited
+  lane; the full-dependency guard lane passed 58/58 with no dependency
+  skips. The visible refusal traceback in one full-dependency QUIC test
+  is expected log output inside a passing test.
+- Go core/guard: `gofmt`, `go vet ./...`, `go test ./...`, and `go test
+  -race ./...` passed. Core decode fuzzing completed 4,109,462
+  executions in 30 seconds with no failure. After the matrix, both
+  modules passed uncached `go test -count=1 ./...` and `go test -race
+  -count=1 ./...`.
+- JavaScript: core `node --test` passed 493/493; libp2p-js passed
+  19/19, plus `npm ci --ignore-scripts` and TypeScript `--noEmit`.
+- Interop/MITM: decode robustness passed 10/10, Go/Rust interop passed,
+  and the MITM matrix passed 68/68. Both guard-contrast rows showed
+  `guard_off=Accept/action=['log']` and
+  `guard_on=Refuse/action=['refuse']`.
+- rust-libp2p guard: fmt/clippy/test passed; 14/14 library tests, 4/4
+  QUIC tests, and 4/4 TCP tests.
+
+2026-12-14 artifact inspection without publication:
+
+- Scope: the same independent checkout and head. No registry login,
+  upload, publish, tag, or release occurred.
+- Rust: `cargo package --list` exited 0 for `picr-core` (21 entries),
+  `picr-demo` (6 entries), and `picr-libp2p` (13 entries).
+- npm: `npm pack --dry-run --json` exited 0. `picr-js@0.2.0-alpha`
+  contained 17 entries, 23,820 bytes compressed, shasum
+  `b67187729c69e70dbeb44f20475baa4e75a3a9bf`;
+  `picr-libp2p-js@0.2.0-alpha` contained 11 entries, 16,532 bytes
+  compressed, shasum `3d1bfd670f34b6a478c21824bc1caae21481593f`.
+- Python: `uv build --out-dir <tmp>` built local sdists and wheels only:
+  - `picr-0.2.0a0-py3-none-any.whl`: 11 entries, sha256
+    `971591347fbe890c461c74018dadd3feca8ada9db50acdbc8f77a1ae89d6b7db`
+  - `picr-0.2.0a0.tar.gz`: 22 entries, sha256
+    `acceba91fbaa99ac24c94bfcf39a12251f35f8be70bd09c263050e4c4f4bc0b8`
+  - `picr_libp2p-0.2.0a0-py3-none-any.whl`: 8 entries, sha256
+    `de8899aae3118506a520412dee164eb85f564fefc0fc950ef0e974a003418b49`
+  - `picr_libp2p-0.2.0a0.tar.gz`: 19 entries, sha256
+    `25b247e077bec692948a136a7035cce65b86dc0c430ed03e8698efd98173e898`
+- The combined artifact manifest had 128 rows. Scanning package file
+  names and contents found 0 scan errors, 0 high-confidence secret hits,
+  0 internal-process/local-machine/attribution hits, and 0 sensitive
+  filename hits. No `.git`, `node_modules`, `target`, `.venv`, or
+  `.pytest_cache` entries were present.
+- Inspection findings fixed before the verified head: Rust path
+  dependencies gained explicit `0.2.0-alpha` version requirements in
+  `3fcaaafa9d821d8ea248ba2c387b1d3e1622873f`, and generated Python
+  `*.egg-info/` metadata was ignored in
+  `958e7ee45a22832cc8aad4db3b9acc1bf78cd369`.
+- Remaining publication-order caveats are metadata/wiring issues, not
+  content-safety failures: dependent Rust crates cannot resolve
+  `picr-core` from a registry until it is actually published; npm keeps
+  `file:../picr-js` for local development; the Go guard keeps its local
+  `replace`; and the Python guard does not declare the unpublished
+  `picr` dependency. These remain release blockers as listed above.
