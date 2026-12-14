@@ -160,7 +160,7 @@ analysis is useful when reviewing coverage:
 ## 2026-12-14 coverage-hardening audit
 
 Verification input head:
-`a0bd95cbe89b73db2bc5c4b0251649b7f08298ee`. The audit compared the
+`d0a3db5c53b9fde8ed2eb409f2950b16556f2fa8`. The audit compared the
 claims in `docs/threat-model.md`, this document, and the libp2p adapter
 documentation with the tests then present in Rust, Go, Python,
 TypeScript, and the libp2p guards. Three concrete gaps were closed.
@@ -186,7 +186,10 @@ Coverage added:
   `binding_expected=true`, and the complete pin record remain unchanged.
 - `tools/difftest.sh` now generates with `--unobservable`; the Go and
   TypeScript replayers preserve `session.unobservable`, and the Go
-  replay serializes `TransportUnobserved` exactly.
+  replay serializes `TransportUnobserved` exactly. Case zero of every
+  generated seed is the deterministic differential edge case
+  `unobservable_binding_boundary`, which replays the same strict bound-pin
+  scenario through the shared operation format.
 
 Mutation proof: `impl/picr-py/picr/pin.py` was temporarily changed from
 `if s.unobservable:` to `if False:`, treating unobservable evidence as
@@ -260,7 +263,7 @@ matrix run.
 ### CI-equivalent verification at the input head
 
 The full local workflow equivalent ran in an independent `--no-hardlinks`
-detached clone at `a0bd95cbe89b73db2bc5c4b0251649b7f08298ee`. It mirrored
+detached clone at `d0a3db5c53b9fde8ed2eb409f2950b16556f2fa8`. It mirrored
 every `run` step in `.github/workflows/ci.yml`, in the workflow's working
 directories. Result: **28/28 workflow `run` steps passed, 0 failures**.
 
@@ -272,11 +275,12 @@ directories. Result: **28/28 workflow `run` steps passed, 0 failures**.
   results included 33/33 regressions and 58/58 vector tests. `cargo test
   -p picr-core -- --ignored --list` passed.
 - Differential test: `PICR_REQUIRE_ALL_REPLAYS=1 ../tools/difftest.sh 20
-  200` passed 20/20 seeds, 4,000 pin cases, 61,251 pin steps, 4,000
+  200` passed 20/20 seeds, 4,000 pin cases, 60,932 pin steps, 4,000
   negotiation-expected cases, 4,000 negotiation-verify cases, and 4,000
   offer-decode case groups, with Go and JavaScript replay enabled. The
-  deterministic generated corpus contained 1,628 unobservable input
-  sessions out of 32,851 input sessions.
+  deterministic generated corpus contained 1,640 unobservable input
+  sessions out of 32,649 input sessions, including the scripted boundary
+  case in each of the 20 seeds.
 - Python: in both the 3.11 and 3.x lanes, core
   `python -m unittest discover -s tests -v` ran 124 tests with `OK
   (skipped=1)`; guard `python -m unittest discover -s tests -v` ran 61
@@ -284,7 +288,7 @@ directories. Result: **28/28 workflow `run` steps passed, 0 failures**.
   dependency fixtures in these limited lanes.
 - Go core: `test -z "$(gofmt -l .)"`, `go vet ./...`, and `go test
   ./...` passed. `go test -run='^$' -fuzz=FuzzDecodeOffer
-  -fuzztime=30s` completed 6,153,684 executions in 30 seconds with no
+  -fuzztime=30s` completed 6,329,250 executions in 30 seconds with no
   failure.
 - JavaScript core: `node --test` passed 531/531.
 - Go libp2p guard: `test -z "$(gofmt -l .)"`, `go vet ./...`, and `go
