@@ -10,6 +10,7 @@ import {
   NOISE_PROTOCOL,
   TLS_GROUP_NAME_TO_SUITE,
   TLS_PROTOCOL,
+  UNOBSERVABLE,
   defaultSuiteMapper,
   tlsGroupNameToSuite,
 } from "../src/index.ts";
@@ -78,7 +79,7 @@ test("shared guard mapping matches the default security protocol mapping", () =>
           getNegotiatedGroup: () => "X25519MLKEM768",
         });
         assert.equal(defaultSuiteMapper(row.id, secured), GROUP.X25519_MLKEM768, row.id);
-        assert.equal(defaultSuiteMapper(row.id, fakeSecured()), null, `${row.id} without evidence`);
+        assert.equal(defaultSuiteMapper(row.id, fakeSecured()), UNOBSERVABLE, `${row.id} without evidence`);
         break;
       }
       case "unknown":

@@ -19,6 +19,7 @@ import {
 import {
   Guard,
   PicrRefusedError,
+  UNOBSERVABLE,
   defaultSuiteMapper,
   tlsGroupSuite,
   wrapConnectionEncrypter,
@@ -57,7 +58,7 @@ test("default protocol mapping covers Noise, hybrid Noise ids, TLS and unknown p
     assert.equal(defaultSuiteMapper(protocol, secured), null);
   }
   assert.equal(defaultSuiteMapper("/future-security/1.0", secured), null);
-  assert.equal(defaultSuiteMapper("/tls/1.0.0", secured), null);
+  assert.equal(defaultSuiteMapper("/tls/1.0.0", secured), UNOBSERVABLE);
 });
 
 test("TLS group extraction maps Node client names and handles server silence", () => {
@@ -75,20 +76,64 @@ test("TLS group extraction maps Node client names and handles server silence", (
   const server = fakeSecured(peer, {
     getEphemeralKeyInfo: () => null,
   });
-  assert.equal(tlsGroupSuite(server), null);
+  assert.equal(tlsGroupSuite(server), UNOBSERVABLE);
 
   const unstablePrivateApi = fakeSecured(peer, {
     getEphemeralKeyInfo: () => {
       throw new Error("private API changed");
     },
   });
-  assert.equal(tlsGroupSuite(unstablePrivateApi), null);
+  assert.equal(tlsGroupSuite(unstablePrivateApi), UNOBSERVABLE);
+
+  const unrecognisedName = fakeSecured(peer, {
+    getNegotiatedGroup: () => "not-a-group",
+  });
+  assert.equal(tlsGroupSuite(unrecognisedName), null);
 
   const newerNode = fakeSecured(peer, {
     getNegotiatedGroup: () => "x25519",
     getEphemeralKeyInfo: () => ({ type: "TLSGroup", name: "X25519MLKEM768" }),
   });
   assert.equal(tlsGroupSuite(newerNode), GROUP.X25519);
+});
+
+test("pinned peer, inbound TLS without group, default policy: accepted", () => {
+  let now = 1_000n;
+  const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+  const peer = fakePeer("tls-unobserved");
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 1n;
+  const inboundTls = fakeSecured(peer, { getEphemeralKeyInfo: () => null });
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", inboundTls);
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(outcome.events.map((event) => event.kind.kind), ["Finding", "TransportUnobserved"]);
+  assert.equal(outcome.events[0].kind.kind === "Finding" && outcome.events[0].kind.finding.kind, "SuiteUnknown");
+  assert.equal(guard.pin(peer)?.level, 3);
+  assert.equal(guard.requiredPqLevel(peer), 3);
+});
+
+test("pinned peer, TLS reports a weaker group, default policy: refused", () => {
+  let now = 1_000n;
+  const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+  const peer = fakePeer("tls-weaker");
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 1n;
+  const weaker = fakeSecured(peer, { getNegotiatedGroup: () => "ffdhe2048" });
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", weaker);
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "tls-weaker"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteWeakened"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.equal(guard.pin(peer)?.level, 3);
 });
 
 test("bounded audit queue drops new events and counts them", () => {

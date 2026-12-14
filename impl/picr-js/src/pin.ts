@@ -127,6 +127,14 @@ export interface Session {
   identityAuthenticated: boolean;
   suite: SuiteId | null;
   bindingVerified: boolean;
+  /**
+   * The transport cannot report what ran for this session (for example a
+   * TLS stack that hides the negotiated group on inbound sessions). Absent
+   * means false. An unobservable session must carry `suite: null` and
+   * `bindingVerified: false`. It is counted as level 0 for global floors and
+   * static pins, but it never reads or writes the peer's learned record.
+   */
+  unobservable?: boolean;
 }
 
 function validateSession(session: Session): void {
@@ -137,6 +145,12 @@ function validateSession(session: Session): void {
     requireU16("session.suite", session.suite);
   }
   requireBool("session.bindingVerified", session.bindingVerified);
+  if (session.unobservable !== undefined) {
+    requireBool("session.unobservable", session.unobservable);
+    if (session.unobservable && (session.suite !== null || session.bindingVerified)) {
+      throw new TypeError("unobservable session must have a null suite and no binding claim");
+    }
+  }
 }
 
 export type Finding =
@@ -156,7 +170,8 @@ export type EventKind =
   | { kind: "Expired"; level: number; binding: boolean }
   | { kind: "Reset"; level: number; binding: boolean }
   | { kind: "StoreFull" }
-  | { kind: "Unauthenticated" };
+  | { kind: "Unauthenticated" }
+  | { kind: "TransportUnobserved" };
 
 export interface AuditEvent {
   peer: string;
@@ -286,6 +301,7 @@ export class PinStore {
       identityAuthenticated: session.identityAuthenticated,
       suite: session.suite,
       bindingVerified: session.bindingVerified,
+      unobservable: session.unobservable,
     };
     validateSession(snapshot);
     requireRegistry(registry);
@@ -310,6 +326,17 @@ export class PinStore {
     const staticPin = this.#staticPins.get(peer);
     if (staticPin !== undefined && level < staticPin) {
       flag(out, peer, snapshot, { kind: "BelowStaticPin", pinned: staticPin, actual: level }, Action.Refuse);
+    }
+
+    // A session the transport cannot observe carries no evidence about this
+    // peer. Global findings above still apply (the suite is unknown and
+    // floors still refuse), and a static pin is a host-asserted floor the
+    // session cannot waive. But nothing was measured, so the learned record
+    // is neither read nor written: no weaken or binding-lost finding, no
+    // refresh, and no lazy expiry.
+    if (snapshot.unobservable === true) {
+      out.events.push(sessionEvent(peer, snapshot, { kind: "TransportUnobserved" }));
+      return out;
     }
 
     const existing = this.#pins.get(peer);

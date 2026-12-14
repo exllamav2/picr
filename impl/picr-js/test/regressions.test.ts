@@ -243,3 +243,44 @@ test("verifyAs keeps both sides on the same expected suite", () => {
   const invalidRoleError = thrown(() => verifyAs("bad" as Role, initiator, responder, HYBRID5, registry));
   assert.ok(invalidRoleError instanceof InvalidRoleError);
 });
+
+test("unobservable session reads and writes no learned record", () => {
+  const registry = regressionRegistry();
+  const store = new PinStore(defaultPinPolicy());
+  store.observe("peer", session(0n, HYBRID3, true, false), registry);
+  assert.equal(store.pin("peer", 1n)?.level, 3);
+
+  const unobserved: Session = {
+    time: 1n,
+    identityAuthenticated: true,
+    suite: null,
+    bindingVerified: false,
+    unobservable: true,
+  };
+  const outcome = store.observe("peer", unobserved, registry);
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(outcome.events.map((event) => event.kind.kind), ["Finding", "TransportUnobserved"]);
+  assert.equal(store.pin("peer", 1n)?.level, 3);
+  assert.equal(store.pin("peer", 1n)?.lastSuite, HYBRID3);
+});
+
+test("unobservable session cannot claim a suite or binding", () => {
+  const registry = regressionRegistry();
+  const store = new PinStore(defaultPinPolicy());
+  const withSuite: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: HYBRID3,
+    bindingVerified: false,
+    unobservable: true,
+  };
+  assert.ok(thrown(() => store.observe("peer", withSuite, registry)) instanceof TypeError);
+  const withBinding: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: null,
+    bindingVerified: true,
+    unobservable: true,
+  };
+  assert.ok(thrown(() => store.observe("peer", withBinding, registry)) instanceof TypeError);
+});

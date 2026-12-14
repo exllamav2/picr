@@ -8,7 +8,20 @@ export const HYBRID_NOISE_PROTOCOLS = Object.freeze([
   "/noise-mlkem768-hfs/0.1.0",
 ] as const);
 
-export type SuiteMapper = (protocol: string, secured: SecuredConnection<unknown>) => SuiteId | null;
+/**
+ * Returned by a mapper when the runtime does not report the group for this
+ * session at all (for example, the inbound TLS side on Node 26). This is not
+ * an unknown suite: the guard reports the session as unobservable, which
+ * leaves the learned record alone. A reported but unrecognised name is
+ * still `null`, an unknown suite.
+ */
+export const UNOBSERVABLE = "unobservable" as const;
+export type UnobservableSuite = typeof UNOBSERVABLE;
+
+export type SuiteMapper = (
+  protocol: string,
+  secured: SecuredConnection<unknown>,
+) => SuiteId | null | UnobservableSuite;
 
 export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<string, SuiteId>([
   ["ffdhe2048", 0x0100],
@@ -80,18 +93,18 @@ function asTLSSocket(value: unknown): TLSSocketLike | null {
  * Read the negotiated TLS group from the private socket field emitted by
  * @libp2p/tls 3.1.17. This is a prototype-only access path. On Node 26 the
  * public getEphemeralKeyInfo method reports a group only for the TLS client,
- * so inbound TLS sessions usually return null here.
+ * so inbound TLS sessions usually report no group and return UNOBSERVABLE.
  */
-export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | null {
+export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | null | UnobservableSuite {
   let socket: TLSSocketLike | null = null;
   try {
     const carrier = secured.connection as unknown as { socket?: unknown };
     socket = asTLSSocket(carrier.socket);
   } catch {
-    return null;
+    return UNOBSERVABLE;
   }
   if (socket === null) {
-    return null;
+    return UNOBSERVABLE;
   }
 
   let groupName: unknown;
@@ -109,6 +122,9 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
       groupName = undefined;
     }
   }
+  if (groupName == null) {
+    return UNOBSERVABLE;
+  }
   return tlsGroupNameToSuite(groupName);
 }
 
@@ -119,7 +135,10 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
  * uses the group negotiated by the individual connection when the runtime can
  * report it.
  */
-export function defaultSuiteMapper(protocol: string, secured: SecuredConnection<unknown>): SuiteId | null {
+export function defaultSuiteMapper(
+  protocol: string,
+  secured: SecuredConnection<unknown>,
+): SuiteId | null | UnobservableSuite {
   if (protocol === NOISE_PROTOCOL) {
     return GROUP.X25519;
   }

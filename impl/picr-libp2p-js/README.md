@@ -28,7 +28,8 @@ Noise or TLS encrypter. After the inner `secureInbound` or
 2. converts that peer id to its string form for the PICR pin store key;
 3. maps the negotiated security protocol id to a PICR suite;
 4. for `/tls/1.0.0`, reads the negotiated TLS key exchange group when the
-   Node runtime and the emitted `@libp2p/tls` object make it reachable;
+   Node runtime and the emitted `@libp2p/tls` object make it reachable, and
+   reports the session as unobservable when no group is reported;
 5. calls `PinStore.observe` with `identityAuthenticated: true` and
    `bindingVerified: false`;
 6. puts the audit events in a bounded queue shared through the `Guard`;
@@ -51,7 +52,7 @@ The default protocol mapping is:
 | `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
 | `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
 | `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
-| `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768 |
+| `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768; unobservable (`TransportUnobserved`, no learned-record read or write) when no group is reported |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
 Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
@@ -151,18 +152,29 @@ On the tested Node v26.13.1 runtime:
 - `getNegotiatedGroup()` does not exist.
 
 Therefore an outbound TLS session can pin level 3, while the inbound side
-of the same honest session reports `suite: null` and receives a
-`SuiteUnknown` audit finding. This asymmetry is a Node 26 reporting limit,
+of the same honest session reports no group. The mapper returns the
+`UNOBSERVABLE` sentinel for that case, and the guard records the session as
+`TransportUnobserved` with `suite: null`, plus a `SuiteUnknown` finding at
+the `onUnknownSuite` action. This asymmetry is a Node 26 reporting limit,
 not evidence that the server ran a weaker group. Node v27 alpha has a
 dual-side `getNegotiatedGroup()` API, but that API is not present in the
 supported Node 26 runtime used here. The wrapper will use it automatically
 if a future runtime provides it.
 
-Setting `onUnknownSuite` to `Action.Refuse` on Node 26 therefore refuses
-every inbound TLS session, including an honest session that negotiated
-X25519MLKEM768. That policy is only safe here for deployments that accept
-inbound TLS lockout until a runtime or upstream API can report the server
-side group.
+An unobservable session is handled as the picr-js core handles it. Global
+floors and static pins still apply, so a session that falls below either
+is refused. The learned pin is neither read nor written, so an inbound TLS
+session without a reported group does not refuse a pinned peer under the
+default policy (`onWeakened: Action.Refuse`). A TLS session that reports a
+recognised group below the learned level is still refused with
+`SuiteWeakened`. A reported group name the mapping does not recognise is
+still an unknown suite (`null`), not unobservable.
+
+The default policy stays `Action.Refuse` for `onWeakened`. Setting
+`onUnknownSuite` to `Action.Refuse` still refuses every inbound TLS session
+on Node 26, because an unobservable session counts as an unknown suite. Use
+that setting only where inbound TLS lockout is acceptable until a runtime
+or upstream API can report the server side group.
 
 ## Refusal behavior and audit events
 
@@ -298,8 +310,10 @@ here. Test coverage:
 
 On the test host, the real TLS client observation was
 `0x11ec` (X25519MLKEM768), and the dialer pin rose to level 3. The real
-TLS server observation on Node v26.13.1 was `suite: null`, producing
-`SuiteUnknown`, for the reason documented above.
+TLS server observation on Node v26.13.1 reported no group, producing
+`TransportUnobserved` and a `SuiteUnknown` finding, for the reason
+documented above. The integration test checks the `TransportUnobserved`
+event.
 
 ## Exact versions
 

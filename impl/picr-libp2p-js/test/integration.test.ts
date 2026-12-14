@@ -29,10 +29,9 @@ function isRaisedFor(event: AuditEvent, peer: PeerId): boolean {
   return event.peer === peer.toString() && event.kind.kind === "Raised";
 }
 
-function isSuiteUnknownFor(event: AuditEvent, peer: PeerId): boolean {
+function isTransportUnobservedFor(event: AuditEvent, peer: PeerId): boolean {
   return event.peer === peer.toString() &&
-    event.kind.kind === "Finding" &&
-    event.kind.finding.kind === "SuiteUnknown";
+    event.kind.kind === "TransportUnobserved";
 }
 
 function isRefusedSuiteWeakened(event: AuditEvent, peer: PeerId): boolean {
@@ -111,12 +110,12 @@ test("TLS dialer observes X25519MLKEM768 and TLS listener reports unknown on Nod
   assert.equal(raised.event.suite, GROUP.X25519_MLKEM768);
   t.diagnostic(`dialer observed TLS group 0x${GROUP.X25519_MLKEM768.toString(16)}`);
 
-  const unknown = await drainEventsUntil(
+  const unobserved = await drainEventsUntil(
     listenerGuard,
-    (event) => isSuiteUnknownFor(event, dialer.peerId),
-    "listener did not queue a SuiteUnknown event",
+    (event) => isTransportUnobservedFor(event, dialer.peerId),
+    "listener did not queue a TransportUnobserved event",
   );
-  assert.equal(unknown.event.suite, null);
+  assert.equal(unobserved.event.suite, null);
   assert.equal(listenerGuard.pin(dialer.peerId), null);
 });
 
