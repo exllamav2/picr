@@ -72,11 +72,14 @@ be kept, though some need normal editorial maintenance:
 - `docs/research/gap-analysis.md`: public landscape analysis explicitly
   referenced by `CONTRIBUTING.md`.
 
-One accuracy issue to handle in a normal documentation pass: note 011
-cites go-libp2p issue #142 as rollback-breakage evidence. That citation
-was not confirmed during the enforcement-default review and should be
-verified or removed before the note is treated as authoritative public
-history.
+Note 011 cites go-libp2p issue #142 as rollback-breakage evidence. That
+citation is accurate in the narrow sense used there: the issue describes a
+node remembering a newer application-protocol preference after the peer
+rolls back, causing communication failure. The note nevertheless needed a
+superseded-default banner because its original learned-pin `Log` default is
+not the implemented v0.2 decision. That banner is now part of the note;
+future editorial work should keep historical design rationale separate from
+current operational documentation.
 
 ## Suggested later cleanup order
 
