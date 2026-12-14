@@ -51,10 +51,14 @@ entry says so explicitly.
 - Python: the guard adapter fails closed on malformed offers and TLS identity, and verifies the TLS `SignedKey` and cross checks the peer ID (00c54d2, 5485f88)
 - Python: the guard observes py-libp2p QUIC sessions before stream dispatch, reading the group aioquic selected from its private key exchange methods; real hosts pin 0x11ec and refuse a server forced to X25519 (0b61a90)
 - Interop harness: `tools/interop` connects the Go and Rust guards to each other over real TLS in both directions; stock Go and Rust TLS agree on X25519MLKEM768 and a later Noise only session is refused with `SuiteWeakened` (04b1a5d)
+- Interop helpers: `auto`/`both` mode registers TLS preferred with Noise fallback, records completed-session suite evidence even when level 0 produces no audit event, and uses exit 2 as the documented PICR refusal result
+- Active MITM demonstration: `tools/mitm` terminates outer multistream-select independently on both loopback sides, rejects TLS with `na`, forces end-to-end Noise fallback, and proves that restored level-3 TLS pins produce `SuiteWeakened{pinned:3,actual:0}` plus refusal before muxer use in both Rust/Go directions; a TLS ClientHello rewrite ships only as a negative transcript-integrity proof, while first-contact Noise and a classical-only control document the TOFU/false-positive boundary
 
 ### Testing and verification
 
 - Interop harness: successful TLS helper shutdown is coordinated through the connection. The listener exits after registering the connection and the dialer waits briefly for that close, so a fast dialer cannot race the listener's registration on a loaded CI runner
+- MITM harness: `tools/mitm/run.sh` runs 20 direct controls per direction, both proxied strip directions, TLS tamper negative proofs, first-contact-under-MITM checks, and 20 classical-only controls with machine-readable assertions in `tools/mitm/out/results.json`; CI runs it immediately after the existing interop harness
+- Vectors: negotiation verification gains a hybrid-offer/X25519-actual mismatch oracle, and pin-store vectors gain strict refusal preserving level/`last_suite`/`last_refreshed` plus a same-level `SuiteChanged` audit-only oracle, all replayed by the four cores
 - Vectors: `tests/vectors/pin.json` gained audit metadata, multi-record purge cases, and later `last_suite`/`SuiteChanged` cases; `tests/vectors/standard_registry.json` covers every 16 bit suite id, plus two negotiation vector files (55ed1e2, 7784fb8)
 - Adversarial vectors: `tests/vectors/pin_adversarial.json` adds 18 cross-port cases for restore trust boundaries, forged or missing `last_suite`, stale occupants, capacity, expiry/reset suite-trail erasure, ordering, backwards time, and refused sessions (e8201b8, 6e36761, c1454ac, 644e72d, 973950e)
 - Rust pin fuzz: `impl/picr-core/tests/pin_fuzz.rs` generates 512 pin-store operation sequences per run and checks capacity, audit-field integrity, exact event counts, floor monotonicity, restore effects, round trips, and deletion effects; refused and unauthenticated observations must leave the pin map byte-identical (9d00f6b, 2451748, 2a8ce33)
@@ -78,7 +82,9 @@ entry says so explicitly.
 - Security documentation: `docs/threat-model.md` states the
   implementation-current attacker model, detection and non-detection
   claims, per-guard transport coverage, and security-critical host
-  obligations; `SECURITY.md` records status, reporting guidance, and scope
+  obligations; `SECURITY.md` records status, reporting guidance, and scope.
+  The threat model now names the deployed guard semantics explicitly as
+  detect-on-change/TOFU rather than first-contact downgrade detection
 - Explainer: a five minute `docs/explainer.md` for readers coming from libp2p/specs#727, linked from the README (f958b75, cc7f7e8)
 - Integration guide: `docs/integration-guide.md` with Rust, Python, and Go examples, common mistakes, a host checklist, and per stack rows for rust-libp2p, py-libp2p, go-libp2p, and js-libp2p (c1c2bb2, f1ae8b8, d21c6b1)
 - Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907), 016 py-libp2p QUIC (0b61a90), 018 adversarial pin import review (e8201b8), 019 guard hardening audit (aff6d1b), 020 pin-store generative fuzzing (9d00f6b), and 021 core mutation testing (e7424fb)

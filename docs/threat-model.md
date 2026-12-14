@@ -44,6 +44,13 @@ offers yet, and TLS has no PICR binding profile. With stock upstream
 transports, every guard therefore reports sessions as unbound today. In
 the shipped guards, only the cross-session learned-floor half is active.
 
+The accurate operational description is therefore **detect-on-change with
+trust on first use (TOFU)**, not first-contact downgrade detection. In the
+short form used by the milestone acceptance: **detect-on-change (TOFU), not
+detect-downgrade**. PICR can compare later evidence with authenticated
+evidence it has already pinned. It cannot know whether a weak first session
+is the peer's honest maximum or an attacker's imposed minimum.
+
 ## Evidence and findings
 
 The pin store is deliberately conservative about evidence:
@@ -87,8 +94,8 @@ protected before any history exists.
 | Case | Current result |
 |---|---|
 | A bound offer is altered and the checked result no longer matches what ran | The core verification API rejects the session, and a transport using it must abort. This protection is present in the demo/core, but not in the current libp2p guards because no stock stack carries PICR offers. |
-| First contact is stripped from hybrid/PQ to classical | Not detectable. A weak peer and a stripped peer are indistinguishable without prior state. |
-| A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; logged by default, refused when configured. The guards demonstrate this with a level 3 TLS pin followed by plain Noise. |
+| First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade. A weak peer and a stripped peer are indistinguishable without prior state; the session is accepted at level 0. |
+| A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; logged by default, refused when configured. The guards demonstrate this with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates the same result when an active loopback proxy forces the multistream-select fallback. |
 | A session uses a suite the registry or transport cannot report | `SuiteUnknown`; logged by default, refused when configured. Unknown suites never create positive evidence. |
 | A peer that once bound its offer later stops binding | `BindingLost` in the core model. Not reachable from current guard observations because binding is never verified yet. |
 | A live pin expires and a later unbound session is below the old level | `Expired` plus best-effort `PostExpiryBelowPrior`, always logged rather than refused. |
@@ -142,7 +149,8 @@ security record.
 These are not implementation accidents; they are explicit limits of the
 current design or deployment state:
 
-- **First contact.** An attacker present since the first connection is
+- **First contact.** PICR is detect-on-change/TOFU, not a first-contact
+  downgrade detector. An attacker present since the first connection is
   indistinguishable from a peer that never upgraded. Static pins or a
   nonzero global floor are the only current pre-history prevention.
 - **Honest weak peers.** PICR does not force the ecosystem to upgrade. It
