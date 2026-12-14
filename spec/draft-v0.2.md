@@ -150,8 +150,9 @@ implementation, at `STANDARD_REGISTRY_VERSION = 2`:
 | 0x11ee | curvesm2_mlkem768 | 3 | yes |
 | 0x11ef | mlkem1024_x448 | 5 | yes |
 
-These four cite individual drafts; the level records only the ML-KEM
-parameter set.
+The 0x11eb, 0x11ec and 0x11ed rows are the RFC 10024 hybrid
+groups. The 0x11e9, 0x11ea, 0x11ee and 0x11ef rows cite individual
+drafts; the level records only the ML-KEM parameter set.
 
 The normative libp2p mapping is:
 
@@ -1026,6 +1027,8 @@ From the v0.2 redesign note:
 - [AR18] Alashwali, Rasmussen, "What's in a Downgrade? A Taxonomy of
   Downgrade Attacks in the TLS Protocol and Application Protocols
   Using TLS", ATCS 2018 (SecureComm 2018 workshop), arXiv:1809.05681.
+- RFC 10024, the TLS ECDHE/ML-KEM hybrid group specification used
+  for the 0x11eb, 0x11ec and 0x11ed rows in §3.
 - RFC 9420/9750 (MLS), RFC 9171-9173 (BP/BPSec),
   draft-burleigh-dtnwg-dtka-02 (expired individual draft, 2018).
 - libp2p specs #727/#716/#446, py-libp2p #1310 (see 004); go-libp2p

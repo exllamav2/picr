@@ -242,7 +242,7 @@ KEY_SHARE_LENGTHS = {
 # Layout of the ML-KEM encapsulation-key segment inside a client key share:
 # group -> (byte offset, byte length, ML-KEM parameter k). X25519MLKEM768 puts
 # ML-KEM first; the NIST curve hybrids put the ECDH element first. See
-# draft-ietf-tls-ecdhe-mlkem-02 section 4.1, matching Go and rustls.
+# RFC 10024 section 4.1, matching Go and rustls.
 MLKEM_KEY_LAYOUTS = {
     0x0200: (0, 800, 2),
     0x0201: (0, 1184, 3),
