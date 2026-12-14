@@ -147,11 +147,15 @@ export const GROUP = Object.freeze({
   SECP256R1_MLKEM768: 0x11eb,
   X25519_MLKEM768: 0x11ec,
   SECP384R1_MLKEM1024: 0x11ed,
+  SECP256R1_MLKEM512: 0x11e9,
+  MLKEM512_X25519: 0x11ea,
+  CURVESM2_MLKEM768: 0x11ee,
+  MLKEM1024_X448: 0x11ef,
   PRIVATE_USE_START: 0xfe00,
   PRIVATE_USE_END: 0xfeff,
 } as const);
 
-export const STANDARD_REGISTRY_VERSION = 1;
+export const STANDARD_REGISTRY_VERSION = 2;
 
 export function standardRegistry(): SuiteRegistry {
   return new SuiteRegistry([
@@ -166,6 +170,10 @@ export function standardRegistry(): SuiteRegistry {
     { id: GROUP.SECP256R1_MLKEM768, info: hybridSuiteInfo(3) },
     { id: GROUP.X25519_MLKEM768, info: hybridSuiteInfo(3) },
     { id: GROUP.SECP384R1_MLKEM1024, info: hybridSuiteInfo(5) },
+    { id: GROUP.SECP256R1_MLKEM512, info: hybridSuiteInfo(1) },
+    { id: GROUP.MLKEM512_X25519, info: hybridSuiteInfo(1) },
+    { id: GROUP.CURVESM2_MLKEM768, info: hybridSuiteInfo(3) },
+    { id: GROUP.MLKEM1024_X448, info: hybridSuiteInfo(5) },
   ]);
 }
 

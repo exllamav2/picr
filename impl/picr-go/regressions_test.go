@@ -128,6 +128,35 @@ func TestDefaultPinnedWeakeningRefusesAndLogIsExplicitOptOut(t *testing.T) {
 	}
 }
 
+func TestMLKEM1024X448RaisesPinAndMLKEM512StaysRefused(t *testing.T) {
+	registry := StandardRegistry()
+	store := newRegressionStore(t, DefaultPinPolicy())
+
+	store.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	if pin, ok := store.Pin("peer", 0); !ok || pin.Level != 3 {
+		t.Fatalf("X25519MLKEM768 did not pin level 3: %#v ok %v", pin, ok)
+	}
+
+	raised := store.Observe("peer", regressionSession(1, suitePointer(GroupMLKEM1024X448), true, false), registry)
+	if raised.Verdict != VerdictAccept {
+		t.Fatalf("MLKEM1024X448 verdict = %v, want Accept", raised.Verdict)
+	}
+	if !equalEventKinds(eventKinds(raised.Events), Raised{From: 3, To: 5}, SuiteChanged{From: regressionHybrid3}) {
+		t.Fatalf("MLKEM1024X448 events = %#v, want Raised 3->5 then SuiteChanged", eventKinds(raised.Events))
+	}
+	if pin, ok := store.Pin("peer", 1); !ok || pin.Level != 5 {
+		t.Fatalf("pin after MLKEM1024X448 = %#v ok %v, want level 5", pin, ok)
+	}
+
+	refused := store.Observe("peer", regressionSession(2, suitePointer(GroupSECP256R1MLKEM512), true, false), registry)
+	if refused.Verdict != VerdictRefuse {
+		t.Fatalf("SecP256r1MLKEM512 after level 5 verdict = %v, want Refuse", refused.Verdict)
+	}
+	if !hasEventKind(refused.Events, FindingEvent{Finding: SuiteWeakened{Pinned: 5, Actual: 1}, Action: ActionRefuse}) {
+		t.Fatalf("SecP256r1MLKEM512 events lack SuiteWeakened/Refuse: %#v", eventKinds(refused.Events))
+	}
+}
+
 func TestPurgeBoundCoversRestoredStaleRecord(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(1, 10))

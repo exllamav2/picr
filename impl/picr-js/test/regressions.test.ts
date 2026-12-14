@@ -12,6 +12,8 @@ import {
   SuiteRegistry,
   Verdict,
   classicalSuiteInfo,
+  standardRegistry,
+  GROUP,
   defaultPinPolicy,
   hybridSuiteInfo,
   newOffer,
@@ -109,6 +111,33 @@ test("default pinned weakening refuses and Log is the explicit opt-out", () => {
     },
   ]);
   assert.equal(logging.pin("peer", 1n)?.level, 3);
+});
+
+test("MLKEM1024X448 raises the pin and SecP256r1MLKEM512 stays refused", () => {
+  const registry = standardRegistry();
+  const store = new PinStore(defaultPinPolicy());
+
+  store.observe("peer", session(0n, HYBRID3, true, false), registry);
+  assert.equal(store.pin("peer", 0n)?.level, 3);
+  const raised = store.observe("peer", session(1n, GROUP.MLKEM1024_X448, true, false), registry);
+  assert.equal(raised.verdict, Verdict.Accept);
+  assert.deepStrictEqual(
+    raised.events.map((event) => event.kind),
+    [
+      { kind: "Raised", from: 3, to: 5 },
+      { kind: "SuiteChanged", from: HYBRID3 },
+    ],
+  );
+  assert.equal(store.pin("peer", 1n)?.level, 5);
+
+  const refused = store.observe("peer", session(2n, GROUP.SECP256R1_MLKEM512, true, false), registry);
+  assert.equal(refused.verdict, Verdict.Refuse);
+  assert.deepStrictEqual(findingActions(refused.events), [
+    {
+      finding: { kind: "SuiteWeakened", pinned: 5, actual: 1 },
+      action: Action.Refuse,
+    },
+  ]);
 });
 
 test("purge bound covers restored stale record", () => {

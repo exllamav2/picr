@@ -111,8 +111,12 @@ class RegistryTests(unittest.TestCase):
             (group.SECP256R1_MLKEM768, SuiteInfo.hybrid(3)),
             (group.X25519_MLKEM768, SuiteInfo.hybrid(3)),
             (group.SECP384R1_MLKEM1024, SuiteInfo.hybrid(5)),
+            (group.SECP256R1_MLKEM512, SuiteInfo.hybrid(1)),
+            (group.MLKEM512_X25519, SuiteInfo.hybrid(1)),
+            (group.CURVESM2_MLKEM768, SuiteInfo.hybrid(3)),
+            (group.MLKEM1024_X448, SuiteInfo.hybrid(5)),
         ]
-        self.assertEqual(picr.STANDARD_REGISTRY_VERSION, 1)
+        self.assertEqual(picr.STANDARD_REGISTRY_VERSION, 2)
         for sid, info in entries:
             self.assertEqual(reg.get(sid), info, hex(sid))
         self.assertIsNone(reg.get(group.PRIVATE_USE_START))
@@ -125,8 +129,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(reg.get(0xFEFF), SuiteInfo.pq_only(5))
         self.assertEqual(reg.get(group.X25519_MLKEM768), SuiteInfo.hybrid(3))
 
-        reg2 = SuiteRegistry.standard_with([(0x11EE, SuiteInfo.hybrid(3))])
-        self.assertEqual(reg2.pq_level(0x11EE), 3)
+        reg2 = SuiteRegistry.standard_with([(0x11F0, SuiteInfo.hybrid(3))])
+        self.assertEqual(reg2.pq_level(0x11F0), 3)
         with self.assertRaises(picr.DuplicateSuite):
             SuiteRegistry.standard_with([(group.X25519, SuiteInfo.hybrid(5))])
         with self.assertRaises(picr.LevelAboveMax):
@@ -401,6 +405,26 @@ class PinStoreTests(unittest.TestCase):
             [(picr.SuiteWeakened(pinned=5, actual=3), Action.Log)],
         )
         self.assertEqual(store.pin("peer", 1).level, 5)
+
+    def test_mlkem1024x448_raises_pin_and_mlkem512_stays_refused(self) -> None:
+        reg = SuiteRegistry.standard()
+        store = new_store(policy())
+
+        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        self.assertEqual(store.pin("peer", 0).level, 3)
+        raised = store.observe("peer", session(1, group.MLKEM1024_X448, True, False), reg)
+        self.assertEqual(raised.verdict, Verdict.Accept)
+        self.assertEqual(
+            kinds(raised),
+            [picr.Raised(from_=3, to=5), picr.SuiteChanged(from_=HYBRID3)],
+        )
+        self.assertEqual(store.pin("peer", 1).level, 5)
+        refused = store.observe("peer", session(2, group.SECP256R1_MLKEM512, True, False), reg)
+        self.assertEqual(refused.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(refused),
+            [(picr.SuiteWeakened(pinned=5, actual=1), Action.Refuse)],
+        )
 
     def test_upgrade_raises_immediately_after_lower_pin(self) -> None:
         reg = registry()

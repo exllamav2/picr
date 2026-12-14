@@ -158,6 +158,10 @@ class SuiteRegistry:
                 (group.SECP256R1_MLKEM768, SuiteInfo.hybrid(3)),
                 (group.X25519_MLKEM768, SuiteInfo.hybrid(3)),
                 (group.SECP384R1_MLKEM1024, SuiteInfo.hybrid(5)),
+                (group.SECP256R1_MLKEM512, SuiteInfo.hybrid(1)),
+                (group.MLKEM512_X25519, SuiteInfo.hybrid(1)),
+                (group.CURVESM2_MLKEM768, SuiteInfo.hybrid(3)),
+                (group.MLKEM1024_X448, SuiteInfo.hybrid(5)),
             ]
         )
 
@@ -199,6 +203,10 @@ class group:
     SECP256R1_MLKEM768: SuiteId = 0x11EB
     X25519_MLKEM768: SuiteId = 0x11EC
     SECP384R1_MLKEM1024: SuiteId = 0x11ED
+    SECP256R1_MLKEM512: SuiteId = 0x11E9
+    MLKEM512_X25519: SuiteId = 0x11EA
+    CURVESM2_MLKEM768: SuiteId = 0x11EE
+    MLKEM1024_X448: SuiteId = 0x11EF
     # The range TLS reserves for private use. For experiments that have
     # no assigned codepoint, such as a round 3 Kyber build. Never use
     # these between organisations.
@@ -209,4 +217,4 @@ class group:
 # Version of SuiteRegistry.standard(). Bumped whenever an entry is
 # added. Entries are never changed or removed; reclassifying a suite
 # after cryptanalysis is open question Q4 in the spec.
-STANDARD_REGISTRY_VERSION = 1
+STANDARD_REGISTRY_VERSION = 2

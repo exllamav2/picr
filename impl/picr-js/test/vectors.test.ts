@@ -136,6 +136,7 @@ test("standard registry vector", () => {
   const root = asObject(loadVector("standard_registry.json"), "standard_registry.json");
   const entries = asArray(root.suites, "standard registry suites");
   assert.notEqual(entries.length, 0, "standard_registry.json has zero suites");
+  assert.equal(STANDARD_REGISTRY_VERSION, 2);
   assert.equal(asNumber(root.version, "standard registry version"), STANDARD_REGISTRY_VERSION);
   const standard = standardRegistry();
   const listed = registryFromJson(entries);
