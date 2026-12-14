@@ -203,6 +203,7 @@ def command_for(
     dial: str | None,
     implementation: str,
     registered_file: Path | None = None,
+    on_weakened: str | None = None,
 ) -> list[str]:
     timeout = "12s" if implementation == "go" else "12"
     command = [
@@ -222,6 +223,8 @@ def command_for(
         command.extend(["--dial", dial])
     if registered_file is not None:
         command.extend(["--registered-file", str(registered_file)])
+    if on_weakened is not None:
+        command.extend(["--on-weakened", on_weakened])
     return command
 
 

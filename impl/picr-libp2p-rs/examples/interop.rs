@@ -27,6 +27,7 @@ struct Args {
     pins_file: Option<String>,
     dial: Option<String>,
     registered_file: Option<String>,
+    on_weakened: String,
     timeout_secs: u64,
 }
 
@@ -217,8 +218,13 @@ async fn run() -> Result<(), RunFailure> {
     let args = parse_args()?;
     let keypair = load_or_create_key(args.key_file.as_deref())?;
 
+    let on_weakened = if args.on_weakened == "log" {
+        Action::Log
+    } else {
+        Action::Refuse
+    };
     let policy = PinPolicy {
-        on_weakened: Action::Refuse,
+        on_weakened,
         ..PinPolicy::default()
     };
     let handle = PicrHandle::new(policy).map_err(|error| format!("new guard: {error}"))?;
@@ -279,6 +285,7 @@ fn parse_args() -> Result<Args, String> {
     let mut pins_file = None;
     let mut dial = None;
     let mut registered_file = None;
+    let mut on_weakened = "refuse".to_owned();
     let mut timeout_secs = 12_u64;
 
     let mut arguments = env::args().skip(1);
@@ -292,6 +299,7 @@ fn parse_args() -> Result<Args, String> {
             "--registered-file" => {
                 registered_file = Some(next_value("--registered-file", &mut arguments)?)
             }
+            "--on-weakened" => on_weakened = next_value("--on-weakened", &mut arguments)?,
             "--timeout" => {
                 let value = next_value("--timeout", &mut arguments)?;
                 timeout_secs = value
@@ -300,7 +308,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--timeout seconds]"
+                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--timeout seconds]"
                         .to_owned(),
                 );
             }
@@ -317,6 +325,11 @@ fn parse_args() -> Result<Args, String> {
             "mode must be tls, noise, auto, or both, got {mode:?}"
         ));
     }
+    if on_weakened != "refuse" && on_weakened != "log" {
+        return Err(format!(
+            "on-weakened must be refuse or log, got {on_weakened:?}"
+        ));
+    }
     if role == "dialer" && dial.is_none() {
         return Err("dialer requires --dial".to_owned());
     }
@@ -330,6 +343,7 @@ fn parse_args() -> Result<Args, String> {
         pins_file,
         dial,
         registered_file,
+        on_weakened,
         timeout_secs,
     })
 }

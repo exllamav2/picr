@@ -2,10 +2,18 @@
 
 This directory contains a loopback-only proof that PICR detects and refuses
 an active transport downgrade after a peer has been pinned at a stronger
-suite. It uses real go-libp2p and rust-libp2p TCP endpoints, real TLS or
-Noise handshakes, and a real multistream-select negotiation. It does not
-simulate the cryptographic outcome and it never uses the proxy as a trusted
-party.
+suite. The same command also runs the measurement-mode contrast in which
+enforcement is off and the same downgrade succeeds. It uses real go-libp2p
+and rust-libp2p TCP endpoints, real TLS or Noise handshakes, and a real
+multistream-select negotiation. It does not simulate the cryptographic
+outcome and it never uses the proxy as a trusted party.
+
+Terminology matters: **guard OFF** in this matrix means enforcement off
+through the documented opt-out, `on_weakened = log`. The observer still
+runs and emits the same typed `SuiteWeakened` audit event with action
+`log`; this isolates the exact consequence of the policy decision. It is
+not a claim about a build with the guard code physically removed.
+**guard ON** means `on_weakened = refuse`.
 
 The demonstration is a test harness, not a general attack tool. The proxy
 listens only on a loopback IP literal, forwards only to the loopback
@@ -108,7 +116,8 @@ otherwise.
 | Case | Expected result |
 | --- | --- |
 | `control` | 20 direct runs in each direction. TLS is selected, suite `0x11ec` (X25519MLKEM768) is observed, a level-3 pin is learned, findings are empty, verdict is `Accept`, and both helpers exit 0. |
-| `strip` | The pin learned by control run 1 is restored and the connection goes through the strip proxy. Noise is selected, suite `0x001d` (X25519) is observed, the dialer emits exactly `SuiteWeakened{pinned:3,actual:0}`, verdict is `Refuse`, no `SuiteChanged` event fires, the connection fails during security upgrade before muxer establishment, and the dialer helper exits 2. |
+| `strip-guard-off` | Measurement-mode contrast. The pin learned by control run 1 is restored, enforcement is off (`--on-weakened log`), and the connection goes through the same strip proxy. Noise is selected, suite `0x001d` is observed, the dialer emits exactly `SuiteWeakened{pinned:3,actual:0}` with action `log`, verdict is `Accept`, the muxer/application path is reached, and both helpers exit 0. The learned pin remains at level 3 because the weak session does not refresh it. |
+| `strip` | Guard-on enforcement case. The same restored pin and strip proxy are used with `--on-weakened refuse`. Noise is selected, suite `0x001d` (X25519) is observed, the dialer emits exactly `SuiteWeakened{pinned:3,actual:0}` with action `refuse`, verdict is `Refuse`, no `SuiteChanged` event fires, the connection fails during security upgrade before muxer establishment, and the dialer helper exits 2. |
 | `tls-tamper` | Negative proof. The proxy accepts TLS but rewrites the ClientHello to remove hybrid key shares and hybrid entries from `supported_groups`, including `0x11ec`. TLS 1.3 transcript integrity prevents a successful classical downgrade: the endpoints derive inconsistent handshake state and the handshake fails with rustls `DecryptError` or Go `tls: bad record MAC`. PICR observes no completed session, emits no verdict, and the harness helper exits 0 after reporting the failure. This case must not be described as a downgrade. |
 | `first-contact-under-mitm` | With no prior pin, the same strip proxy produces an accepted level-0 Noise session, suite `0x001d`, no pin, no finding, and exit 0. This is the documented trust-on-first-use limitation. |
 | `classical-only-control` | 20 direct TLS runs against a Go listener started with `GODEBUG=tlsmlkem=0`, making its TLS stack classical-only in practice. Suite `0x001d` is accepted at level 0 with no pin and no alert. This measures the false-positive behavior for a legitimately classical peer. go-libp2p does not expose a per-transport `CurvePreferences` knob for this helper; the Go runtime setting is the process-wide mechanism, and the completed-session evidence proves the peer really negotiated X25519. |
@@ -129,11 +138,14 @@ therefore records the harness termination, not a listener crash.
 
 The runner writes machine-readable results to
 `tools/mitm/out/results.json`. Each case includes the required fields
-`case`, `direction`, `suite`, `level`, `findings`, `verdict`, and
-`helper_exit`, plus normalization and debugging fields. The expected verdict,
-suite, level, findings, security protocol, and helper exit are recorded in
-`expected_*` fields, and the principal comparisons are repeated as explicit
-machine-readable objects in `assertions`. Per-process stdout, stderr,
+`case`, `direction`, `suite`, `level`, `findings`, `actions`, `verdict`,
+and `helper_exit`, plus normalization and debugging fields. The expected
+verdict, suite, level, findings, security protocol, and helper exit are
+recorded in `expected_*` fields, and the principal comparisons are repeated
+as explicit machine-readable objects in `assertions`. The top-level
+`guard_contrast` array additionally asserts, for each direction, that the
+same weakening finding is action `log`/accepted with enforcement off and
+action `refuse`/refused with enforcement on. Per-process stdout, stderr,
 commands, and exit codes are written under `tools/mitm/out/cases/`. The CI
 workflow uploads this output directory as the `picr-mitm-results` artifact.
 The output directory is generated data and is not committed.
@@ -150,9 +162,13 @@ From the repository root:
 matrix as CI. `run.sh` remains the implementation entry point used by CI;
 the wrapper exists so documentation can name a stable reproduction command.
 
-The full default matrix is 66 cases: 20 control runs in each direction, two
-strip attacks, two TLS tamper proofs, two first-contact checks, and 20
-classical-only controls. Each helper has a fixed 30-second case timeout. On
+The full default matrix is 68 cases: 20 control runs in each direction,
+two measurement-mode strip attacks with enforcement off, two strict strip
+attacks with enforcement on, two TLS tamper proofs, two first-contact
+checks, and 20 classical-only controls. A successful run prints one
+`PASS strip-guard-off-...` line and one `PASS strip-guard-on-...` line in
+each direction, followed by explicit `PASS guard-contrast-...` lines.
+Each helper has a fixed 30-second case timeout. On
 a normal development machine the matrix is much faster than the ten-minute
 outer budget, but the fixed timeouts are the bounds used by CI.
 
@@ -183,11 +199,14 @@ identities, not the ephemeral secrets.
 
 ## What this proves and what it does not prove
 
-This proves the detect-on-change path: after a live level-3 X25519MLKEM768
-pin exists, a level-0 Noise session forced by the active network attacker
-but still authenticated end-to-end between the two peers is detected as
-`SuiteWeakened{pinned:3,actual:0}` and refused before muxer or application
-use.
+This proves the enforcement consequence on the detect-on-change path:
+after a live level-3 X25519MLKEM768 pin exists, a level-0 Noise session
+forced by the active network attacker but still authenticated end-to-end
+between the two peers produces the same `SuiteWeakened{pinned:3,actual:0}`
+evidence in both policy modes. With enforcement off (`log`) the downgrade
+is accepted and reaches muxer/application use; with enforcement on
+(`refuse`) it is closed during the security upgrade before muxer or
+application use.
 
 It does not prove first-contact downgrade protection. A peer with no prior
 pin that only ever negotiates classical Noise is indistinguishable from a

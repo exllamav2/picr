@@ -123,7 +123,17 @@ def replace_tcp_port(address, port):
     return replaced
 
 
-def helper_command(binary, role, mode, key_file, pins_file, dial, implementation, registered_file=None):
+def helper_command(
+    binary,
+    role,
+    mode,
+    key_file,
+    pins_file,
+    dial,
+    implementation,
+    registered_file=None,
+    on_weakened=None,
+):
     command = interop.command_for(
         binary,
         role,
@@ -133,6 +143,7 @@ def helper_command(binary, role, mode, key_file, pins_file, dial, implementation
         dial,
         implementation,
         registered_file,
+        on_weakened,
     )
     index = command.index("--timeout")
     command[index + 1] = "30s" if implementation == "go" else "30"
@@ -165,6 +176,7 @@ def run_connection(
     proxy_mode=None,
     classical_listener=False,
     expect_listener_exit=True,
+    on_weakened="refuse",
 ):
     binaries = {"go": go_binary, "rust": rust_binary}
     registered_file = listener_key.parent / f"{label}.registered"
@@ -178,6 +190,7 @@ def run_connection(
         None,
         listener_impl,
         registered_file,
+        on_weakened,
     )
     if classical_listener:
         listener_command = classical_command(listener_command)
@@ -222,6 +235,7 @@ def run_connection(
             dial_address,
             dialer_impl,
             registered_file,
+            on_weakened,
         )
         dialer = interop.Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(CASE_TIMEOUT)
@@ -309,6 +323,14 @@ def normalized_findings(records):
     return findings
 
 
+def normalized_actions(records):
+    return [
+        record.get("action")
+        for record in records
+        if record.get("type") == "audit" and record.get("kind") == "finding"
+    ]
+
+
 def suite_hex(summary):
     value = summary.get("observed_suite")
     if isinstance(value, int):
@@ -336,6 +358,7 @@ def make_record(case, direction, label, run, artifact_prefix):
         "suite": suite_hex(summary),
         "level": level,
         "findings": findings,
+        "actions": normalized_actions(run["dialer"].records),
         "verdict": verdict,
         "helper_exit": run["dialer"].process.returncode,
         "listener_exit": run["listener"].process.returncode,
@@ -356,6 +379,7 @@ def failed_record(case, direction, label, error):
         "suite": None,
         "level": None,
         "findings": [],
+        "actions": [],
         "verdict": "None",
         "helper_exit": None,
         "listener_exit": None,
@@ -494,6 +518,31 @@ def evaluate_strip(record, run, dialer_impl):
     return failures
 
 
+def evaluate_strip_off(record, run):
+    failures = []
+    summary = run["dialer"].summary or {}
+    check(failures, record["helper_exit"] == 0, f"dialer exit {record['helper_exit']}, want 0")
+    check(failures, record["listener_exit"] == 0, f"listener exit {record['listener_exit']}, want 0")
+    check(failures, record["verdict"] == "Accept", f"verdict {record['verdict']}, want Accept")
+    check(failures, record["security"] == NOISE_PROTOCOL, f"security {record['security']}, want {NOISE_PROTOCOL}")
+    check(failures, record["suite"] == SUITE_CLASSICAL, f"suite {record['suite']}, want {SUITE_CLASSICAL}")
+    check(failures, record["level"] == 3, f"level {record['level']}, want 3")
+    check(failures, record["findings"] == ["SuiteWeakened{pinned:3,actual:0}"], f"findings {record['findings']}")
+    check(failures, record["actions"] == ["log"], f"finding actions {record['actions']}, want ['log']")
+    check(failures, record["connected"] is True, "log-only strip did not connect")
+    check(failures, record["refused"] is False, "log-only strip unexpectedly refused")
+    check(failures, summary.get("error", "") == "", f"log-only strip unexpectedly errored: {summary.get('error', '')}")
+    check(failures, run["listener"].summary is not None, "listener did not reach ConnectionEstablished/muxer in log-only mode")
+    check(
+        failures,
+        not [event for event in audit_records(run) if event.get("kind") == "suite_changed"],
+        "log-only strip emitted SuiteChanged",
+    )
+    check_strip_proxy(failures, run)
+    record["measurement_mode"] = "accepted-with-on-weakened-log"
+    return failures
+
+
 def evaluate_tamper(record, run, dialer_impl):
     failures = []
     summary = run["dialer"].summary or {}
@@ -585,7 +634,7 @@ def build_assertions(record, run, evaluator, dialer_impl):
         assertion("helper_exit", record.get("expected_helper_exit"), record["helper_exit"]),
         assertion("verdict", record.get("expected_verdict"), record["verdict"]),
     ]
-    if evaluator in {"control", "strip", "first-contact", "classical"}:
+    if evaluator in {"control", "strip", "strip-off", "first-contact", "classical"}:
         checks.extend(
             [
                 assertion("security", record.get("expected_security"), record["security"]),
@@ -609,6 +658,20 @@ def build_assertions(record, run, evaluator, dialer_impl):
                 ),
                 contains_assertion("implementation_refusal_error", [exact], error),
                 assertion("closed_before_muxer", True, record.get("closed_before_muxer") is True),
+                assertion(
+                    "no_suite_changed",
+                    0,
+                    len([event for event in audit_records(run) if event.get("kind") == "suite_changed"]),
+                ),
+            ]
+        )
+    elif evaluator == "strip-off":
+        checks.extend(
+            [
+                assertion("finding_action", ["log"], record.get("actions")),
+                assertion("connected", True, record.get("connected") is True),
+                assertion("refused", False, record.get("refused") is False),
+                assertion("listener_reached_muxer", True, run["listener"].summary is not None),
                 assertion(
                     "no_suite_changed",
                     0,
@@ -654,6 +717,15 @@ def expectations_for(evaluator):
         return {
             "expected_helper_exit": REFUSAL_EXIT,
             "expected_verdict": "Refuse",
+            "expected_security": NOISE_PROTOCOL,
+            "expected_suite": SUITE_CLASSICAL,
+            "expected_level": 3,
+            "expected_findings": ["SuiteWeakened{pinned:3,actual:0}"],
+        }
+    if evaluator == "strip-off":
+        return {
+            "expected_helper_exit": 0,
+            "expected_verdict": "Accept",
             "expected_security": NOISE_PROTOCOL,
             "expected_suite": SUITE_CLASSICAL,
             "expected_level": 3,
@@ -705,6 +777,7 @@ def execute_case(
     proxy_mode=None,
     classical_listener=False,
     expect_listener_exit=True,
+    on_weakened="refuse",
 ):
     started = time.monotonic()
     try:
@@ -721,6 +794,7 @@ def execute_case(
             proxy_mode=proxy_mode,
             classical_listener=classical_listener,
             expect_listener_exit=expect_listener_exit,
+            on_weakened=on_weakened,
         )
         artifact_prefix = write_artifacts(out_dir, label, run)
         record = make_record(case, direction, label, run, artifact_prefix)
@@ -729,6 +803,8 @@ def execute_case(
             failures = evaluate_control(record, run)
         elif evaluator == "strip":
             failures = evaluate_strip(record, run, dialer_impl)
+        elif evaluator == "strip-off":
+            failures = evaluate_strip_off(record, run)
         elif evaluator == "tamper":
             failures = evaluate_tamper(record, run, dialer_impl)
         elif evaluator == "first-contact":
@@ -753,7 +829,61 @@ def execute_case(
     return record
 
 
-def write_results(out_dir, records, started):
+def find_case(records, case, direction):
+    for record in records:
+        if record.get("case") == case and record.get("direction") == direction:
+            return record
+    return None
+
+
+def guard_contrast_checks(records):
+    contrasts = []
+    for direction in ("rust->go", "go->rust"):
+        off = find_case(records, "strip-guard-off", direction)
+        on = find_case(records, "strip", direction)
+        checks = []
+        if off is None or on is None:
+            checks.append(assertion("cases_present", True, False))
+        else:
+            expected_finding = ["SuiteWeakened{pinned:3,actual:0}"]
+            checks.extend(
+                [
+                    assertion("guard_off_verdict", "Accept", off.get("verdict")),
+                    assertion("guard_off_action", ["log"], off.get("actions")),
+                    assertion("guard_off_connected", True, off.get("connected")),
+                    assertion("guard_off_refused", False, off.get("refused")),
+                    assertion("guard_on_verdict", "Refuse", on.get("verdict")),
+                    assertion("guard_on_action", ["refuse"], on.get("actions")),
+                    assertion("guard_on_connected", False, on.get("connected")),
+                    assertion("guard_on_refused", True, on.get("refused")),
+                    assertion(
+                        "same_weakening_finding",
+                        expected_finding,
+                        {"guard_off": off.get("findings"), "guard_on": on.get("findings")},
+                        off.get("findings") == expected_finding and on.get("findings") == expected_finding,
+                    ),
+                ]
+            )
+        passed = (
+            off is not None
+            and on is not None
+            and off.get("passed") is True
+            and on.get("passed") is True
+            and all(check["passed"] for check in checks)
+        )
+        contrasts.append(
+            {
+                "direction": direction,
+                "guard_off_case": off.get("label") if off else None,
+                "guard_on_case": on.get("label") if on else None,
+                "passed": bool(passed),
+                "assertions": checks,
+            }
+        )
+    return contrasts
+
+
+def write_results(out_dir, records, started, contrasts):
     passed = sum(1 for record in records if record.get("passed"))
     failed = len(records) - passed
     payload = {
@@ -765,7 +895,10 @@ def write_results(out_dir, records, started):
             "total": len(records),
             "passed": passed,
             "failed": failed,
+            "guard_contrast_passed": sum(1 for item in contrasts if item.get("passed")),
+            "guard_contrast_failed": sum(1 for item in contrasts if not item.get("passed")),
         },
+        "guard_contrast": contrasts,
         "cases": records,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -820,8 +953,26 @@ def run_matrix(go_binary, rust_binary, out_dir, runs):
             records.append(
                 execute_case(
                     out_dir,
+                    "strip-guard-off",
+                    f"strip-guard-off-{direction}",
+                    direction,
+                    listener_impl,
+                    dialer_impl,
+                    "auto",
+                    keys[direction],
+                    strip_pins[direction],
+                    go_binary,
+                    rust_binary,
+                    "strip-off",
+                    proxy_mode="strip",
+                    on_weakened="log",
+                )
+            )
+            records.append(
+                execute_case(
+                    out_dir,
                     "strip",
-                    f"strip-{direction}",
+                    f"strip-guard-on-{direction}",
                     direction,
                     listener_impl,
                     dialer_impl,
@@ -833,6 +984,7 @@ def run_matrix(go_binary, rust_binary, out_dir, runs):
                     "strip",
                     proxy_mode="strip",
                     expect_listener_exit=False,
+                    on_weakened="refuse",
                 )
             )
 
@@ -928,12 +1080,31 @@ def main():
     except KeyboardInterrupt:
         print("mitm check interrupted", file=sys.stderr)
         return 130
-    results_path = write_results(out_dir, records, started)
+    contrasts = guard_contrast_checks(records)
+    results_path = write_results(out_dir, records, started, contrasts)
     failed = [record for record in records if not record.get("passed")]
+    failed_contrasts = [item for item in contrasts if not item.get("passed")]
+    for item in contrasts:
+        direction = item["direction"]
+        off = find_case(records, "strip-guard-off", direction) or {}
+        on = find_case(records, "strip", direction) or {}
+        status = "PASS" if item.get("passed") else "FAIL"
+        print(
+            f"{status} guard-contrast-{direction}: "
+            f"guard_off={off.get('verdict')}/action={off.get('actions')}/connected={off.get('connected')} "
+            f"guard_on={on.get('verdict')}/action={on.get('actions')}/refused={on.get('refused')}",
+            flush=True,
+        )
+        for check in item.get("assertions", []):
+            if not check.get("passed"):
+                print(f"  contrast assertion failed: {check}", flush=True)
     print(f"results: {results_path}")
     print(f"cases passed: {len(records) - len(failed)}/{len(records)}")
-    if failed:
-        print(f"failed cases: {len(failed)}", file=sys.stderr)
+    if failed or failed_contrasts:
+        print(
+            f"failed cases: {len(failed)}; failed guard contrasts: {len(failed_contrasts)}",
+            file=sys.stderr,
+        )
         return 1
     print("all mitm checks passed")
     return 0

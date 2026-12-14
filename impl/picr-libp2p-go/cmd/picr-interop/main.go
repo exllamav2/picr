@@ -42,6 +42,7 @@ type config struct {
 	pinsFile       string
 	dial           string
 	registeredFile string
+	onWeakened     string
 	timeout        time.Duration
 }
 
@@ -208,7 +209,11 @@ func run() error {
 	}
 
 	policy := picr.DefaultPinPolicy()
-	policy.OnWeakened = picr.ActionRefuse
+	if cfg.onWeakened == "log" {
+		policy.OnWeakened = picr.ActionLog
+	} else {
+		policy.OnWeakened = picr.ActionRefuse
+	}
 	guard, err := picrlibp2p.NewGuard(policy)
 	if err != nil {
 		return fmt.Errorf("new guard: %w", err)
@@ -279,6 +284,7 @@ func parseFlags() (config, error) {
 	flag.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
 	flag.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
 	flag.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
+	flag.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
 	flag.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flag.Parse()
 
@@ -287,6 +293,9 @@ func parseFlags() (config, error) {
 	}
 	if cfg.mode != "tls" && cfg.mode != "noise" && cfg.mode != "auto" && cfg.mode != "both" {
 		return cfg, fmt.Errorf("mode must be tls, noise, auto, or both, got %q", cfg.mode)
+	}
+	if cfg.onWeakened != "refuse" && cfg.onWeakened != "log" {
+		return cfg, fmt.Errorf("on-weakened must be refuse or log, got %q", cfg.onWeakened)
 	}
 	if cfg.role == "dialer" && cfg.dial == "" {
 		return cfg, errors.New("dialer requires -dial")
