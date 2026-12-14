@@ -100,7 +100,7 @@ for ((offset = 0; offset < seed_count; offset++)); do
     trace="$traces/seed-$seed.json"
     log="$traces/seed-$seed.log"
 
-    "$bin" --seed "$seed" --cases "$cases_per_seed" >"$trace"
+    "$bin" --seed "$seed" --cases "$cases_per_seed" --unobservable >"$trace"
     counts=$(python3 -c 'import json, sys
 d = json.load(open(sys.argv[1]))
 print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["expected"]), len(d["nego"]["verify"]), len(d.get("decode", [])))' "$trace")

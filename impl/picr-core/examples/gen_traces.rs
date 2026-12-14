@@ -237,8 +237,9 @@ enum Op {
 struct Config {
     seed: u64,
     cases: usize,
-    /// Emit a share of sessions as transport-unobservable. Off by
-    /// default so untyped ports can still replay the corpus.
+    /// Emit a share of sessions as transport-unobservable. The CLI keeps
+    /// this behind a flag so a caller can still generate the legacy
+    /// observable-only corpus for comparison.
     unobservable: bool,
 }
 
@@ -830,9 +831,9 @@ fn random_action(rng: &mut Rng) -> Action {
 }
 
 fn random_session(rng: &mut Rng, time: u64, unobservable: bool) -> SessionSpec {
-    // Sessions the transport cannot observe are opt-in: ports without a
-    // typed evidence model cannot mint `TransportUnobserved`, so the
-    // default corpus stays in the shared evidence universe.
+    // Sessions the transport cannot observe are opt-in so the legacy
+    // observable-only corpus remains reproducible; difftest.sh opts in
+    // because every replay now carries the typed marker.
     if unobservable && rng.percent(6) {
         return SessionSpec {
             time,

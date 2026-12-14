@@ -14,7 +14,7 @@ PICR's assurance comes from layering several independent checks:
 | Fixed conformance vectors | Exact cross-port behavior for offer encoding/decoding, negotiation, pin-store operations, audit events, persistence, and edge inputs. |
 | Adversarial pin vectors | Hostile or unusual persistence/evidence sequences stay inside the documented trusted-storage and learned-pin semantics. |
 | Guard-mapping vectors | Protocol ids, transport capability rows, TLS group names, and unknown inputs receive the same honest suite evidence in every guard. |
-| Randomized differential traces | Python, Go, and TypeScript reproduce Rust behavior over generated pin-store, negotiation, and decode cases, including migrations and hostile imports. |
+| Randomized differential traces | Python, Go, and TypeScript reproduce Rust behavior over generated pin-store, negotiation, and decode cases, including migrations, hostile imports, and transport-unobservable evidence. |
 | Generative and model checking | Random or bounded-exhaustive operation sequences preserve state-machine invariants independent of any fixed vector list. |
 | Live transport and MITM tests | Refusal happens at the documented integration point on real libp2p sessions, and the active downgrade demonstration distinguishes guard-off acceptance from guard-on refusal. |
 
@@ -123,10 +123,13 @@ observations; and lossless export/restore round trips. Counterexamples
 should be minimized and then pinned as fixed vectors so every port can
 replay them.
 
-The generative harness intentionally uses observable sessions.
-Unobservable typed evidence is covered by the Rust typed-vector runner,
-the exhaustive model check, and Rust guard tests rather than being
-folded into the legacy operation shape shared by all ports.
+The Rust generative harness still uses observable sessions. Typed
+unobservable evidence is covered by the Rust typed-vector runner, the
+exhaustive model check, Rust guard tests, fixed cross-port pin vectors,
+and the randomized differential corpus: `tools/difftest.sh` generates a
+share of unobservable sessions and the Python, Go, and TypeScript
+replayers all preserve the marker and exact `TransportUnobserved` audit
+event.
 
 ## Mutation-testing lessons
 

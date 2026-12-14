@@ -43,6 +43,7 @@ type sessionInput struct {
 	IdentityAuthenticated *bool           `json:"identity_authenticated"`
 	Suite                 json.RawMessage `json:"suite"`
 	BindingVerified       *bool           `json:"binding_verified"`
+	Unobservable          json.RawMessage `json:"unobservable"`
 }
 
 type pinInput struct {
@@ -346,11 +347,24 @@ func makeSession(input sessionInput) (picr.Session, error) {
 	if err != nil {
 		return picr.Session{}, err
 	}
+	unobservable := false
+	if len(input.Unobservable) != 0 {
+		var marker any
+		if err := json.Unmarshal(input.Unobservable, &marker); err != nil {
+			return picr.Session{}, fmt.Errorf("session: bad unobservable marker: %w", err)
+		}
+		value, ok := marker.(bool)
+		if !ok {
+			return picr.Session{}, errors.New("session: unobservable marker must be a boolean")
+		}
+		unobservable = value
+	}
 	return picr.Session{
 		Time:                  time,
 		IdentityAuthenticated: authenticated,
 		Suite:                 suite,
 		BindingVerified:       binding,
+		Unobservable:          unobservable,
 	}, nil
 }
 
@@ -444,6 +458,8 @@ func eventJSON(event picr.AuditEvent[string]) (map[string]any, error) {
 		out["kind"] = "StoreFull"
 	case picr.Unauthenticated:
 		out["kind"] = "Unauthenticated"
+	case picr.TransportUnobserved:
+		out["kind"] = "TransportUnobserved"
 	default:
 		return nil, fmt.Errorf("unknown event kind %T", event.Kind)
 	}

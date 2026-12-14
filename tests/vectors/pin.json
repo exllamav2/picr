@@ -2154,6 +2154,44 @@
       ]
     },
     {
+      "name": "unobservable_preserves_binding_pin_and_query",
+      "comment": "The no-read/no-write learned-record boundary includes the binding latch: after a bound level 3 pin, an unobservable session must not produce BindingLost or SuiteWeakened, must not clear the binding expectation, and must not refresh or rewrite the record.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "Raised", "from": 0, "to": 3 },
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": true, "kind": "BindingPinned" }
+          ] }
+        },
+        { "op": "query", "peer": "peer-a", "time": 0, "expect": { "required_pq_level": 3, "binding_expected": true } },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 1, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        { "op": "query", "peer": "peer-a", "time": 1, "expect": { "required_pq_level": 3, "binding_expected": true } },
+        { "op": "check_pins", "time": 1, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } }
+      ]
+    },
+    {
       "name": "unobservable_does_not_create_pin",
       "comment": "An unobservable session carries no evidence about the peer, so it creates no pin and dialers see no requirement.",
       "policy": {
