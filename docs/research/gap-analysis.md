@@ -1,6 +1,6 @@
 # Gap Analysis, where PICR could actually contribute
 
-Date: 2026-12-09. Based on log.md.
+Date: 2026-12-09. Based on the initial protocol and landscape survey.
 
 ## What is already solved (do not rebuild)
 
