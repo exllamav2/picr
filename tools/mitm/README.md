@@ -1,0 +1,137 @@
+# PICR active MITM downgrade demonstration
+
+This directory contains a loopback-only proof that PICR detects and refuses
+an active transport downgrade after a peer has been pinned at a stronger
+suite. It uses real go-libp2p and rust-libp2p TCP endpoints, real TLS or
+Noise handshakes, and a real multistream-select negotiation. It does not
+simulate the cryptographic outcome and it never uses the proxy as a trusted
+party.
+
+The demonstration is a test harness, not a general attack tool. The proxy
+listens only on a loopback IP literal, forwards only to the loopback
+listener started by the same test case, handles one connection, and exits.
+Non-loopback listen or target addresses are rejected before startup.
+
+## How the strip attack works
+
+`multistream_strip.py` terminates only the plaintext outer
+multistream-select exchange independently on the two sides:
+
+1. toward the dialer it acts as the listener, rejects `/tls/1.0.0` with
+   `na`, and accepts the fallback `/noise` proposal;
+2. toward the listener it acts as the dialer and proposes `/noise`;
+3. after both sides have independently selected `/noise`, it splices the
+   remaining bytes bidirectionally without interpreting them.
+
+The Noise handshake remains end-to-end between the two libp2p peers. The
+proxy does not learn Noise or TLS private keys, cannot authenticate as
+either peer, and does not modify the authenticated Noise payloads. Its
+advantage is only the real network attacker's advantage: it can alter the
+unauthenticated security-protocol negotiation before the cryptographic
+handshake begins.
+
+Every multistream frame is logged with its full payload hex. Every spliced
+chunk is logged with its length and full byte hex. The raw JSONL logs are
+kept under `tools/mitm/out/cases/` when the runner is executed.
+
+## Cases
+
+`tools/mitm/run.sh` builds the Go and Rust interop helpers and runs the
+complete matrix. All helpers are configured with TLS preferred and Noise
+available (`auto` mode) except where a case says otherwise.
+
+| Case | Expected result |
+| --- | --- |
+| `control` | 20 direct runs in each direction. TLS is selected, suite `0x11ec` (X25519MLKEM768) is observed, a level-3 pin is learned, findings are empty, verdict is `Accept`, and both helpers exit 0. |
+| `strip` | The pin learned by control run 1 is restored and the connection goes through the strip proxy. Noise is selected, suite `0x001d` (X25519) is observed, the dialer emits exactly `SuiteWeakened{pinned:3,actual:0}`, verdict is `Refuse`, no `SuiteChanged` event fires, the connection fails during security upgrade before muxer establishment, and the dialer helper exits 2. |
+| `tls-tamper` | Negative proof. The proxy accepts TLS but rewrites the ClientHello to remove hybrid key shares and hybrid entries from `supported_groups`, including `0x11ec`. TLS 1.3 transcript integrity prevents a successful classical downgrade: the endpoints derive inconsistent handshake state and the handshake fails with rustls `DecryptError` or Go `tls: bad record MAC`. PICR observes no completed session, emits no verdict, and the harness helper exits 0 after reporting the failure. This case must not be described as a downgrade. |
+| `first-contact-under-mitm` | With no prior pin, the same strip proxy produces an accepted level-0 Noise session, suite `0x001d`, no pin, no finding, and exit 0. This is the documented trust-on-first-use limitation. |
+| `classical-only-control` | 20 direct TLS runs against a Go listener started with `GODEBUG=tlsmlkem=0`, making its TLS stack classical-only in practice. Suite `0x001d` is accepted at level 0 with no pin and no alert. This measures the false-positive behavior for a legitimately classical peer. go-libp2p does not expose a per-transport `CurvePreferences` knob for this helper; the Go runtime setting is the process-wide mechanism, and the completed-session evidence proves the peer really negotiated X25519. |
+
+The strict refusal exit code is part of the interop helper contract:
+
+- `0`: the helper completed and printed its summary. This includes accepted
+  sessions and non-PICR handshake failures reported as data.
+- `2`: PICR refused the authenticated session.
+- `1`: helper usage, startup, timeout, or unexpected runtime failure.
+
+`helper_exit` in `results.json` is the dialer's exit code. In the refusal
+and failed-TLS cases the listener correctly remains in its accept loop
+because no muxer-level connection is established. The harness leaves a
+fixed one-second proof window for a contradictory listener success, then
+terminates that waiting listener. A negative `listener_exit` in those cases
+therefore records the harness termination, not a listener crash.
+
+The runner writes machine-readable results to
+`tools/mitm/out/results.json`. Each case includes the required fields
+`case`, `direction`, `suite`, `level`, `findings`, `verdict`, and
+`helper_exit`, plus normalization and debugging fields. The expected verdict,
+suite, level, findings, security protocol, and helper exit are recorded in
+`expected_*` fields, and the principal comparisons are repeated as explicit
+machine-readable objects in `assertions`. Per-process stdout, stderr,
+commands, and exit codes are written under `tools/mitm/out/cases/`. The CI
+workflow uploads this output directory as the `picr-mitm-results` artifact.
+The output directory is generated data and is not committed.
+
+## Running
+
+From the repository root:
+
+```sh
+./tools/mitm/run.sh
+```
+
+The full default matrix is 66 cases: 20 control runs in each direction, two
+strip attacks, two TLS tamper proofs, two first-contact checks, and 20
+classical-only controls. Each helper has a fixed 30-second case timeout. On
+a normal development machine the matrix is much faster than the ten-minute
+outer budget, but the fixed timeouts are the bounds used by CI.
+
+Useful environment overrides for debugging:
+
+```sh
+PICR_MITM_RUNS=1 ./tools/mitm/run.sh
+PICR_MITM_OUT_DIR=/tmp/picr-mitm-out ./tools/mitm/run.sh
+CARGO_TARGET_DIR=/tmp/my-picr-target ./tools/mitm/run.sh
+```
+
+Do not use a reduced `PICR_MITM_RUNS` result as milestone acceptance; the
+acceptance value is the default 20.
+
+## Determinism and keys
+
+The runner uses a fixed test seed label,
+`picr-mitm-fixed-identities-v1`, to derive deterministic Ed25519 peer
+identity keys for the loopback helpers. Those keys are written only to the
+runner's temporary directory. They are not credentials and are never used
+outside the test processes.
+
+TLS and Noise ephemeral key exchange randomness remains fresh on every
+handshake. That is intentional: fixing ephemeral handshake randomness would
+make the test less representative and would be inappropriate for real
+cryptographic endpoints. The fixed seed covers the test matrix and peer
+identities, not the ephemeral secrets.
+
+## What this proves and what it does not prove
+
+This proves the detect-on-change path: after a live level-3 X25519MLKEM768
+pin exists, a level-0 Noise session forced by the active network attacker
+but still authenticated end-to-end between the two peers is detected as
+`SuiteWeakened{pinned:3,actual:0}` and refused before muxer or application
+use.
+
+It does not prove first-contact downgrade protection. A peer with no prior
+pin that only ever negotiates classical Noise is indistinguishable from a
+legitimate classical-only peer, so PICR accepts it at level 0 without an
+alert. That is the intended TOFU boundary documented in
+`docs/threat-model.md`.
+
+It also does not prove that rewriting a TLS ClientHello is a viable
+downgrade. The TLS tamper case is present precisely to show the opposite:
+TLS 1.3 authenticates the transcript, so the rewrite destroys the handshake
+before any authenticated session exists for PICR to measure. In TLS 1.3 the
+visible failure can occur while decrypting the encrypted handshake flight,
+before Finished processing, because the handshake keys themselves depend on
+the divergent transcript. Both that earlier decrypt failure and a Finished
+verification failure are transcript-integrity failures, and neither is a
+downgraded session.
