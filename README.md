@@ -38,10 +38,12 @@ Two parts:
    So each node remembers, for each authenticated peer, the highest
    post-quantum level it has actually run with that peer and whether the
    peer has ever bound its offer into the handshake. A later session that
-   comes in below either is flagged. This is HSTS style pinning applied to key exchange, with expiry,
-   an operator reset and an audit trail. By default a weaker session is
-   logged; an operator can choose to refuse it, or pin important peers
-   ahead of time. First contact stays unprotected; nothing fixes that.
+   comes in below either is flagged. This is HSTS style pinning applied
+   to key exchange, with expiry, an operator reset and an audit trail. An
+   unbound session below a live learned pin is refused by default; a
+   measurement-first migration can explicitly choose log-only learned
+   weakening, and operators can pin important peers ahead of time. First
+   contact stays unprotected; nothing fixes that.
 
 ## See it
 
@@ -54,7 +56,8 @@ cargo test -p picr-core    # conformance vectors
 The demo runs a suite strip against a real hybrid Noise handshake: on
 first contact it silently lands on classical, the handshake check catches
 tampering with a bound offer, and once a peer is pinned a stripped session
-is flagged (or refused, if configured). Its README lists the limits.
+is refused by default (or accepted with an explicit log-only measurement
+posture). Its README lists the limits.
 
 ## Status
 
@@ -90,7 +93,7 @@ design to change.
 | `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
 | `tests/vectors/` | Language neutral JSON test vectors every implementation runs. |
 | `tools/interop/` | Runs the Go and Rust guards against each other over real TLS: both pin X25519MLKEM768, then both refuse a Noise downgrade. |
-| `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, producing `SuiteWeakened` plus refusal; also contains the TLS-tamper negative proof and TOFU controls. |
+| `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks; 018-021 record the adversarial, guard-hardening, fuzzing and mutation passes. |
 
 ## Reproduce the active downgrade proof

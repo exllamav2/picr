@@ -160,9 +160,12 @@ This is early research, and the honest limits matter.
   of adversarial review (see note 011), but nothing independent has
   looked at it, there is no formal verification, and the design may
   still change.
-- **Detection, not prevention, by default.** Learned findings are
-  logged. Pins only track `pq_level`, so a move between two suites at
-  the same level is invisible. Post expiry findings are best effort.
+- **Prevention is narrow, not universal.** An unbound session below a
+  live learned pin is refused by default; measurement-first deployments
+  can explicitly choose the log-only posture. Unknown-suite and
+  binding-loss findings are still log-only by default. Pins only track
+  `pq_level`, so a move between two suites at the same level is not a
+  downgrade finding. Post-expiry findings are best effort.
 - **Identity is not post quantum.** libp2p peer IDs are classical
   signatures today. PICR protects key exchange against harvest now,
   decrypt later; it does not make identity post quantum.
@@ -184,8 +187,9 @@ against a real hybrid Noise XX handshake. It shows, in order: a clean
 hybrid run that raises the pin; a first contact strip that is
 accepted silently because nothing can catch it; a pinned peer under
 strip, where the bound offer causes a `Mismatch` abort and forcing
-the legacy path produces `SuiteWeakened` and `BindingLost`; the same
-attack refused under `Action::Refuse`; a dialer putting
+the legacy path produces `SuiteWeakened` and `BindingLost` under an
+explicit log-only measurement posture; the same attack refused by the
+default `Action::Refuse` posture; a dialer putting
 `required_pq_level` into `min_pq_level` so the handshake itself
 aborts; bit flips and malformed offers dying in the transport or
 `Offer::decode`; a wrong static key producing `Unauthenticated`; and
