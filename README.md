@@ -93,6 +93,27 @@ design to change.
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, producing `SuiteWeakened` plus refusal; also contains the TLS-tamper negative proof and TOFU controls. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks; 018-021 record the adversarial, guard-hardening, fuzzing and mutation passes. |
 
+## Reproduce the active downgrade proof
+
+From the repository root:
+
+```sh
+./tools/mitm/reproduce.sh
+```
+
+The command builds the Go and Rust loopback helpers and runs the complete
+acceptance matrix. A successful run ends with `cases passed: 66/66` and
+`all mitm checks passed`. It demonstrates a real multistream-select strip
+that forces authenticated end-to-end Noise fallback after an X25519MLKEM768
+pin exists, producing `SuiteWeakened{pinned:3,actual:0}` and refusal before
+muxer or application use. The same matrix also proves the boundaries: a TLS
+ClientHello rewrite fails transcript integrity rather than becoming a
+classical session, first contact under the attacker is accepted under TOFU,
+and a legitimately classical-only peer produces no false alert. Byte-level
+proxy logs and machine-readable assertions are written under
+`tools/mitm/out/`; details and threat-model limits are in
+[`tools/mitm/README.md`](tools/mitm/README.md).
+
 ## Background
 
 The primitives are not the hard part: ML-KEM and ML-DSA ship in OpenSSL

@@ -95,9 +95,11 @@ regresses after stronger evidence exists.
 
 ## Cases
 
-`tools/mitm/run.sh` builds the Go and Rust interop helpers and runs the
-complete matrix. All helpers are configured with TLS preferred and Noise
-available (`auto` mode) except where a case says otherwise.
+`tools/mitm/reproduce.sh` is the canonical one-command entry point. It
+delegates to `tools/mitm/run.sh`, which builds the Go and Rust interop
+helpers and runs the complete matrix. All helpers are configured with TLS
+preferred and Noise available (`auto` mode) except where a case says
+otherwise.
 
 | Case | Expected result |
 | --- | --- |
@@ -137,8 +139,12 @@ The output directory is generated data and is not committed.
 From the repository root:
 
 ```sh
-./tools/mitm/run.sh
+./tools/mitm/reproduce.sh
 ```
+
+`reproduce.sh` takes no arguments and uses the same default acceptance
+matrix as CI. `run.sh` remains the implementation entry point used by CI;
+the wrapper exists so documentation can name a stable reproduction command.
 
 The full default matrix is 66 cases: 20 control runs in each direction, two
 strip attacks, two TLS tamper proofs, two first-contact checks, and 20
@@ -149,9 +155,9 @@ outer budget, but the fixed timeouts are the bounds used by CI.
 Useful environment overrides for debugging:
 
 ```sh
-PICR_MITM_RUNS=1 ./tools/mitm/run.sh
-PICR_MITM_OUT_DIR=/tmp/picr-mitm-out ./tools/mitm/run.sh
-CARGO_TARGET_DIR=/tmp/my-picr-target ./tools/mitm/run.sh
+PICR_MITM_RUNS=1 ./tools/mitm/reproduce.sh
+PICR_MITM_OUT_DIR=/tmp/picr-mitm-out ./tools/mitm/reproduce.sh
+CARGO_TARGET_DIR=/tmp/my-picr-target ./tools/mitm/reproduce.sh
 ```
 
 Do not use a reduced `PICR_MITM_RUNS` result as milestone acceptance; the

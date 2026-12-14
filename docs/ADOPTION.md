@@ -149,6 +149,39 @@ A conservative adoption sequence is:
    persistence, and an uncovered transport. [`tools/mitm`](../tools/mitm/README.md) shows
    the active-downgrade proof shape used by this repository.
 
+## Reproduce the active downgrade proof
+
+Before choosing refusal policy for an integration, run the repository's
+loopback active-attacker proof once:
+
+```sh
+./tools/mitm/reproduce.sh
+```
+
+The one-command reproduction uses real go-libp2p and rust-libp2p endpoints.
+Its default acceptance matrix runs 20 hybrid controls in each direction,
+performs the multistream-select strip in both directions, checks the TLS
+transcript-negative proof, checks first contact under the attacker, and runs
+20 legitimate classical-only controls. Success is exact:
+`cases passed: 66/66` followed by `all mitm checks passed`.
+
+The central proof is intentionally narrow. Control connections negotiate
+TLS X25519MLKEM768 (`0x11ec`) and create level-3 pins. After the pin is
+restored, the proxy rejects TLS in the unauthenticated multistream-select
+negotiation and both sides fall back to authenticated end-to-end Noise
+(`0x001d`). PICR emits exactly `SuiteWeakened{pinned:3,actual:0}`, returns
+`Refuse`, and closes before muxer or application use. The proof does not
+claim first-contact downgrade detection: the first-contact-under-MITM case
+is accepted at level 0 by design, and the classical-only control measures
+that this honest weak peer produces no false alert.
+
+Use the demo as a semantics oracle, not as a substitute for testing your own
+adapter. It does not exercise your transport hook, identity type, pin
+persistence, audit consumer, or application close path. The full case table,
+byte-level logs, machine-readable assertion schema, prior-art comparison,
+and threat-model wording are in
+[`../tools/mitm/README.md`](../tools/mitm/README.md).
+
 ## What PICR does claim
 
 With the integration wired correctly:
