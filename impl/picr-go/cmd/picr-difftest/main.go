@@ -52,20 +52,29 @@ type pinInput struct {
 	LastSuite     json.RawMessage `json:"last_suite"`
 }
 
+type exportRestorePinInput struct {
+	Peer *string   `json:"peer"`
+	Pin  *pinInput `json:"pin"`
+}
+
 type pinStepInput struct {
-	Op      *string         `json:"op"`
-	Peer    *string         `json:"peer"`
-	Session *sessionInput   `json:"session"`
-	Time    *uint64         `json:"time"`
-	Pin     *pinInput       `json:"pin"`
-	Expect  json.RawMessage `json:"expect"`
+	Op        *string                  `json:"op"`
+	Peer      *string                  `json:"peer"`
+	Session   *sessionInput            `json:"session"`
+	Time      *uint64                  `json:"time"`
+	Pin       *pinInput                `json:"pin"`
+	ProbePeer *string                  `json:"probe_peer"`
+	Probe     *sessionInput            `json:"probe"`
+	ExtraPins *[]exportRestorePinInput `json:"extra_pins"`
+	Expect    json.RawMessage          `json:"expect"`
 }
 
 type pinCaseInput struct {
-	Name       *string           `json:"name"`
-	Policy     *pinPolicyInput   `json:"policy"`
-	StaticPins *map[string]uint8 `json:"static_pins"`
-	Steps      *[]pinStepInput   `json:"steps"`
+	Name        *string           `json:"name"`
+	Policy      *pinPolicyInput   `json:"policy"`
+	PolicyError json.RawMessage   `json:"policy_error"`
+	StaticPins  *map[string]uint8 `json:"static_pins"`
+	Steps       *[]pinStepInput   `json:"steps"`
 }
 
 type offerInput struct {
@@ -253,6 +262,60 @@ func makePolicy(input pinPolicyInput) (picr.PinPolicy, error) {
 		MaxAge:           maxAge,
 		Capacity:         capacity,
 	}, nil
+}
+
+func makePin(context string, input pinInput) (picr.Pin, error) {
+	level, err := required(context, "pin.level", input.Level)
+	if err != nil {
+		return picr.Pin{}, err
+	}
+	binding, err := required(context, "pin.binding", input.Binding)
+	if err != nil {
+		return picr.Pin{}, err
+	}
+	lastRefreshed, err := required(context, "pin.last_refreshed", input.LastRefreshed)
+	if err != nil {
+		return picr.Pin{}, err
+	}
+	var lastSuite *picr.SuiteID
+	if len(input.LastSuite) > 0 && string(input.LastSuite) != "null" {
+		var name string
+		if err := json.Unmarshal(input.LastSuite, &name); err != nil {
+			return picr.Pin{}, fmt.Errorf("%s: bad pin.last_suite: %w", context, err)
+		}
+		id, err := parseSuiteID(name)
+		if err != nil {
+			return picr.Pin{}, fmt.Errorf("%s: %w", context, err)
+		}
+		lastSuite = &id
+	}
+	return picr.Pin{
+		Level:         level,
+		Binding:       binding,
+		LastRefreshed: lastRefreshed,
+		LastSuite:     lastSuite,
+	}, nil
+}
+
+func pinJSON(pin picr.Pin) map[string]any {
+	var lastSuite any
+	if pin.LastSuite != nil {
+		lastSuite = suiteHex(*pin.LastSuite)
+	}
+	return map[string]any{
+		"level":          pin.Level,
+		"binding":        pin.Binding,
+		"last_refreshed": pin.LastRefreshed,
+		"last_suite":     lastSuite,
+	}
+}
+
+func pinsJSON(pins map[string]picr.Pin) map[string]any {
+	out := make(map[string]any, len(pins))
+	for peer, pin := range pins {
+		out[peer] = pinJSON(pin)
+	}
+	return out
 }
 
 func makeSession(input sessionInput) (picr.Session, error) {
@@ -469,6 +532,29 @@ func canonicalizeExpiredRuns(value any) {
 	}
 }
 
+func configErrorJSON(err error) (map[string]any, error) {
+	out := make(map[string]any)
+	var globalMin *picr.GlobalMinAboveMaxError
+	var staticPin *picr.StaticPinAboveMaxError
+	var zeroMaxAge *picr.ZeroMaxAgeError
+	var zeroCapacity *picr.ZeroCapacityError
+	switch {
+	case errors.As(err, &globalMin):
+		out["kind"] = "GlobalMinAboveMax"
+		out["level"] = globalMin.Level
+	case errors.As(err, &staticPin):
+		out["kind"] = "StaticPinAboveMax"
+		out["level"] = staticPin.Level
+	case errors.As(err, &zeroMaxAge):
+		out["kind"] = "ZeroMaxAge"
+	case errors.As(err, &zeroCapacity):
+		out["kind"] = "ZeroCapacity"
+	default:
+		return nil, fmt.Errorf("unknown config error type %T", err)
+	}
+	return out, nil
+}
+
 func compareJSON(wantRaw json.RawMessage, actual any) error {
 	if len(wantRaw) == 0 {
 		return errors.New("missing expected JSON")
@@ -503,22 +589,41 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	store, err := picr.NewPinStore[string](policy)
-	if err != nil {
-		return fmt.Errorf("policy: %w", err)
-	}
 	staticPins, err := required(caseContext, "static_pins", input.StaticPins)
 	if err != nil {
 		return err
+	}
+	steps, err := required(caseContext, "steps", input.Steps)
+	if err != nil {
+		return err
+	}
+	store, err := picr.NewPinStore[string](policy)
+	if len(input.PolicyError) != 0 {
+		if err == nil {
+			return errors.New("pin store constructor unexpectedly accepted invalid policy")
+		}
+		actual, conversionErr := configErrorJSON(err)
+		if conversionErr != nil {
+			return fmt.Errorf("policy: %w", conversionErr)
+		}
+		if err := compareJSON(input.PolicyError, actual); err != nil {
+			return fmt.Errorf("policy error: %w", err)
+		}
+		if len(staticPins) != 0 {
+			return errors.New("invalid-policy case has static pins")
+		}
+		if len(steps) != 0 {
+			return errors.New("invalid-policy case has replay steps")
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
 	}
 	for peer, level := range staticPins {
 		if err := store.SetStaticPin(peer, level); err != nil {
 			return fmt.Errorf("static pin for %q: %w", peer, err)
 		}
-	}
-	steps, err := required(caseContext, "steps", input.Steps)
-	if err != nil {
-		return err
 	}
 
 	for index, step := range steps {
@@ -529,6 +634,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 		}
 		context := fmt.Sprintf("%s (%s)", stepContext, op)
 		var actual any
+		var replacementStore *picr.PinStore[string]
 		switch op {
 		case "observe":
 			peer, err := required(context, "peer", step.Peer)
@@ -575,44 +681,19 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			if err != nil {
 				return err
 			}
-			pin, err := required(context, "pin", step.Pin)
+			pinInput, err := required(context, "pin", step.Pin)
 			if err != nil {
 				return err
 			}
-			level, err := required(context, "pin.level", pin.Level)
+			pin, err := makePin(context, pinInput)
 			if err != nil {
 				return err
-			}
-			binding, err := required(context, "pin.binding", pin.Binding)
-			if err != nil {
-				return err
-			}
-			lastRefreshed, err := required(context, "pin.last_refreshed", pin.LastRefreshed)
-			if err != nil {
-				return err
-			}
-			var lastSuite *picr.SuiteID
-			if len(pin.LastSuite) > 0 && string(pin.LastSuite) != "null" {
-				var name string
-				if err := json.Unmarshal(pin.LastSuite, &name); err != nil {
-					return fmt.Errorf("%s: bad pin.last_suite: %w", context, err)
-				}
-				id, err := parseSuiteID(name)
-				if err != nil {
-					return fmt.Errorf("%s: %w", context, err)
-				}
-				lastSuite = &id
 			}
 			now, err := required(context, "time", step.Time)
 			if err != nil {
 				return err
 			}
-			ok := store.Restore(peer, picr.Pin{
-				Level:         level,
-				Binding:       binding,
-				LastRefreshed: lastRefreshed,
-				LastSuite:     lastSuite,
-			}, now)
+			ok := store.Restore(peer, pin, now)
 			actual = map[string]any{"ok": ok}
 		case "query":
 			peer, err := required(context, "peer", step.Peer)
@@ -628,25 +709,89 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 				"binding_expected":  store.BindingExpected(peer, now),
 			}
 		case "check_pins":
-			pins := make(map[string]any)
-			for peer, pin := range store.Pins() {
-				var lastSuite any
-				if pin.LastSuite != nil {
-					lastSuite = suiteHex(*pin.LastSuite)
-				}
-				pins[peer] = map[string]any{
-					"level":          pin.Level,
-					"binding":        pin.Binding,
-					"last_refreshed": pin.LastRefreshed,
-					"last_suite":     lastSuite,
+			actual = map[string]any{"pins": pinsJSON(store.Pins())}
+		case "export_restore":
+			now, err := required(context, "time", step.Time)
+			if err != nil {
+				return err
+			}
+			exportedPins := store.Pins()
+			exported := pinsJSON(exportedPins)
+			migrated, err := picr.NewPinStore[string](policy)
+			if err != nil {
+				return fmt.Errorf("%s: policy: %w", context, err)
+			}
+			for peer, level := range staticPins {
+				if err := migrated.SetStaticPin(peer, level); err != nil {
+					return fmt.Errorf("%s: static pin for %q: %w", context, peer, err)
 				}
 			}
-			actual = map[string]any{"pins": pins}
+
+			peers := make([]string, 0, len(exportedPins))
+			for peer := range exportedPins {
+				peers = append(peers, peer)
+			}
+			sort.Strings(peers)
+			restore := make([]map[string]any, 0, len(peers))
+			for _, peer := range peers {
+				ok := migrated.Restore(peer, exportedPins[peer], now)
+				restore = append(restore, map[string]any{"peer": peer, "ok": ok})
+			}
+			extraPins, err := required(context, "extra_pins", step.ExtraPins)
+			if err != nil {
+				return err
+			}
+			for index, extra := range extraPins {
+				extraContext := fmt.Sprintf("%s extra_pins[%d]", context, index)
+				peer, err := required(extraContext, "peer", extra.Peer)
+				if err != nil {
+					return err
+				}
+				pinInput, err := required(extraContext, "pin", extra.Pin)
+				if err != nil {
+					return err
+				}
+				pin, err := makePin(extraContext, pinInput)
+				if err != nil {
+					return err
+				}
+				ok := migrated.Restore(peer, pin, now)
+				restore = append(restore, map[string]any{"peer": peer, "ok": ok})
+			}
+
+			probePeer, err := required(context, "probe_peer", step.ProbePeer)
+			if err != nil {
+				return err
+			}
+			probeInput, err := required(context, "probe", step.Probe)
+			if err != nil {
+				return err
+			}
+			probe, err := makeSession(probeInput)
+			if err != nil {
+				return fmt.Errorf("%s: probe: %w", context, err)
+			}
+			outcome := migrated.Observe(probePeer, probe, registry)
+			events, err := eventsJSON(outcome.Events)
+			if err != nil {
+				return fmt.Errorf("%s: %w", context, err)
+			}
+			actual = map[string]any{
+				"exported": exported,
+				"restore":  restore,
+				"verdict":  outcome.Verdict.String(),
+				"events":   events,
+				"pins":     pinsJSON(migrated.Pins()),
+			}
+			replacementStore = migrated
 		default:
 			return fmt.Errorf("%s: unknown op", context)
 		}
 		if err := compareJSON(step.Expect, actual); err != nil {
 			return fmt.Errorf("%s: %w", context, err)
+		}
+		if replacementStore != nil {
+			store = replacementStore
 		}
 	}
 	return nil

@@ -1,6 +1,6 @@
 {
   "name": "picr-js",
-  "version": "0.2.0",
+  "version": "0.2.0-alpha",
   "description": "TypeScript port of the PICR v0.2 core",
   "type": "module",
   "exports": {
@@ -14,5 +14,10 @@
   "engines": {
     "node": ">=26"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/exllamav2/picr.git",
+    "directory": "impl/picr-js"
+  }
 }

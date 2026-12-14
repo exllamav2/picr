@@ -1,0 +1,229 @@
+# Adopting PICR
+
+A quickstart for a libp2p deployment or a CometBFT-style persistent-peer
+system evaluating PICR today. This is prototype glue around a draft
+protocol, not a production turnkey library. Read
+[the threat model](./threat-model.md) before choosing an enforcement policy;
+read [the integration guide](./integration-guide.md) before writing the
+transport adapter.
+
+## The one-minute model
+
+PICR has two separate mechanisms:
+
+1. **Per-handshake verification.** If the transport carries both peers'
+   offers inside its authenticated transcript, each side recomputes the
+   expected suite and aborts when the negotiated suite does not match.
+   Stock libp2p Noise/TLS does not carry PICR offers yet, so the current
+   libp2p guards cannot use this half.
+2. **Cross-session evidence pinning.** After an authenticated session,
+   the host records positive evidence about the suite that actually ran.
+   Positive evidence means a registry-known suite at PQ level 1 or above,
+   or a verified offer binding.
+   A later unbound session below that learned post-quantum level is
+   `SuiteWeakened`; loss of a previously verified offer binding is
+   `BindingLost`. This half works in the current prototypes, but only for
+   transports that reach the guard and can report evidence.
+
+The operational claim is **detect-on-change with trust on first use**.
+PICR does not know whether a weak first contact is an honest weak peer or
+an attacker. Static pins and nonzero global floors are pre-history policy,
+not evidence.
+
+## Pick the integration path
+
+### go-libp2p host
+
+Use `impl/picr-libp2p-go` when the host already uses go-libp2p TCP-style
+Noise/TLS. Install one wrapped constructor for each security arm, and
+install the gater if QUIC v1 or WebTransport is enabled:
+
+```go
+// Fragment inside host construction; pass nil instead of applicationGater
+// when the application has no connection gater of its own.
+policy := picr.DefaultPinPolicy()
+// The default already refuses a pinned peer that weakens. For a
+// measurement-first migration, explicitly opt out:
+// policy.OnWeakened = picr.ActionLog
+guard, err := picrlibp2p.NewGuard(policy)
+if err != nil {
+	return err
+}
+gater, err := picrlibp2p.NewGater(guard, applicationGater)
+if err != nil {
+	return err
+}
+
+h, err := libp2p.New(
+	libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
+	libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
+	libp2p.ConnectionGater(gater), // needed for QUIC-family observation
+)
+```
+
+The complete, compilable example and the audit/persistence API are in
+[../impl/picr-libp2p-go/README.md](../impl/picr-libp2p-go/README.md).
+Important details:
+
+- share one guard/pin store across TLS, Noise, and the gater;
+- the Go pin store is serialized inside the guard;
+- the gater composes with at most one application gater because go-libp2p
+  has one connection-gater slot;
+- drain `guard.Events()` or `DrainEvents()` continuously if the audit
+  trail matters—the queue is bounded and drops are counted, not hidden;
+- export and restore pins if protection must survive restart.
+
+### rust-libp2p host
+
+Use `impl/picr-libp2p-rs` when the host uses rust-libp2p TCP-style
+Noise/TLS. Create one `PicrHandle`, clone it into the wrapped TLS and
+Noise constructors, and query it before dialing. The exact builder pattern
+is in [../impl/picr-libp2p-rs/README.md](../impl/picr-libp2p-rs/README.md).
+QUIC is different: the optional QUIC hook can only report sessions as
+unobservable because quinn exposes no stable negotiated-group API. That is
+useful for global/static refusal policy, but it is not positive suite
+evidence and does not refresh learned pins.
+
+### CometBFT-style or custom peer-to-peer transport
+
+Do not force a non-libp2p transport through the libp2p adapters. Use the
+core port directly at the transport's own authenticated-handshake
+boundary:
+
+1. after peer authentication and suite negotiation, before application
+   data, create exactly one session observation;
+2. key the store by the authenticated node/peer identity, never by the
+   dialed address;
+3. report the suite that actually ran, never the strongest configured or
+   offered suite;
+4. set binding evidence only if the handshake really carried and verified
+   both offers; otherwise report the session as unbound;
+5. serialize pin-store calls if the selected port requires it;
+6. close the connection on `Refuse` before consensus, block-sync,
+   mempool, or other application traffic uses it; and
+7. treat every transport path that cannot perform those steps as
+   unguarded.
+
+For a direct Go integration, `picr.NewPinStore[K]`,
+`PinStore.Observe`, `RequiredPQLevel`, `BindingExpected`, `Pins`, and
+`Restore` are the core surface. `K` can be the node's canonical
+identity string. If a system has several transports with genuinely
+different cryptographic capabilities, consider including the transport in
+`K`; the libp2p prototypes intentionally key by peer alone so an attacker
+cannot escape a pin by moving to a weaker transport.
+
+If the transport is classical-only today, the integration is
+instrumentation, not downgrade protection: unbound level-0 sessions are
+not positive evidence and cannot create a learned floor. Adoption then
+starts with real hybrid/PQ transport support or an authenticated binding
+profile, not with pretending that configuration is evidence.
+
+## Rollout sequence
+
+A conservative adoption sequence is:
+
+1. **Inventory transports.** List every inbound and outbound path. Mark
+   paths that cannot report authenticated identity and negotiated suite
+   as unguarded rather than pretending they are covered.
+2. **Choose the learned-pin posture explicitly.** The default
+   `OnWeakened = Refuse` blocks a live pinned peer that later weakens.
+   If the first rollout is measurement-only, set `OnWeakened = Log`
+   deliberately rather than accidentally. Measure unknown or weak
+   evidence and whether transport coverage is what you expected.
+3. **Persist pins deliberately.** Store exports in host-protected state,
+   restore them as trusted input, and use a clock that does not move
+   backwards across restarts. Provide an operator reset path.
+4. **Use pre-history policy only where intended.** Static pins suit a
+   small set of operator-controlled persistent peers. A nonzero global
+   floor suits a network that has already finished migration. Both can
+   lock out honest peers during migration.
+5. **Do not widen refusal blindly.** `OnWeakened = Refuse` is already the
+   default; an attacker who can keep a peer weak can turn it into denial
+   of service, so operators need reset and rollback procedures.
+   `OnBindingLost = Refuse` is narrower still and remains opt-in: once
+   the historical binding latch is set, it also refuses later unbound
+   sessions even when they are stronger than the current pin. That is
+   correct for an enforce-bind fleet and wrong for a mixed migration that
+   still produces unbound strong sessions. `OnUnknownSuite = Refuse` can
+   mean "the runtime could not report what ran" rather than measured
+   weakness. See
+   [the enforcement decision](./design/learned-pin-default-enforcement.md)
+   before changing any of these settings fleet-wide.
+6. **Test downgrade and false-positive cases.** At minimum test: strong
+   evidence followed by weak unbound evidence, first contact with no pin,
+   a legitimate classical-only peer, unknown-suite evidence, restart
+   persistence, and an uncovered transport. [`tools/mitm`](../tools/mitm/README.md) shows
+   the active-downgrade proof shape used by this repository.
+
+## Reproduce the active downgrade proof
+
+Before choosing the enforcement or measurement posture for an integration,
+run the repository's loopback active-attacker proof once:
+
+```sh
+./tools/mitm/reproduce.sh
+```
+
+The one-command reproduction uses real go-libp2p and rust-libp2p endpoints.
+Its default acceptance matrix runs 20 hybrid controls in each direction,
+performs the multistream-select strip in both directions once with
+enforcement off and once with enforcement on, checks the TLS
+transcript-negative proof, checks first contact under the attacker, and runs
+20 legitimate classical-only controls. Success is exact:
+`cases passed: 68/68` followed by `all mitm checks passed`.
+
+The central proof is intentionally narrow. Control connections negotiate
+TLS X25519MLKEM768 (`0x11ec`) and create level-3 pins. After the pin is
+restored, the proxy rejects TLS in the unauthenticated multistream-select
+negotiation and both sides fall back to authenticated end-to-end Noise
+(`0x001d`). PICR emits exactly `SuiteWeakened{pinned:3,actual:0}` in both
+policy modes. With the documented measurement opt-out (`on_weakened = Log`)
+the downgrade succeeds; with enforcement on (`Refuse`, now the default) the
+connection closes before muxer or application use. The proof does not claim
+first-contact downgrade detection: the first-contact-under-MITM case is
+accepted at level 0 by design, and the classical-only control measures that
+this honest weak peer produces no false alert.
+
+Use the demo as a semantics oracle, not as a substitute for testing your own
+adapter. It does not exercise your transport hook, identity type, pin
+persistence, audit consumer, or application close path. The full case table,
+byte-level logs, machine-readable assertion schema, prior-art comparison,
+and threat-model wording are in
+[`../tools/mitm/README.md`](../tools/mitm/README.md).
+
+## What PICR does claim
+
+With the integration wired correctly:
+
+- a verified binding mismatch aborts the handshake before application
+  data;
+- a later authenticated unbound session below a live learned level emits
+  `SuiteWeakened` and is refused by default unless the host explicitly
+  selects the log-only measurement posture;
+- loss of verified binding emits `BindingLost`;
+- unknown or unreported suites emit `SuiteUnknown` and never create
+  positive learned evidence;
+- static pins and global floors refuse below their configured level;
+- audit events and exported pins expose the evidence needed for operations
+  and incident response.
+
+## What PICR does not claim
+
+- first-contact downgrade detection;
+- detection of a peer that was always weak;
+- protection on transports that bypass the observation point;
+- verified-binding protection in stock libp2p today, because no stock
+  transport carries PICR offers;
+- post-quantum peer identity or protection against endpoint compromise;
+- a distinction between two suites at the same coarse PQ level;
+- protection against forged pin storage, clock manipulation, or audit loss;
+- availability under a strict refusal policy; or
+- wire-input elimination on QUIC-family transports—refusal happens before
+  normal protocol registration/dispatch, not before all packets reach the
+  local stack.
+
+The authoritative current limits are in
+[docs/threat-model.md](./threat-model.md), the integration contract is in
+[docs/integration-guide.md](./integration-guide.md), and the draft wire
+and state-machine semantics are in
+[spec/draft-v0.2.md](../spec/draft-v0.2.md).

@@ -133,13 +133,40 @@ struct SessionSeed {
 }
 
 impl SessionSeed {
-    fn session(self) -> Session {
-        Session {
-            time: self.time,
-            identity_authenticated: self.authenticated,
-            suite: self.suite,
-            binding_verified: self.binding,
+    fn session(self, registry: &SuiteRegistry) -> Session {
+        if self.binding
+            && let Some(suite) = self.suite
+            && registry.pq_level(suite).is_some()
+        {
+            let offer = Offer::new(0, vec![suite]);
+            let binding = verify_binding(&offer, &offer, suite, registry)
+                .expect("a known suite in a matching offer must verify");
+            return Session::bound(self.time, binding);
         }
+        // A legacy binding claim with no known suite was already treated as
+        // unbound. The typed API cannot represent it, so the generator maps
+        // it to the decision-equivalent unbound input.
+        Session::unbound(self.time, self.suite)
+    }
+
+    fn observe_with_session(
+        self,
+        store: &mut PinStore<u8>,
+        registry: &SuiteRegistry,
+    ) -> (Session, Outcome<u8>) {
+        let session = self.session(registry);
+        let outcome = if self.authenticated {
+            let peer = AuthenticatedPeer::authenticate_with(&self.peer, |_| true)
+                .expect("test peer is authenticated");
+            store.observe(&peer, &session, registry)
+        } else {
+            store.observe_unauthenticated(&self.peer, &session, registry)
+        };
+        (session, outcome)
+    }
+
+    fn observe(self, store: &mut PinStore<u8>, registry: &SuiteRegistry) -> Outcome<u8> {
+        self.observe_with_session(store, registry).1
     }
 }
 
@@ -295,7 +322,7 @@ proptest! {
         let mut store = PinStore::new(policy).unwrap();
         for seed in seeds {
             let before = snapshot(&store);
-            let outcome = store.observe(&seed.peer, &seed.session(), &registry);
+            let outcome = seed.observe(&mut store, &registry);
             if !seed.authenticated {
                 prop_assert_eq!(snapshot(&store), before);
                 let saw_unauthenticated = outcome
@@ -314,7 +341,7 @@ proptest! {
         let mut store = PinStore::new(policy).unwrap();
         for seed in seeds {
             let before = snapshot(&store);
-            let outcome = store.observe(&seed.peer, &seed.session(), &registry);
+            let outcome = seed.observe(&mut store, &registry);
             if outcome.verdict == Verdict::Refuse {
                 prop_assert_eq!(snapshot(&store), before);
             }
@@ -332,7 +359,7 @@ proptest! {
             if seed.reset_before {
                 reset_peer = store.reset(&seed.peer, seed.time).is_some();
             }
-            let outcome = store.observe(&seed.peer, &seed.session(), &registry);
+            let outcome = seed.observe(&mut store, &registry);
             let after = snapshot(&store);
 
             let mut peers: Vec<u8> = before.keys().chain(after.keys()).copied().collect();
@@ -363,7 +390,7 @@ proptest! {
         let mut store = PinStore::new(policy).unwrap();
         prop_assert!(store.len() <= capacity);
         for seed in seeds {
-            store.observe(&seed.peer, &seed.session(), &registry);
+            seed.observe(&mut store, &registry);
             prop_assert!(store.len() <= capacity);
         }
     }
@@ -375,7 +402,7 @@ proptest! {
         let floor = policy.global_min_pq_level;
         let mut store = PinStore::new(policy).unwrap();
         for seed in seeds {
-            store.observe(&seed.peer, &seed.session(), &registry);
+            seed.observe(&mut store, &registry);
             for peer in 0u8..4 {
                 prop_assert!(store.required_pq_level(&peer, seed.time) >= floor);
             }
@@ -395,8 +422,7 @@ proptest! {
                 model.remove(&seed.peer);
             }
 
-            let session = seed.session();
-            let outcome = store.observe(&seed.peer, &session, &registry);
+            let (session, outcome) = seed.observe_with_session(&mut store, &registry);
 
             let stale_peers: Vec<u8> = model
                 .iter()
@@ -407,11 +433,11 @@ proptest! {
                 model.remove(&peer);
             }
 
-            let level = evidence_level(&registry, session.suite);
-            let bound = session.binding_verified
-                && session.suite.and_then(|s| registry.pq_level(s)).is_some();
+            let level = evidence_level(&registry, session.suite());
+            let bound = session.binding_verified()
+                && session.suite().and_then(|s| registry.pq_level(s)).is_some();
             let evidence = level > 0 || bound;
-            if outcome.verdict == Verdict::Accept && session.identity_authenticated && evidence {
+            if outcome.verdict == Verdict::Accept && seed.authenticated && evidence {
                 let entry = model.entry(seed.peer).or_insert(ModelPin {
                     level: 0,
                     binding: false,

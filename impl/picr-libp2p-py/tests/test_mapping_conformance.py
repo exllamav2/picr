@@ -102,15 +102,29 @@ class GuardMappingConformanceTest(unittest.TestCase):
     def test_transport_rows_match_python_quic_mapping(self) -> None:
         rows = self.vector["transportProtocols"]
         self.assertTrue(rows, "guard mapping vector has no transport rows")
+        expected_python_support = {
+            "/quic-v1": "observed",
+            "/quic": "observed",
+            "/webtransport": "unguarded",
+        }
+        self.assertLessEqual(
+            set(expected_python_support),
+            {row["id"] for row in rows},
+            "required transport rows are missing",
+        )
         for row in rows:
             self.assertEqual(row["kind"], "tls-negotiated-group")
             for implementation in ("rust", "go", "python", "js"):
                 self.assertIn(implementation, row["support"])
-            self.assertEqual(row["support"]["python"], "observed")
-            self.assertIn(row["id"], DEFAULT_PROTOCOL_SUITES)
-            self.assertIsNone(DEFAULT_PROTOCOL_SUITES[row["id"]])
-            self.assertEqual(self.guard.suite_for(row["id"], 0x11EC), 0x11EC)
-            self.assertIsNone(self.guard.suite_for(row["id"]))
+            self.assertIn(row["id"], expected_python_support)
+            self.assertEqual(row["support"]["python"], expected_python_support[row["id"]])
+            if row["support"]["python"] == "observed":
+                self.assertIn(row["id"], DEFAULT_PROTOCOL_SUITES)
+                self.assertIsNone(DEFAULT_PROTOCOL_SUITES[row["id"]])
+                self.assertEqual(self.guard.suite_for(row["id"], 0x11EC), 0x11EC)
+                self.assertIsNone(self.guard.suite_for(row["id"]))
+            else:
+                self.assertNotIn(row["id"], DEFAULT_PROTOCOL_SUITES)
 
 
 if __name__ == "__main__":

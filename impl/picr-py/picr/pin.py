@@ -167,7 +167,7 @@ class PinPolicy:
     # A live pin says the peer reached a higher level than this session,
     # and this session's offers were not bound and verified (a bound
     # session below the pin is the peers' honest choice, not a finding).
-    on_weakened: Action = Action.Log
+    on_weakened: Action = Action.Refuse
     # A live pin says the peer has bound its offer before, and this
     # time it did not.
     on_binding_lost: Action = Action.Log
@@ -215,6 +215,12 @@ class Session:
     # mere presence of an offer. A present but malformed or mismatched
     # offer must abort the connection before this point.
     binding_verified: bool
+    # The transport cannot report what ran for this class of session
+    # (spec v0.2 section 7.2). Such a session carries no suite and no
+    # binding claim. It counts as level 0 for floors and never reads or
+    # writes the peer's learned record. Set it only for transports that
+    # never expose the suite, not when a session simply reported none.
+    unobservable: bool = False
 
     def __post_init__(self) -> None:
         require_u64("time", self.time)
@@ -222,6 +228,13 @@ class Session:
         if self.suite is not None:
             require_u16("suite", self.suite)
         require_bool("binding_verified", self.binding_verified)
+        require_bool("unobservable", self.unobservable)
+        if self.unobservable and (
+            self.suite is not None or self.binding_verified
+        ):
+            raise ValueError(
+                "unobservable sessions carry no suite and no binding claim"
+            )
 
 
 class Finding:
@@ -330,6 +343,14 @@ class StoreFull(EventKind):
 class Unauthenticated(EventKind):
     """The session's identity was not authenticated, so no per-peer
     state was read or written."""
+
+    pass
+
+
+@dataclass(frozen=True)
+class TransportUnobserved(EventKind):
+    """The session was unobservable (Rust `EventKind::TransportUnobserved`).
+    The learned record was neither read nor written."""
 
     pass
 
@@ -481,6 +502,17 @@ class PinStore(Generic[K]):
                 BelowStaticPin(pinned=pinned_static, actual=level),
                 Action.Refuse,
             )
+
+        # A session the transport cannot observe carries no evidence
+        # about this peer. Global findings above still apply (the suite
+        # is unknown and floors still refuse), and a static pin is a
+        # host-asserted floor the session cannot waive. But nothing was
+        # measured, so the learned record is neither read nor written:
+        # no weaken or binding-lost finding can be minted, no refresh
+        # happens, and lazy expiry is not triggered.
+        if s.unobservable:
+            out.events.append(_event(peer, s, TransportUnobserved()))
+            return out
 
         # Lazy expiry. A stale record is treated as absent for every
         # check below, and deleted only if this session is accepted, so

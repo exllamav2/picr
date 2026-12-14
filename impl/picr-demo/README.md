@@ -40,18 +40,18 @@ offers.
 The dialer checks right after message 2 arrives, before it sends
 message 3 or any data; the responder checks after message 3. An offer
 that is present but fails `Offer::decode` aborts the handshake with an
-explicit reason; an absent offer is the distinct legacy path, where
-`binding_verified` stays false. `picr_core::verify_as` recomputes the
+explicit reason; an absent offer is the distinct legacy path, where no
+`VerifiedBinding` exists. `picr_core::verify_binding_as` recomputes the
 negotiation from both authenticated offers (each side passes its own
-role, so the argument order is always local then remote) and aborts
-on any mismatch.
+role, so the argument order is always local then remote), returns the
+binding token on success, and aborts on any mismatch.
 
 Each completed session is then fed to the host's
 `picr_core::PinStore`, keyed by a stable peer identity string that is
 separate from the Noise static key concept. In libp2p this identity is
 the peer ID; the demo keeps a pinned identity-to-key map per host and
-reports `identity_authenticated` only when the handshake completed and
-the remote static key matches the key pinned for that peer. A pin
+builds an `AuthenticatedPeer` token only when the handshake completed
+and the remote static key matches the key pinned for that peer. A pin
 records the highest PQ level the peer has actually run with us, plus
 whether it has ever completed a handshake with its offer bound and
 verified; a later session below either is a finding. Before
@@ -72,16 +72,15 @@ learned floor.
    is logged: a first-contact strip is indistinguishable from an
    honestly weak peer, and no handshake mechanism can catch it.
 
-3. **Pinned peer, strip attack (default Log posture).** First the
-   attacker strips only the plaintext announcement: the bound offers
-   still let `verify` recompute the negotiation, and the dialer aborts
-   after message 2 with a Mismatch. A real attacker must therefore
-   also remove the binding by forcing `v0`. That session completes,
-   and the pin store logs SuiteWeakened and BindingLost for both
-   sides. Default posture is detection: findings are logged, the
-   connection is accepted.
+3. **Pinned peer, strip attack (explicit log-only measurement posture).**
+   First the attacker strips only the plaintext announcement: the bound
+   offers still let `verify` recompute the negotiation, and the dialer
+   aborts after message 2 with a Mismatch. A real attacker must therefore
+   also remove the binding by forcing `v0`. With `on_weakened = Log`
+   explicitly selected, that session completes and the pin store logs
+   SuiteWeakened and BindingLost for both sides.
 
-4. **Same attack, `on_weakened = Refuse`.** After a clean run
+4. **Same attack, default `on_weakened = Refuse`.** After a clean run
    establishes the pin, the strip is refused on both sides and the
    watermark stays at 5, because a refused session changes no state.
 
@@ -116,9 +115,9 @@ learned floor.
 9. **Wrong static key.** An impostor serves the dialer's peer address
    with its own static key. Noise XX completes and the offers verify,
    but the remote static is not the key pinned for the expected peer,
-   so `identity_authenticated` is false. The pin store emits
-   Unauthenticated and reads and writes no per-peer state; the real
-   peer's watermark is unchanged.
+   so no `AuthenticatedPeer` token exists. The unauthenticated pin
+   store path emits Unauthenticated and reads and writes no per-peer
+   state; the real peer's watermark is unchanged.
 
 10. **Bound classical run, then forced legacy.** A pin is not only a
     PQ watermark: it also records whether the peer has ever bound its
@@ -147,10 +146,10 @@ Kyber1024 code.
   peer. Learned watermarks only work from the second contact onward,
   and an attacker who blocks a relationship longer than `max_age` can
   wait a pin out. The audit trail detects this; it does not prevent it.
-- Detection is the default. Findings are logged, not refused, unless
-  the operator opts in: `Action::Refuse` per finding, static pins, or
-  a dialer putting `required_pq_level` into its offer's
-  `min_pq_level`.
+- A live pinned-peer weakening is refused by default. Unknown-suite and
+  binding-loss findings are logged unless their actions are tightened;
+  additional pre-history enforcement comes from static pins or a dialer
+  putting `required_pq_level` into its offer's `min_pq_level`.
 - Identity is only as strong as the transport's authentication. The
   demo pins a peer name to an x25519 static key; libp2p peer IDs are
   classical signatures today, so a future quantum attacker could
@@ -166,8 +165,9 @@ Kyber1024 code.
   deployment would use X25519 plus ML-KEM-768 (as libp2p noiseHFS
   does); snow 0.10.3 only ships a Kyber1024 KEM. PICR does not care
   which KEM sits behind a suite id, so the demo's point is unaffected.
-- `Session` evidence is only as honest as the host that fills it in.
-  The demo reports the suite snow actually ran, sets
-  `identity_authenticated` only after the handshake completes and the
-  static key matches, and never synthesizes an offer for the legacy
-  path. A host that lies to its own `PinStore` protects nobody.
+- `Session` evidence is only as honest as the host and transport
+  adapter that produce it. The demo reports the suite snow actually
+  ran, builds the identity token only after the handshake completes
+  and the static key matches, and never synthesizes an offer or a
+  binding token for the legacy path. A host that lies to its own
+  `PinStore` protects nobody.

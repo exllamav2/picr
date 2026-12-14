@@ -1,15 +1,16 @@
 [package]
 name = "picr-libp2p"
-version = "0.1.0"
+version = "0.2.0-alpha"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
+repository = "https://github.com/exllamav2/picr"
 description = "PICR learned-floor wrapper for rust-libp2p security upgrades"
 
 [workspace]
 
 [dependencies]
-picr-core = { path = "../picr-core" }
+picr-core = { path = "../picr-core", version = "0.2.0-alpha" }
 either = "1"
 libp2p = { version = "=0.57.1", default-features = false, features = [
     "tcp",

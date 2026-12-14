@@ -2,7 +2,7 @@
 
 The format is described in tests/vectors/README.md: a registry, then
 cases with a policy, static pins (possibly empty), and steps of observe,
-reset, restore, query and check_pins. Event lists are compared
+reset, restore, query, check_pins and export_restore. Event lists are compared
 exactly and in order.
 """
 
@@ -25,7 +25,36 @@ def _session(spec) -> picr.Session:
         identity_authenticated=spec["identity_authenticated"],
         suite=None if suite is None else common.suite_id(suite),
         binding_verified=spec["binding_verified"],
+        unobservable=spec.get("unobservable", False),
     )
+
+
+def _pin_from_json(spec) -> picr.Pin:
+    return picr.Pin(
+        level=spec["level"],
+        binding=spec["binding"],
+        last_refreshed=spec["last_refreshed"],
+        last_suite=(
+            None
+            if spec.get("last_suite") is None
+            else common.suite_id(spec["last_suite"])
+        ),
+    )
+
+
+def _pin_json(pin: picr.Pin) -> dict:
+    return {
+        "level": pin.level,
+        "binding": pin.binding,
+        "last_refreshed": pin.last_refreshed,
+        "last_suite": (
+            None if pin.last_suite is None else f"0x{pin.last_suite:04x}"
+        ),
+    }
+
+
+def _export_pins(store: picr.PinStore) -> dict:
+    return {peer: _pin_json(pin) for peer, pin in store.iter()}
 
 
 def _policy(spec) -> picr.PinPolicy:
@@ -39,7 +68,31 @@ def _policy(spec) -> picr.PinPolicy:
     )
 
 
+def _config_error_json(exc: picr.ConfigError) -> dict:
+    if isinstance(exc, picr.GlobalMinAboveMax):
+        return {"kind": "GlobalMinAboveMax", "level": exc.level}
+    if isinstance(exc, picr.StaticPinAboveMax):
+        return {"kind": "StaticPinAboveMax", "level": exc.level}
+    if isinstance(exc, picr.ZeroMaxAge):
+        return {"kind": "ZeroMaxAge"}
+    if isinstance(exc, picr.ZeroCapacity):
+        return {"kind": "ZeroCapacity"}
+    raise AssertionError(f"unsupported config error type {type(exc).__name__}")
+
+
 def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
+    if "policy_error" in case:
+        policy_error = case["policy_error"]
+        try:
+            picr.PinStore(_policy(case["policy"]))
+        except picr.ConfigError as exc:
+            tc.assertEqual(_config_error_json(exc), policy_error)
+        else:
+            tc.fail("pin store constructor unexpectedly accepted invalid policy")
+        tc.assertEqual(case["static_pins"], {})
+        tc.assertEqual(case["steps"], [])
+        return
+
     store = picr.PinStore(_policy(case["policy"]))
     for peer, level in case["static_pins"].items():
         store.set_static_pin(peer, level)
@@ -66,19 +119,9 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                 else:
                     tc.assertIsNone(ev)
             elif op == "restore":
-                p = step["pin"]
                 ok = store.restore(
                     step["peer"],
-                    picr.Pin(
-                        level=p["level"],
-                        binding=p["binding"],
-                        last_refreshed=p["last_refreshed"],
-                        last_suite=(
-                            None
-                            if p.get("last_suite") is None
-                            else common.suite_id(p["last_suite"])
-                        ),
-                    ),
+                    _pin_from_json(step["pin"]),
                     step["time"],
                 )
                 tc.assertEqual(ok, expect["ok"])
@@ -93,20 +136,38 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                     expect["binding_expected"],
                 )
             elif op == "check_pins":
-                got = {
-                    peer: {
-                        "level": p.level,
-                        "binding": p.binding,
-                        "last_refreshed": p.last_refreshed,
-                        "last_suite": (
-                            None
-                            if p.last_suite is None
-                            else f"0x{p.last_suite:04x}"
-                        ),
-                    }
-                    for peer, p in store.iter()
-                }
-                tc.assertEqual(got, expect["pins"])
+                tc.assertEqual(_export_pins(store), expect["pins"])
+            elif op == "export_restore":
+                now = step["time"]
+                exported = _export_pins(store)
+                tc.assertEqual(exported, expect["exported"])
+
+                migrated = picr.PinStore(_policy(case["policy"]))
+                for peer, level in case["static_pins"].items():
+                    migrated.set_static_pin(peer, level)
+
+                restore_results = []
+                for peer in sorted(exported):
+                    ok = migrated.restore(
+                        peer, _pin_from_json(exported[peer]), now
+                    )
+                    restore_results.append({"peer": peer, "ok": ok})
+                for item in step["extra_pins"]:
+                    ok = migrated.restore(
+                        item["peer"], _pin_from_json(item["pin"]), now
+                    )
+                    restore_results.append({"peer": item["peer"], "ok": ok})
+                tc.assertEqual(restore_results, expect["restore"])
+
+                outcome = migrated.observe(
+                    step["probe_peer"], _session(step["probe"]), reg
+                )
+                tc.assertEqual(
+                    outcome.verdict.name, expect["verdict"]
+                )
+                common.check_events(tc, expect["events"], outcome.events)
+                tc.assertEqual(_export_pins(migrated), expect["pins"])
+                store = migrated
             else:
                 tc.fail(f"unknown pin vector op {op!r}")
 

@@ -164,6 +164,26 @@
       "name": "D12_min_pq_level_255",
       "hex": "0002ff01001d",
       "error": { "kind": "MinPqLevelOutOfRange", "level": 255 }
+    },
+    {
+      "name": "D13_unsupported_version_zero",
+      "hex": "00000001001d",
+      "error": { "kind": "UnsupportedVersion", "version": 0 }
+    },
+    {
+      "name": "D14_count_field_missing",
+      "hex": "000200",
+      "error": { "kind": "Truncated" }
+    },
+    {
+      "name": "D15_second_suite_missing",
+      "hex": "0002000211ec",
+      "error": { "kind": "Truncated" }
+    },
+    {
+      "name": "D16_duplicate_suite_nonadjacent",
+      "hex": "0002000311ec001d11ec",
+      "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
     }
   ]
 }

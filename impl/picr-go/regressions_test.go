@@ -88,6 +88,75 @@ func newRegressionStore(t *testing.T, policy PinPolicy) *PinStore[string] {
 	return store
 }
 
+func TestDefaultPinnedWeakeningRefusesAndLogIsExplicitOptOut(t *testing.T) {
+	registry := regressionRegistry(t)
+
+	strict := newRegressionStore(t, DefaultPinPolicy())
+	strict.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	before, ok := strict.Pin("peer", 0)
+	if !ok {
+		t.Fatal("hybrid session did not create a pin")
+	}
+	refused := strict.Observe("peer", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	if refused.Verdict != VerdictRefuse {
+		t.Fatalf("default weakened verdict = %v, want Refuse", refused.Verdict)
+	}
+	if !hasEventKind(refused.Events, FindingEvent{Finding: SuiteWeakened{Pinned: 3, Actual: 0}, Action: ActionRefuse}) {
+		t.Fatalf("default weakened events lack SuiteWeakened/Refuse: %#v", eventKinds(refused.Events))
+	}
+	after, ok := strict.Pin("peer", 1)
+	if !ok || after.Level != before.Level || after.Binding != before.Binding || after.LastRefreshed != before.LastRefreshed {
+		t.Fatalf("refused session changed pin: before %#v after %#v ok %v", before, after, ok)
+	}
+	if (after.LastSuite == nil) != (before.LastSuite == nil) {
+		t.Fatalf("refused session changed last-suite presence: before %#v after %#v", before, after)
+	}
+	if after.LastSuite != nil && *after.LastSuite != *before.LastSuite {
+		t.Fatalf("refused session changed last suite: before %#v after %#v", before, after)
+	}
+
+	logPolicy := DefaultPinPolicy()
+	logPolicy.OnWeakened = ActionLog
+	logging := newRegressionStore(t, logPolicy)
+	logging.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	accepted := logging.Observe("peer", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	if accepted.Verdict != VerdictAccept {
+		t.Fatalf("log opt-out weakened verdict = %v, want Accept", accepted.Verdict)
+	}
+	if !hasEventKind(accepted.Events, FindingEvent{Finding: SuiteWeakened{Pinned: 3, Actual: 0}, Action: ActionLog}) {
+		t.Fatalf("log opt-out events lack SuiteWeakened/Log: %#v", eventKinds(accepted.Events))
+	}
+}
+
+func TestMLKEM1024X448RaisesPinAndMLKEM512StaysRefused(t *testing.T) {
+	registry := StandardRegistry()
+	store := newRegressionStore(t, DefaultPinPolicy())
+
+	store.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	if pin, ok := store.Pin("peer", 0); !ok || pin.Level != 3 {
+		t.Fatalf("X25519MLKEM768 did not pin level 3: %#v ok %v", pin, ok)
+	}
+
+	raised := store.Observe("peer", regressionSession(1, suitePointer(GroupMLKEM1024X448), true, false), registry)
+	if raised.Verdict != VerdictAccept {
+		t.Fatalf("MLKEM1024X448 verdict = %v, want Accept", raised.Verdict)
+	}
+	if !equalEventKinds(eventKinds(raised.Events), Raised{From: 3, To: 5}, SuiteChanged{From: regressionHybrid3}) {
+		t.Fatalf("MLKEM1024X448 events = %#v, want Raised 3->5 then SuiteChanged", eventKinds(raised.Events))
+	}
+	if pin, ok := store.Pin("peer", 1); !ok || pin.Level != 5 {
+		t.Fatalf("pin after MLKEM1024X448 = %#v ok %v, want level 5", pin, ok)
+	}
+
+	refused := store.Observe("peer", regressionSession(2, suitePointer(GroupSECP256R1MLKEM512), true, false), registry)
+	if refused.Verdict != VerdictRefuse {
+		t.Fatalf("SecP256r1MLKEM512 after level 5 verdict = %v, want Refuse", refused.Verdict)
+	}
+	if !hasEventKind(refused.Events, FindingEvent{Finding: SuiteWeakened{Pinned: 5, Actual: 1}, Action: ActionRefuse}) {
+		t.Fatalf("SecP256r1MLKEM512 events lack SuiteWeakened/Refuse: %#v", eventKinds(refused.Events))
+	}
+}
+
 func TestPurgeBoundCoversRestoredStaleRecord(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(1, 10))

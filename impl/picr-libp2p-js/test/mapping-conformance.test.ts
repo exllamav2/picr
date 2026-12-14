@@ -10,6 +10,7 @@ import {
   NOISE_PROTOCOL,
   TLS_GROUP_NAME_TO_SUITE,
   TLS_PROTOCOL,
+  UNOBSERVABLE,
   defaultSuiteMapper,
   tlsGroupNameToSuite,
 } from "../src/index.ts";
@@ -78,7 +79,7 @@ test("shared guard mapping matches the default security protocol mapping", () =>
           getNegotiatedGroup: () => "X25519MLKEM768",
         });
         assert.equal(defaultSuiteMapper(row.id, secured), GROUP.X25519_MLKEM768, row.id);
-        assert.equal(defaultSuiteMapper(row.id, fakeSecured()), null, `${row.id} without evidence`);
+        assert.equal(defaultSuiteMapper(row.id, fakeSecured()), UNOBSERVABLE, `${row.id} without evidence`);
         break;
       }
       case "unknown":
@@ -132,6 +133,10 @@ test("shared TLS group aliases exactly match the production name table", () => {
 test("shared transport rows state js browser transports honestly", () => {
   const mapping = vector();
   assert.notEqual(mapping.transportProtocols.length, 0);
+  const ids = new Set(mapping.transportProtocols.map((row) => row.id));
+  for (const required of ["/quic", "/quic-v1", "/webtransport"]) {
+    assert.equal(ids.has(required), true, `missing transport row ${required}`);
+  }
   for (const row of mapping.transportProtocols) {
     assert.equal(row.kind, "tls-negotiated-group");
     for (const implementation of ["rust", "go", "python", "js"]) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  Action,
   InitiatorMalformedError,
   InvalidRoleError,
   MismatchError,
@@ -9,7 +10,10 @@ import {
   ResponderMalformedError,
   Role,
   SuiteRegistry,
+  Verdict,
   classicalSuiteInfo,
+  standardRegistry,
+  GROUP,
   defaultPinPolicy,
   hybridSuiteInfo,
   newOffer,
@@ -17,7 +21,7 @@ import {
   verify,
   verifyAs,
 } from "../src/index.ts";
-import type { AuditEvent, PinPolicy, Session } from "../src/index.ts";
+import type { AuditEvent, Pin, PinPolicy, Session } from "../src/index.ts";
 
 const CLASSICAL = 0x001d;
 const HYBRID1 = 0x0201;
@@ -71,6 +75,71 @@ function thrown(fn: () => unknown): unknown {
   assert.fail("expected an exception");
 }
 
+function findingActions(events: AuditEvent[]): unknown[] {
+  return events.flatMap((event) =>
+    event.kind.kind === "Finding"
+      ? [{ finding: event.kind.finding, action: event.kind.action }]
+      : [],
+  );
+}
+
+test("default pinned weakening refuses and Log is the explicit opt-out", () => {
+  const registry = regressionRegistry();
+
+  const strict = new PinStore(defaultPinPolicy());
+  strict.observe("peer", session(0n, HYBRID3, true, false), registry);
+  const before = strict.pin("peer", 0n);
+  assert.notEqual(before, null);
+  const refused = strict.observe("peer", session(1n, CLASSICAL, true, false), registry);
+  assert.equal(refused.verdict, Verdict.Refuse);
+  assert.deepStrictEqual(findingActions(refused.events), [
+    {
+      finding: { kind: "SuiteWeakened", pinned: 3, actual: 0 },
+      action: Action.Refuse,
+    },
+  ]);
+  assert.deepStrictEqual(strict.pin("peer", 1n), before);
+
+  const logging = new PinStore({ ...defaultPinPolicy(), onWeakened: Action.Log });
+  logging.observe("peer", session(0n, HYBRID3, true, false), registry);
+  const accepted = logging.observe("peer", session(1n, CLASSICAL, true, false), registry);
+  assert.equal(accepted.verdict, Verdict.Accept);
+  assert.deepStrictEqual(findingActions(accepted.events), [
+    {
+      finding: { kind: "SuiteWeakened", pinned: 3, actual: 0 },
+      action: Action.Log,
+    },
+  ]);
+  assert.equal(logging.pin("peer", 1n)?.level, 3);
+});
+
+test("MLKEM1024X448 raises the pin and SecP256r1MLKEM512 stays refused", () => {
+  const registry = standardRegistry();
+  const store = new PinStore(defaultPinPolicy());
+
+  store.observe("peer", session(0n, HYBRID3, true, false), registry);
+  assert.equal(store.pin("peer", 0n)?.level, 3);
+  const raised = store.observe("peer", session(1n, GROUP.MLKEM1024_X448, true, false), registry);
+  assert.equal(raised.verdict, Verdict.Accept);
+  assert.deepStrictEqual(
+    raised.events.map((event) => event.kind),
+    [
+      { kind: "Raised", from: 3, to: 5 },
+      { kind: "SuiteChanged", from: HYBRID3 },
+    ],
+  );
+  assert.equal(store.pin("peer", 1n)?.level, 5);
+
+  const refused = store.observe("peer", session(2n, GROUP.SECP256R1_MLKEM512, true, false), registry);
+  assert.equal(refused.verdict, Verdict.Refuse);
+  assert.deepStrictEqual(findingActions(refused.events), [
+    {
+      finding: { kind: "SuiteWeakened", pinned: 5, actual: 1 },
+      action: Action.Refuse,
+    },
+  ]);
+});
+
 test("purge bound covers restored stale record", () => {
   const registry = regressionRegistry();
   const store = newRegressionStore(regressionPolicy(1, 10n));
@@ -104,6 +173,47 @@ test("purge bound is recomputed after purge", () => {
   assert.notEqual(store.pin("d", 150n), null);
 });
 
+function corruptPin(pin: Pin): void {
+  pin.level = 0;
+  pin.binding = false;
+  pin.lastRefreshed = 999n;
+  pin.lastSuite = HYBRID5;
+}
+
+test("pin restore getter and exports copy state", () => {
+  const store = new PinStore(defaultPinPolicy());
+  const original: Pin = {
+    level: 3,
+    binding: true,
+    lastRefreshed: 0n,
+    lastSuite: HYBRID3,
+  };
+
+  const input: Pin = { ...original };
+  assert.equal(store.restore("peer", input, 0n), true);
+  corruptPin(input);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+
+  const returned = store.pin("peer", 0n);
+  if (returned === null) {
+    assert.fail("restored pin missing");
+  }
+  corruptPin(returned);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+
+  const exported = store.export();
+  assert.equal(exported.length, 1);
+  corruptPin(exported[0][1]);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+
+  const mapped = store.pins().get("peer");
+  if (mapped === undefined) {
+    assert.fail("exported pin missing");
+  }
+  corruptPin(mapped);
+  assert.deepStrictEqual(store.pin("peer", 0n), original);
+});
+
 test("verify reports malformed offers before checking the actual suite", () => {
   const registry = regressionRegistry();
   const valid = newOffer(0, [HYBRID3]);
@@ -132,4 +242,45 @@ test("verifyAs keeps both sides on the same expected suite", () => {
   assert.equal(verifyAs(Role.Responder, responder, initiator, HYBRID5, registry), HYBRID5);
   const invalidRoleError = thrown(() => verifyAs("bad" as Role, initiator, responder, HYBRID5, registry));
   assert.ok(invalidRoleError instanceof InvalidRoleError);
+});
+
+test("unobservable session reads and writes no learned record", () => {
+  const registry = regressionRegistry();
+  const store = new PinStore(defaultPinPolicy());
+  store.observe("peer", session(0n, HYBRID3, true, false), registry);
+  assert.equal(store.pin("peer", 1n)?.level, 3);
+
+  const unobserved: Session = {
+    time: 1n,
+    identityAuthenticated: true,
+    suite: null,
+    bindingVerified: false,
+    unobservable: true,
+  };
+  const outcome = store.observe("peer", unobserved, registry);
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(outcome.events.map((event) => event.kind.kind), ["Finding", "TransportUnobserved"]);
+  assert.equal(store.pin("peer", 1n)?.level, 3);
+  assert.equal(store.pin("peer", 1n)?.lastSuite, HYBRID3);
+});
+
+test("unobservable session cannot claim a suite or binding", () => {
+  const registry = regressionRegistry();
+  const store = new PinStore(defaultPinPolicy());
+  const withSuite: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: HYBRID3,
+    bindingVerified: false,
+    unobservable: true,
+  };
+  assert.ok(thrown(() => store.observe("peer", withSuite, registry)) instanceof TypeError);
+  const withBinding: Session = {
+    time: 0n,
+    identityAuthenticated: true,
+    suite: null,
+    bindingVerified: true,
+    unobservable: true,
+  };
+  assert.ok(thrown(() => store.observe("peer", withBinding, registry)) instanceof TypeError);
 });

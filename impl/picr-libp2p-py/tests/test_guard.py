@@ -7,6 +7,7 @@ picr_libp2p from this package's root.
 
 import sys
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,9 +40,11 @@ class GuardTest(unittest.TestCase):
 
     def test_strip_scenario(self) -> None:
         """Hybrid bound session first, then plain unbound /noise: the
-        strip case. The second session reports SuiteWeakened and
-        BindingLost."""
-        guard = self.make_guard()
+        strip case. With the explicit measurement opt-out, the second
+        session reports SuiteWeakened and BindingLost."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_weakened=picr.Action.Log)
+        )
         peer = "peer-strip"
 
         out = guard.after_handshake(peer, HYBRID, True, True, now=T0)
@@ -156,6 +159,122 @@ class GuardTest(unittest.TestCase):
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.BelowStaticPin, kinds)
 
+    def test_global_floor_refuses_unknown_suite(self) -> None:
+        """A nonzero global floor refuses an authenticated unknown suite."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(global_min_pq_level=1)
+        )
+        peer = "peer-floor-unknown"
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        floor = next(
+            (f for f in findings(out) if isinstance(f, picr.BelowGlobalFloor)),
+            None,
+        )
+        self.assertIsNotNone(floor)
+        self.assertEqual((floor.floor, floor.actual), (1, 0))
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+
+    def test_static_pin_refuses_unknown_suite(self) -> None:
+        """A static pin refuses an authenticated unknown suite."""
+        guard = self.make_guard()
+        peer = "peer-static-unknown"
+        guard.set_static_pin(peer, 3)
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        pinned = next(
+            (f for f in findings(out) if isinstance(f, picr.BelowStaticPin)),
+            None,
+        )
+        self.assertIsNotNone(pinned)
+        self.assertEqual((pinned.pinned, pinned.actual), (3, 0))
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+
+    def test_unknown_suite_action_refuses_session(self) -> None:
+        """The unknown-suite action itself can refuse an unknown suite."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
+        )
+        peer = "peer-action-unknown"
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertTrue(
+            any(
+                isinstance(e.kind, picr.FindingEvent)
+                and isinstance(e.kind.finding, picr.SuiteUnknown)
+                and e.kind.action == picr.Action.Refuse
+                for e in out.events
+            ),
+            out.events,
+        )
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_accepted_unknown_session_consumes_expired_pin(self) -> None:
+        """An accepted unknown session deletes a stale record and, because
+        it is not evidence, does not replace it."""
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = "peer-expiry-unknown"
+        guard.after_handshake(peer, HYBRID, True, False, now=T0)
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertTrue(
+            any(
+                isinstance(e.kind, picr.Expired)
+                and e.kind.level == 3
+                and not e.kind.binding
+                for e in out.events
+            )
+        )
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+        self.assertIsNone(guard.pin(peer, now=T0 + 10))
+        self.assertEqual(guard.export_pins(), ())
+
+
+    def test_refused_unknown_session_preserves_expired_pin(self) -> None:
+        """A refused session changes nothing, so it emits the expiry
+        audit but does not consume the stale learned record."""
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = "peer-expiry-refused"
+        guard.set_static_pin(peer, 3)
+        guard.after_handshake(peer, HYBRID, True, False, now=T0)
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+        out = guard.after_handshake(
+            peer, "/future-security/1.0", True, False, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertTrue(
+            any(
+                isinstance(e.kind, picr.Expired)
+                and e.kind.level == 3
+                and not e.kind.binding
+                for e in out.events
+            )
+        )
+        pinned = next(
+            (f for f in findings(out) if isinstance(f, picr.BelowStaticPin)),
+            None,
+        )
+        self.assertIsNotNone(pinned)
+        self.assertEqual((pinned.pinned, pinned.actual), (3, 0))
+        exported = dict(guard.export_pins())
+        self.assertIn(peer, exported)
+        self.assertEqual(exported[peer].level, 3)
+
     def test_before_dial(self) -> None:
         guard = self.make_guard()
         peer = "peer-dial"
@@ -186,6 +305,43 @@ class GuardTest(unittest.TestCase):
         out = guard.after_handshake("peer-tls2", TLS, True, False, now=T0)
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteUnknown, kinds)
+
+    def test_unreported_tls_group_after_pin_not_refused(self) -> None:
+        """A pin at level 3 from a reported X25519MLKEM768 group survives
+        an unreported /tls/1.0.0 session: it is Unobservable, logged as
+        an unknown suite, neither refused nor refreshed. Default policy."""
+        guard = self.make_guard()
+        peer = "peer-tls-unreported-pin"
+        guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        before = guard.pin(peer, now=T0)
+        self.assertEqual(before.level, 3)
+
+        out = guard.after_handshake(peer, TLS, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+        self.assertTrue(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
+        self.assertEqual(dict(guard.export_pins())[peer], before)
+
+    def test_reported_weaker_group_after_pin_still_refused(self) -> None:
+        """Only an unreported group is exempt: a reported weaker group
+        (X25519) below the learned level 3 is still refused."""
+        guard = self.make_guard()
+        peer = "peer-tls-weaker-pin"
+        guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        out = guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.SuiteWeakened, {type(f) for f in findings(out)})
+        self.assertFalse(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
 
     def test_quic_group_reported(self) -> None:
         """QUIC takes its suite from the negotiated TLS group."""
@@ -265,6 +421,44 @@ class GuardTest(unittest.TestCase):
         fresh = self.make_guard()
         self.assertTrue(fresh.restore_pin(peer, pins[peer], now=T0 + 1))
         self.assertEqual(fresh.before_dial(peer, now=T0 + 1).required_pq_level, 3)
+
+    def test_pin_boundaries_are_immutable(self) -> None:
+        """The guard exposes the core's frozen Pin records without a
+        mutable alias into the store."""
+        guard = self.make_guard()
+        peer = "peer-alias"
+        source = picr.Pin(
+            level=3,
+            binding=True,
+            last_refreshed=T0,
+            last_suite=X25519_MLKEM768,
+        )
+        want = picr.Pin(
+            level=3,
+            binding=True,
+            last_refreshed=T0,
+            last_suite=X25519_MLKEM768,
+        )
+        self.assertTrue(guard.restore_pin(peer, source, now=T0))
+
+        exported = dict(guard.export_pins())[peer]
+        returned = guard.pin(peer, now=T0)
+        self.assertIsNotNone(returned)
+        for label, pin in [
+            ("restore input", source),
+            ("pin getter", returned),
+            ("export", exported),
+        ]:
+            for field, bad in [
+                ("level", 0),
+                ("binding", False),
+                ("last_refreshed", T0 + 999),
+                ("last_suite", X25519),
+            ]:
+                with self.subTest(boundary=label, field=field):
+                    with self.assertRaises(FrozenInstanceError):
+                        setattr(pin, field, bad)
+        self.assertEqual(guard.pin(peer, now=T0), want)
 
     def test_reset_returns_audit_event(self) -> None:
         """reset hands back the Reset event, like the other guards'

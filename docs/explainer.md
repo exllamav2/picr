@@ -50,8 +50,9 @@ them, and compare the result against the suite that actually ran.
 suite the responder also offered, that the shared registry knows, and
 whose post quantum level meets the larger of the two `min_pq_level`
 values. `verify` takes the offers in (initiator, responder) order on
-both sides, so hosts call `verify_as` with their own role and it puts
-them in that order. If the result does not match, the handshake aborts
+both sides. Rust hosts call `verify_binding_as` with their own role;
+it puts the offers in that order and returns the evidence token the pin
+store consumes. If the result does not match, the handshake aborts
 before any application data. Nothing is transmitted as a claim; the selection is
 recomputed, never signalled.
 
@@ -69,8 +70,8 @@ sequenceDiagram
     A->>B: Noise msg 1
     B->>A: msg 2 + responder offer (authenticated)
     A->>B: msg 3 + initiator offer (authenticated)
-    A->>A: verify_as(Initiator, own offer, peer offer, actual)
-    B->>B: verify_as(Responder, own offer, peer offer, actual)
+    A->>A: verify_binding_as(Initiator, own offer, peer offer, actual)
+    B->>B: verify_binding_as(Responder, own offer, peer offer, actual)
     alt offers match what ran
         A->>B: application data
     else stripped or tampered
@@ -95,14 +96,19 @@ remembers two things.
   bound its offer and later shows up without it is the stripped
   extension case.
 
-Each completed session is described to `PinStore::observe` by a
-`Session` record: the time, the suite that actually ran, whether the
-transport authenticated the peer identity, and whether `verify`
-passed. Sessions whose identity was not authenticated read and write
-no per peer state.
+In Rust each completed session is typed evidence:
+`Session::bound(time, binding)` when the binding check passed,
+`Session::unbound(time, suite)` when it did not, or
+`Session::unobservable(time)` when the transport class cannot report
+what ran at all. `PinStore::observe` receives the peer identity in an
+`AuthenticatedPeer` token produced after transport authentication.
+`observe_unauthenticated` handles the remaining sessions, which read and
+write no per peer state. An unobservable session still counts as level 0
+for floors, but it also leaves the learned record unread and unwritten;
+it is host provenance, not a measured downgrade.
 
 After every handshake the store may report findings. Exact names from
-`pin.rs`:
+`impl/picr-core/src/pin.rs`:
 
 | Finding | Meaning |
 |---|---|
@@ -122,12 +128,15 @@ classical while the other runs hybrid. Both offers were authenticated,
 `expected` was satisfied, and flagging it would punish an honest peer.
 Only an unbound session below the level produces `SuiteWeakened`.
 
-By default every learned finding is `Log`, not `Refuse`. Refusing on a
-learned pin breaks connections when a peer legitimately rolls back,
-and libp2p has seen that kind of breakage before
-(libp2p/go-libp2p#142). Prevention is opt in: set `Action::Refuse`, set a static
-pin, or have the dialer put `required_pq_level` into its own offer's
-`min_pq_level` so the handshake itself cannot settle lower.
+For a live learned pin, `SuiteWeakened` is `Refuse` by default: PICR is
+fail-closed after positive evidence rather than silently continuing on a
+weaker session. Unknown-suite and binding-loss findings remain `Log` by
+default. A measurement or migration deployment can explicitly set
+`on_weakened` back to `Action::Log`; operators can also reset a peer
+after a verified honest rollback. Additional prevention comes from a
+static pin, stricter explicit actions, or having the dialer put
+`required_pq_level` into its own offer's `min_pq_level` so the handshake
+itself cannot settle lower.
 
 Pins are not forever. `max_age` (180 days by default) expires a pin
 that has not been refreshed, lazily, the next time the peer is seen.
@@ -142,16 +151,21 @@ This is early research, and the honest limits matter.
   connection since the beginning is indistinguishable from a weak
   peer. This is the HSTS preload problem; static pins are the answer
   for peers that matter.
-- **No real libp2p integration yet.** `picr-core` is pure logic: no
-  cryptography, no I/O, no sockets. It answers `verify` and
-  `observe`; the host transport does the rest.
+- **No upstream libp2p integration or offer carriage yet.** `picr-core`
+  is pure logic: no cryptography, no I/O, no sockets. It answers `verify`
+  and `observe`; the host transport does the rest. Prototype guards exist
+  for the four libp2p stacks below, but no stack carries PICR offers yet,
+  so they cannot produce a verified binding.
 - **No outside review yet.** The design went through several rounds
   of adversarial review (see note 011), but nothing independent has
   looked at it, there is no formal verification, and the design may
   still change.
-- **Detection, not prevention, by default.** Learned findings are
-  logged. Pins only track `pq_level`, so a move between two suites at
-  the same level is invisible. Post expiry findings are best effort.
+- **Prevention is narrow, not universal.** An unbound session below a
+  live learned pin is refused by default; measurement-first deployments
+  can explicitly choose the log-only posture. Unknown-suite and
+  binding-loss findings are still log-only by default. Pins only track
+  `pq_level`, so a move between two suites at the same level is not a
+  downgrade finding. Post-expiry findings are best effort.
 - **Identity is not post quantum.** libp2p peer IDs are classical
   signatures today. PICR protects key exchange against harvest now,
   decrypt later; it does not make identity post quantum.
@@ -173,8 +187,9 @@ against a real hybrid Noise XX handshake. It shows, in order: a clean
 hybrid run that raises the pin; a first contact strip that is
 accepted silently because nothing can catch it; a pinned peer under
 strip, where the bound offer causes a `Mismatch` abort and forcing
-the legacy path produces `SuiteWeakened` and `BindingLost`; the same
-attack refused under `Action::Refuse`; a dialer putting
+the legacy path produces `SuiteWeakened` and `BindingLost` under an
+explicit log-only measurement posture; the same attack refused by the
+default `Action::Refuse` posture; a dialer putting
 `required_pq_level` into `min_pq_level` so the handshake itself
 aborts; bit flips and malformed offers dying in the transport or
 `Offer::decode`; a wrong static key producing `Unauthenticated`; and
@@ -183,10 +198,13 @@ session reports `BindingLost`.
 
 Ports and prototypes:
 
-- `impl/picr-go`: Go port of `picr-core`, run against the same
-  conformance vectors.
-- `impl/picr-libp2p-go`: go-libp2p prototype that puts the learned pin
-  store inside a `sec.SecureTransport` wrapper.
+- `impl/picr-py`, `impl/picr-go`, and `impl/picr-js`: Python, Go, and
+  TypeScript ports of `picr-core`, run against the same conformance
+  vectors and randomized Rust traces.
+- `impl/picr-libp2p-rs`, `impl/picr-libp2p-go`, `impl/picr-libp2p-js`,
+  and `impl/picr-libp2p-py`: prototype guards for the four libp2p
+  stacks. They exercise the learned-floor half over real localhost
+  transports; none is upstream or production ready.
 
 ## Further reading
 
@@ -199,4 +217,5 @@ Ports and prototypes:
 - [Test vectors](../tests/vectors/): language neutral JSON vectors,
   and [vectors.rs](../impl/picr-core/tests/vectors.rs), the Rust
   conformance tests. The spec's section 10 tables are the normative
-  text.
+  text. [Verification and adversarial testing](testing.md) summarizes
+  the wider oracle.

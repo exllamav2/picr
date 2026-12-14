@@ -23,7 +23,11 @@ fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
 }
 
 fn observed_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::default())
+    observed_handle_with_policy(PinPolicy::default())
+}
+
+fn observed_handle_with_policy(policy: PinPolicy) -> PicrHandle {
+    PicrHandle::new(policy)
         .expect("valid policy")
         .with_observe_unguarded_transports(true)
 }
@@ -77,40 +81,14 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm) {
     .expect("connection was not established");
 }
 
-fn assert_suite_unknown(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
-    assert!(
-        events.iter().any(|event| {
-            event.peer == *peer
-                && event.suite.is_none()
-                && matches!(
-                    event.kind,
-                    EventKind::Finding {
-                        finding: Finding::SuiteUnknown,
-                        action: Action::Log
-                    }
-                )
-        }),
-        "expected a logged SuiteUnknown event for {peer}, got {events:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setting_on_static_pin_refuses_quic_before_registration() {
-    let listener_key = identity::Keypair::generate_ed25519();
-    let dialer_key = identity::Keypair::generate_ed25519();
-    let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = observed_handle();
-    let dialer_handle = observed_handle();
-    dialer_handle
-        .set_static_pin(listener_peer, 3)
-        .expect("valid static pin");
-
-    let mut listener = quic_swarm(listener_key, listener_handle);
-    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
-    let address = listen_addr(&mut listener).await;
+async fn dial_error_before_registration(
+    listener: &mut TestSwarm,
+    dialer: &mut TestSwarm,
+) -> String {
+    let address = listen_addr(listener).await;
     dialer.dial(address).expect("dial listener");
 
-    let error = tokio::time::timeout(TIMEOUT, async {
+    tokio::time::timeout(TIMEOUT, async {
         loop {
             tokio::select! {
                 _event = listener.select_next_some() => {}
@@ -129,7 +107,49 @@ async fn setting_on_static_pin_refuses_quic_before_registration() {
         }
     })
     .await
-    .expect("dial did not fail");
+    .expect("dial did not fail")
+}
+
+fn assert_suite_unknown(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
+    assert!(
+        events.iter().any(|event| {
+            event.peer == *peer
+                && event.suite.is_none()
+                && matches!(
+                    event.kind,
+                    EventKind::Finding {
+                        finding: Finding::SuiteUnknown,
+                        action: Action::Log
+                    }
+                )
+        }),
+        "expected a logged SuiteUnknown event for {peer}, got {events:?}"
+    );
+}
+
+fn assert_transport_unobserved(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
+    assert!(
+        events.iter().any(|event| {
+            event.peer == *peer && matches!(event.kind, EventKind::TransportUnobserved)
+        }),
+        "expected a TransportUnobserved event for {peer}, got {events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setting_on_static_pin_refuses_quic_before_registration() {
+    let listener_key = identity::Keypair::generate_ed25519();
+    let dialer_key = identity::Keypair::generate_ed25519();
+    let listener_peer = listener_key.public().to_peer_id();
+    let listener_handle = observed_handle();
+    let dialer_handle = observed_handle();
+    dialer_handle
+        .set_static_pin(listener_peer, 3)
+        .expect("valid static pin");
+
+    let mut listener = quic_swarm(listener_key, listener_handle);
+    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let error = dial_error_before_registration(&mut listener, &mut dialer).await;
 
     assert!(
         error.contains("PICR pin store refused"),
@@ -156,6 +176,46 @@ async fn setting_on_static_pin_refuses_quic_before_registration() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setting_on_global_floor_refuses_quic_before_registration() {
+    let listener_key = identity::Keypair::generate_ed25519();
+    let dialer_key = identity::Keypair::generate_ed25519();
+    let listener_peer = listener_key.public().to_peer_id();
+    let listener_handle = observed_handle();
+    let policy = PinPolicy {
+        global_min_pq_level: 1,
+        ..PinPolicy::default()
+    };
+    let dialer_handle = observed_handle_with_policy(policy);
+
+    let mut listener = quic_swarm(listener_key, listener_handle);
+    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let error = dial_error_before_registration(&mut listener, &mut dialer).await;
+
+    assert!(
+        error.contains("PICR pin store refused"),
+        "expected a PICR refusal in the dial error, got {error}"
+    );
+    let events = dialer_handle.drain_events();
+    assert!(
+        events.iter().any(|event| {
+            event.peer == listener_peer
+                && matches!(
+                    event.kind,
+                    EventKind::Finding {
+                        finding: Finding::BelowGlobalFloor {
+                            floor: 1,
+                            actual: 0
+                        },
+                        action: Action::Refuse
+                    }
+                )
+        }),
+        "expected a refused BelowGlobalFloor event, got {events:?}"
+    );
+    assert_suite_unknown(&events, &listener_peer);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setting_on_floor_zero_accepts_and_logs_unknown() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
@@ -172,10 +232,12 @@ async fn setting_on_floor_zero_accepts_and_logs_unknown() {
     assert!(dialer_handle.pin(&listener_peer).is_none());
     let listener_events = listener_handle.drain_events();
     let dialer_events = dialer_handle.drain_events();
-    assert_eq!(listener_events.len(), 1, "listener observed twice");
-    assert_eq!(dialer_events.len(), 1, "dialer observed twice");
+    assert_eq!(listener_events.len(), 2, "listener observed twice");
+    assert_eq!(dialer_events.len(), 2, "dialer observed twice");
     assert_suite_unknown(&listener_events, &dialer_peer);
     assert_suite_unknown(&dialer_events, &listener_peer);
+    assert_transport_unobserved(&listener_events, &dialer_peer);
+    assert_transport_unobserved(&dialer_events, &listener_peer);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

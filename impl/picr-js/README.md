@@ -17,11 +17,20 @@ or:
 npm test
 ```
 
-Run one differential trace:
+Run one differential trace. `TRACE.json` is a generated file, not a
+file in the repository; from the repository root, generate one and
+replay it with:
 
 ```sh
-node bin/difftest.ts TRACE.json
+cd impl
+cargo run -p picr-core --example gen_traces -- --seed 0 --cases 2 >/tmp/picr-trace.json
+cd picr-js
+node bin/difftest.ts /tmp/picr-trace.json
 ```
+
+The replay prints `ok: 2 pin cases, 30 pin steps, 2 nego expected, 2
+nego verify, 2 decode cases` for that seed. The general usage is
+`node bin/difftest.ts TRACE.json`.
 
 Times and `maxAge` are `bigint` values in the unsigned 64 bit range. Suite ids and PQ levels are integer numbers and are range checked at runtime. Pin stores are keyed by peer identity strings.
 

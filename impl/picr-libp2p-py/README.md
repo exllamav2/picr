@@ -4,9 +4,10 @@ A prototype downgrade guard for py-libp2p, built on the `picr` package
 (`impl/picr-py`). It implements the cross-session half of PICR (spec
 draft v0.2 section 7): for each authenticated peer ID it remembers the
 highest post-quantum level that peer has actually run with us, and
-whether it has ever bound its offer into the handshake. A later session
-below either is a finding, logged by default and refused where the
-policy opts in.
+whether it has ever bound its offer into the handshake. A later unbound
+session below the learned level is refused by default; binding-loss and
+unknown-suite findings are logged unless their separate policy actions
+are tightened.
 
 The guard is pure picr plus a protocol-id mapping; it does not import
 libp2p. The py-libp2p wrappers live in `picr_libp2p/adapter.py` and
@@ -31,15 +32,24 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests import `picr` by `sys.path` from the sibling `impl/picr-py`
-directory, the same way `impl/picr-py/tests/common.py` does. With only
-the stdlib, `test_integration.py` and `test_quic_integration.py` report
+directory, the same way `impl/picr-py/tests/common.py` does. That is a
+local-development arrangement only: the package metadata declares the
+exact `picr==0.2.0a0` alpha dependency needed by a published artifact.
+With only the stdlib, `test_integration.py` and `test_quic_integration.py` report
 `skipped 'py-libp2p not installed'` or the QUIC dependency skip. To run
-them, install py-libp2p into a venv and run with that python:
+them, install the tested py-libp2p and aioquic releases into a venv
+and run with that python:
 
 ```sh
-uv venv venv && uv pip install --python venv/bin/python /path/to/py-libp2p
+uv venv --python 3.12 venv
+uv pip install --python venv/bin/python libp2p==0.8.3 aioquic==1.9.3
 venv/bin/python -m unittest discover -s tests -v
 ```
+
+That exact pair was run from a fresh clone with cryptography 51.0.1:
+all 58 tests passed, including the real in-process Noise and QUIC
+integration tests. The QUIC test skips instead if the installed
+cryptography backend does not support ML-KEM.
 
 ## How it hooks in
 
@@ -281,9 +291,10 @@ or unbound sessions to the same peer are findings.
 
 ## Limits
 
-Detection is the default: learned findings are logged, not refused
-(`PinPolicy(on_weakened=Refuse)` or a static pin turns that into
-prevention). First contact is unprotected by construction. Pins live in
+A live pinned peer that weakens is refused by default; measurement-first
+deployments can explicitly select `PinPolicy(on_weakened=Action.Log)`.
+Unknown-suite and binding-loss findings remain log-only unless separately
+configured. First contact is unprotected by construction. Pins live in
 memory; persist them with `export_pins`/`restore_pin` or protection
 ends at restart. The default clock clamps backwards steps of the system
 clock within one process; a host that persists pins must also supply a
@@ -293,7 +304,8 @@ carries them, and the installed adapter only logs them at INFO, so a
 host that needs a durable audit trail must record them itself. Keying
 by peer ID alone makes a proof on one
 transport a requirement on all of them, which is the point and also an
-availability risk under `Refuse` for peers whose transports differ.
+availability risk under the default `Refuse` posture for peers whose
+transports differ.
 
 QUIC support is prototype-grade. It depends on process-wide patches to
 private aioquic TLS methods, so another library patch or an aioquic

@@ -9,8 +9,11 @@ peer has actually run with us, then log or refuse a later session below
 that floor.
 
 The package uses `impl/picr-js` through the relative `file:../picr-js`
-dependency. It uses erasable TypeScript syntax only, so Node 26 runs the
-`.ts` files directly with type stripping. There is no build step.
+dependency. That keeps local `npm ci` reproducible before `picr-js` is
+published; it is not publishable dependency wiring and must be rewritten
+to the registry version as part of any actual npm publication. The
+package uses erasable TypeScript syntax only, so Node 26 runs the `.ts`
+files directly with type stripping. There is no build step.
 
 ## What it does
 
@@ -25,7 +28,9 @@ Noise or TLS encrypter. After the inner `secureInbound` or
 2. converts that peer id to its string form for the PICR pin store key;
 3. maps the negotiated security protocol id to a PICR suite;
 4. for `/tls/1.0.0`, reads the negotiated TLS key exchange group when the
-   Node runtime and the emitted `@libp2p/tls` object make it reachable;
+   Node runtime and the emitted `@libp2p/tls` object make it reachable, and
+   reports the session as unobservable only when the runtime cannot report
+   a group at all (see below);
 5. calls `PinStore.observe` with `identityAuthenticated: true` and
    `bindingVerified: false`;
 6. puts the audit events in a bounded queue shared through the `Guard`;
@@ -48,7 +53,7 @@ The default protocol mapping is:
 | `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
 | `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
 | `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
-| `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768 |
+| `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768; unobservable (`TransportUnobserved`, no learned-record read or write) only when the runtime cannot report a group (inbound TLS on Node 26); a reported group without a usable name (finite-field DH, non-ephemeral) is level 0 |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
 Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
@@ -75,13 +80,12 @@ prefers it.
 import { createLibp2p } from "libp2p";
 import { tcp } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
-import { Action, defaultPinPolicy } from "picr-js";
+import { defaultPinPolicy } from "picr-js";
 import { Guard, guardedNoise, guardedTls } from "picr-libp2p-js";
 
-const policy = {
-  ...defaultPinPolicy(),
-  onWeakened: Action.Refuse,
-};
+// The default refuses a live pinned peer that weakens. Set
+// onWeakened to Action.Log explicitly for a measurement-only migration.
+const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 
 const node = await createLibp2p({
@@ -149,18 +153,44 @@ On the tested Node v26.13.1 runtime:
 - `getNegotiatedGroup()` does not exist.
 
 Therefore an outbound TLS session can pin level 3, while the inbound side
-of the same honest session reports `suite: null` and receives a
-`SuiteUnknown` audit finding. This asymmetry is a Node 26 reporting limit,
+of the same honest session reports no group. The mapper returns the
+`UNOBSERVABLE` sentinel for that case, and the guard records the session as
+`TransportUnobserved` with `suite: null`, plus a `SuiteUnknown` finding at
+the `onUnknownSuite` action. This asymmetry is a Node 26 reporting limit,
 not evidence that the server ran a weaker group. Node v27 alpha has a
 dual-side `getNegotiatedGroup()` API, but that API is not present in the
 supported Node 26 runtime used here. The wrapper will use it automatically
 if a future runtime provides it.
 
-Setting `onUnknownSuite` to `Action.Refuse` on Node 26 therefore refuses
-every inbound TLS session, including an honest session that negotiated
-X25519MLKEM768. That policy is only safe here for deployments that accept
-inbound TLS lockout until a runtime or upstream API can report the server
-side group.
+An unobservable session is handled as the picr-js core handles it. Global
+floors and static pins still apply, so a session that falls below either
+is refused. The learned pin is neither read nor written, so an inbound TLS
+session without a reported group does not refuse a pinned peer under the
+default policy (`onWeakened: Action.Refuse`). A TLS session that reports a
+recognised group below the learned level is still refused with
+`SuiteWeakened`. A reported group name the mapping does not recognise is
+still an unknown suite (`null`), not unobservable.
+
+Unobservable means the runtime cannot report: no TLS socket, no reporting
+method, a reporting method that throws, or `getEphemeralKeyInfo()` returning
+`null` (the server side). Anything the client socket does report counts as
+a report, because the remote side chooses the group. Node reports a
+finite-field group as `{ type: "DH", size: 2048 }` with no name; that maps
+to `ffdhe2048` (0x0100) through `ffdhe8192` (0x0104), level 0. A
+non-ephemeral exchange is reported as `{}`, an unknown suite at level 0.
+Both are refused with `SuiteWeakened` against a learned pin under the
+default policy. Treating them as unobservable would let the remote side
+dodge a learned pin by choosing such a group.
+
+A consequence of the Node 26 limit: a js-libp2p listener never enforces
+learned pins on inbound `/tls/1.0.0`. Global floors and static pins still
+apply there.
+
+The default policy stays `Action.Refuse` for `onWeakened`. Setting
+`onUnknownSuite` to `Action.Refuse` still refuses every inbound TLS session
+on Node 26, because an unobservable session counts as an unknown suite. Use
+that setting only where inbound TLS lockout is acceptable until a runtime
+or upstream API can report the server side group.
 
 ## Refusal behavior and audit events
 
@@ -271,14 +301,15 @@ persists pins must provide a clock meeting spec section 7.6.
 Pins are keyed by peer identity string alone. Proof on one transport
 becomes a requirement on all transports. That is intentional downgrade
 protection, and it can also refuse an honest peer whose transports differ
-when `onWeakened` is `Action.Refuse`. The operator escape is `reset`.
+because `onWeakened` is `Action.Refuse` by default. The operator escape is
+`reset`, or an explicit `Action.Log` measurement policy.
 
 ## Tests
 
 Run inside this directory:
 
 ```sh
-npm install --ignore-scripts
+npm ci --ignore-scripts
 node --test
 ```
 
@@ -291,12 +322,14 @@ here. Test coverage:
 | TLS dialer observes X25519MLKEM768 and TLS listener reports unknown on Node 26 | Two real js-libp2p nodes over loopback TCP complete TLS and yamux through the wrapper | Nothing |
 | a later Noise-only connection to the same peer is refused with SuiteWeakened | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same listener identity is refused by the dialer guard | Nothing. This is cross-transport evidence, not a claim that hybrid Noise exists |
 | parallel TLS connections share one guard | Eight concurrent real loopback TLS connections to distinct peers share one dialer guard | Nothing |
-| protocol mapping, TLS name mapping, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
+| protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
 
 On the test host, the real TLS client observation was
 `0x11ec` (X25519MLKEM768), and the dialer pin rose to level 3. The real
-TLS server observation on Node v26.13.1 was `suite: null`, producing
-`SuiteUnknown`, for the reason documented above.
+TLS server observation on Node v26.13.1 reported no group, producing
+`TransportUnobserved` and a `SuiteUnknown` finding, for the reason
+documented above. The integration test checks the `TransportUnobserved`
+event.
 
 ## Exact versions
 

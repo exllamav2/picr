@@ -10,10 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
@@ -24,7 +26,9 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	tptu "github.com/libp2p/go-libp2p/p2p/net/upgrader"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
@@ -32,12 +36,14 @@ import (
 )
 
 type config struct {
-	role     string
-	mode     string
-	keyFile  string
-	pinsFile string
-	dial     string
-	timeout  time.Duration
+	role           string
+	mode           string
+	keyFile        string
+	pinsFile       string
+	dial           string
+	registeredFile string
+	onWeakened     string
+	timeout        time.Duration
 }
 
 type readyLine struct {
@@ -97,6 +103,77 @@ type summaryLine struct {
 	Error            string        `json:"error,omitempty"`
 }
 
+var errPicrRefused = errors.New("picr pin store refused session")
+
+type observedSession struct {
+	security protocol.ID
+	suite    *picr.SuiteID
+}
+
+type sessionRecorder struct {
+	mu       sync.Mutex
+	sessions map[peer.ID]observedSession
+}
+
+func newSessionRecorder() *sessionRecorder {
+	return &sessionRecorder{sessions: make(map[peer.ID]observedSession)}
+}
+
+func (r *sessionRecorder) record(peerID peer.ID, security protocol.ID, conn sec.SecureConn) {
+	var suite *picr.SuiteID
+	if value, ok := picrlibp2p.DefaultSuiteMapper(security, conn); ok {
+		copied := value
+		suite = &copied
+	}
+	r.mu.Lock()
+	r.sessions[peerID] = observedSession{security: security, suite: suite}
+	r.mu.Unlock()
+}
+
+func (r *sessionRecorder) lookup(peerID peer.ID) (observedSession, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	session, ok := r.sessions[peerID]
+	return session, ok
+}
+
+type recordingTransport struct {
+	inner    sec.SecureTransport
+	recorder *sessionRecorder
+}
+
+func (t *recordingTransport) ID() protocol.ID {
+	return t.inner.ID()
+}
+
+func (t *recordingTransport) SecureInbound(ctx context.Context, insecure net.Conn, remote peer.ID) (sec.SecureConn, error) {
+	conn, err := t.inner.SecureInbound(ctx, insecure, remote)
+	if err != nil {
+		return nil, err
+	}
+	t.recorder.record(conn.RemotePeer(), t.inner.ID(), conn)
+	return conn, nil
+}
+
+func (t *recordingTransport) SecureOutbound(ctx context.Context, insecure net.Conn, remote peer.ID) (sec.SecureConn, error) {
+	conn, err := t.inner.SecureOutbound(ctx, insecure, remote)
+	if err != nil {
+		return nil, err
+	}
+	t.recorder.record(conn.RemotePeer(), t.inner.ID(), conn)
+	return conn, nil
+}
+
+func recordingConstructor(base picrlibp2p.SecurityConstructor, recorder *sessionRecorder) picrlibp2p.SecurityConstructor {
+	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		inner, err := base(id, key, muxers)
+		if err != nil {
+			return nil, err
+		}
+		return &recordingTransport{inner: inner, recorder: recorder}, nil
+	}
+}
+
 type connectionNotice struct {
 	peer     peer.ID
 	security protocol.ID
@@ -112,6 +189,9 @@ type sessionOutcome struct {
 
 func main() {
 	if err := run(); err != nil {
+		if errors.Is(err, errPicrRefused) {
+			os.Exit(2)
+		}
 		line := errorLine{Type: "error", Implementation: "go", Error: err.Error()}
 		_ = json.NewEncoder(os.Stdout).Encode(line)
 		os.Exit(1)
@@ -129,7 +209,11 @@ func run() error {
 	}
 
 	policy := picr.DefaultPinPolicy()
-	policy.OnWeakened = picr.ActionRefuse
+	if cfg.onWeakened == "log" {
+		policy.OnWeakened = picr.ActionLog
+	} else {
+		policy.OnWeakened = picr.ActionRefuse
+	}
 	guard, err := picrlibp2p.NewGuard(policy)
 	if err != nil {
 		return fmt.Errorf("new guard: %w", err)
@@ -138,7 +222,8 @@ func run() error {
 		return err
 	}
 
-	h, err := newHost(key, guard, cfg.mode)
+	recorder := newSessionRecorder()
+	h, err := newHost(key, guard, cfg.mode, recorder)
 	if err != nil {
 		return err
 	}
@@ -169,31 +254,48 @@ func run() error {
 	defer cancel()
 	var outcome sessionOutcome
 	if cfg.role == "listener" {
-		outcome, err = waitForListenerOutcome(ctx, connected, disconnected)
+		outcome, err = waitForListenerOutcome(ctx, connected)
+		if err == nil && outcome.connected && cfg.registeredFile != "" {
+			err = writeFileAtomic(cfg.registeredFile, []byte(outcome.remote.String()+"\n"), 0o600)
+			if err != nil {
+				err = fmt.Errorf("write listener registration marker: %w", err)
+			}
+		}
 	} else {
-		outcome, err = dialOutcome(ctx, h, cfg.dial, connected)
+		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected, cfg.registeredFile)
 	}
 	if err != nil {
 		return err
 	}
-	return printOutcome(h, guard, cfg, outcome)
+	if err := printOutcome(h, guard, cfg, outcome, recorder); err != nil {
+		return err
+	}
+	if outcome.refused {
+		return errPicrRefused
+	}
+	return nil
 }
 
 func parseFlags() (config, error) {
 	var cfg config
 	flag.StringVar(&cfg.role, "role", "", "listener or dialer")
-	flag.StringVar(&cfg.mode, "mode", "tls", "tls or noise")
+	flag.StringVar(&cfg.mode, "mode", "tls", "tls, noise, or auto")
 	flag.StringVar(&cfg.keyFile, "key-file", "", "private key file")
 	flag.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
 	flag.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
+	flag.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
+	flag.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
 	flag.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flag.Parse()
 
 	if cfg.role != "listener" && cfg.role != "dialer" {
 		return cfg, fmt.Errorf("role must be listener or dialer, got %q", cfg.role)
 	}
-	if cfg.mode != "tls" && cfg.mode != "noise" {
-		return cfg, fmt.Errorf("mode must be tls or noise, got %q", cfg.mode)
+	if cfg.mode != "tls" && cfg.mode != "noise" && cfg.mode != "auto" && cfg.mode != "both" {
+		return cfg, fmt.Errorf("mode must be tls, noise, auto, or both, got %q", cfg.mode)
+	}
+	if cfg.onWeakened != "refuse" && cfg.onWeakened != "log" {
+		return cfg, fmt.Errorf("on-weakened must be refuse or log, got %q", cfg.onWeakened)
 	}
 	if cfg.role == "dialer" && cfg.dial == "" {
 		return cfg, errors.New("dialer requires -dial")
@@ -331,7 +433,7 @@ func exportPins(path string, guard *picrlibp2p.Guard) error {
 	return nil
 }
 
-func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, mode string) (host.Host, error) {
+func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, mode string, recorder *sessionRecorder) (host.Host, error) {
 	options := []libp2p.Option{
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"),
@@ -340,10 +442,16 @@ func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, mode string) (host.Hos
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	}
-	if mode == "tls" {
-		options = append(options, libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)))
-	} else {
-		options = append(options, libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)))
+	switch mode {
+	case "tls":
+		options = append(options, libp2p.Security(libp2ptls.ID, recordingConstructor(picrlibp2p.TLSConstructor(guard), recorder)))
+	case "noise":
+		options = append(options, libp2p.Security(noise.ID, recordingConstructor(picrlibp2p.NoiseConstructor(guard), recorder)))
+	default:
+		options = append(options,
+			libp2p.Security(libp2ptls.ID, recordingConstructor(picrlibp2p.TLSConstructor(guard), recorder)),
+			libp2p.Security(noise.ID, recordingConstructor(picrlibp2p.NoiseConstructor(guard), recorder)),
+		)
 	}
 	h, err := libp2p.New(options...)
 	if err != nil {
@@ -379,10 +487,9 @@ func printReady(h host.Host, cfg config) error {
 	return json.NewEncoder(os.Stdout).Encode(line)
 }
 
-func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
+func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice) (sessionOutcome, error) {
 	select {
 	case notice := <-connected:
-		waitForPeerClose(notice.peer, disconnected, 2*time.Second)
 		return sessionOutcome{
 			remote:    notice.peer,
 			security:  observedSecurity(notice.security),
@@ -408,7 +515,24 @@ func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Du
 	}
 }
 
-func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice) (sessionOutcome, error) {
+func waitForRegisteredFile(ctx context.Context, path string) error {
+	for {
+		_, err := os.Stat(path)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("stat registration marker: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("timed out waiting for listener registration marker: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice, disconnected <-chan peer.ID, registeredFile string) (sessionOutcome, error) {
 	address, err := ma.NewMultiaddr(dial)
 	if err != nil {
 		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
@@ -429,6 +553,9 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 		if errors.As(err, &refusal) {
 			outcome.refused = true
 			outcome.security = observedSecurity(refusal.Protocol)
+		} else if strings.Contains(outcome.errText, "picr pin store refused session") {
+			outcome.refused = true
+			outcome.security = protocolFromRefusalText(outcome.errText)
 		}
 		return outcome, nil
 	}
@@ -445,7 +572,32 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 	if len(conns) != 0 {
 		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
+	if registeredFile != "" {
+		if err := waitForRegisteredFile(ctx, registeredFile); err != nil {
+			return sessionOutcome{}, err
+		}
+	} else {
+		waitForPeerClose(info.ID, disconnected, 2*time.Second)
+	}
 	return outcome, nil
+}
+
+func protocolFromRefusalText(text string) *protocol.ID {
+	marker := "negotiated as "
+	start := strings.Index(text, marker)
+	if start < 0 {
+		return nil
+	}
+	tail := text[start+len(marker):]
+	end := strings.IndexAny(tail, ":) \t\r\n")
+	if end < 0 {
+		end = len(tail)
+	}
+	value := protocol.ID(strings.TrimSpace(tail[:end]))
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func observedSecurity(security protocol.ID) *protocol.ID {
@@ -455,7 +607,7 @@ func observedSecurity(security protocol.ID) *protocol.ID {
 	return &security
 }
 
-func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sessionOutcome) error {
+func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sessionOutcome, recorder *sessionRecorder) error {
 	events := guard.DrainEvents()
 	var observed *picr.SuiteID
 	for _, event := range events {
@@ -466,6 +618,14 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 		if event.Peer == outcome.remote && event.Suite != nil {
 			suite := *event.Suite
 			observed = &suite
+		}
+	}
+	if observed == nil {
+		if session, ok := recorder.lookup(outcome.remote); ok {
+			observed = session.suite
+			if outcome.security == nil {
+				outcome.security = observedSecurity(session.security)
+			}
 		}
 	}
 	var pin *pinLine

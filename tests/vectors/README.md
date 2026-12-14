@@ -1,10 +1,11 @@
 # Conformance vectors
 
-Language neutral test vectors for PICR, exported from spec draft v0.2
-section 10. The Python, Go and TypeScript ports run the same cases.
-`impl/picr-core/tests/json_vectors.rs` checks every case here against
-the Rust reference code, so the JSON cannot drift from
-`impl/picr-core/src`.
+Language neutral test vectors for PICR. The core vectors are exported
+from spec draft v0.2 section 10, and the Python, Go and TypeScript ports
+run the same cases. `impl/picr-core/tests/json_vectors.rs` checks every
+core case here against the Rust reference code, so the JSON cannot drift
+from `impl/picr-core/src`. The guard mapping oracle is shared by the
+four libp2p guard prototypes.
 
 These vectors cover the offer record and the pin store: encoding,
 decode rejections, the `expected`/`verify` negotiation check, and the
@@ -35,32 +36,88 @@ Two arrays.
 - `decode_reject`: cases for `Offer::decode`. Fields: `name`, `hex`
   (the input bytes as lowercase hex, no `0x` prefix), and `error`.
 
+## clienthello.json
+
+Test-only decode/rewrite oracle for the TLS ClientHello parser used by the
+loopback MITM harness. It is not a PICR core wire format and the four core
+ports do not implement it. Inputs are TLS record payloads containing exactly
+one handshake message; the five-byte TLS record header is outside the input.
+Each case has `name`, `hex`, `comment`, and `expect`. The file-level
+provenance is `asserted`: these are synthetic structure oracles, not captured
+or production key material.
+
+- `expect.ok` compares the exact rewritten handshake hex plus the original
+  and retained `supported_groups`/`key_share` group metadata.
+- `expect.error.kind` compares the exact stable `ClientHelloError.kind`.
+
+The cases cover malformed, truncated, and oversized handshake envelopes;
+fixed-field truncation and invalid vector lengths; extension header/body
+truncation and duplicates; malformed or duplicate `supported_groups`;
+missing classical fallback; malformed or duplicate key-share entries; shares
+not advertised in `supported_groups` or out of its preference order; exact
+X25519 boundaries; exact X25519MLKEM768 hybrid key boundaries around the
+required 1184+32=1216 bytes (ML-KEM first, then X25519); pure MLKEM768
+boundaries; and an oversized TLS plaintext record. Correct-length
+non-canonical ML-KEM encapsulation-key encodings are rejected through the
+FIPS 203 modulus check. A valid empty `client_shares` vector is preserved:
+it is a HelloRetryRequest signal, not a share to strip. Every error kind
+produced by the parser has at least one vector. Unknown or GREASE groups
+remain extensibility input: their key-share bytes may have any nonzero
+length.
+
+## multistream_decode.json
+
+Test-only frame decoder oracle for the multistream-select framing used by
+the same MITM harness. Inputs are a stream prefix containing one
+length-delimited frame. Its provenance is likewise `asserted` synthetic
+structure. Success cases compare exact payload bytes; error cases compare
+exact `MultistreamDecodeError.kind` values. The cases cover the valid
+4096-byte maximum, empty streams, unterminated, non-minimal, and overlong
+varints, zero-length frames, the first oversized length, very large varints,
+and truncated frame bodies.
+
 ## nego.json
 
 Two arrays, `expected` (for `expected`) and `verify` (for `verify`).
 Each case has `name`, `initiator` and `responder` objects of
 `{"min_pq_level", "suites"}`, and `verify` cases also have `actual`
 (the suite id the transport claims to have negotiated). `result` is
-either `{"ok": "<suite id>"}` or `{"error": {...}}`.
+either `{"ok": "<suite id>"}` or `{"error": {...}}`. Like pin-store
+cases, experiment-derived negotiation cases may carry a provenance
+object; runners ignore it when comparing behavior.
 
 ## pin.json
 
 Pin store vectors have a top level `registry` array and a `cases`
 array. The registry uses the standard suite table plus private use
 suite `0xfe00`. Each case has `name`, `comment`, `policy`,
-`static_pins`, and `steps`.
+`static_pins`, and `steps`. Cases added for an implementation
+experiment may also carry `provenance`, an object with `kind` and
+`source`. `kind` uses the guard-mapping vocabulary: `observed` means
+the row came from a live cryptographic measurement and `asserted`
+means it is a deliberate oracle for documented semantics. The current
+pin-store provenance rows are asserted oracles; they describe why the
+scenario matters but do not change replay.
 
 `policy` always has `global_min_pq_level`, `on_weakened`,
 `on_binding_lost`, `on_unknown_suite`, `max_age`, and `capacity`.
 The three action fields are `"Log"` or `"Refuse"`. `static_pins`
-maps a peer name to a required PQ level.
+maps a peer name to a required PQ level. Generated invalid-policy
+edge cases additionally carry `policy_error`, the exact store
+constructor error object (for example `{"kind":"ZeroMaxAge"}` or
+`{"kind":"ZeroCapacity"}`). When `policy_error` is present,
+`static_pins` must be empty, `steps` must be empty, and a replay
+must compare the constructor error exactly instead of building a
+store.
 
 Each step is one operation:
 
 - `observe` has `peer`, `session`, and `expect`. A session has `time`,
   `identity_authenticated`, `suite` (a suite id string or `null`), and
-  `binding_verified`. `expect` has `verdict` (`"Accept"` or `"Refuse"`)
-  and the exact ordered `events` list.
+  `binding_verified`. The optional `"unobservable": true` marks a
+  session whose transport cannot report evidence: `suite` must then be
+  `null` and `binding_verified` must be `false`. `expect` has `verdict`
+  (`"Accept"` or `"Refuse"`) and the exact ordered `events` list.
 - `reset` has `peer`, `time`, and `expect.events`.
 - `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
   `level`, `binding`, `last_refreshed`, and optionally `last_suite`
@@ -71,14 +128,29 @@ Each step is one operation:
   records, including records that are stale but not yet deleted. Each
   record carries `level`, `binding`, `last_refreshed`, and
   `last_suite` (a suite id or `null`).
+- `export_restore` has `time`, `probe_peer`, `probe` (a session in the
+  same shape as `observe`), and `extra_pins`, an ordered array of
+  `{"peer", "pin"}` records. The replay exports the current store,
+  creates an empty store with the case's policy and static pins, restores
+  the exported records in peer-name order followed by `extra_pins` in
+  array order, observes `probe_peer` with `probe`, and continues the case
+  with the migrated store. `expect.exported` is the exact pre-migration
+  export, `expect.restore` is the ordered array of `{"peer", "ok"}`
+  results, `expect.verdict` and `expect.events` are the probe outcome,
+  and `expect.pins` is the exact post-probe store contents. The generated
+  differential corpus uses this step for persistence migrations and for
+  hostile imports with registry-unknown `last_suite` values,
+  level-inconsistent suite trails, already-stale records, and enough new
+  peers to exceed capacity. The fixed vector files do not currently use
+  `export_restore`; it is generated by the randomized differential corpus.
 
 Event objects carry `peer`, `kind`, and the fields for that kind.
 Finding events also carry `finding` and `action`, plus `floor` and
 `actual`, `pinned` and `actual`, or `prior` and `actual` when the
 finding has them. Other kinds are `Raised` (`from`, `to`),
 `BindingPinned`, `SuiteChanged` (`from`, a suite id), `Expired`
-(`level`, `binding`), `Reset` (`level`, `binding`), `StoreFull`, and
-`Unauthenticated`. Every event also
+(`level`, `binding`), `Reset` (`level`, `binding`), `StoreFull`,
+`Unauthenticated`, and `TransportUnobserved`. Every event also
 carries `time`, `suite` (a suite id or `null`), and
 `binding_verified`, matching the remaining audit event fields, and
 replays compare them. Session triggered events copy the session's
@@ -87,7 +159,16 @@ purge expiry, reset) carry the maintenance time, `null` suite, and
 `binding_verified` false. In `pin.json` the metadata fields are
 required on every event: the Rust runner rejects an event that lacks
 them, so the file cannot regress. The generated differential traces
-also record them.
+also record them; Rust's `gen_traces` emits unobservable sessions only
+under its `--unobservable` flag. `TransportUnobserved` events carry
+only the common metadata fields.
+
+Legacy note for typed implementations: a session with
+`binding_verified: true` and no registry-known `suite` makes a claim
+the typed evidence API cannot represent. Ports using the typed API
+translate such a session to an unbound one and compare expected
+events with `binding_verified` rewritten to `false`; the legacy claim
+is recorded as dropped input, not as a produced event.
 
 One capacity purge can expire several records in a single scan. Those
 `Expired` events are simultaneous victims of one hash table scan and
@@ -96,6 +177,53 @@ consecutive run of `Expired` events in one step's list is
 canonicalized by sorting on (peer, time, suite, binding_verified,
 level, binding). The trace generator records the run in canonical
 order and each replay canonicalizes its own events the same way.
+
+## pin_adversarial.json
+
+Adversarial pin-store cases for `last_suite`, `SuiteChanged`, restore
+trust boundaries, expiry, capacity, audit suppression, truncated evidence
+(missing or registry-unknown suite binding claims), replayed evidence, and
+reordered equal-time evidence. The file uses the same step and event
+format as `pin.json`. These cases document and pin behavior the spec
+already accepts; they are conformance regression vectors, not new wire
+requirements. Each core port has a thin runner for this file. The
+invariants these cases protect are summarized in
+[../../docs/testing.md](../../docs/testing.md).
+
+## guard_mapping.json
+
+Shared conformance oracle for the libp2p guard prototypes. It is not a
+core pin-store vector: it records how security protocol ids, QUIC-family
+transport ids, and TLS group names map to PICR suite evidence.
+
+- `securityProtocols` covers fixed protocol-id rows
+  (`/noise` and the hybrid Noise ids) and the `/tls/1.0.0` row whose
+  suite must come from the negotiated TLS group when the runtime reports
+  one.
+- `transportProtocols` covers transports such as QUIC that bypass the
+  security-upgrade interface. Their per-implementation `support` cells
+  are honest capability statements (for example Rust's
+  `opt-in-unobservable` and JavaScript's `unguarded` browser rows), not
+  permission to guess a suite. An `unguarded` row is inventory of a
+  bypassing transport; it does not require a production mapping key in
+  that implementation.
+- `tlsGroups` maps runtime TLS group names to IANA suite ids. Only a
+  runtime that reports names uses this alias table; runtimes that report
+  numeric IANA codepoints pass them through directly. In both cases the
+  suite registry, not this mapping table, decides whether the suite is
+  known and what PQ credit it has.
+- `unknownExamples` names protocol ids and TLS group names that must
+  remain unknown.
+- `provenance` distinguishes observed per-session cryptographic evidence
+  from identifier or specification assertions.
+
+Every guard test suite checks the vector in both directions where a
+production mapping exists: security-protocol rows must match production
+behavior, production security-protocol rows must be present, transport
+support cells must match the implementation's honest capability, TLS
+name aliases in the vector and the production name table must match
+exactly, and `unknownExamples` inputs must not receive a fixed protocol
+or alias mapping.
 
 ## Formats
 
@@ -113,18 +241,46 @@ order and each replay canonicalizes its own events the same way.
 store, negotiation, and offer decode cases in the formats above with
 `impl/picr-core/examples/gen_traces.rs`, records what the Rust code
 does, and replays them through the Python port
-(`impl/picr-py/tests/test_differential.py`) and the Go port
-(`impl/picr-go/cmd/picr-difftest`). Pin cases where one purge expires
+(`impl/picr-py/tests/test_differential.py`), the Go port
+(`impl/picr-go/cmd/picr-difftest`), and the TypeScript port
+(`impl/picr-js/bin/difftest.ts`). Every generated pin case includes at
+least one `export_restore` migration; extra migrations are added
+randomly. Pin cases where one purge expires
 several records are kept; the simultaneous `Expired` run is
 canonicalized as described above. Each case also records a
 `time_mode`: `small` keeps times below a few thousand,
 `near_u64_max` places `now`, `max_age`, and `last_refreshed` near
 2^64 - 1 to exercise the saturating arithmetic and the purge bound,
-and `backward` makes the clock step backwards much more often. Each
-`decode` entry has `hex` and `result`; `result` is either the decoded
-offer fields
-(`version`, `min_pq_level`, and `suites`) or an `OfferError` object.
-The decode inputs cycle through fully random byte strings, single bit
-flips in valid encodings, truncations, trailing bytes, wrong versions,
-zero and oversized suite counts, duplicate suites, and out of range
-minimum PQ levels. CI runs 20 seeds of 200 cases.
+and `backward` makes the clock step backwards much more often.
+Every fifth generated pin case instead uses `edge_values` and an
+`edge_mode` label. Edge-value cases are scripted rather than random:
+`zero_max_age_rejected` and `zero_capacity_rejected` compare exact
+constructor errors; the clock modes hit 0, 1, the u32 and u53
+boundaries (including 2^53 + 1, the first positive integer outside
+JavaScript's exact Number range), and the end of u64 for `now`,
+`last_refreshed`, and `max_age`; `backward_clock` moves time in
+reverse; `capacity_one` forces same-peer replacement, new-peer
+rejection, and exact-expiry purging in a one-record store;
+`floor_min`/`floor_max` compare levels 0 and 5 at equality and one
+below; `duplicate_peers` repeats restore entries for one peer,
+including inside `export_restore`; `peer_id_extremes` uses an empty
+peer id and a peer id over four thousand characters long;
+`restore_boundary` checks equality, future times, impossible levels,
+and u64 endpoints; and `expiry_exact_boundary` checks one second
+before and exactly at expiry. Every fifth generated negotiation case
+likewise carries an `edge_mode` label and uses deterministic offers
+covering minimum/maximum floors, unknown suite ids 0x0000 and
+0xffff, exact 64/65 suite-count boundaries, minimum PQ levels 6 and
+255, duplicate boundary suite ids, unknown-suite skipping, and a
+verify-time mismatch whose actual suite is 0xffff. Each
+`decode` entry has `hex`, `mutation`, and `result`; `mutation` is the
+generator's label for the byte-level mutation class, and `result` is
+either the decoded offer fields (`version`, `min_pq_level`, and
+`suites`) or an `OfferError` object. The decode inputs cycle through
+fully random byte strings, single and multiple bit flips in valid
+encodings, body and header truncations, trailing bytes, wrong versions,
+zero, inflated, and deflated suite-count fields, duplicate suites,
+valid suite orders that are not numeric sorted order, an oversized
+count prefix without its body, fully materialized 65- and 255-entry
+oversized offers, a valid exact 64-entry boundary offer, and out of
+range minimum PQ levels. CI runs 20 seeds of 200 cases.

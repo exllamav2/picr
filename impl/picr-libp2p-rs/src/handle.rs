@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libp2p::PeerId;
 use picr_core::{
-    AuditEvent, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId, SuiteRegistry, Time, group,
+    AuditEvent, AuthenticatedPeer, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId,
+    SuiteRegistry, Time, group,
 };
 
 use crate::SessionEvidence;
@@ -106,9 +107,9 @@ impl PicrHandle {
     /// Opt in to pin-store observation for authenticated transports that
     /// bypass the security-upgrade wrapper but cannot report their suite.
     /// This is off by default because it is a policy change: a nonzero
-    /// global floor or static pin refuses those sessions; a learned pin
-    /// produces `SuiteUnknown` and `SuiteWeakened`; and an unknown suite
-    /// never creates or refreshes positive evidence.
+    /// global floor or static pin refuses those sessions; the store emits
+    /// `SuiteUnknown` plus `TransportUnobserved`; and the unobservable
+    /// session never reads, creates, refreshes or consumes a learned pin.
     ///
     /// The QUIC transport constructor in this crate reads this setting.
     /// Configure it before cloning the handle into transports.
@@ -226,14 +227,25 @@ impl PicrHandle {
     /// Observe one authenticated session whose transport cannot report a
     /// key-exchange suite. Use this only after the transport itself has
     /// authenticated `peer`; never use it for plaintext or self-described
-    /// identities. The session is recorded unbound because no current
-    /// rust-libp2p bypassing transport carries and verifies PICR offers.
+    /// identities. The session is recorded unobservable because quinn
+    /// cannot report which key exchange group ran. The method name is the
+    /// original guard API: in typed-evidence terms this is not a measured
+    /// unknown suite, it is evidence the transport could not observe.
     ///
-    /// Call this exactly once per session. The suite is `None`, so the
-    /// store treats the session as level 0 and reports `SuiteUnknown`,
-    /// but the session cannot create or refresh a learned pin.
+    /// Call this exactly once per session. The store counts the session
+    /// as level 0 for floors and reports `SuiteUnknown` plus a
+    /// `TransportUnobserved` marker, but it never reads or writes the
+    /// peer's learned record for it.
     pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
-        self.observe_suite(peer, None)
+        let session = picr_core::Session::unobservable(self.now());
+        let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+            .expect("the QUIC handshake authenticated this peer");
+        let mut shared = lock(&self.shared);
+        let outcome = shared
+            .store
+            .observe(&authenticated, &session, &self.registry);
+        shared.events.extend(outcome.events.iter().cloned());
+        outcome
     }
 
     pub(crate) fn observe<E>(
@@ -249,17 +261,18 @@ impl PicrHandle {
     }
 
     fn observe_suite(&self, peer: &PeerId, suite: Option<SuiteId>) -> picr_core::Outcome<PeerId> {
-        let session = Session {
-            time: self.now(),
-            identity_authenticated: true,
-            suite,
-            // rust-libp2p 0.57.1 does not carry PICR offers in Noise,
-            // TLS or QUIC and does not surface a verification result. No
-            // binding exists for this wrapper to report.
-            binding_verified: false,
-        };
+        // The inner Noise, TLS or QUIC upgrade returned this peer identity
+        // only after authenticating it. rust-libp2p 0.57.1 does not carry
+        // PICR offers in those handshakes and does not surface a
+        // verification result, so the session evidence is necessarily
+        // unbound.
+        let session = Session::unbound(self.now(), suite);
+        let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
+            .expect("the inner libp2p security upgrade authenticated this peer");
         let mut shared = lock(&self.shared);
-        let outcome = shared.store.observe(peer, &session, &self.registry);
+        let outcome = shared
+            .store
+            .observe(&authenticated, &session, &self.registry);
         shared.events.extend(outcome.events.iter().cloned());
         outcome
     }
@@ -429,14 +442,28 @@ mod tests {
             assert_eq!(hex_suite(row["suite"].as_str().expect("suite")), suite);
         }
 
-        for row in json["transportProtocols"]
+        let rows = json["transportProtocols"]
             .as_array()
-            .expect("transport protocol rows")
-        {
+            .expect("transport protocol rows");
+        assert!(!rows.is_empty(), "transport protocol rows are empty");
+        let ids: HashSet<&str> = rows
+            .iter()
+            .map(|row| row["id"].as_str().expect("transport protocol id"))
+            .collect();
+        for required in ["/quic", "/quic-v1", "/webtransport"] {
+            assert!(ids.contains(required), "missing transport row {required}");
+        }
+        for row in rows {
             assert_eq!(row["kind"], "tls-negotiated-group");
+            let id = row["id"].as_str().expect("transport protocol id");
+            let expected = match id {
+                "/quic" | "/quic-v1" => "opt-in-unobservable",
+                "/webtransport" => "unguarded",
+                other => panic!("unreviewed Rust support row for {other}"),
+            };
             assert_eq!(
-                row["support"]["rust"], "opt-in-unknown",
-                "Rust QUIC support must honestly report unknown-only observation"
+                row["support"]["rust"], expected,
+                "Rust support state for {id}"
             );
         }
     }
@@ -507,6 +534,217 @@ mod tests {
     }
 
     #[test]
+    fn pin_persistence_boundaries_do_not_alias_store_state() {
+        fn corrupt(pin: &mut Pin) {
+            pin.level = 0;
+            pin.binding = false;
+            pin.last_refreshed = T0 + 999;
+            pin.last_suite = Some(group::X25519);
+        }
+
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let original = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: T0,
+            last_suite: Some(group::X25519_MLKEM768),
+        };
+
+        let mut input = original;
+        assert!(handle.restore_pin(peer, input));
+        corrupt(&mut input);
+        assert_eq!(handle.pin(&peer), Some(original));
+
+        let mut returned = handle.pin(&peer).expect("restored pin is live");
+        corrupt(&mut returned);
+        assert_eq!(handle.pin(&peer), Some(original));
+
+        let mut exported = handle.export_pins().remove(0).1;
+        corrupt(&mut exported);
+        assert_eq!(handle.pin(&peer), Some(original));
+    }
+
+    #[test]
+    fn accepted_unknown_session_consumes_expired_pin() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let now = Arc::new(AtomicU64::new(T0));
+        let clock_now = Arc::clone(&now);
+        let handle = PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(move || clock_now.load(Ordering::Relaxed));
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+
+        now.store(T0 + 10, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Expired {
+                level: 3,
+                binding: false
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(
+            handle.pin(&peer).is_none(),
+            "accepted unknown session must consume the expired pin"
+        );
+        assert!(handle.export_pins().is_empty());
+    }
+
+    #[test]
+    fn refused_unknown_session_preserves_expired_pin() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let now = Arc::new(AtomicU64::new(T0));
+        let clock_now = Arc::clone(&now);
+        let handle = PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(move || clock_now.load(Ordering::Relaxed));
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+        handle.set_static_pin(peer, 3).expect("valid static pin");
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+
+        now.store(T0 + 10, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Expired {
+                level: 3,
+                binding: false
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::BelowStaticPin {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        let exported = handle.export_pins();
+        assert_eq!(
+            exported
+                .iter()
+                .find(|(exported_peer, _)| exported_peer == &peer)
+                .map(|(_, pin)| pin.level),
+            Some(3),
+            "refused session must not consume the expired record"
+        );
+    }
+
+    #[test]
+    fn unobservable_session_neither_consumes_nor_refreshes_expired_pin() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let now = Arc::new(AtomicU64::new(T0));
+        let clock_now = Arc::clone(&now);
+        let handle = PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(move || clock_now.load(Ordering::Relaxed));
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let original = handle
+            .export_pins()
+            .into_iter()
+            .find(|(exported_peer, _)| exported_peer == &peer)
+            .map(|(_, pin)| pin)
+            .expect("hybrid session creates a pin");
+
+        now.store(T0 + 10, Ordering::Relaxed);
+        let outcome = handle.observe_unknown_suite(&peer);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
+        );
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::Expired { .. })),
+            "unobservable evidence must not trigger lazy expiry: {:?}",
+            outcome.events
+        );
+        let exported = handle.export_pins();
+        assert_eq!(
+            exported
+                .iter()
+                .find(|(exported_peer, _)| exported_peer == &peer)
+                .map(|(_, pin)| *pin),
+            Some(original),
+            "unobservable evidence must leave the expired record untouched"
+        );
+    }
+
+    #[test]
+    fn unreported_tls_group_is_unknown_below_global_floor() {
+        let policy = PinPolicy {
+            global_min_pq_level: 1,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let outcome = handle.observe(&peer, "/tls/1.0.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::BelowGlobalFloor {
+                    floor: 1,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(handle.pin(&peer).is_none());
+    }
+
+    #[test]
     fn unknown_protocol_reports_unknown_suite() {
         let handle = handle(PinPolicy::default());
         let peer = PeerId::random();
@@ -518,6 +756,28 @@ mod tests {
             EventKind::Finding {
                 finding: Finding::SuiteUnknown,
                 ..
+            }
+        )));
+        assert!(handle.pin(&peer).is_none());
+    }
+
+    #[test]
+    fn unknown_suite_action_refuses_session() {
+        let policy = PinPolicy {
+            on_unknown_suite: Action::Refuse,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Refuse
             }
         )));
         assert!(handle.pin(&peer).is_none());

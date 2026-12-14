@@ -115,6 +115,10 @@ const (
 	GroupSECP256R1MLKEM768  SuiteID = 0x11eb
 	GroupX25519MLKEM768     SuiteID = 0x11ec
 	GroupSECP384R1MLKEM1024 SuiteID = 0x11ed
+	GroupSECP256R1MLKEM512  SuiteID = 0x11e9
+	GroupMLKEM512X25519     SuiteID = 0x11ea
+	GroupCurveSM2MLKEM768   SuiteID = 0x11ee
+	GroupMLKEM1024X448      SuiteID = 0x11ef
 	GroupPrivateUseStart    SuiteID = 0xfe00
 	GroupPrivateUseEnd      SuiteID = 0xfeff
 )
@@ -122,7 +126,7 @@ const (
 // StandardRegistryVersion is the version of StandardRegistry. It is
 // bumped whenever an entry is added. Entries are never changed or
 // removed.
-const StandardRegistryVersion uint16 = 1
+const StandardRegistryVersion uint16 = 2
 
 // StandardRegistry returns the standard table: every assigned TLS group
 // PICR knows, with the NIST category of its ML-KEM component (512 is 1,
@@ -140,6 +144,10 @@ func StandardRegistry() *SuiteRegistry {
 		{ID: GroupSECP256R1MLKEM768, Info: HybridSuiteInfo(3)},
 		{ID: GroupX25519MLKEM768, Info: HybridSuiteInfo(3)},
 		{ID: GroupSECP384R1MLKEM1024, Info: HybridSuiteInfo(5)},
+		{ID: GroupSECP256R1MLKEM512, Info: HybridSuiteInfo(1)},
+		{ID: GroupMLKEM512X25519, Info: HybridSuiteInfo(1)},
+		{ID: GroupCurveSM2MLKEM768, Info: HybridSuiteInfo(3)},
+		{ID: GroupMLKEM1024X448, Info: HybridSuiteInfo(5)},
 	}}
 }
 

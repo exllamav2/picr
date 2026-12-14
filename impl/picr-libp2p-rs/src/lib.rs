@@ -7,9 +7,9 @@
 //! when the store returns `Refuse`.
 //!
 //! No current rust-libp2p release carries PICR offers in its security
-//! handshake, so every session is observed with `binding_verified` set
-//! to false. The per-handshake PICR check needs upstream libp2p-noise
-//! changes and is deliberately not emulated here.
+//! handshake, so every session is observed as `Session::unbound`. The
+//! per-handshake PICR check needs upstream libp2p-noise changes and is
+//! deliberately not emulated here.
 
 mod evidence;
 mod handle;

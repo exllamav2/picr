@@ -49,17 +49,30 @@ are observed, the summary reports JSON null for security.
 
 The TLS suite is read from the completed TLS session: `CurveID` in Go and
 `negotiated_key_exchange_group()` in rustls. Plain Noise has a fixed X25519
-suite in the guard mapping. The summary `observed_suite` is copied only from
-an audit event carrying that evidence. It is null when no such audit event
-exists, never invented from the configured mode. Current Go and rustls
-defaults both prefer X25519MLKEM768, so the expected TLS group is `0x11ec`.
-If an operator disables hybrid key exchange, for example with Go's
+suite in the guard mapping. The helpers record that completed-session
+evidence independently of audit emission so classical sessions can be
+measured even though level-0 evidence creates neither a pin nor an audit
+event. The summary `observed_suite` is therefore either copied from an
+audit event carrying that evidence or, when no audit event exists, taken
+from the same completed-session suite measurement given to the guard. It is
+never invented from the configured mode. Current Go and rustls defaults
+both prefer X25519MLKEM768, so the expected TLS group is `0x11ec`. If an
+operator disables hybrid key exchange, for example with Go's
 `GODEBUG=tlsmlkem=0`, the honest result will be a different group and this
 strict check will fail.
 
 This harness does not test PICR offer binding. Neither libp2p stack has a
 PICR offer carrier or verification result yet, so both guards honestly
 report `binding_verified` as false.
+
+On a successful TLS connection the two helpers coordinate shutdown with a
+loopback-test registration marker file. The listener writes the marker only
+after its swarm has registered the connection, then prints its summary and
+exits. The dialer keeps the connection open until that marker appears, so
+its exit cannot tear down an in-progress listener registration on a loaded
+machine. The file is harness synchronization only; it carries no protocol
+evidence. When the helpers are run manually without `--registered-file`,
+they fall back to the older brief wait for connection close.
 
 ## How to run
 
@@ -113,6 +126,12 @@ loopback multiaddr ending in `/p2p/<peer>`. Each `audit` line is one PICR
 audit event. A `summary` line contains the connected or refused outcome,
 the security protocol or null, the observed suite or null, and the pin
 for the remote peer.
+
+Helper exit codes are part of the harness contract. Exit 0 means the
+helper completed and printed its summary, including a non-PICR handshake
+failure reported as data. Exit 2 means PICR refused the authenticated
+session. Exit 1 means helper usage, startup, timeout, or unexpected
+runtime failure.
 
 Pins are persisted in a simple text format shared by the two helper
 programs. The first line is `picr-pins-v1`. Each later line is:

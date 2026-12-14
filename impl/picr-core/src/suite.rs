@@ -120,6 +120,10 @@ pub mod group {
     pub const SECP256R1_MLKEM768: SuiteId = 0x11eb;
     pub const X25519_MLKEM768: SuiteId = 0x11ec;
     pub const SECP384R1_MLKEM1024: SuiteId = 0x11ed;
+    pub const SECP256R1_MLKEM512: SuiteId = 0x11e9;
+    pub const MLKEM512_X25519: SuiteId = 0x11ea;
+    pub const CURVESM2_MLKEM768: SuiteId = 0x11ee;
+    pub const MLKEM1024_X448: SuiteId = 0x11ef;
     /// Start of the range TLS reserves for private use (0xfe00 to
     /// 0xfeff). For experiments that have no assigned codepoint, such as
     /// a round 3 Kyber build. Never use these between organisations.
@@ -130,7 +134,7 @@ pub mod group {
 /// Version of [`SuiteRegistry::standard`]. Bumped whenever an entry is
 /// added. Entries are never changed or removed; reclassifying a suite
 /// after cryptanalysis is open question Q4 in the spec.
-pub const STANDARD_REGISTRY_VERSION: u16 = 1;
+pub const STANDARD_REGISTRY_VERSION: u16 = 2;
 
 impl SuiteRegistry {
     /// The standard table: every assigned TLS group PICR knows, with the
@@ -150,6 +154,10 @@ impl SuiteRegistry {
             (SECP256R1_MLKEM768, SuiteInfo::hybrid(3)),
             (X25519_MLKEM768, SuiteInfo::hybrid(3)),
             (SECP384R1_MLKEM1024, SuiteInfo::hybrid(5)),
+            (SECP256R1_MLKEM512, SuiteInfo::hybrid(1)),
+            (MLKEM512_X25519, SuiteInfo::hybrid(1)),
+            (CURVESM2_MLKEM768, SuiteInfo::hybrid(3)),
+            (MLKEM1024_X448, SuiteInfo::hybrid(5)),
         ])
     }
 

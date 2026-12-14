@@ -14,7 +14,7 @@ import type {
 } from "picr-js";
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
-import { defaultSuiteMapper } from "./mapping.ts";
+import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
 import type { SuiteMapper } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -143,12 +143,15 @@ export class Guard {
   }
 
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
-    const suite: SuiteId | null = this.#suiteMapper(protocol, secured);
+    const mapped = this.#suiteMapper(protocol, secured);
+    const unobservable = mapped === UNOBSERVABLE;
+    const suite: SuiteId | null = mapped === UNOBSERVABLE ? null : mapped;
     const session: Session = {
       time: this.#clock(),
       identityAuthenticated: true,
       suite,
       bindingVerified: false,
+      unobservable,
     };
     const outcome = this.#store.observe(peerKey(secured.remotePeer), session, this.#registry);
     this.#enqueue(outcome.events);

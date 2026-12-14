@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "suites": [
     { "id": "0x0017", "name": "secp256r1", "pq_level": 0, "hybrid": false },
     { "id": "0x0018", "name": "secp384r1", "pq_level": 0, "hybrid": false },
@@ -11,6 +11,10 @@
     { "id": "0x0202", "name": "MLKEM1024", "pq_level": 5, "hybrid": false },
     { "id": "0x11eb", "name": "SecP256r1MLKEM768", "pq_level": 3, "hybrid": true },
     { "id": "0x11ec", "name": "X25519MLKEM768", "pq_level": 3, "hybrid": true },
-    { "id": "0x11ed", "name": "SecP384r1MLKEM1024", "pq_level": 5, "hybrid": true }
+    { "id": "0x11ed", "name": "SecP384r1MLKEM1024", "pq_level": 5, "hybrid": true },
+    { "id": "0x11e9", "name": "SecP256r1MLKEM512", "pq_level": 1, "hybrid": true },
+    { "id": "0x11ea", "name": "MLKEM512X25519", "pq_level": 1, "hybrid": true },
+    { "id": "0x11ee", "name": "curveSM2MLKEM768", "pq_level": 3, "hybrid": true },
+    { "id": "0x11ef", "name": "MLKEM1024X448", "pq_level": 5, "hybrid": true }
   ]
 }

@@ -8,10 +8,14 @@ section 7: for each authenticated peer identity, remember the highest
 post-quantum level that peer has actually run with us, then log or refuse
 a later session below that floor.
 
-This is a standalone Go module. It uses `impl/picr-go` through a `replace`
-directive pointing at `../picr-go`, and it depends on the released
-`github.com/libp2p/go-libp2p` module. It is not part of `impl/picr-go`, so
-the pure core does not take a libp2p dependency.
+This is a standalone Go module. Its `require` records the intended
+`v0.2.0-alpha` core module. For local development only, a `replace`
+directive points that requirement at `../picr-go`; the Go tool ignores
+`replace` directives in dependency modules, so a published consumer uses
+the versioned requirement once the core module tag exists. The module
+also depends on the released `github.com/libp2p/go-libp2p` module. It is
+not part of `impl/picr-go`, so the pure core does not take a libp2p
+dependency.
 
 ## What it does
 
@@ -137,8 +141,9 @@ func newGuardedHost() (host.Host, *picrlibp2p.Guard, error) {
 		return nil, nil, err
 	}
 
+	// The default refuses a live pinned peer that weakens. Set
+	// policy.OnWeakened to picr.ActionLog explicitly for measurement-only migration.
 	policy := picr.DefaultPinPolicy()
-	policy.OnWeakened = picr.ActionRefuse
 	guard, err := picrlibp2p.NewGuard(policy)
 	if err != nil {
 		return nil, nil, err
@@ -363,8 +368,9 @@ for concurrent upgrades in go-libp2p.
 
 Pins are keyed by peer identity alone. Proof on one transport becomes a
 requirement on all transports. That is intentional downgrade protection,
-and it can also refuse an honest peer whose transports differ when
-`OnWeakened` is `ActionRefuse`. The operator escape is `Reset`.
+and it can also refuse an honest peer whose transports differ because
+`OnWeakened` is `ActionRefuse` by default. The operator escape is `Reset`,
+or an explicit `ActionLog` measurement policy.
 
 ### Do not wrap non-authenticating transports
 
@@ -397,6 +403,7 @@ go test -race ./...
 |---|---|---|
 | `TestDefaultSuiteMapper` and `TestTLSGroupSuiteReadsPromotedConnectionState` | Protocol mapping and TLS state extraction logic | A fake secure connection, no network |
 | `TestLearnedFloorAndRefuseDecision`, `TestPlainNoiseIsNotEvidence`, `TestStaticPinRefusesBelowFloor`, `TestExportRestoreRoundTrip`, `TestBindingExpectedPassthrough`, `TestCustomSuiteMapperIsUsed`, `TestUnknownProtocolReportsUnknownSuite`, `TestResetQueuesAuditEvent`, `TestAuditChannelFullDropsNewEvents`, `TestRefusedErrorNamesFindings`, `TestRefusalClosesSecureConnAndReturnsError` | Pin store decisions, advice passthroughs, reset, export and restore, bounded audit behavior, error text, and refusal closing | A fake secure connection, no network |
+| `TestGlobalFloorRefusesUnknownSuite`, `TestStaticPinRefusesUnknownSuite`, `TestUnknownSuiteActionRefusesSession`, `TestAcceptedUnknownSessionConsumesExpiredPin`, `TestRefusedUnknownSessionPreservesExpiredPin` | Unknown-suite floor, static-pin and policy refusal, plus expired-pin consumption and retention edges | A fake secure connection, no network |
 | `TestNewGaterRequiresGuard` | Constructor validation | No network |
 | `TestRealPlainNoiseConnectsButCannotPin` | Two real go-libp2p hosts over loopback TCP complete Noise and yamux through the wrapper, including early muxer negotiation | Nothing. It demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `TestRealTLSHybridPinsDialer` | Two real go-libp2p hosts over loopback TCP complete TLS and yamux through the wrapper, including ALPN early muxer negotiation | Nothing |
@@ -425,7 +432,7 @@ v0.52.0, so this module requires:
 | Module or toolchain | Version |
 |---|---|
 | `github.com/libp2p/go-libp2p` | v0.52.0 |
-| `github.com/exllamav2/picr/impl/picr-go` | local `../picr-go` through `replace` |
+| `github.com/exllamav2/picr/impl/picr-go` | `v0.2.0-alpha`; locally replaced with `../picr-go` |
 | Go language version in `go.mod` | 1.26.0 |
 | Go toolchains used for the tests here | go1.27.4 and go1.26.0 |
 | `github.com/flynn/noise` | v1.1.0 |

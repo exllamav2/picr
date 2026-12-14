@@ -84,8 +84,9 @@ class TwoHostIntegrationTest(unittest.TestCase):
 
         host_a = noise_only_host()
         host_b = noise_only_host()
-        guard_a = RecordingGuard()
-        guard_b = RecordingGuard()
+        measurement = picr.PinPolicy(on_weakened=picr.Action.Log)
+        guard_a = RecordingGuard(policy=measurement)
+        guard_b = RecordingGuard(policy=measurement)
         install(host_a.get_network(), guard_a)
         install(host_b.get_network(), guard_b)
 

@@ -26,9 +26,10 @@ machine is replaced by a pin store.
 - The per-peer state machine (DISCOVER, HYBRID, PQ_ONLY, DEGRADED,
   epochs, hysteresis, `max_age` refresh) is replaced by `PinStore`, a
   per-peer watermark with expiry and capacity rules.
-- Downgrade protection is now detection by default. Refusal happens
-  only where an operator opts in: static pins, `Refuse` actions, or a
-  dialer that raises its own `min_pq_level`.
+- Live pinned-peer weakening is fail-closed by default. Unknown-suite
+  and binding-loss findings are detection by default. Additional refusal
+  comes from static pins, `Refuse` actions, or a dialer that raises its
+  own `min_pq_level`.
 - `picr_version` is now 2. Offers with any other version are rejected.
 
 Revision note (December 2026, second review). Three sections changed
@@ -129,7 +130,7 @@ suite id commits to its parameter sizes, so two strengths never share
 an id.
 
 The standard table is `SuiteRegistry::standard()` in the reference
-implementation, at `STANDARD_REGISTRY_VERSION = 1`:
+implementation, at `STANDARD_REGISTRY_VERSION = 2`:
 
 | Codepoint | Name | pq_level | hybrid |
 |---|---|---|---|
@@ -144,6 +145,13 @@ implementation, at `STANDARD_REGISTRY_VERSION = 1`:
 | 0x11eb | secp256r1_mlkem768 | 3 | yes |
 | 0x11ec | x25519_mlkem768 | 3 | yes |
 | 0x11ed | secp384r1_mlkem1024 | 5 | yes |
+| 0x11e9 | secp256r1_mlkem512 | 1 | yes |
+| 0x11ea | mlkem512_x25519 | 1 | yes |
+| 0x11ee | curvesm2_mlkem768 | 3 | yes |
+| 0x11ef | mlkem1024_x448 | 5 | yes |
+
+These four cite individual drafts; the level records only the ML-KEM
+parameter set.
 
 The normative libp2p mapping is:
 
@@ -431,7 +439,9 @@ Per peer the store keeps:
 
 A session is described to the store by a `Session` record with four
 fields: the time, the suite that actually ran (if the transport can
-report one), `identity_authenticated`, and `binding_verified`. Every
+report one), `identity_authenticated`, and `binding_verified`. A
+transport class that cannot report the suite at all produces an
+unobservable session instead (§7.2 rule 8). Every
 field is a host security assertion, not a transport claim: set
 `identity_authenticated` from the transport's verification result of
 the peer identity, and set `binding_verified` from the result of
@@ -460,7 +470,7 @@ PinPolicy {
 | Field | Default |
 |---|---|
 | `global_min_pq_level` | 0 |
-| `on_weakened` | Log |
+| `on_weakened` | Refuse |
 | `on_binding_lost` | Log |
 | `on_unknown_suite` | Log |
 | `max_age` | 180 days |
@@ -470,12 +480,16 @@ PinPolicy {
 `global_min_pq_level` above 5, a zero `max_age`, or a zero `capacity`.
 `set_static_pin` returns an error for a level above 5.
 
-Logging by default follows the libp2p review: refusing on a learned
-pin breaks connections when a peer legitimately rolls back, and
-libp2p has an open issue from 2016 (go-libp2p #142) about exactly that
-kind of breakage. Operators who want prevention set the action to
-`Refuse`, or have the dialer use `required_pq_level` as its offer's
-`min_pq_level`, so the handshake itself cannot settle lower.
+Refusing `SuiteWeakened` by default is deliberate. Detection-only would
+let the stripped connection succeed even when the audit event is seen.
+The cost is real: before offer binding is ubiquitous, an honest rollback
+or a heterogeneous transport rollout can be indistinguishable from a
+strip and will be refused. Hosts running a measurement-first migration
+explicitly set `on_weakened` to `Log`; operators use `reset` after a
+verified honest rollback. This narrow default does not extend to unknown
+suites or binding loss. A dialer can also use `required_pq_level` as its
+own offer's `min_pq_level`, so the handshake itself cannot settle lower.
+See `docs/design/learned-pin-default-enforcement.md`.
 
 ### 7.2 Rules
 
@@ -541,15 +555,55 @@ handshake, before any application data, and returns `Accept` or
    the record stale, including one that is refused; only the
    deletion waits for an `Accept`. Until then each new session that
    finds the record stale reports them again.
-6. **Capacity.** When the store is full, stale records are purged on
-   the next insert. A live pin is never evicted; if the store is
-   still full, the new peer simply does not get pinned and a
-   `StoreFull` event says so.
+6. **Capacity.** When `observe` is about to insert a record for a new
+   peer into a full store, stale records are purged first. A live pin
+   is never evicted; if the store is still full, the new peer simply
+   does not get pinned and a `StoreFull` event says so. This capacity
+   purge belongs only to `observe`; `restore` never purges stale
+   records and has its own capacity rule in §7.5.
 7. **`reset` deletes the record.** It is the audited per-peer forget,
    the answer to "this peer's history is wrong". The `Reset` event
    carries the record's level and binding. Static pins are operator
    configuration, kept separately: they never expire, are not touched
    by `reset`, and a violation always refuses.
+8. **Unobservable sessions.** A session is unobservable when the host
+   knows the transport class cannot report which suite ran for any
+   session of that class (for example a QUIC stack that hides the
+   negotiated group). It is passed to `observe` as an unobservable
+   session (`Session::unobservable`; the shared vector marker is
+   `"unobservable": true`, with `suite` null and `binding_verified`
+   false). It is a statement about the host's transport, not about the
+   peer's offers, so it is not the same as an unbound session that
+   reports no suite: that session is measured as level 0 and can
+   produce `SuiteWeakened` against a live pin. Hosts MUST NOT report
+   `None` for a transport class that can never report a suite. An
+   unobservable session is handled as follows, in this order:
+   * `SuiteUnknown` is emitted and governed by `on_unknown_suite`,
+     exactly as for an unknown suite.
+   * `BelowGlobalFloor` applies with level 0: refused whenever
+     `global_min_pq_level` is above 0.
+   * An unauthenticated unobservable session stops after the global
+     findings and an `Unauthenticated` event (rule 1), as any other
+     unauthenticated session does.
+   * `BelowStaticPin` applies with level 0: refused whenever the peer
+     has a static pin above 0. A static pin is host-asserted, so an
+     unobservable session cannot waive it.
+   * The learned record is neither read nor written. A live pin is not
+     weakened (no `SuiteWeakened`, `BindingLost`, or post-expiry
+     finding), is not refreshed, and is not expired. An unobservable
+     session never creates a pin, even when accepted.
+   * A `TransportUnobserved` event is emitted last, with the session's
+     time, `suite` null, and `binding_verified` false. It is an
+     observation about the transport, not a finding about the peer.
+
+   The verdict is `Refuse` exactly when a finding refused: a global
+   floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or
+   `SuiteUnknown` with `on_unknown_suite` set to `Refuse`. With the
+   default `on_unknown_suite` of `Log`, an unobservable session is
+   refused only by a floor or a static pin. A refused session changes
+   nothing. Dialer queries (§7.4)
+   are computed from the stored record exactly as before; an
+   unobservable session does not change them.
 
 An earlier revision of this draft required several spaced
 confirmations before the watermark could rise. Review showed that the
@@ -566,7 +620,7 @@ session sets the pin, which `reset` and static pins exist to correct.
 |---|---|---|
 | `BelowGlobalFloor` | session level below `global_min_pq_level` | Refuse, always |
 | `BelowStaticPin` | authenticated session below this peer's static pin | Refuse, always |
-| `SuiteWeakened` | live pin says the peer reached a higher level, and this unbound session is below it | Log |
+| `SuiteWeakened` | live pin says the peer reached a higher level, and this unbound session is below it | Refuse |
 | `BindingLost` | live pin says offers were bound and verified, this session is unbound | Log |
 | `SuiteUnknown` | transport ran a suite the registry does not know, or could not report one | Log |
 | `PostExpiryBelowPrior` | pin had expired and this unbound session is below what it said | Log, always |
@@ -617,12 +671,24 @@ reads as absent.
 `iter` exposes all records and `restore` loads them back, for hosts
 that want protection to survive a restart. `restore` rejects a record
 the store could never have produced: a level above 5, a record with
-level 0 and no binding, a `last_refreshed` in the future relative to
-the supplied time, or one that would exceed capacity. `last_suite`
-is optional on restore: a record exported before it existed has none,
-takes the suite of its next refreshing session silently, and a value
-the registry does not know is kept as stored and only compared later.
-Otherwise it
+level 0 and no binding, or a `last_refreshed` in the future relative
+to the supplied time. It also rejects a record for a new peer when the
+store is already at capacity. Replacing an existing peer's record does
+not increase occupancy and is not rejected for capacity.
+
+`restore` never purges stale records. For a new peer, its capacity
+check counts every record already present, including stale records
+that lazy deletion has not yet removed. Therefore a full store rejects a
+restored record for a new peer even when a stale occupant exists; only
+`observe` performs the capacity purge described in §7.2 rule 6.
+
+`last_suite` is optional on restore: a record exported before it
+existed has none, takes the suite of its next refreshing session
+silently, and a value the registry does not know is kept as stored and
+only compared later. It is not used to accept or refuse a session: a
+forged value can mint a `SuiteChanged` audit entry by naming a false
+old suite, or suppress one by naming the suite of the next refreshing
+session, but cannot itself change the verdict. Otherwise `restore`
 trusts the storage it reads from; anyone who can write it can lower
 pins (see §9).
 
@@ -642,13 +708,16 @@ pins (see §9).
   returned by `observe` before acting on its verdict. Post-expiry
   findings are one shot once an `Accept` verdict consumes the expired
   record.
-- Report what actually ran. If the transport cannot say which suite
-  was negotiated, report `None`; the store treats it as unknown,
-  which is level 0 and is never evidence. Set `identity_authenticated`
-  and `binding_verified` only from the transport's and `verify`'s own
-  results, never from offer contents.
+- Report what actually ran. If a session's transport can say which
+  suite was negotiated but did not, report `None`: the store treats
+  it as unbound and unknown, which is level 0 and is never evidence.
+  If the transport class can never say which suite ran, pass the
+  session as unobservable (§7.2 rule 8) instead; reporting `None` for
+  such a class refuses honest pinned peers with `SuiteWeakened`.
+  Set `identity_authenticated` and `binding_verified` only from the
+  transport's and `verify`'s own results, never from offer contents.
 - Pass every authenticated session on every enabled transport to
-  `observe`, with the suite reported as `None` when the transport
+  `observe`, as unobservable (§7.2 rule 8) when the transport class
   cannot say which one ran. A transport whose sessions never reach
   `observe` MUST be treated as unguarded: the global floor, static
   pins and learned pins do not apply to it, and the host MUST NOT
@@ -704,22 +773,22 @@ traffic analysis, implementation bugs.
 
 What PICR claims:
 
-- **Detection by default, within the granularity of `pq_level`.** An
-  unbound session below what a peer has actually run is a finding in
-  the audit log; a bound, verified session below the learned pin is
-  the peers' honest choice and is not a weakening finding. Not every
-  weakening is a finding: a move between two suites at the same level
-  is no finding (Q1), but the `SuiteChanged` event records it in the
-  audit trail so the strip is at least visible where it used to pass
-  silently. The post-expiry findings are best effort
-  because a capacity purge can remove the expired record first,
-  leaving only the purge's `Expired` event. Nothing is refused on a
-  learned pin unless the operator asks for it.
-- **Prevention where opted in.** Three mechanisms, combinable: static
-  pins (operator configuration, apply from first contact, always
-  refuse), `Refuse` actions on individual findings, and a dialer
-  that sets its offer's `min_pq_level` to `required_pq_level` so the
-  handshake itself cannot settle lower.
+- **Pinned-peer enforcement by default, within the granularity of
+  `pq_level`.** An unbound session below what a peer has actually run
+  is a `SuiteWeakened` finding and is refused by default; a bound,
+  verified session below the learned pin is the peers' honest choice
+  and is not a weakening finding. Not every weakening is a finding: a
+  move between two suites at the same level is no finding (Q1), but the
+  `SuiteChanged` event records it in the audit trail so the strip is at
+  least visible where it used to pass silently. The post-expiry findings
+  are best effort because a capacity purge can remove the expired record
+  first, leaving only the purge's `Expired` event.
+- **Detection where evidence is less specific.** Unknown-suite and
+  binding-loss findings log by default. Additional prevention is
+  explicit: static pins (operator configuration, apply from first
+  contact, always refuse), `Refuse` actions on those individual
+  findings, and a dialer that sets its offer's `min_pq_level` to
+  `required_pq_level` so the handshake itself cannot settle lower.
 - **Per-handshake correctness.** `verify` catches any session where
   the transport negotiated something other than what both
   authenticated offers imply, before application data.
@@ -737,9 +806,9 @@ What PICR does not claim:
   it does not make identity post quantum.
 - **Coverage depends on where the host can hook in.** In py-libp2p,
   QUIC, WebTransport and WebRTC sessions skip the security upgrader,
-  so they are not covered. Python's `ssl` module cannot report the
-  negotiated group, so TLS sessions there report no suite and are
-  treated as unknown (level 0, never evidence).
+  so an upgrader-only integration does not cover them. Python's `ssl`
+  module cannot report the negotiated group, so TLS sessions there
+  report no suite and are treated as unknown (level 0, never evidence).
 - **Downgrade within a PQ level is not a finding.** Floors are in
   `pq_level`, not in fine-grained strength. A move from a level 5
   suite to a level 1 suite is caught; a move between two suites at
@@ -750,14 +819,16 @@ What PICR does not claim:
   can write `last_suite` just as it can write `level`, so an attacker
   who can run an at-level session can rewrite it; the difference is
   that the change now shows up in the audit trail. The same applies
-  to storage: a forged `last_suite` on restore can only mint a
-  `SuiteChanged` log entry, never a verdict (§7.5).
+  to storage: `last_suite` is not used to accept or refuse a session,
+  so a forged value on restore can mint or suppress `SuiteChanged`
+  audit entries but cannot itself change the verdict (§7.5).
 
 Known weaknesses:
 
-- **Decay.** Under the default log action, an attacker who strips
-  every connection to a peer for `max_age` lets its pin expire. The
-  applicable post-expiry findings are logged, but nothing is refused.
+- **Decay.** An attacker who can keep strong evidence from completing
+  for `max_age` lets the pin expire. Default refusal makes the attack
+  visible while the pin is live, but after expiry the applicable
+  post-expiry findings are logged and nothing is refused.
 - **Filling the store.** libp2p identities are free. A bound
   classical session creates a binding-only record, so an attacker who
   completes bound classical PICR sessions under many identities can

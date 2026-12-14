@@ -25,10 +25,11 @@ stream)`, and before muxer negotiation, the wrapper:
 3. maps the protocol id to a PICR suite;
 4. for `/tls/1.0.0`, reads the negotiated key exchange group from the
    `libp2p-tls` stream through rustls;
-5. calls `PinStore::observe` with `identity_authenticated: true` and
-   `binding_verified: false` (true is only correct because Noise and
-   TLS prove the `PeerId`; do not wrap a plaintext or other
-   non authenticating upgrade with `PicrSecurity`);
+5. builds an `AuthenticatedPeer` from the returned `PeerId` and calls
+   `PinStore::observe` with `Session::unbound` (the authenticated
+   mapping is only correct because Noise and TLS prove the `PeerId`;
+   do not wrap a plaintext or other non authenticating upgrade with
+   `PicrSecurity`);
 6. queues the audit events on the shared handle; and
 7. returns a `PicrError::Refused` upgrade error on `Verdict::Refuse`,
    which closes the connection before the muxer and before application
@@ -70,10 +71,11 @@ share one pin store.
 ```rust
 use libp2p::{SwarmBuilder, tcp, yamux};
 use picr_libp2p::{noise_config, tls_config, PicrHandle};
-use picr_libp2p::picr_core::{Action, PinPolicy};
+use picr_libp2p::picr_core::PinPolicy;
 
-let mut policy = PinPolicy::default();
-policy.on_weakened = Action::Refuse;
+// The default refuses a live pinned peer that weakens. Set
+// policy.on_weakened to Action::Log explicitly for a measurement-only migration.
+let policy = PinPolicy::default();
 let handle = PicrHandle::new(policy)?;
 let tls_handle = handle.clone();
 let noise_handle = handle.clone();
@@ -114,7 +116,7 @@ rust-libp2p 0.57.1 has no offer on the wire in which to place
 `required_pq_level`. The query is still useful for local policy, address
 selection and future offer support.
 
-### Optional unknown-suite QUIC observation
+### Optional unobservable QUIC observation
 
 QUIC does not use the security-upgrade wrapper: libp2p-quic authenticates
 the peer and multiplexes inside the transport itself. `quic_transport`
@@ -148,21 +150,21 @@ quinn 0.11 has no stable public accessor for the negotiated key-exchange
 group, and libp2p-quic does not expose the inner quinn connection. This
 observer therefore never infers a suite from configuration or from the
 offered group list. With the setting on it reports every QUIC session as
-`suite: None`, exactly once per endpoint. That is a policy change:
+`Session::unobservable`, exactly once per endpoint. That is a policy
+change:
 
 - any nonzero global floor, or a static pin above level 0, refuses the
   session (`BelowGlobalFloor` or `BelowStaticPin`);
-- against a learned pin it produces both `SuiteUnknown` and
-  `SuiteWeakened` findings;
-- because unknown unbound evidence is level 0, the session never creates
-  or refreshes a learned pin.
+- the store emits `SuiteUnknown` plus a `TransportUnobserved` marker;
+- because no key-exchange evidence was observed, the session never reads
+  or writes the learned record: no `SuiteWeakened` or post-expiry finding
+  is minted, no refresh happens, and lazy expiry is not triggered.
 
-A peer reached only over observed-as-unknown QUIC therefore cannot keep a
-learned pin alive. The pin expires after `max_age`; the first accepted
-post-expiry session is reported once (for example with
-`PostExpiryBelowPrior`) and deletes the expired record, so the finding
-stops because no pin remains. If policy keeps refusing those sessions,
-the record is not consumed and the report can repeat.
+A peer reached only over observed QUIC therefore cannot keep a learned
+pin alive, but it also cannot consume or downgrade that pin. The record
+ages in place; a later observable session after `max_age` performs the
+normal lazy-expiry checks, while reset and capacity purge remain the
+other deletion paths.
 
 QUIC packets and stream bytes can reach the local QUIC stack before this
 decision. The guarantee is no normal libp2p swarm registration or
@@ -178,10 +180,10 @@ that can be patched around in this crate.
 ### No binding exists
 
 Current rust-libp2p Noise does not carry a PICR offer in
-`NoiseHandshakePayload`, does not run `verify_as` inside the XX message
-sequence, and does not surface a verification result or the remote Noise
-extensions. TLS has no PICR BP-T or BP-C profile either. Therefore this
-wrapper always reports `binding_verified: false`.
+`NoiseHandshakePayload`, does not run `verify_binding_as` inside the XX
+message sequence, and does not surface a verification result or the
+remote Noise extensions. TLS has no PICR BP-T or BP-C profile either.
+Therefore this wrapper always uses `Session::unbound`.
 
 Consequences:
 
@@ -223,7 +225,7 @@ model; the spec also allows per-transport keys.
 
 QUIC is a complete libp2p transport and does not pass through the
 security upgrade authenticate step. The optional `quic_transport` hook
-above can observe it only as an unknown suite. It cannot prove that
+above can observe it only as unobservable evidence. It cannot prove that
 X25519MLKEM768 or any other group actually ran: quinn does not expose the
 negotiated key-exchange group through a stable public API, libp2p-quic
 keeps the inner connection private, and enabling quinn's test-only
@@ -239,9 +241,9 @@ classical-only peer, a different QUIC stack, or a future implementation
 change is indistinguishable here from the honest current case.
 
 A host that needs level 3 on every session should not rely on
-observe-as-unknown alone: with a floor or static pin it refuses all QUIC
-sessions, even honest hybrid ones. With libp2p 0.57.1 the stronger
-choices are to disable QUIC or use a rust-libp2p release containing
+unobservable observation alone: with a floor or static pin it refuses
+all QUIC sessions, even honest hybrid ones. With libp2p 0.57.1 the
+stronger choices are to disable QUIC or use a rust-libp2p release containing
 `Config::require_post_quantum`, which restricts the QUIC handshake itself
 (note 012). rust-libp2p WebRTC remains unguarded by this crate.
 
@@ -256,8 +258,9 @@ choices are to disable QUIC or use a rust-libp2p release containing
   persists pins must provide a clock meeting spec section 7.6.
 - Keying by peer identity makes proof on one transport a requirement on
   all transports. That is intentional downgrade protection, and it can
-  also refuse an honest peer whose transports differ when
-  `on_weakened` is `Refuse`. The operator escape is `reset()`.
+  also refuse an honest peer whose transports differ because
+  `on_weakened` is `Refuse` by default. The operator escape is `reset()`,
+  or an explicit `Action::Log` measurement policy.
 - A custom protocol mapper must report the suite that actually ran.
   Reporting a stronger suite is store poisoning. The mapper is
   configurable for private protocols and tests, not for wishful labeling.
@@ -286,8 +289,9 @@ Test coverage:
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
-| `setting_on_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts; a static pin at level 3 refuses the unknown-suite session before dialer swarm registration | Nothing |
-| `setting_on_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts connect with floor 0 and log exactly one `SuiteUnknown` per endpoint | Nothing |
+| `setting_on_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
+| `setting_on_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
+| `setting_on_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
 | `setting_off_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts connect while observation is off and both audit queues stay empty | Nothing |
 
 The Noise test with simulated mapping exists because the requested

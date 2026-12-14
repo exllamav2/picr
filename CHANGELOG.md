@@ -2,58 +2,164 @@
 
 ## Unreleased
 
-Nothing on this branch has been released. The entries below describe what
-`night-2026-12-11` adds on top of `main`.
+- Standard suite registry gains four assigned TLS groups:
+  0x11e9 SecP256r1MLKEM512 (level 1), 0x11ea MLKEM512X25519 (level 1),
+  0x11ee curveSM2MLKEM768 (level 3), and 0x11ef MLKEM1024X448 (level 5).
+  `STANDARD_REGISTRY_VERSION` and `standard_registry.json` move to 2.
+  A pinned peer that moves to one of these groups is now classified at
+  its real level instead of level 0; pins are still never lowered by
+  default (`on_weakened` stays `Refuse`).
 
-The typed evidence API is not part of this branch. It lives on branch
-`night-typed-evidence-v2` as a proposal only.
+## 0.2.0-alpha — local pre-release preparation
 
-### Implementations
+Status: prepared locally on 2026-12-14. This alpha has **not** been
+tagged, pushed, released, or published. It is the first curated release
+line for the PICR v0.2 design and remains research/prototype software.
 
-- Rust core: pin store keeps a lower bound on the earliest possible expiry and skips the stale record scan when nothing can be stale; benchmark example and `docs/benchmarks.md` record the numbers (58d0e9f)
-- Rust core: `PinStore` derives `Clone` so the model check can backtrack without going through `restore()` (83a14ec)
-- All four ports: `Pin.last_suite` records the suite that last vouched for the pin's level, and a `SuiteChanged { from }` audit event fires when a refreshing session brings a different known suite; a pin exported in the old shape without the field is still accepted and adopts one silently, with spec sections 7.3 and 7.5 documenting the event and restore shape (b0d6a86, 294ae0d, 5b6be13, 6786464)
-- Python port: `impl/picr-py`, standard library only, Python 3.11 or newer; runs every JSON vector plus the Rust regression tests (a47420a)
-- Python port: input validation matching Rust's types, then stricter role, bool, and bytes checks from review (9ba4301, 9ae3f82)
-- Python port: same `no_stale_before` purge bound as the Rust store, with regression tests (f422d46)
-- Go port: `impl/picr-go`, standard library only, Go 1.22 or newer; runs every shared JSON vector, has regression and fuzz tests, and replays the Rust differential traces (9fb0368)
-- Go port: quadratic duplicate check in `Offer.Validate` instead of a map, plus benchmarks (250f9d8)
-- TypeScript port: `impl/picr-js`, no dependencies, erasable syntax so Node 26 runs the `.ts` files directly; bigint times with Rust saturating arithmetic; every shared vector, regressions, validation, and 6000 random decode inputs (0aebe99)
+Version naming: `0.2.0-alpha` is the single project alpha label. Rust
+and npm package metadata use that exact semver spelling. Go module
+versions require a leading `v`, so their form is `v0.2.0-alpha`. Python
+artifacts use PEP 440's canonical spelling `0.2.0a0`; this is the same
+alpha, not a different or zero-versioned release. Protocol and vector
+format versions are unchanged and are not package release versions.
 
-### libp2p prototypes
+### Security posture
 
-- All four guards: protocol and TLS group mappings are checked both ways against the shared `tests/vectors/guard_mapping.json` oracle; the unsettled `/noise-mlkem768-hfs/0.2.0` and `/noise-mlkem768-hfs/0.3.0` ids now receive unknown suite credit instead of hybrid credit, while still authenticating peer identity where the transport does so (1ba78a0)
-- Rust: `PicrHandle::with_observe_unguarded_transports` and `PicrHandle::observe_unknown_suite` add an opt in, default off QUIC observation path. libp2p-quic does not expose quinn's negotiated key exchange group, so Rust QUIC can only report unknown: it can enforce a floor or static pin but can never record hybrid evidence, and `tests/quic.rs` proves that refusal behaviour by construction rather than proving PQ detection (15dda6e)
-- Rust: `impl/picr-libp2p-rs`, a prototype learned floor guard for rust-libp2p 0.57.1; maps the negotiated protocol id and, for TLS, the rustls key exchange group to a suite, and calls `PinStore::observe` keyed by the authenticated `PeerId` before the muxer runs (ddef88c)
-- Go: `impl/picr-libp2p-go`, a prototype `sec.SecureTransport` wrapper for go-libp2p TLS and Noise; the TLS suite comes from `crypto/tls` `ConnectionState.CurveID`, a refusal fails the upgrade before the muxer, and audit events go to a bounded channel (22f58e6)
-- Go: `NewGater` observes QUIC and WebTransport sessions at `InterceptUpgraded` from the quic-go negotiated group, refuses when the pin store refuses, and composes with one application gater; tests pin 0x11ec over real QUIC and WebTransport and refuse a forced X25519 QUIC reconnect (85c4e42)
-- JavaScript: `impl/picr-libp2p-js`, a prototype `ConnectionEncrypter` wrapper for js-libp2p 3.5.6 Noise and TLS; a real TLS dial pins 0x11ec at level 3 and a later Noise session is refused with `SuiteWeakened` before the muxer; inbound TLS reports no suite on Node 26 (2268c72)
-- Python: `impl/picr-libp2p-py`, a prototype py-libp2p downgrade guard with a `DowngradeGuard` pin store and a `GuardedUpgrader` that checks each upgraded connection before the muxer runs (020d5ae)
-- Python: the guard adapter fails closed on malformed offers and TLS identity, and verifies the TLS `SignedKey` and cross checks the peer ID (00c54d2, 5485f88)
-- Python: the guard observes py-libp2p QUIC sessions before stream dispatch, reading the group aioquic selected from its private key exchange methods; real hosts pin 0x11ec and refuse a server forced to X25519 (0b61a90)
-- Interop harness: `tools/interop` connects the Go and Rust guards to each other over real TLS in both directions; stock Go and Rust TLS agree on X25519MLKEM768 and a later Noise only session is refused with `SuiteWeakened` (04b1a5d)
+- All four cores default `on_weakened` to `Refuse`: once an authenticated
+  peer has a live learned pin, later measurable evidence below that pin is
+  refused by default rather than only reported.
+- `Log` remains an explicit measurement/migration opt-out for learned-pin
+  weakening. Unknown-suite and binding-loss findings remain log-only by
+  default, static pins and nonzero global floors always refuse, and
+  post-expiry findings remain best-effort audit rather than enforcement.
+- The security documentation now states the boundary explicitly: PICR is
+  detect-on-change/TOFU for the deployed guards. First contact with a
+  peer that honestly lacks hybrid support is indistinguishable from a
+  first-contact strip and is not claimed as detected.
+- The exact decision, rationale, implementation behavior, and opt-out
+  settings are in `docs/design/learned-pin-default-enforcement.md`.
 
-### Testing and verification
+### Core implementations
 
-- Vectors: `tests/vectors/pin.json` (later 36 cases with audit metadata and multi record purges) and `standard_registry.json` covering every 16 bit suite id, plus two new negotiation vectors (55ed1e2, 7784fb8)
-- Model check: a bounded exhaustive check of the pin store against an independent reference model from spec section 7; extended with restore, a backwards clock, a third peer, full audit event comparison, and exact dialer query comparison (83a14ec, e0d3a30, 9261e09)
-- Differential: `gen_traces` generates random pin store, negotiation, and `Offer::decode` cases that the Python, Go, and TypeScript ports replay; compares full audit events, multi expiry purges, and times near `u64::MAX` with frequent backwards clock steps (1ac43d4, f422d46, f12a377)
-- Fuzz: Go offer decoding fuzz test (12.5M executions, no panic) and 6000 random JS decode inputs that must round trip or raise `OfferError` (9fb0368, 0aebe99)
-- CI: new jobs for the Python port, the Rust and Go libp2p prototypes, the Go port, the interop harness, and Node 26; `PICR_REQUIRE_ALL_REPLAYS=1` makes a skipped Go or JS replay fail the run (a47420a, ddef88c, 9fb0368, 22f58e6, 0aebe99, 04b1a5d, bd27178)
+- Rust `picr-core` implements the offer record, recompute-and-compare
+  negotiation check, suite registry, learned-pin store, persistence,
+  expiry, static pins, dialer queries, and exact audit events.
+- Python, Go, and TypeScript ports implement the same portable core
+  semantics and replay the shared vectors and randomized Rust traces.
+- Rust additionally uses typed session evidence: `VerifiedBinding`,
+  `AuthenticatedPeer`, `Session::bound`, `Session::unbound`, and
+  `Session::unobservable` make accidental host evidence misuse
+  unrepresentable. This is Rust implementation/API hardening ahead of
+  normative spec language; the other cores still expose the legacy
+  portable session shape.
+- Rust `Session::unobservable` represents transports that cannot report
+  what ran. Global floors, static pins, and unknown-suite policy still
+  apply, but learned-pin state is neither read nor written, so absence
+  of measurement cannot fabricate a downgrade finding.
+- Pin records carry `last_suite` and emit `SuiteChanged` for suite-trail
+  changes. Restore, expiry, reset, capacity, and export/import behavior
+  are pinned down, including the trusted-storage boundary: forged stored
+  suite trails can mint or suppress audit, never a verdict.
 
-### Documentation and research notes
+### libp2p guard prototypes
 
-- Explainer: a five minute `docs/explainer.md` for readers coming from libp2p/specs#727, linked from the README (f958b75, cc7f7e8)
-- Integration guide: `docs/integration-guide.md` with Rust and Python examples, common mistakes, a host checklist, and per stack rows for py-libp2p, go-libp2p, and js-libp2p (c1c2bb2, f1ae8b8, d21c6b1)
-- Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907), 016 py-libp2p QUIC (0b61a90)
-- Spec: section 10 points at the JSON vectors and both ports (8642baf); section 9 gains a SHOULD for skipping the stale scan (58d0e9f); ports listed in section 10 (9fb0368, 0aebe99)
-- Benchmarks: `docs/benchmarks.md` records Rust numbers (58d0e9f) and Go numbers beside a same session Rust rerun (66289fe)
+- Prototype guards exist for rust-libp2p, go-libp2p, js-libp2p, and
+  py-libp2p. Covered TLS/Noise-style upgrade paths enforce the pin-store
+  verdict before muxer or application use where the stack exposes the
+  documented hook.
+- The shared `tests/vectors/guard_mapping.json` oracle now checks
+  security-protocol rows, QUIC-family transport capability rows, TLS
+  group rows and aliases, and explicit unknown examples in both
+  directions where a production mapping exists.
+- Only the spec-draft `/noise-mlkem768-hfs/0.1.0` id receives hybrid
+  suite credit. The unsettled 0.2.0/0.3.0 implementation draft ids,
+  unknown protocols, unknown TLS groups, and unreported TLS groups
+  receive no PQ credit rather than optimistic hybrid credit.
+- TLS group coverage includes the TLS 1.3 brainpool groups, remaining
+  draft hybrid ids, exact rustls-style capitalization aliases, and
+  negative near-miss spellings. These rows improve audit precision;
+  suites outside the standard registry still receive no PQ credit.
+- Transport rows are honest capability inventory. Rust QUIC is opt-in
+  unobservable evidence, JavaScript browser QUIC-family transports are
+  marked unguarded where they bypass the hook, and WebTransport coverage
+  is represented explicitly rather than silently omitted.
+- The Go/Rust interop harness establishes real cross-implementation TLS
+  sessions, records X25519MLKEM768 evidence, and refuses a later
+  Noise-only downgrade in both directions.
 
-### Fixes from reviews
+### Active MITM demonstration
 
-- Documentation errors found in review: explainer multistream-select and `verify_as` description, conservative purge bound wording, `u16::from` for `NamedGroup`, stale test and vector lists, `DialAdvice` return type, and the v0.1 vector mapping (25f4815, b057462)
-- Python guard: fail closed on TLS identity and malformed offers instead of coercing them into a verified binding (00c54d2)
-- Python port: validate inputs the way Rust's types do, then reject invalid roles, non bool `is_hybrid`, and non bytes offers (9ba4301, 9ae3f82)
-- Review 4: differential test compares full audit events and u64 edge times, model check compares audit events and exact dialer queries, `pin.json` gains audit metadata and multi record purge cases, note 013 corrects BP-C-TLS1 and Q1, and the BP-C-TLS1 responder needs a combined listener (f12a377, 9261e09, 7784fb8, 627e451, fd1b038)
-- Review 5: Go `NewPinStore` rejects float and complex keys, Python replays require all fields, `clear_static_pin` is tested in all three ports, and the model check compares `pin()`, `len()`, and `is_empty()` exactly (710b89e)
-- Review 6: JS trace parser uses null prototype objects, CI must run every replay, Go replay fails on missing input fields, and JS rejects `-0`, checks offers before `actual`, and reads each caller field once (bd27178, 3faa8e2)
+- `tools/mitm/reproduce.sh` is the one-command reproduction entry point
+  for the loopback active-downgrade matrix.
+- The matrix terminates outer multistream-select independently on both
+  sides, rejects TLS with `na`, and forces end-to-end Noise fallback
+  after a hybrid TLS pin. It demonstrates the contrast in both Rust/Go
+  directions:
+  - guard enforcement off (`on_weakened=log`): the downgrade is accepted
+    and the typed weakening finding is logged;
+  - guard enforcement on (`on_weakened=refuse`, the default): the same
+    downgrade is refused before muxer/application use.
+- Machine-readable guard-contrast assertions check the OFF/ON verdict,
+  action, and connection/refusal outcomes. TLS ClientHello tampering is
+  included as a negative transcript-integrity proof, while first-contact
+  and classical-only controls document the TOFU/false-positive boundary.
+- MITM TLS ClientHello and multistream decoders fail closed with typed
+  errors. Negative vectors cover malformed, truncated, oversized,
+  duplicate, non-minimal, ordering-violating, and hybrid key-boundary
+  inputs, while preserving the valid empty `client_shares`
+  HelloRetryRequest signal.
+
+### Verification and testing
+
+- Shared language-neutral vectors cover offer encodings and decode
+  rejection, negotiation, pin-store behavior, adversarial persistence,
+  audit metadata, registry contents, and guard mappings.
+- Pin vectors pin strict-refusal non-mutation, multiple ordered findings,
+  replayed evidence, binding-order-dependent outcomes, equal-time suite
+  ownership, truncated evidence, restore trust boundaries, stale
+  occupants, capacity, expiry/reset suite-trail erasure, backwards-time
+  edges, and export/import round trips.
+- `tools/difftest.sh 20 200` generates Rust reference pin-store,
+  negotiation, and decode cases and replays them through Python, Go, and
+  TypeScript, including hostile export/restore migrations, clock edges,
+  integer-boundary cases, and exact constructor errors.
+- Rust has a generative pin-store harness and a bounded exhaustive model
+  check. Their durable invariants, plus the guard-hardening and
+  mutation-testing lessons, are summarized in `docs/testing.md`.
+- Go offer decoding has a fuzz target; JavaScript decode tests include
+  randomized inputs; documentation links and anchors are checked by
+  `tools/check_docs.sh`.
+
+### Documentation
+
+- `docs/threat-model.md` and `SECURITY.md` describe the
+  implementation-current attacker model, claims, non-claims, scope, and
+  reporting guidance.
+- `docs/ADOPTION.md` gives an adoption and rollout path, including when
+  strict binding-loss enforcement is unsafe because evidence ordering is
+  not controlled.
+- `docs/integration-guide.md` gives integration contracts, host
+  obligations, common mistakes, per-stack hook evidence, and conformance
+  guidance.
+- `docs/design/typed-evidence.md` and `impl/picr-core/MIGRATION.md`
+  describe the Rust typed-evidence API and migration path without making
+  it a portable wire requirement.
+- `docs/research/` is now a curated public reading guide rather than a
+  raw development journal.
+
+### Known alpha limits
+
+- No independent external security review, formal verification,
+  production deployment, or upstream libp2p integration is claimed.
+- No stack currently carries PICR offers in its upstream handshake, so
+  the guards exercise learned-floor evidence but cannot report a real
+  verified PICR binding.
+- Rust QUIC cannot expose positive suite evidence through quinn's public
+  API; the opt-in path is unobservable evidence only. Browser
+  QUIC-family transports and other bypassing transports remain honestly
+  marked as unguarded.
+- Python QUIC observation depends on prototype aioquic internals, and
+  Node 26 exposes usable TLS group information only in limited positions.
+- Typed evidence is implemented only in Rust. Python, Go, and TypeScript
+  still use the legacy portable session shape until a later semantic
+  migration.

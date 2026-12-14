@@ -5,6 +5,7 @@ Test names mirror the Rust originals so the mapping is easy to audit.
 
 import sys
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -110,8 +111,12 @@ class RegistryTests(unittest.TestCase):
             (group.SECP256R1_MLKEM768, SuiteInfo.hybrid(3)),
             (group.X25519_MLKEM768, SuiteInfo.hybrid(3)),
             (group.SECP384R1_MLKEM1024, SuiteInfo.hybrid(5)),
+            (group.SECP256R1_MLKEM512, SuiteInfo.hybrid(1)),
+            (group.MLKEM512_X25519, SuiteInfo.hybrid(1)),
+            (group.CURVESM2_MLKEM768, SuiteInfo.hybrid(3)),
+            (group.MLKEM1024_X448, SuiteInfo.hybrid(5)),
         ]
-        self.assertEqual(picr.STANDARD_REGISTRY_VERSION, 1)
+        self.assertEqual(picr.STANDARD_REGISTRY_VERSION, 2)
         for sid, info in entries:
             self.assertEqual(reg.get(sid), info, hex(sid))
         self.assertIsNone(reg.get(group.PRIVATE_USE_START))
@@ -124,8 +129,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(reg.get(0xFEFF), SuiteInfo.pq_only(5))
         self.assertEqual(reg.get(group.X25519_MLKEM768), SuiteInfo.hybrid(3))
 
-        reg2 = SuiteRegistry.standard_with([(0x11EE, SuiteInfo.hybrid(3))])
-        self.assertEqual(reg2.pq_level(0x11EE), 3)
+        reg2 = SuiteRegistry.standard_with([(0x11F0, SuiteInfo.hybrid(3))])
+        self.assertEqual(reg2.pq_level(0x11F0), 3)
         with self.assertRaises(picr.DuplicateSuite):
             SuiteRegistry.standard_with([(group.X25519, SuiteInfo.hybrid(5))])
         with self.assertRaises(picr.LevelAboveMax):
@@ -293,9 +298,33 @@ class PinStoreTests(unittest.TestCase):
         again = store.observe("other", session(2, HYBRID3, True, False), reg)
         self.assertEqual(again.verdict, Verdict.Refuse)
 
+    def test_default_pinned_weakening_refuses_and_log_is_explicit_opt_out(self) -> None:
+        reg = registry()
+
+        strict = new_store(policy())
+        strict.observe("peer", session(0, HYBRID3, True, False), reg)
+        before = snapshot(strict)
+        refused = strict.observe("peer", session(1, CLASSICAL, True, False), reg)
+        self.assertEqual(refused.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(refused),
+            [(picr.SuiteWeakened(pinned=3, actual=0), Action.Refuse)],
+        )
+        self.assertEqual(snapshot(strict), before)
+
+        logging = new_store(policy(on_weakened=Action.Log))
+        logging.observe("peer", session(0, HYBRID3, True, False), reg)
+        accepted = logging.observe("peer", session(1, CLASSICAL, True, False), reg)
+        self.assertEqual(accepted.verdict, Verdict.Accept)
+        self.assertEqual(
+            finding_actions(accepted),
+            [(picr.SuiteWeakened(pinned=3, actual=0), Action.Log)],
+        )
+        self.assertEqual(logging.pin("peer", 1).level, 3)
+
     def test_unbound_hybrid_starvation_is_gone(self) -> None:
         reg = registry()
-        store = new_store(policy(max_age=10))
+        store = new_store(policy(on_weakened=Action.Log, max_age=10))
 
         for time in (0, 5):
             outcome = store.observe("peer", session(time, HYBRID3, True, False), reg)
@@ -313,7 +342,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_within_class_downgrade_is_visible_as_pq_level_drop(self) -> None:
         reg = registry()
-        store = new_store(policy())
+        store = new_store(policy(on_weakened=Action.Log))
 
         store.observe("peer", session(0, HYBRID5, True, False), reg)
         outcome = store.observe("peer", session(1, HYBRID1, True, False), reg)
@@ -325,7 +354,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_strong_evidence_survives_forced_classical_session(self) -> None:
         reg = registry()
-        store = new_store(policy())
+        store = new_store(policy(on_weakened=Action.Log))
 
         strong = store.observe("peer", session(0, HYBRID5, True, True), reg)
         self.assertEqual(
@@ -367,7 +396,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_watermark_is_max_not_min_of_observed_levels(self) -> None:
         reg = registry()
-        store = new_store(policy())
+        store = new_store(policy(on_weakened=Action.Log))
 
         store.observe("peer", session(0, HYBRID5, True, False), reg)
         lower = store.observe("peer", session(1, HYBRID3, True, False), reg)
@@ -376,6 +405,26 @@ class PinStoreTests(unittest.TestCase):
             [(picr.SuiteWeakened(pinned=5, actual=3), Action.Log)],
         )
         self.assertEqual(store.pin("peer", 1).level, 5)
+
+    def test_mlkem1024x448_raises_pin_and_mlkem512_stays_refused(self) -> None:
+        reg = SuiteRegistry.standard()
+        store = new_store(policy())
+
+        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        self.assertEqual(store.pin("peer", 0).level, 3)
+        raised = store.observe("peer", session(1, group.MLKEM1024_X448, True, False), reg)
+        self.assertEqual(raised.verdict, Verdict.Accept)
+        self.assertEqual(
+            kinds(raised),
+            [picr.Raised(from_=3, to=5), picr.SuiteChanged(from_=HYBRID3)],
+        )
+        self.assertEqual(store.pin("peer", 1).level, 5)
+        refused = store.observe("peer", session(2, group.SECP256R1_MLKEM512, True, False), reg)
+        self.assertEqual(refused.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(refused),
+            [(picr.SuiteWeakened(pinned=5, actual=1), Action.Refuse)],
+        )
 
     def test_upgrade_raises_immediately_after_lower_pin(self) -> None:
         reg = registry()
@@ -586,7 +635,7 @@ class PinStoreTests(unittest.TestCase):
 
     def test_weakened_finding_does_not_block_later_refresh(self) -> None:
         reg = registry()
-        store = new_store(policy(max_age=60))
+        store = new_store(policy(on_weakened=Action.Log, max_age=60))
 
         store.observe("peer", session(0, HYBRID3, True, False), reg)
         weakened = store.observe("peer", session(1, HYBRID1, True, False), reg)
@@ -854,6 +903,32 @@ class PinStoreTests(unittest.TestCase):
         self.assertIsNone(reset.suite)
         self.assertFalse(reset.binding_verified)
 
+    def test_pin_boundaries_are_immutable(self) -> None:
+        """Restore inputs, pin getters, and iter exports share only frozen
+        records, so normal caller mutation cannot rewrite store state."""
+        store = new_store(policy())
+        source = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
+        want = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
+        self.assertTrue(store.restore("peer", source, 0))
+
+        def assert_frozen(pin: Pin) -> None:
+            for field, bad in [
+                ("level", 0),
+                ("binding", False),
+                ("last_refreshed", 999),
+                ("last_suite", HYBRID5),
+            ]:
+                with self.subTest(field=field):
+                    with self.assertRaises(FrozenInstanceError):
+                        setattr(pin, field, bad)
+
+        assert_frozen(source)
+        returned = store.pin("peer", 0)
+        self.assertIsNotNone(returned)
+        assert_frozen(returned)
+        assert_frozen(snapshot(store)["peer"])
+        self.assertEqual(store.pin("peer", 0), want)
+
     def test_purge_bound_covers_restored_stale_record(self) -> None:
         reg = registry()
         store = new_store(policy(capacity=1, max_age=10))
@@ -907,6 +982,56 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(picr.StaticPinAboveMax):
             store.set_static_pin("peer", picr.MAX_PQ_LEVEL + 1)
         store.set_static_pin("peer", picr.MAX_PQ_LEVEL)
+
+
+class UnobservableTests(unittest.TestCase):
+    def test_unobservable_session_neither_reads_nor_writes_record(self) -> None:
+        """Spec 7.2 rule 8: an unobservable session is level 0 for floors
+        but never touches the learned record, even a stale one."""
+        reg = registry()
+        store = new_store(policy(max_age=100))
+        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        before = dict(store.iter())
+
+        unobserved = picr.Session(
+            time=200,
+            identity_authenticated=True,
+            suite=None,
+            binding_verified=False,
+            unobservable=True,
+        )
+        outcome = store.observe("peer", unobserved, reg)
+        self.assertEqual(outcome.verdict, Verdict.Accept)
+        self.assertEqual(
+            kinds(outcome),
+            [
+                picr.FindingEvent(
+                    finding=picr.SuiteUnknown(), action=Action.Log
+                ),
+                picr.TransportUnobserved(),
+            ],
+        )
+        self.assertEqual(dict(store.iter()), before)
+
+    def test_unobservable_session_rejects_suite_or_binding_claim(self) -> None:
+        """Unobservable sessions carry no suite and no binding claim,
+        as the Rust Session::unobservable constructor makes impossible."""
+        with self.assertRaises(ValueError):
+            picr.Session(
+                time=0,
+                identity_authenticated=True,
+                suite=HYBRID3,
+                binding_verified=False,
+                unobservable=True,
+            )
+        with self.assertRaises(ValueError):
+            picr.Session(
+                time=0,
+                identity_authenticated=True,
+                suite=None,
+                binding_verified=True,
+                unobservable=True,
+            )
 
 
 if __name__ == "__main__":

@@ -202,6 +202,8 @@ def command_for(
     pins_file: Path | None,
     dial: str | None,
     implementation: str,
+    registered_file: Path | None = None,
+    on_weakened: str | None = None,
 ) -> list[str]:
     timeout = "12s" if implementation == "go" else "12"
     command = [
@@ -219,6 +221,10 @@ def command_for(
         command.extend(["--pins-file", str(pins_file)])
     if dial is not None:
         command.extend(["--dial", dial])
+    if registered_file is not None:
+        command.extend(["--registered-file", str(registered_file)])
+    if on_weakened is not None:
+        command.extend(["--on-weakened", on_weakened])
     return command
 
 
@@ -235,6 +241,8 @@ def run_pair(
     rust_binary: str,
 ) -> PairResult:
     binaries = {"go": go_binary, "rust": rust_binary}
+    registered_file = dialer_pins.parent / f"{label}.registered"
+    registered_file.unlink(missing_ok=True)
     listener_command = command_for(
         binaries[listener_impl],
         "listener",
@@ -243,6 +251,7 @@ def run_pair(
         None,
         None,
         listener_impl,
+        registered_file,
     )
     listener = Process(f"{label} listener", listener_command)
     dialer = None
@@ -266,6 +275,7 @@ def run_pair(
             dialer_pins,
             address,
             dialer_impl,
+            registered_file,
         )
         dialer = Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(15.0)
@@ -550,8 +560,8 @@ def run_scenarios(go_binary: str, rust_binary: str, work: Path) -> None:
         rust_binary,
     )
     require(
-        scenario_c.dialer.process.returncode == 0,
-        f"scenario c dialer exited with {scenario_c.dialer.process.returncode}",
+        scenario_c.dialer.process.returncode == 2,
+        f"scenario c dialer exited with {scenario_c.dialer.process.returncode}, want refusal exit 2",
     )
     assert_downgrade_refusal(scenario_c, scenario_a, keys["a_pins"])
 
@@ -568,8 +578,8 @@ def run_scenarios(go_binary: str, rust_binary: str, work: Path) -> None:
         rust_binary,
     )
     require(
-        scenario_d.dialer.process.returncode == 0,
-        f"scenario d dialer exited with {scenario_d.dialer.process.returncode}",
+        scenario_d.dialer.process.returncode == 2,
+        f"scenario d dialer exited with {scenario_d.dialer.process.returncode}, want refusal exit 2",
     )
     assert_downgrade_refusal(scenario_d, scenario_b, keys["b_pins"])
 

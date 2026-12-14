@@ -3,3 +3,6 @@ target/
 .DS_Store
 node_modules/
 __pycache__/
+
+tools/mitm/out/
+*.egg-info/

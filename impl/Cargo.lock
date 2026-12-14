@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "picr-core"
-version = "0.2.0"
+version = "0.2.0-alpha"
 dependencies = [
  "proptest",
  "serde_json",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "picr-demo"
-version = "0.2.0"
+version = "0.2.0-alpha"
 dependencies = [
  "picr-core",
  "snow",

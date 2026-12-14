@@ -38,10 +38,12 @@ Two parts:
    So each node remembers, for each authenticated peer, the highest
    post-quantum level it has actually run with that peer and whether the
    peer has ever bound its offer into the handshake. A later session that
-   comes in below either is flagged. This is HSTS style pinning applied to key exchange, with expiry,
-   an operator reset and an audit trail. By default a weaker session is
-   logged; an operator can choose to refuse it, or pin important peers
-   ahead of time. First contact stays unprotected; nothing fixes that.
+   comes in below either is flagged. This is HSTS style pinning applied
+   to key exchange, with expiry, an operator reset and an audit trail. An
+   unbound session below a live learned pin is refused by default; a
+   measurement-first migration can explicitly choose log-only learned
+   weakening, and operators can pin important peers ahead of time. First
+   contact stays unprotected; nothing fixes that.
 
 ## See it
 
@@ -54,7 +56,8 @@ cargo test -p picr-core    # conformance vectors
 The demo runs a suite strip against a real hybrid Noise handshake: on
 first contact it silently lands on classical, the handshake check catches
 tampering with a bound offer, and once a peer is pinned a stripped session
-is flagged (or refused, if configured). Its README lists the limits.
+is refused by default (or accepted with an explicit log-only measurement
+posture). Its README lists the limits.
 
 ## Status
 
@@ -70,11 +73,22 @@ yet, no formal verification, no stack carries PICR offers yet (so no
 guard can report a verified binding), no production use. Expect the
 design to change.
 
+Local package metadata is aligned on the logical `0.2.0-alpha`
+pre-release. Ecosystem spellings differ only where the tooling requires
+or canonicalizes them: Go module versions carry the required leading
+`v`, and Python artifacts use the PEP 440 canonical spelling `0.2.0a0`.
+That is preparation metadata only: no alpha tag, release, or package
+publication exists yet.
+
 | Path | What |
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
 | `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
-| `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `draft-v0.1.md` is kept for history. |
+| `docs/ADOPTION.md` | Quickstart adoption path for libp2p and CometBFT-style persistent-peer systems, including rollout order and current claims. |
+| `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
+| `docs/design/learned-pin-default-enforcement.md` | Decision, rationale, exact implementation behavior, and measurement opt-out for fail-closed learned-pin enforcement. |
+| `SECURITY.md` | Security status, reporting guidance, and scope. |
+| `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
 | `impl/picr-py` | Python port of the core, checked against the same vectors. |
@@ -86,7 +100,34 @@ design to change.
 | `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
 | `tests/vectors/` | Language neutral JSON test vectors every implementation runs. |
 | `tools/interop/` | Runs the Go and Rust guards against each other over real TLS: both pin X25519MLKEM768, then both refuse a Noise downgrade. |
-| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014 and 015 for rust-libp2p, go-libp2p and js-libp2p. |
+| `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
+| `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
+| `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
+| `docs/release-checklist.md` | Local 0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
+| `docs/alpha-decisions-for-owner.md` | The small set of owner-only alpha release decisions, each with a recommendation but no decision taken. |
+| `docs/internal-tidy-plan.md` | Inventory and disposition plan separating public design history from local process notes. |
+
+## Reproduce the active downgrade proof
+
+From the repository root:
+
+```sh
+./tools/mitm/reproduce.sh
+```
+
+The command builds the Go and Rust loopback helpers and runs the complete
+acceptance matrix. A successful run ends with `cases passed: 68/68` and
+`all mitm checks passed`. It demonstrates a real multistream-select strip
+that forces authenticated end-to-end Noise fallback after an X25519MLKEM768
+pin exists. The same evidence is accepted with action `log` when enforcement
+is explicitly off and refused before muxer or application use when
+enforcement is on. The matrix also proves the boundaries: a TLS
+ClientHello rewrite fails transcript integrity rather than becoming a
+classical session, first contact under the attacker is accepted under TOFU,
+and a legitimately classical-only peer produces no false alert. Byte-level
+proxy logs and machine-readable assertions are written under
+`tools/mitm/out/`; details and threat-model limits are in
+[`tools/mitm/README.md`](tools/mitm/README.md).
 
 ## Background
 

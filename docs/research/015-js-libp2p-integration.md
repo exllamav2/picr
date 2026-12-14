@@ -127,9 +127,8 @@ distinguish them or report their real key exchange.
 
 ### What local Node v26 offers and reports
 
-The probe script is in the scratchpad as `node-tls-probe/probe.js`;
-it makes a loopback TLS 1.3 connection between two `node:tls`
-sockets. A second script, `clienthello-probe.js`, parses the
+A loopback probe script makes a TLS 1.3 connection between two
+`node:tls` sockets. A second script, `clienthello-probe.js`, parses the
 ClientHello bytes from a raw TCP listener. On system Node v26.13.1
 with OpenSSL 4.1.1, this was the exact default ClientHello probe
 output:

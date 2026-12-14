@@ -9,6 +9,14 @@ Companion to note 010, which covers py-libp2p. This note maps the same
 plan onto the Rust stack: where selection happens, where a PICR offer
 could ride, where the pin store can sit, and the smallest upstream PR.
 
+Implementation update, 2026-12-13: the prototype now exists in
+`impl/picr-libp2p-rs`. The section 5 code below is the original
+pre-typed sketch, not current API: the integrated Rust core uses
+`verify_binding`/`verify_binding_as`, `AuthenticatedPeer`,
+`Session::unbound`, and opt-in `Session::unobservable` QUIC evidence.
+See `impl/picr-libp2p-rs/README.md` and
+`impl/picr-core/MIGRATION.md` before copying anything.
+
 ---
 
 ## 1. Where security protocol selection happens
@@ -220,9 +228,12 @@ protocol id directly (per spec section 3: `/noise` = 0x001d,
   downcasts to `quinn_proto::crypto::rustls::HandshakeData`, which in
   quinn-proto 0.11.x has only `protocol` (ALPN) and `server_name`
   fields. There is no way to read the negotiated key exchange group
-  through quinn's public API today. A QUIC session therefore reports
-  `suite: None`, which the pin store treats as level 0 and a
-  `SuiteUnknown` finding. Fixing it is a quinn-proto change (a new
+  through quinn's public API today. A QUIC session therefore reported
+  `suite: None` in the original legacy sketch, which the pin store treated
+  as measured level 0 and a `SuiteUnknown` finding. In the integrated
+  implementation this is `Session::unobservable`: `SuiteUnknown` and
+  `TransportUnobserved` are emitted, but the learned record is neither
+  read nor written. Fixing the evidence gap is a quinn-proto change (a new
   `HandshakeData` field or a `Session` accessor), then a few lines in
   `remote_peer_id`'s caller. Whether upstream would take that is
   unconfirmed.
@@ -259,7 +270,9 @@ Three candidate homes, in increasing order of fit:
 What the wrapper cannot do is run the per-handshake `verify_as`
 itself: by the time the inner upgrade returns, message 3 has already
 been sent. `verify` must live inside `noise::Config` (section 2). The
-wrapper consumes its result via `Session.binding_verified`.
+wrapper consumes its result via `Session.binding_verified` in this
+pre-typed-evidence sketch; the current Rust API instead passes the
+`VerifiedBinding` token in `Session::bound`.
 
 Sketch, not compiled, of the minimal API:
 

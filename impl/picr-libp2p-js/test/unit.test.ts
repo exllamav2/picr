@@ -8,15 +8,18 @@ import type {
   SecuredConnection,
   SecureConnectionOptions,
 } from "@libp2p/interface";
+import type { Pin } from "picr-js";
 import {
   Action,
   GROUP,
+  Verdict,
   defaultPinPolicy,
 } from "picr-js";
 
 import {
   Guard,
   PicrRefusedError,
+  UNOBSERVABLE,
   defaultSuiteMapper,
   tlsGroupSuite,
   wrapConnectionEncrypter,
@@ -55,7 +58,7 @@ test("default protocol mapping covers Noise, hybrid Noise ids, TLS and unknown p
     assert.equal(defaultSuiteMapper(protocol, secured), null);
   }
   assert.equal(defaultSuiteMapper("/future-security/1.0", secured), null);
-  assert.equal(defaultSuiteMapper("/tls/1.0.0", secured), null);
+  assert.equal(defaultSuiteMapper("/tls/1.0.0", secured), UNOBSERVABLE);
 });
 
 test("TLS group extraction maps Node client names and handles server silence", () => {
@@ -73,14 +76,32 @@ test("TLS group extraction maps Node client names and handles server silence", (
   const server = fakeSecured(peer, {
     getEphemeralKeyInfo: () => null,
   });
-  assert.equal(tlsGroupSuite(server), null);
+  assert.equal(tlsGroupSuite(server), UNOBSERVABLE);
 
   const unstablePrivateApi = fakeSecured(peer, {
     getEphemeralKeyInfo: () => {
       throw new Error("private API changed");
     },
   });
-  assert.equal(tlsGroupSuite(unstablePrivateApi), null);
+  assert.equal(tlsGroupSuite(unstablePrivateApi), UNOBSERVABLE);
+
+  const unrecognisedName = fakeSecured(peer, {
+    getNegotiatedGroup: () => "not-a-group",
+  });
+  assert.equal(tlsGroupSuite(unrecognisedName), null);
+
+  // Real Node 26 client reports for a finite-field group and a
+  // non-ephemeral exchange: reported, so never unobservable.
+  const ffdhe = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 2048 }) });
+  assert.equal(tlsGroupSuite(ffdhe), 0x0100);
+  const ffdhe3072 = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 3072 }) });
+  assert.equal(tlsGroupSuite(ffdhe3072), 0x0101);
+  const oddDh = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 1024 }) });
+  assert.equal(tlsGroupSuite(oddDh), null);
+  const nonEphemeral = fakeSecured(peer, { getEphemeralKeyInfo: () => ({}) });
+  assert.equal(tlsGroupSuite(nonEphemeral), null);
+  const noReportingMethod = fakeSecured(peer, {});
+  assert.equal(tlsGroupSuite(noReportingMethod), UNOBSERVABLE);
 
   const newerNode = fakeSecured(peer, {
     getNegotiatedGroup: () => "x25519",
@@ -88,6 +109,72 @@ test("TLS group extraction maps Node client names and handles server silence", (
   });
   assert.equal(tlsGroupSuite(newerNode), GROUP.X25519);
 });
+
+test("pinned peer, inbound TLS without group, default policy: accepted", () => {
+  let now = 1_000n;
+  const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+  const peer = fakePeer("tls-unobserved");
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 1n;
+  const inboundTls = fakeSecured(peer, { getEphemeralKeyInfo: () => null });
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", inboundTls);
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(outcome.events.map((event) => event.kind.kind), ["Finding", "TransportUnobserved"]);
+  assert.equal(outcome.events[0].kind.kind === "Finding" && outcome.events[0].kind.finding.kind, "SuiteUnknown");
+  assert.equal(guard.pin(peer)?.level, 3);
+  assert.equal(guard.requiredPqLevel(peer), 3);
+});
+
+test("pinned peer, TLS reports a weaker group, default policy: refused", () => {
+  let now = 1_000n;
+  const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+  const peer = fakePeer("tls-weaker");
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 1n;
+  const weaker = fakeSecured(peer, { getNegotiatedGroup: () => "ffdhe2048" });
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", weaker);
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "tls-weaker"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteWeakened"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.equal(guard.pin(peer)?.level, 3);
+});
+
+for (const [label, info] of [
+  ["ffdhe2048 as Node reports it", { type: "DH", size: 2048 }],
+  ["ffdhe3072 as Node reports it", { type: "DH", size: 3072 }],
+  ["a non-ephemeral exchange", {}],
+] as const) {
+  test(`pinned peer, outbound TLS on ${label}, default policy: refused`, () => {
+    let now = 1_000n;
+    const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+    const peer = fakePeer("tls-reported-classical");
+    guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+    assert.equal(guard.pin(peer)?.level, 3);
+
+    now += 1n;
+    const outbound = fakeSecured(peer, { getEphemeralKeyInfo: () => info });
+    const outcome = guard.observeSecuredConnection("/tls/1.0.0", outbound);
+    assert.equal(outcome.verdict, Verdict.Refuse);
+    assert.ok(outcome.events.some((event) =>
+      event.kind.kind === "Finding"
+        && event.kind.finding.kind === "SuiteWeakened"
+        && event.kind.finding.pinned === 3
+        && event.kind.finding.actual === 0
+        && event.kind.action === Action.Refuse));
+    assert.ok(!outcome.events.some((event) => event.kind.kind === "TransportUnobserved"));
+    assert.equal(guard.pin(peer)?.level, 3);
+  });
+}
 
 test("bounded audit queue drops new events and counts them", () => {
   const guard = new Guard(defaultPinPolicy(), {
@@ -102,6 +189,179 @@ test("bounded audit queue drops new events and counts them", () => {
   assert.equal(events.length, 1);
   assert.equal(events[0].peer, "one");
   assert.equal(guard.drainEvents().length, 0);
+});
+
+test("global floor refuses an unknown suite", () => {
+  const policy = { ...defaultPinPolicy(), globalMinPqLevel: 1 };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const peer = fakePeer("floor-unknown");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "floor-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowGlobalFloor"
+      && event.kind.finding.floor === 1
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "floor-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+});
+
+test("static pin refuses an unknown suite", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("static-unknown");
+  guard.setStaticPin(peer, 3);
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "static-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowStaticPin"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "static-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+});
+
+test("unknown suite does not create or refresh a pin", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("unknown-not-evidence");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "unknown-not-evidence"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+  assert.equal(guard.pin(peer), null);
+  assert.equal(guard.requiredPqLevel(peer), 0);
+});
+
+test("unknown suite action refuses session", () => {
+  const policy = { ...defaultPinPolicy(), onUnknownSuite: Action.Refuse };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const peer = fakePeer("action-unknown");
+
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "action-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.equal(guard.pin(peer), null);
+});
+
+test("accepted unknown session consumes an expired pin", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("expiry-unknown");
+
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-unknown"
+      && event.kind.kind === "Expired"
+      && event.kind.level === 3
+      && event.kind.binding === false,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-unknown"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "SuiteUnknown"
+      && event.kind.action === Action.Log,
+  ));
+  assert.equal(guard.pin(peer), null);
+  assert.equal(guard.exportPins().length, 0);
+});
+
+
+test("refused unknown session preserves an expired pin", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("expiry-refused");
+  guard.setStaticPin(peer, 3);
+
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/future-security/1.0", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-refused"
+      && event.kind.kind === "Expired"
+      && event.kind.level === 3
+      && event.kind.binding === false,
+  ));
+  assert.ok(outcome.events.some((event) =>
+    event.peer === "expiry-refused"
+      && event.kind.kind === "Finding"
+      && event.kind.finding.kind === "BelowStaticPin"
+      && event.kind.finding.pinned === 3
+      && event.kind.finding.actual === 0
+      && event.kind.action === Action.Refuse,
+  ));
+  assert.ok(guard.exportPins().some(([storedPeer, pin]) =>
+    storedPeer === "expiry-refused" && pin.level === 3,
+  ));
+});
+
+test("pin persistence boundaries copy records", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("peer-alias");
+  const original: Pin = {
+    level: 3,
+    binding: true,
+    lastRefreshed: 1_000n,
+    lastSuite: 0x11ec,
+  };
+  const corrupt = (pin: Pin): void => {
+    pin.level = 0;
+    pin.binding = false;
+    pin.lastRefreshed = 1_999n;
+    pin.lastSuite = 0x001d;
+  };
+
+  const input: Pin = { ...original };
+  assert.equal(guard.restorePin(peer, input), true);
+  corrupt(input);
+  assert.deepStrictEqual(guard.pin(peer), original);
+
+  const returned = guard.pin(peer);
+  if (returned === null) {
+    assert.fail("restored pin missing");
+  }
+  corrupt(returned);
+  assert.deepStrictEqual(guard.pin(peer), original);
+
+  const exported = guard.exportPins();
+  assert.equal(exported.length, 1);
+  corrupt(exported[0][1]);
+  assert.deepStrictEqual(guard.pin(peer), original);
 });
 
 test("wrapper aborts the secured stream when session observation fails", async () => {

@@ -75,12 +75,13 @@ type PinPolicy struct {
 	Capacity int
 }
 
-// DefaultPinPolicy returns the reference defaults: detection rather
-// than prevention, a 180 day pin lifetime, and 100,000 records.
+// DefaultPinPolicy returns the reference defaults: refusal for a live
+// pinned-peer weakening, logging for unknown-suite and binding-loss
+// findings, a 180 day pin lifetime, and 100,000 records.
 func DefaultPinPolicy() PinPolicy {
 	return PinPolicy{
 		GlobalMinPQLevel: 0,
-		OnWeakened:       ActionLog,
+		OnWeakened:       ActionRefuse,
 		OnBindingLost:    ActionLog,
 		OnUnknownSuite:   ActionLog,
 		MaxAge:           180 * Day,
@@ -118,13 +119,25 @@ type Session struct {
 	// IdentityAuthenticated records whether the transport proved the peer
 	// identity this session is keyed under.
 	IdentityAuthenticated bool
-	// Suite is the suite that actually ran, or nil if the transport
-	// cannot report it.
+	// Suite is the suite that actually ran, or nil if the session reported
+	// none. A transport class that can never report a suite must set
+	// Unobservable instead of leaving Suite nil.
 	Suite *SuiteID
 	// BindingVerified records that both offers were carried in the
 	// authenticated transcript and Verify passed. Set it from Verify's
 	// result, never from the mere presence of an offer.
 	BindingVerified bool
+	// Unobservable records that the transport cannot tell which suite ran
+	// for this class of session. It is a statement about the host's
+	// transport, not about the peer. An unobservable session ignores Suite
+	// and BindingVerified, and it neither reads nor writes the peer's
+	// learned record (spec section 7.2 rule 8).
+	//
+	// Go silently drops Suite and BindingVerified when Unobservable is set.
+	// The Python Session raises ValueError if either is set on an
+	// unobservable session. The verdicts are the same; only the input
+	// validation differs.
+	Unobservable bool
 }
 
 // Finding is the reason a session is suspicious. The concrete types are
@@ -189,7 +202,7 @@ func (PostExpiryBindingLost) picrFinding() {}
 
 // EventKind is the kind of one audit event. The concrete types are
 // FindingEvent, Raised, BindingPinned, SuiteChanged, Expired, Reset,
-// StoreFull, and Unauthenticated.
+// StoreFull, Unauthenticated, and TransportUnobserved.
 type EventKind interface {
 	picrEventKind()
 }
@@ -253,6 +266,14 @@ func (StoreFull) picrEventKind() {}
 type Unauthenticated struct{}
 
 func (Unauthenticated) picrEventKind() {}
+
+// TransportUnobserved records that the transport cannot tell which suite
+// ran for this session. It is an observation about the transport, not a
+// finding about the peer, and the learned record was neither read nor
+// written.
+type TransportUnobserved struct{}
+
+func (TransportUnobserved) picrEventKind() {}
 
 // AuditEvent is one audit record. Suite and BindingVerified describe
 // the session that triggered it; for store maintenance events Suite is
@@ -359,6 +380,12 @@ func (s *PinStore[K]) ClearStaticPin(peer K) {
 func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) Outcome[K] {
 	now := session.Time
 	out := Outcome[K]{Verdict: VerdictAccept, Events: []AuditEvent[K]{}}
+	if session.Unobservable {
+		// An unobservable session has no suite and no binding, whatever the
+		// host set on the fields it does not use.
+		session.Suite = nil
+		session.BindingVerified = false
+	}
 	known := false
 	level := uint8(0)
 	if session.Suite != nil {
@@ -382,6 +409,16 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 
 	if pinned, ok := s.staticPins[peer]; ok && level < pinned {
 		s.flag(&out, peer, session, BelowStaticPin{Pinned: pinned, Actual: level}, ActionRefuse)
+	}
+
+	// An unobservable session carries no evidence about this peer. Global
+	// findings above still apply, and a static pin is a host-asserted floor
+	// the session cannot waive. Nothing was measured, so the learned record
+	// is neither read nor written: no weaken or binding-lost finding, no
+	// refresh, no expiry, and no pin is created.
+	if session.Unobservable {
+		out.Events = append(out.Events, sessionEvent(peer, session, TransportUnobserved{}))
+		return out
 	}
 
 	// Lazy expiry. A stale record is treated as absent for every check
@@ -514,8 +551,7 @@ func (s *PinStore[K]) Reset(peer K, now Time) (AuditEvent[K], bool) {
 	return maintenanceEvent(peer, now, Reset{Level: pin.Level, Binding: pin.Binding}), true
 }
 
-// Pin returns the live pin for this peer, if any.
-func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
+func (s *PinStore[K]) livePin(peer K, now Time) (Pin, bool) {
 	pin, ok := s.pins[peer]
 	if !ok || isStale(s.policy, pin, now) {
 		return Pin{}, false
@@ -523,12 +559,21 @@ func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
 	return pin, true
 }
 
+// Pin returns a copy of the live pin for this peer, if any.
+func (s *PinStore[K]) Pin(peer K, now Time) (Pin, bool) {
+	pin, ok := s.livePin(peer, now)
+	if !ok {
+		return Pin{}, false
+	}
+	return clonePin(pin), true
+}
+
 // RequiredPQLevel is the lowest PQ level this peer may run at without a level
 // finding: the maximum of the global floor, the live learned pin, and
 // the static pin.
 func (s *PinStore[K]) RequiredPQLevel(peer K, now Time) uint8 {
 	learned := uint8(0)
-	if pin, ok := s.Pin(peer, now); ok {
+	if pin, ok := s.livePin(peer, now); ok {
 		learned = pin.Level
 	}
 	static := s.staticPins[peer]
@@ -544,7 +589,7 @@ func (s *PinStore[K]) RequiredPQLevel(peer K, now Time) uint8 {
 
 // BindingExpected reports whether this peer is expected to bind its offer.
 func (s *PinStore[K]) BindingExpected(peer K, now Time) bool {
-	pin, ok := s.Pin(peer, now)
+	pin, ok := s.livePin(peer, now)
 	return ok && pin.Binding
 }
 
@@ -561,10 +606,11 @@ func (s *PinStore[K]) IsEmpty() bool {
 
 // Pins returns a copy of all records for persistence. It includes stale
 // records that have not yet been deleted, matching the Rust iterator.
+// LastSuite values are cloned so the export cannot rewrite live state.
 func (s *PinStore[K]) Pins() map[K]Pin {
 	out := make(map[K]Pin, len(s.pins))
 	for peer, pin := range s.pins {
-		out[peer] = pin
+		out[peer] = clonePin(pin)
 	}
 	return out
 }
@@ -575,6 +621,7 @@ func (s *PinStore[K]) Pins() map[K]Pin {
 // exceed capacity. Otherwise restoring trusts the storage it reads
 // from: anyone who can write it can lower pins.
 func (s *PinStore[K]) Restore(peer K, pin Pin, now Time) bool {
+	pin = clonePin(pin)
 	impossible := pin.Level > MaxPQLevel ||
 		(pin.Level == 0 && !pin.Binding) ||
 		pin.LastRefreshed > now
@@ -632,6 +679,11 @@ func cloneSuiteID(suite *SuiteID) *SuiteID {
 	}
 	value := *suite
 	return &value
+}
+
+func clonePin(pin Pin) Pin {
+	pin.LastSuite = cloneSuiteID(pin.LastSuite)
+	return pin
 }
 
 func sessionEvent[K comparable](peer K, session Session, kind EventKind) AuditEvent[K] {

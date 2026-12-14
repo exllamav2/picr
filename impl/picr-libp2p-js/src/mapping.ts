@@ -8,7 +8,20 @@ export const HYBRID_NOISE_PROTOCOLS = Object.freeze([
   "/noise-mlkem768-hfs/0.1.0",
 ] as const);
 
-export type SuiteMapper = (protocol: string, secured: SecuredConnection<unknown>) => SuiteId | null;
+/**
+ * Returned by a mapper when the runtime does not report the group for this
+ * session at all (for example, the inbound TLS side on Node 26). This is not
+ * an unknown suite: the guard reports the session as unobservable, which
+ * leaves the learned record alone. A reported but unrecognised name is
+ * still `null`, an unknown suite.
+ */
+export const UNOBSERVABLE = "unobservable" as const;
+export type UnobservableSuite = typeof UNOBSERVABLE;
+
+export type SuiteMapper = (
+  protocol: string,
+  secured: SecuredConnection<unknown>,
+) => SuiteId | null | UnobservableSuite;
 
 export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<string, SuiteId>([
   ["ffdhe2048", 0x0100],
@@ -24,6 +37,9 @@ export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<str
   ["X25519", GROUP.X25519],
   ["x448", GROUP.X448],
   ["X448", GROUP.X448],
+  ["brainpoolP256r1tls13", 0x001f],
+  ["brainpoolP384r1tls13", 0x0020],
+  ["brainpoolP512r1tls13", 0x0021],
   ["curveSM2", 0x0029],
   ["MLKEM512", GROUP.MLKEM512],
   ["mlkem512", GROUP.MLKEM512],
@@ -32,19 +48,28 @@ export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<str
   ["MLKEM1024", GROUP.MLKEM1024],
   ["mlkem1024", GROUP.MLKEM1024],
   ["SecP256r1MLKEM512", 0x11e9],
+  ["secp256r1MLKEM512", 0x11e9],
   ["secp256r1mlkem512", 0x11e9],
+  ["MLKEM512X25519", 0x11ea],
+  ["mlkem512x25519", 0x11ea],
   ["SecP256r1MLKEM768", GROUP.SECP256R1_MLKEM768],
+  ["secp256r1MLKEM768", GROUP.SECP256R1_MLKEM768],
   ["secp256r1mlkem768", GROUP.SECP256R1_MLKEM768],
   ["X25519MLKEM768", GROUP.X25519_MLKEM768],
   ["x25519mlkem768", GROUP.X25519_MLKEM768],
   ["SecP384r1MLKEM1024", GROUP.SECP384R1_MLKEM1024],
+  ["secp384r1MLKEM1024", GROUP.SECP384R1_MLKEM1024],
   ["secp384r1mlkem1024", GROUP.SECP384R1_MLKEM1024],
   ["curveSM2MLKEM768", 0x11ee],
   ["curvesm2mlkem768", 0x11ee],
+  ["MLKEM1024X448", 0x11ef],
+  ["mlkem1024x448", 0x11ef],
 ]);
 
 interface EphemeralKeyInfoLike {
   name?: unknown;
+  type?: unknown;
+  size?: unknown;
 }
 
 interface TLSSocketLike {
@@ -66,40 +91,80 @@ function asTLSSocket(value: unknown): TLSSocketLike | null {
   return value as TLSSocketLike;
 }
 
+/** RFC 7919 finite-field groups, as Node reports them: `{ type: "DH", size }`. */
+const FFDHE_BY_SIZE: ReadonlyMap<number, SuiteId> = new Map<number, SuiteId>([
+  [2048, 0x0100],
+  [3072, 0x0101],
+  [4096, 0x0102],
+  [6144, 0x0103],
+  [8192, 0x0104],
+]);
+
 /**
- * Read the negotiated TLS group from the private socket field emitted by
- * @libp2p/tls 3.1.17. This is a prototype-only access path. On Node 26 the
- * public getEphemeralKeyInfo method reports a group only for the TLS client,
- * so inbound TLS sessions usually return null here.
+ * Read the negotiated TLS group of one connection.
+ *
+ * Returns `UNOBSERVABLE` only when the runtime cannot report a group for
+ * this connection at all: there is no TLS socket, the socket has no
+ * reporting method, a reporting method throws, or `getEphemeralKeyInfo`
+ * returns `null` (Node 26 returns `null` on every server-side socket, so
+ * inbound TLS is unobservable).
+ *
+ * Any object returned by `getEphemeralKeyInfo` is a report from the TLS
+ * stack, so the result is a suite or `null` (an unknown reported suite,
+ * level 0), never `UNOBSERVABLE`. This matters because the remote side
+ * chooses the group: Node reports a finite-field group as
+ * `{ type: "DH", size }` with no name, and a non-ephemeral (PSK-only)
+ * exchange as `{}`. Treating those as unobservable would let the remote
+ * side dodge a learned pin by picking such a group.
  */
-export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | null {
+export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | null | UnobservableSuite {
   let socket: TLSSocketLike | null = null;
   try {
     const carrier = secured.connection as unknown as { socket?: unknown };
     socket = asTLSSocket(carrier.socket);
   } catch {
-    return null;
+    return UNOBSERVABLE;
   }
   if (socket === null) {
-    return null;
+    return UNOBSERVABLE;
   }
 
-  let groupName: unknown;
+  // Not in Node 26; used if a later runtime adds it.
   if (typeof socket.getNegotiatedGroup === "function") {
+    let negotiated: unknown;
     try {
-      groupName = socket.getNegotiatedGroup();
+      negotiated = socket.getNegotiatedGroup();
     } catch {
-      groupName = undefined;
+      negotiated = undefined;
+    }
+    if (typeof negotiated === "string") {
+      return tlsGroupNameToSuite(negotiated);
     }
   }
-  if (groupName == null && typeof socket.getEphemeralKeyInfo === "function") {
-    try {
-      groupName = socket.getEphemeralKeyInfo()?.name;
-    } catch {
-      groupName = undefined;
-    }
+
+  if (typeof socket.getEphemeralKeyInfo !== "function") {
+    return UNOBSERVABLE;
   }
-  return tlsGroupNameToSuite(groupName);
+  let info: unknown;
+  try {
+    info = socket.getEphemeralKeyInfo();
+  } catch {
+    return UNOBSERVABLE;
+  }
+  if (info === null || info === undefined) {
+    return UNOBSERVABLE;
+  }
+  if (typeof info !== "object") {
+    return null;
+  }
+  const report = info as { name?: unknown; type?: unknown; size?: unknown };
+  if (typeof report.name === "string") {
+    return tlsGroupNameToSuite(report.name);
+  }
+  if (report.type === "DH" && typeof report.size === "number") {
+    return FFDHE_BY_SIZE.get(report.size) ?? null;
+  }
+  return null;
 }
 
 /**
@@ -109,7 +174,10 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
  * uses the group negotiated by the individual connection when the runtime can
  * report it.
  */
-export function defaultSuiteMapper(protocol: string, secured: SecuredConnection<unknown>): SuiteId | null {
+export function defaultSuiteMapper(
+  protocol: string,
+  secured: SecuredConnection<unknown>,
+): SuiteId | null | UnobservableSuite {
   if (protocol === NOISE_PROTOCOL) {
     return GROUP.X25519;
   }

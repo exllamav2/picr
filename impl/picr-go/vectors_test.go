@@ -453,6 +453,7 @@ type pinSessionJSON struct {
 	IdentityAuthenticated bool    `json:"identity_authenticated"`
 	Suite                 *string `json:"suite"`
 	BindingVerified       bool    `json:"binding_verified"`
+	Unobservable          bool    `json:"unobservable"`
 }
 
 type pinJSON struct {
@@ -547,6 +548,7 @@ func makeSession(t *testing.T, spec pinSessionJSON) Session {
 		IdentityAuthenticated: spec.IdentityAuthenticated,
 		Suite:                 suite,
 		BindingVerified:       spec.BindingVerified,
+		Unobservable:          spec.Unobservable,
 	}
 }
 
@@ -693,6 +695,10 @@ func checkEvent(t *testing.T, spec eventJSON, event AuditEvent[string]) {
 	case Unauthenticated:
 		if spec.Kind != "Unauthenticated" {
 			t.Fatalf("event kind = Unauthenticated, want %s", spec.Kind)
+		}
+	case TransportUnobserved:
+		if spec.Kind != "TransportUnobserved" {
+			t.Fatalf("event kind = TransportUnobserved, want %s", spec.Kind)
 		}
 	default:
 		t.Fatalf("unknown event kind %T", event.Kind)

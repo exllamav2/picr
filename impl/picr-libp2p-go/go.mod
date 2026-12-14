@@ -3,7 +3,7 @@ module github.com/exllamav2/picr/impl/picr-libp2p-go
 go 1.26.0
 
 require (
-	github.com/exllamav2/picr/impl/picr-go v0.0.0
+	github.com/exllamav2/picr/impl/picr-go v0.2.0-alpha
 	github.com/libp2p/go-libp2p v0.52.0
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/quic-go/quic-go v0.64.1
@@ -96,4 +96,6 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
+// Local development only. The Go tool ignores replace directives in
+// dependency modules, so consumers use the versioned requirement above.
 replace github.com/exllamav2/picr/impl/picr-go => ../picr-go
