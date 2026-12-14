@@ -214,7 +214,7 @@ func parseAction(value string) (picr.Action, error) {
 	case "Refuse":
 		return picr.ActionRefuse, nil
 	default:
-		return picr.ActionLog, fmt.Errorf("bad action %q", value)
+		return picr.ActionUnset, fmt.Errorf("bad action %q", value)
 	}
 }
 

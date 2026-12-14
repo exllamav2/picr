@@ -12,16 +12,21 @@ type Time = uint64
 // Day is one day in seconds.
 const Day Time = 86_400
 
-// Action is what the store does with a finding.
+// Action is what the store does with a finding. The zero value is
+// ActionUnset, not a usable action, so an omitted policy field cannot
+// silently mean log-only operation.
 type Action int
 
 const (
-	ActionLog Action = iota
+	ActionUnset Action = iota
+	ActionLog
 	ActionRefuse
 )
 
 func (a Action) String() string {
 	switch a {
+	case ActionUnset:
+		return "Unset"
 	case ActionLog:
 		return "Log"
 	case ActionRefuse:
@@ -87,6 +92,26 @@ func DefaultPinPolicy() PinPolicy {
 		MaxAge:           180 * Day,
 		Capacity:         100_000,
 	}
+}
+
+// EnforcePolicy returns the enforcing posture. It is exactly the reference
+// default: live pinned-peer weakening refuses, while unknown-suite and
+// binding-loss findings are logged. Refusing those broader findings is a
+// separate deliberate opt-in because they can describe transport visibility
+// or mixed migration rather than measured weakness.
+func EnforcePolicy() PinPolicy {
+	return DefaultPinPolicy()
+}
+
+// ReportOnlyPolicy returns an explicit measurement posture: every
+// configurable finding is logged and the session is allowed to proceed.
+// Global floors and static pins still refuse.
+func ReportOnlyPolicy() PinPolicy {
+	policy := DefaultPinPolicy()
+	policy.OnWeakened = ActionLog
+	policy.OnBindingLost = ActionLog
+	policy.OnUnknownSuite = ActionLog
+	return policy
 }
 
 // Validate checks the policy configuration.

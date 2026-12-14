@@ -115,3 +115,101 @@ func TestPinPolicyConfigErrorsCarryPayloads(t *testing.T) {
 		t.Fatalf("static pin payload = %#v", err)
 	}
 }
+
+func TestZeroActionRejected(t *testing.T) {
+	if ActionUnset == ActionLog || ActionUnset == ActionRefuse {
+		t.Fatal("ActionUnset equals a usable action")
+	}
+	if validAction(ActionUnset) {
+		t.Fatal("ActionUnset is a valid action")
+	}
+	if got := ActionUnset.String(); got != "Unset" {
+		t.Fatalf("ActionUnset.String() = %q", got)
+	}
+
+	fields := []struct {
+		name string
+		set  func(*PinPolicy)
+	}{
+		{"on_weakened", func(policy *PinPolicy) { policy.OnWeakened = ActionUnset }},
+		{"on_binding_lost", func(policy *PinPolicy) { policy.OnBindingLost = ActionUnset }},
+		{"on_unknown_suite", func(policy *PinPolicy) { policy.OnUnknownSuite = ActionUnset }},
+	}
+	for _, tc := range fields {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := DefaultPinPolicy()
+			tc.set(&policy)
+			if err := policy.Validate(); !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("Validate error = %T %[1]v", err)
+			}
+			_, err := NewPinStore[string](policy)
+			if !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("NewPinStore error = %T %[1]v", err)
+			}
+			var invalid *InvalidActionError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("zero action error type = %T", err)
+			}
+			if invalid.Field != tc.name || invalid.Action != ActionUnset {
+				t.Fatalf("zero action payload = %#v", invalid)
+			}
+		})
+	}
+
+	literal := PinPolicy{
+		GlobalMinPQLevel: 0,
+		MaxAge:           100,
+		Capacity:         10,
+	}
+	if _, err := NewPinStore[string](literal); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("zero-value literal error = %T %[1]v", err)
+	}
+}
+
+func TestNamedPolicies(t *testing.T) {
+	defaultPolicy := DefaultPinPolicy()
+	if defaultPolicy.OnWeakened != ActionRefuse ||
+		defaultPolicy.OnBindingLost != ActionLog ||
+		defaultPolicy.OnUnknownSuite != ActionLog {
+		t.Fatalf("DefaultPinPolicy actions changed: %#v", defaultPolicy)
+	}
+	if err := defaultPolicy.Validate(); err != nil {
+		t.Fatalf("DefaultPinPolicy invalid: %v", err)
+	}
+
+	enforce := EnforcePolicy()
+	if enforce != defaultPolicy {
+		t.Fatalf("EnforcePolicy = %#v, want DefaultPinPolicy %#v", enforce, defaultPolicy)
+	}
+	if err := enforce.Validate(); err != nil {
+		t.Fatalf("EnforcePolicy invalid: %v", err)
+	}
+
+	reportOnly := ReportOnlyPolicy()
+	for field, action := range map[string]Action{
+		"on_weakened":      reportOnly.OnWeakened,
+		"on_binding_lost":  reportOnly.OnBindingLost,
+		"on_unknown_suite": reportOnly.OnUnknownSuite,
+	} {
+		if action != ActionLog {
+			t.Fatalf("ReportOnlyPolicy %s = %s", field, action)
+		}
+	}
+	if err := reportOnly.Validate(); err != nil {
+		t.Fatalf("ReportOnlyPolicy invalid: %v", err)
+	}
+	if reportOnly.GlobalMinPQLevel != defaultPolicy.GlobalMinPQLevel ||
+		reportOnly.MaxAge != defaultPolicy.MaxAge ||
+		reportOnly.Capacity != defaultPolicy.Capacity {
+		t.Fatalf("ReportOnlyPolicy does not preserve non-action defaults: %#v", reportOnly)
+	}
+
+	for name, policy := range map[string]PinPolicy{
+		"enforce":     enforce,
+		"report_only": reportOnly,
+	} {
+		if _, err := NewPinStore[string](policy); err != nil {
+			t.Fatalf("%s NewPinStore: %v", name, err)
+		}
+	}
+}

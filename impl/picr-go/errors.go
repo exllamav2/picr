@@ -281,8 +281,8 @@ func (e *NonReflexiveKeyError) Is(target error) bool {
 }
 
 // InvalidActionError reports an action outside ActionLog and
-// ActionRefuse. Rust cannot represent this state; Go can because Action
-// is an integer type.
+// ActionRefuse, including the unset zero value. Rust cannot represent
+// this state; Go can because Action is an integer type.
 type InvalidActionError struct {
 	Field  string
 	Action Action
