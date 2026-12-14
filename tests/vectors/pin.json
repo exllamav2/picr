@@ -1899,6 +1899,82 @@
           "peer-u": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" }
         } } }
       ]
+    },
+    {
+      "name": "mitm_strict_refusal_preserves_pin_fields",
+      "comment": "With on_weakened Refuse, classical X25519 below a live X25519MLKEM768 pin is refused and the learned record is not mutated.",
+      "provenance": {
+        "kind": "asserted",
+        "source": "active loopback multistream-select downgrade scenario: level-3 TLS pin followed by authenticated level-0 Noise fallback"
+      },
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-mitm",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-mitm", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-mitm",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-mitm", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Refuse" }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-mitm": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } }
+      ]
+    },
+    {
+      "name": "mitm_same_level_suite_changed_audit_only",
+      "comment": "Refreshing one level-3 hybrid TLS suite with another level-3 hybrid TLS suite emits SuiteChanged only: no weakening finding and no refusal.",
+      "provenance": {
+        "kind": "asserted",
+        "source": "equal-PQ-level suite migration oracle complementary to the active downgrade scenario"
+      },
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-migration",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-migration", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-migration",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x11eb", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-migration", "time": 10, "suite": "0x11eb", "binding_verified": false, "kind": "SuiteChanged", "from": "0x11ec" }
+          ] }
+        },
+        { "op": "check_pins", "time": 10, "expect": { "pins": {
+          "peer-migration": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11eb" }
+        } } }
+      ]
     }
   ]
 }

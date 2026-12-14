@@ -211,6 +211,19 @@
       "responder": { "min_pq_level": 0, "suites": ["0x11ec"] },
       "actual": "0x11ec",
       "result": { "ok": "0x11ec" }
+    },
+    {
+      "name": "V9_mitm_hybrid_to_x25519_mismatch",
+      "provenance": {
+        "kind": "asserted",
+        "source": "active loopback multistream-select downgrade scenario: both peers offer X25519MLKEM768 before X25519, but the network-selected session claims X25519"
+      },
+      "initiator": { "min_pq_level": 0, "suites": ["0x11ec", "0x001d"] },
+      "responder": { "min_pq_level": 0, "suites": ["0x11ec", "0x001d"] },
+      "actual": "0x001d",
+      "result": {
+        "error": { "kind": "Mismatch", "expected": "0x11ec", "actual": "0x001d" }
+      }
     }
   ]
 }

@@ -42,14 +42,22 @@ Two arrays, `expected` (for `expected`) and `verify` (for `verify`).
 Each case has `name`, `initiator` and `responder` objects of
 `{"min_pq_level", "suites"}`, and `verify` cases also have `actual`
 (the suite id the transport claims to have negotiated). `result` is
-either `{"ok": "<suite id>"}` or `{"error": {...}}`.
+either `{"ok": "<suite id>"}` or `{"error": {...}}`. Like pin-store
+cases, experiment-derived negotiation cases may carry a provenance
+object; runners ignore it when comparing behavior.
 
 ## pin.json
 
 Pin store vectors have a top level `registry` array and a `cases`
 array. The registry uses the standard suite table plus private use
 suite `0xfe00`. Each case has `name`, `comment`, `policy`,
-`static_pins`, and `steps`.
+`static_pins`, and `steps`. Cases added for an implementation
+experiment may also carry `provenance`, an object with `kind` and
+`source`. `kind` uses the guard-mapping vocabulary: `observed` means
+the row came from a live cryptographic measurement and `asserted`
+means it is a deliberate oracle for documented semantics. The current
+pin-store provenance rows are asserted oracles; they describe why the
+scenario matters but do not change replay.
 
 `policy` always has `global_min_pq_level`, `on_weakened`,
 `on_binding_lost`, `on_unknown_suite`, `max_age`, and `capacity`.
