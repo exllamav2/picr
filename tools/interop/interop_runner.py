@@ -550,8 +550,8 @@ def run_scenarios(go_binary: str, rust_binary: str, work: Path) -> None:
         rust_binary,
     )
     require(
-        scenario_c.dialer.process.returncode == 0,
-        f"scenario c dialer exited with {scenario_c.dialer.process.returncode}",
+        scenario_c.dialer.process.returncode == 2,
+        f"scenario c dialer exited with {scenario_c.dialer.process.returncode}, want refusal exit 2",
     )
     assert_downgrade_refusal(scenario_c, scenario_a, keys["a_pins"])
 
@@ -568,8 +568,8 @@ def run_scenarios(go_binary: str, rust_binary: str, work: Path) -> None:
         rust_binary,
     )
     require(
-        scenario_d.dialer.process.returncode == 0,
-        f"scenario d dialer exited with {scenario_d.dialer.process.returncode}",
+        scenario_d.dialer.process.returncode == 2,
+        f"scenario d dialer exited with {scenario_d.dialer.process.returncode}, want refusal exit 2",
     )
     assert_downgrade_refusal(scenario_d, scenario_b, keys["b_pins"])
 

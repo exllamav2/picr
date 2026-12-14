@@ -15,7 +15,7 @@ use libp2p::multiaddr::Protocol;
 use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
-use picr_libp2p::{PicrError, PicrHandle, noise_config, tls_config};
+use picr_libp2p::{PicrError, PicrHandle, SessionEvidence, noise_config, tls_config};
 
 type InteropSwarm = Swarm<dummy::Behaviour>;
 
@@ -31,24 +31,43 @@ struct Args {
 struct SessionOutcome {
     remote: Option<PeerId>,
     security: Option<String>,
+    recorded_suite: Option<u16>,
     connected: bool,
     refused: bool,
     error: Option<String>,
 }
 
+enum RunFailure {
+    Error(String),
+    Refused,
+}
+
+impl From<String> for RunFailure {
+    fn from(error: String) -> Self {
+        Self::Error(error)
+    }
+}
+
 #[derive(Clone)]
-struct SecurityProtocols(Arc<Mutex<HashMap<PeerId, String>>>);
+struct RecordedSession {
+    protocol: String,
+    suite: Option<u16>,
+    refused: bool,
+}
+
+#[derive(Clone)]
+struct SecurityProtocols(Arc<Mutex<HashMap<PeerId, RecordedSession>>>);
 
 impl SecurityProtocols {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(HashMap::new())))
     }
 
-    fn insert(&self, peer: PeerId, protocol: String) {
-        lock(&self.0).insert(peer, protocol);
+    fn insert(&self, peer: PeerId, session: RecordedSession) {
+        lock(&self.0).insert(peer, session);
     }
 
-    fn get(&self, peer: &PeerId) -> Option<String> {
+    fn get(&self, peer: &PeerId) -> Option<RecordedSession> {
         lock(&self.0).get(peer).cloned()
     }
 }
@@ -62,11 +81,16 @@ impl SecurityProtocols {
 struct RecordingSecurity<S> {
     inner: S,
     protocols: SecurityProtocols,
+    handle: PicrHandle,
 }
 
 impl<S> RecordingSecurity<S> {
-    fn new(inner: S, protocols: SecurityProtocols) -> Self {
-        Self { inner, protocols }
+    fn new(inner: S, protocols: SecurityProtocols, handle: PicrHandle) -> Self {
+        Self {
+            inner,
+            protocols,
+            handle,
+        }
     }
 }
 
@@ -88,8 +112,8 @@ where
     S: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     S::Future: Send + 'static,
     S::Info: Send + 'static,
-    D: Send + 'static,
-    E: Send + 'static,
+    D: SessionEvidence + Send + 'static,
+    E: Error + Send + 'static,
 {
     type Output = (PeerId, D);
     type Error = E;
@@ -98,11 +122,27 @@ where
     fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
         let negotiated = info.as_ref().to_owned();
         let protocols = self.protocols;
+        let handle = self.handle;
         let inner = self.inner;
         async move {
-            let (peer, stream) = inner.upgrade_inbound(socket, info).await?;
-            protocols.insert(peer, negotiated);
-            Ok((peer, stream))
+            match inner.upgrade_inbound(socket, info).await {
+                Ok((peer, stream)) => {
+                    let suite = handle.suite_for(&negotiated, &stream);
+                    protocols.insert(
+                        peer,
+                        RecordedSession {
+                            protocol: negotiated,
+                            suite,
+                            refused: false,
+                        },
+                    );
+                    Ok((peer, stream))
+                }
+                Err(error) => {
+                    record_refusal(&protocols, &error);
+                    Err(error)
+                }
+            }
         }
         .boxed()
     }
@@ -114,8 +154,8 @@ where
     S: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     S::Future: Send + 'static,
     S::Info: Send + 'static,
-    D: Send + 'static,
-    E: Send + 'static,
+    D: SessionEvidence + Send + 'static,
+    E: Error + Send + 'static,
 {
     type Output = (PeerId, D);
     type Error = E;
@@ -124,11 +164,27 @@ where
     fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
         let negotiated = info.as_ref().to_owned();
         let protocols = self.protocols;
+        let handle = self.handle;
         let inner = self.inner;
         async move {
-            let (peer, stream) = inner.upgrade_outbound(socket, info).await?;
-            protocols.insert(peer, negotiated);
-            Ok((peer, stream))
+            match inner.upgrade_outbound(socket, info).await {
+                Ok((peer, stream)) => {
+                    let suite = handle.suite_for(&negotiated, &stream);
+                    protocols.insert(
+                        peer,
+                        RecordedSession {
+                            protocol: negotiated,
+                            suite,
+                            refused: false,
+                        },
+                    );
+                    Ok((peer, stream))
+                }
+                Err(error) => {
+                    record_refusal(&protocols, &error);
+                    Err(error)
+                }
+            }
         }
         .boxed()
     }
@@ -142,16 +198,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
-    if let Err(error) = run().await {
-        print_json_line(format!(
-            "{{\"type\":\"error\",\"implementation\":\"rust\",\"error\":{}}}",
-            quote(&error)
-        ));
-        std::process::exit(1);
+    match run().await {
+        Ok(()) => {}
+        Err(RunFailure::Refused) => std::process::exit(2),
+        Err(RunFailure::Error(error)) => {
+            print_json_line(format!(
+                "{{\"type\":\"error\",\"implementation\":\"rust\",\"error\":{}}}",
+                quote(&error)
+            ));
+            std::process::exit(1);
+        }
     }
 }
 
-async fn run() -> Result<(), String> {
+async fn run() -> Result<(), RunFailure> {
     let args = parse_args()?;
     let keypair = load_or_create_key(args.key_file.as_deref())?;
 
@@ -190,7 +250,11 @@ async fn run() -> Result<(), String> {
             .ok_or_else(|| "dialer requires --dial".to_owned())?;
         dial_outcome(&mut swarm, timeout, dial, &security_protocols).await?
     };
-    print_outcome(&handle, &args, &local_peer, &outcome)
+    print_outcome(&handle, &args, &local_peer, &outcome)?;
+    if outcome.refused {
+        return Err(RunFailure::Refused);
+    }
+    Ok(())
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -217,7 +281,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: interop --role listener|dialer --mode tls|noise [--key-file path] [--pins-file path] [--dial multiaddr] [--timeout seconds]"
+                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--timeout seconds]"
                         .to_owned(),
                 );
             }
@@ -229,8 +293,10 @@ fn parse_args() -> Result<Args, String> {
     if role != "listener" && role != "dialer" {
         return Err(format!("role must be listener or dialer, got {role:?}"));
     }
-    if mode != "tls" && mode != "noise" {
-        return Err(format!("mode must be tls or noise, got {mode:?}"));
+    if mode != "tls" && mode != "noise" && mode != "auto" && mode != "both" {
+        return Err(format!(
+            "mode must be tls, noise, auto, or both, got {mode:?}"
+        ));
     }
     if role == "dialer" && dial.is_none() {
         return Err("dialer requires --dial".to_owned());
@@ -388,10 +454,10 @@ fn build_swarm(
     handle: PicrHandle,
     protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
-    if mode == "tls" {
-        tls_swarm(keypair, handle, protocols)
-    } else {
-        noise_swarm(keypair, handle, protocols)
+    match mode {
+        "tls" => tls_swarm(keypair, handle, protocols),
+        "noise" => noise_swarm(keypair, handle, protocols),
+        _ => combined_swarm(keypair, handle, protocols),
     }
 }
 
@@ -405,12 +471,45 @@ fn tls_swarm(
         .with_tcp(
             tcp::Config::default(),
             move |keypair: &identity::Keypair| {
-                tls_config(keypair, handle.clone())
-                    .map(|security| RecordingSecurity::new(security, protocols.clone()))
+                tls_config(keypair, handle.clone()).map(|security| {
+                    RecordingSecurity::new(security, protocols.clone(), handle.clone())
+                })
             },
             yamux::Config::default,
         )
         .map_err(|error| format!("tls security config: {error}"))?
+        .with_behaviour(|_| dummy::Behaviour)
+        .expect("dummy behaviour")
+        .build())
+}
+
+fn combined_swarm(
+    keypair: identity::Keypair,
+    handle: PicrHandle,
+    protocols: SecurityProtocols,
+) -> Result<InteropSwarm, String> {
+    let tls_handle = handle.clone();
+    let tls_protocols = protocols.clone();
+    let noise_protocols = protocols;
+    Ok(SwarmBuilder::with_existing_identity(keypair)
+        .with_tokio()
+        .with_tcp(
+            tcp::Config::default(),
+            (
+                move |keypair: &identity::Keypair| {
+                    tls_config(keypair, tls_handle.clone()).map(|security| {
+                        RecordingSecurity::new(security, tls_protocols.clone(), tls_handle.clone())
+                    })
+                },
+                move |keypair: &identity::Keypair| {
+                    noise_config(keypair, handle.clone()).map(|security| {
+                        RecordingSecurity::new(security, noise_protocols.clone(), handle.clone())
+                    })
+                },
+            ),
+            yamux::Config::default,
+        )
+        .map_err(|error| format!("combined security config: {error}"))?
         .with_behaviour(|_| dummy::Behaviour)
         .expect("dummy behaviour")
         .build())
@@ -426,8 +525,9 @@ fn noise_swarm(
         .with_tcp(
             tcp::Config::default(),
             move |keypair: &identity::Keypair| {
-                noise_config(keypair, handle.clone())
-                    .map(|security| RecordingSecurity::new(security, protocols.clone()))
+                noise_config(keypair, handle.clone()).map(|security| {
+                    RecordingSecurity::new(security, protocols.clone(), handle.clone())
+                })
             },
             yamux::Config::default,
         )
@@ -465,9 +565,11 @@ async fn listener_outcome(
         loop {
             match swarm.select_next_some().await {
                 SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                    let recorded = protocols.get(&peer_id);
                     return SessionOutcome {
                         remote: Some(peer_id),
-                        security: protocols.get(&peer_id),
+                        security: recorded.as_ref().map(|session| session.protocol.clone()),
+                        recorded_suite: recorded.and_then(|session| session.suite),
                         connected: true,
                         refused: false,
                         error: None,
@@ -524,11 +626,12 @@ async fn dial_outcome(
         loop {
             match swarm.select_next_some().await {
                 SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == target => {
-                    let security = protocols.get(&target);
+                    let recorded = protocols.get(&target);
                     wait_for_close(swarm, target).await;
                     return SessionOutcome {
                         remote: Some(target),
-                        security,
+                        security: recorded.as_ref().map(|session| session.protocol.clone()),
+                        recorded_suite: recorded.and_then(|session| session.suite),
                         connected: true,
                         refused: false,
                         error: None,
@@ -538,16 +641,20 @@ async fn dial_outcome(
                     if peer_id == Some(target) || peer_id.is_none() =>
                 {
                     let text = format!("{error} {error:?}");
-                    let refusal = picr_refusal_in_dial_error(&error)
+                    let typed_refusal = picr_refusal_in_dial_error(&error)
                         .filter(|(refused_peer, _)| *refused_peer == target);
+                    let recorded = protocols.get(&target);
+                    let recorded_refusal = recorded.as_ref().is_some_and(|session| session.refused);
+                    let refused = typed_refusal.is_some() || recorded_refusal;
                     return SessionOutcome {
                         remote: Some(target),
-                        security: refusal
+                        security: typed_refusal
                             .as_ref()
                             .map(|(_, protocol)| protocol.clone())
-                            .or_else(|| protocols.get(&target)),
+                            .or_else(|| recorded.as_ref().map(|session| session.protocol.clone())),
+                        recorded_suite: recorded.and_then(|session| session.suite),
                         connected: false,
-                        refused: refusal.is_some(),
+                        refused,
                         error: Some(text),
                     };
                 }
@@ -557,6 +664,22 @@ async fn dial_outcome(
     })
     .await
     .map_err(|_| "dialer timed out waiting for a connection result".to_owned())
+}
+
+fn record_refusal<E>(protocols: &SecurityProtocols, error: &E)
+where
+    E: Error + 'static,
+{
+    if let Some((peer, protocol)) = find_picr_refusal(error) {
+        protocols.insert(
+            peer,
+            RecordedSession {
+                protocol,
+                suite: None,
+                refused: true,
+            },
+        );
+    }
 }
 
 fn peer_from_addr(address: &Multiaddr) -> Option<PeerId> {
@@ -619,6 +742,9 @@ fn print_outcome(
             observed_suite = Some(suite);
         }
         print_json_line(audit_json(event));
+    }
+    if observed_suite.is_none() {
+        observed_suite = outcome.recorded_suite;
     }
     let pin = outcome.remote.and_then(|peer| handle.pin(&peer));
     let pin_json = match pin {
