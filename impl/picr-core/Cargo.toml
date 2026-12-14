@@ -3,6 +3,7 @@ name = "picr-core"
 version = "0.2.0-alpha"
 edition = "2024"
 license = "Apache-2.0"
+repository = "https://github.com/exllamav2/picr"
 description = "PICR reference core: offer encoding, recompute-and-compare negotiation check, and the per-peer pin store"
 
 [dependencies]

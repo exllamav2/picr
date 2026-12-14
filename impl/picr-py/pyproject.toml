@@ -5,10 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "picr"
 version = "0.2.0a0"
+readme = "README.md"
 description = "Python port of the PICR v0.2 reference core (impl/picr-core)"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/exllamav2/picr"
 
 [tool.setuptools]
 packages = ["picr"]
