@@ -54,12 +54,13 @@ is the peer's honest maximum or an attacker's imposed minimum.
 This positioning matters because strict transport controls already exist in
 some stacks. rust-libp2p's `require_post_quantum` mode
 ([libp2p/rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854))
-is merged upstream but unreleased in the rust-libp2p release line used by
-this prototype. It offers and accepts only X25519MLKEM768 in TLS, so it
-refuses classical TLS sessions outright. Deployments that can require
-post-quantum cryptography should prefer that direct control. PICR is for
-migration deployments that must retain classical fallback and need evidence
-about regression.
+offers and accepts only X25519MLKEM768 in TLS, so it refuses classical
+TLS sessions outright. The mode is merged to rust-libp2p `main` but
+unreleased (not in libp2p 0.57.1; see
+[012](research/012-rust-libp2p-integration.md) §3). Deployments that can
+require post-quantum cryptography should prefer that direct control. PICR
+is for migration deployments that must retain classical fallback and need
+evidence about regression.
 
 The active loopback proof in `tools/mitm` is also not the first
 multistream-select strip demonstration.
