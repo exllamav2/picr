@@ -26,6 +26,15 @@ implementation.
   licensed the same way.
 - Be excellent to each other. Critique ideas, not people.
 
+
+## Test policy
+
+New behaviour needs a test. Bug fixes should start from a failing
+regression case when practical; cross-port behaviour should be pinned in
+the shared vectors or differential traces; integration behaviour should
+assert the security effect, not merely the absence of an exception. Do
+not delete or weaken a failing test to make a change pass.
+
 ## Repo layout
 
 - `docs/research/`: dated research notes and analyses
