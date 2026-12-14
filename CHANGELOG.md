@@ -6,6 +6,13 @@ Status: prepared locally on 2026-12-14. This alpha has **not** been
 tagged, pushed, released, or published. It is the first curated release
 line for the PICR v0.2 design and remains research/prototype software.
 
+Version naming: `0.2.0-alpha` is the single project alpha label. Rust
+and npm package metadata use that exact semver spelling. Go module
+versions require a leading `v`, so their form is `v0.2.0-alpha`. Python
+artifacts use PEP 440's canonical spelling `0.2.0a0`; this is the same
+alpha, not a different or zero-versioned release. Protocol and vector
+format versions are unchanged and are not package release versions.
+
 ### Security posture
 
 - All four cores default `on_weakened` to `Refuse`: once an authenticated

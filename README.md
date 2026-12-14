@@ -74,8 +74,11 @@ guard can report a verified binding), no production use. Expect the
 design to change.
 
 Local package metadata is aligned on the logical `0.2.0-alpha`
-pre-release (`0.2.0a0` in the Python packages). That is preparation
-metadata only: no alpha tag, release, or package publication exists yet.
+pre-release. Ecosystem spellings differ only where the tooling requires
+or canonicalizes them: Go module versions carry the required leading
+`v`, and Python artifacts use the PEP 440 canonical spelling `0.2.0a0`.
+That is preparation metadata only: no alpha tag, release, or package
+publication exists yet.
 
 | Path | What |
 |---|---|
@@ -100,7 +103,7 @@ metadata only: no alpha tag, release, or package publication exists yet.
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
-| `docs/release-checklist.md` | Local v0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
+| `docs/release-checklist.md` | Local 0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
 
 ## Reproduce the active downgrade proof
 

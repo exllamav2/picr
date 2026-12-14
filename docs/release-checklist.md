@@ -1,4 +1,4 @@
-# v0.2.0-alpha release checklist
+# 0.2.0-alpha release checklist
 
 Status: local preparation only. No tag, push, pull request, GitHub
 release, package-registry publication, announcement, or upstream
@@ -12,13 +12,18 @@ Reddux.
   default-block learned-pin posture, guard-mapping conformance, active
   MITM demonstration, verification layers, documentation, and known
   alpha limits.
-- Package metadata is aligned on the same logical pre-release:
+- Package metadata is aligned on one project label, `0.2.0-alpha`,
+  with only ecosystem-required spelling differences:
   - Rust crates: `0.2.0-alpha`
   - TypeScript/npm packages: `0.2.0-alpha`
-  - Python packages: `0.2.0a0` (the PEP 440 spelling of the same alpha)
-  - Go modules carry no in-repo package version; the guard module's local
-    core requirement records the intended `v0.2.0-alpha` version while
-    its `replace` directive keeps development local.
+  - Python packages: `0.2.0a0` in source metadata and built artifact
+    names. This is PEP 440's canonical spelling of the same alpha; Python
+    packaging normalizes dash-style input rather than preserving it as
+    the artifact version.
+  - Go modules carry no in-repo package version. Go module versions and
+    tags require a leading `v`, so the guard module's local core
+    requirement records the intended `v0.2.0-alpha` version while its
+    `replace` directive keeps development local.
 - Protocol and vector constants were not changed: `PICR_VERSION = 2`,
   `STANDARD_REGISTRY_VERSION = 1`, and the guard-mapping vector schema
   version remain wire/test-format versions, not package release versions.
