@@ -119,13 +119,20 @@ type Session struct {
 	// IdentityAuthenticated records whether the transport proved the peer
 	// identity this session is keyed under.
 	IdentityAuthenticated bool
-	// Suite is the suite that actually ran, or nil if the transport
-	// cannot report it.
+	// Suite is the suite that actually ran, or nil if the session reported
+	// none. A transport class that can never report a suite must set
+	// Unobservable instead of leaving Suite nil.
 	Suite *SuiteID
 	// BindingVerified records that both offers were carried in the
 	// authenticated transcript and Verify passed. Set it from Verify's
 	// result, never from the mere presence of an offer.
 	BindingVerified bool
+	// Unobservable records that the transport cannot tell which suite ran
+	// for this class of session. It is a statement about the host's
+	// transport, not about the peer. An unobservable session ignores Suite
+	// and BindingVerified, and it neither reads nor writes the peer's
+	// learned record (spec section 7.2 rule 8).
+	Unobservable bool
 }
 
 // Finding is the reason a session is suspicious. The concrete types are
@@ -190,7 +197,7 @@ func (PostExpiryBindingLost) picrFinding() {}
 
 // EventKind is the kind of one audit event. The concrete types are
 // FindingEvent, Raised, BindingPinned, SuiteChanged, Expired, Reset,
-// StoreFull, and Unauthenticated.
+// StoreFull, Unauthenticated, and TransportUnobserved.
 type EventKind interface {
 	picrEventKind()
 }
@@ -254,6 +261,14 @@ func (StoreFull) picrEventKind() {}
 type Unauthenticated struct{}
 
 func (Unauthenticated) picrEventKind() {}
+
+// TransportUnobserved records that the transport cannot tell which suite
+// ran for this session. It is an observation about the transport, not a
+// finding about the peer, and the learned record was neither read nor
+// written.
+type TransportUnobserved struct{}
+
+func (TransportUnobserved) picrEventKind() {}
 
 // AuditEvent is one audit record. Suite and BindingVerified describe
 // the session that triggered it; for store maintenance events Suite is
@@ -360,6 +375,12 @@ func (s *PinStore[K]) ClearStaticPin(peer K) {
 func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) Outcome[K] {
 	now := session.Time
 	out := Outcome[K]{Verdict: VerdictAccept, Events: []AuditEvent[K]{}}
+	if session.Unobservable {
+		// An unobservable session has no suite and no binding, whatever the
+		// host set on the fields it does not use.
+		session.Suite = nil
+		session.BindingVerified = false
+	}
 	known := false
 	level := uint8(0)
 	if session.Suite != nil {
@@ -383,6 +404,16 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 
 	if pinned, ok := s.staticPins[peer]; ok && level < pinned {
 		s.flag(&out, peer, session, BelowStaticPin{Pinned: pinned, Actual: level}, ActionRefuse)
+	}
+
+	// An unobservable session carries no evidence about this peer. Global
+	// findings above still apply, and a static pin is a host-asserted floor
+	// the session cannot waive. Nothing was measured, so the learned record
+	// is neither read nor written: no weaken or binding-lost finding, no
+	// refresh, no expiry, and no pin is created.
+	if session.Unobservable {
+		out.Events = append(out.Events, sessionEvent(peer, session, TransportUnobserved{}))
+		return out
 	}
 
 	// Lazy expiry. A stale record is treated as absent for every check

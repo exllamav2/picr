@@ -115,3 +115,65 @@ func TestTLSGroupSuiteReadsPromotedConnectionState(t *testing.T) {
 		t.Fatal("non TLS connection reported a TLS group")
 	}
 }
+
+func TestUnreportedTLSGroupAfterPinNotRefused(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+
+	pinned := guard.observe(newFakeTLSConn(peerID, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID)
+	if pinned.Verdict != picr.VerdictAccept {
+		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("required level %d after 0x11ec; want 3", got)
+	}
+
+	// The transport reports no group for this session, so it cannot tell
+	// which group ran. The session is unobservable and must not be refused.
+	outcome := guard.observe(newFakeTLSConn(peerID, 0), libp2ptls.ID)
+	if outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("unreported group verdict %s; want Accept: %#v", outcome.Verdict, outcome.Events)
+	}
+	weakened := func(event picr.FindingEvent) bool {
+		_, ok := event.Finding.(picr.SuiteWeakened)
+		return ok
+	}
+	if hasFinding(outcome.Events, peerID, weakened) {
+		t.Fatalf("unreported group produced SuiteWeakened: %#v", outcome.Events)
+	}
+	unobserved := false
+	for _, event := range outcome.Events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			unobserved = true
+		}
+	}
+	if !unobserved {
+		t.Fatalf("outcome lacks TransportUnobserved: %#v", outcome.Events)
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("required level %d after unobservable session; want 3", got)
+	}
+}
+
+func TestReportedWeakerTLSGroupAfterPinIsRefused(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+
+	pinned := guard.observe(newFakeTLSConn(peerID, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID)
+	if pinned.Verdict != picr.VerdictAccept {
+		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
+	}
+
+	// X25519 is reported and is weaker than the live level 3 pin.
+	outcome := guard.observe(newFakeTLSConn(peerID, tls.CurveID(picr.GroupX25519)), libp2ptls.ID)
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("reported weaker group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
+	}
+	weakened := func(event picr.FindingEvent) bool {
+		_, ok := event.Finding.(picr.SuiteWeakened)
+		return ok
+	}
+	if !hasFinding(outcome.Events, peerID, weakened) {
+		t.Fatalf("outcome lacks SuiteWeakened: %#v", outcome.Events)
+	}
+}

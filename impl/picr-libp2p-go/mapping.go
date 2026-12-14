@@ -95,6 +95,15 @@ var defaultSecurityProtocolMappings = map[protocol.ID]securityProtocolMapping{
 	libp2ptls.ID:                {kind: securityProtocolTLSNegotiatedGroup},
 }
 
+// groupUnobservable reports whether a failed default mapping for protocolID
+// means the transport cannot tell which group ran, so the session is
+// Unobservable. It is false for protocols this mapping does not know, which
+// remain unknown suites.
+func groupUnobservable(protocolID protocol.ID) bool {
+	mapping, ok := defaultSecurityProtocolMappings[protocolID]
+	return ok && mapping.kind == securityProtocolTLSNegotiatedGroup
+}
+
 // DefaultSuiteMapper is the default go-libp2p security protocol mapping.
 // Plain /noise is classical X25519. Only /noise-mlkem768-hfs/0.1.0, the
 // hybrid Noise id named by the spec draft, denotes X25519 plus ML-KEM-768;

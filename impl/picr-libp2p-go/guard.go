@@ -260,21 +260,25 @@ func (g *Guard) DroppedEvents() uint64 {
 
 func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known))
+	unobservable := !known && groupUnobservable(protocolID)
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable)
 }
 
 func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
 	suite, known := g.quicMapper(conn)
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known))
+	// QUIC-family connections always negotiate a TLS group, so a mapper that
+	// reports none cannot tell which group ran.
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), !known)
 }
 
-func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID) picr.Outcome[peer.ID] {
+func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
 		Time:                  g.now(),
 		IdentityAuthenticated: true,
 		Suite:                 suite,
+		Unobservable:          unobservable,
 		// go-libp2p v0.52.0 does not carry PICR offers in Noise, TLS,
 		// QUIC, or WebTransport and does not surface a verification result.
 		// No binding exists for this integration to report.
