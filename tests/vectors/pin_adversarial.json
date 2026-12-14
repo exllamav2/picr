@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Adversarial pin-store cases for last_suite and SuiteChanged, added by the security review. Same format as pin.json; the per-port runners load this file by name. Cases document current behavior, including trusted-storage and host-obligation edges; they are not new requirements.",
+  "note": "Additional pin-state eviction, restore, suite-trail, backwards-time, replay, truncation, and same-time reordering adversarial cases. Same format as pin.json; the per-port runners load this file by name. Cases document current behavior, including trusted-storage and host-obligation edges; they are not new requirements.",
   "registry": [
     {
       "id": "0x0017",
@@ -2188,6 +2188,367 @@
                 "level": 3,
                 "binding": false,
                 "last_refreshed": 10,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "adv_replayed_refused_evidence_repeats_audit_without_mutation",
+      "comment": "The pin-store API has no replay nonce with which to collapse duplicate delivery: each observation call is audited as presented. Replaying refused downgrade evidence therefore repeats the audit event, but neither copy mutates the pin, so strict refusal is repeatable without latching, refreshing, or erasing state.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-replay-refusal",
+          "session": {
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-replay-refusal",
+                "time": 0,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-replay-refusal",
+          "session": {
+            "time": 1,
+            "identity_authenticated": true,
+            "suite": "0x001d",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Refuse",
+            "events": [
+              {
+                "peer": "peer-replay-refusal",
+                "time": 1,
+                "suite": "0x001d",
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Refuse"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-replay-refusal",
+          "session": {
+            "time": 1,
+            "identity_authenticated": true,
+            "suite": "0x001d",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Refuse",
+            "events": [
+              {
+                "peer": "peer-replay-refusal",
+                "time": 1,
+                "suite": "0x001d",
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Refuse"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 1,
+          "expect": {
+            "pins": {
+              "peer-replay-refusal": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 0,
+                "last_suite": "0x11ec"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "adv_same_timestamp_binding_order_changes_refusal_outcome",
+      "comment": "Arrival order is semantically significant once strict binding-loss enforcement is armed. Strong-then-bound-classical accepts both and latches binding on the strong pin; bound-classical-then-strong refuses the unbound strong session as BindingLost and leaves only a level-0 pin. This is intended latch behavior, not timestamp reconciliation.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-binding-strong-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-binding-strong-first",
+                "time": 10,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-binding-strong-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x001d",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-binding-strong-first",
+                "time": 10,
+                "suite": "0x001d",
+                "binding_verified": true,
+                "kind": "BindingPinned"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-binding-weak-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x001d",
+            "binding_verified": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-binding-weak-first",
+                "time": 10,
+                "suite": "0x001d",
+                "binding_verified": true,
+                "kind": "BindingPinned"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-binding-weak-first",
+          "session": {
+            "time": 10,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Refuse",
+            "events": [
+              {
+                "peer": "peer-binding-weak-first",
+                "time": 10,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Finding",
+                "finding": "BindingLost",
+                "action": "Refuse"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 10,
+          "expect": {
+            "pins": {
+              "peer-binding-strong-first": {
+                "level": 3,
+                "binding": true,
+                "last_refreshed": 10,
+                "last_suite": "0x11ec"
+              },
+              "peer-binding-weak-first": {
+                "level": 0,
+                "binding": true,
+                "last_refreshed": 10,
+                "last_suite": "0x001d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "adv_equal_timestamp_suite_arrival_order_owns_last_suite",
+      "comment": "The store has no tie-breaker beyond arrival order. Two equal-time level-3 sessions in opposite orders each emit SuiteChanged and leave different last_suite values; neither ordering is more authentic.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-equal-time-ab",
+          "session": {
+            "time": 20,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-equal-time-ab",
+                "time": 20,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-equal-time-ab",
+          "session": {
+            "time": 20,
+            "identity_authenticated": true,
+            "suite": "0x0201",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-equal-time-ab",
+                "time": 20,
+                "suite": "0x0201",
+                "binding_verified": false,
+                "kind": "SuiteChanged",
+                "from": "0x11ec"
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-equal-time-ba",
+          "session": {
+            "time": 20,
+            "identity_authenticated": true,
+            "suite": "0x0201",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-equal-time-ba",
+                "time": 20,
+                "suite": "0x0201",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-equal-time-ba",
+          "session": {
+            "time": 20,
+            "identity_authenticated": true,
+            "suite": "0x11ec",
+            "binding_verified": false
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "peer-equal-time-ba",
+                "time": 20,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "SuiteChanged",
+                "from": "0x0201"
+              }
+            ]
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 20,
+          "expect": {
+            "pins": {
+              "peer-equal-time-ab": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 20,
+                "last_suite": "0x0201"
+              },
+              "peer-equal-time-ba": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 20,
                 "last_suite": "0x11ec"
               }
             }
