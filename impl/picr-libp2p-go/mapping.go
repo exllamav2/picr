@@ -23,18 +23,16 @@ type tlsConnectionState interface {
 
 // TLSGroupSuite reads the negotiated TLS key exchange group as an IANA
 // u16 codepoint, which PICR uses directly as a suite id. The boolean is
-// false when the connection is not a TLS connection exposing that state,
-// or when TLS reports no key exchange mechanism.
+// false only when the connection does not expose TLS state, so the runtime
+// cannot report a group. A reported CurveID of 0 means no key exchange
+// group ran (for example PSK-only resumption). It is returned as suite 0,
+// which the registry does not know, so it is level 0 and not unobservable.
 func TLSGroupSuite(conn sec.SecureConn) (picr.SuiteID, bool) {
 	stateConn, ok := conn.(tlsConnectionState)
 	if !ok {
 		return 0, false
 	}
-	curve := stateConn.ConnectionState().CurveID
-	if curve == 0 {
-		return 0, false
-	}
-	return picr.SuiteID(curve), true
+	return picr.SuiteID(stateConn.ConnectionState().CurveID), true
 }
 
 // quicConn reaches the underlying quic-go connection on QUIC and

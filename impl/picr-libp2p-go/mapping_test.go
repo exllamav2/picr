@@ -89,9 +89,11 @@ func TestDefaultSuiteMapper(t *testing.T) {
 	if _, ok := DefaultSuiteMapper(libp2ptls.ID, plain); ok {
 		t.Fatal("TLS protocol without TLS state reported a suite")
 	}
+	// CurveID 0 is a report that no key exchange group ran. It is suite 0,
+	// which is unknown and level 0, not a transport that cannot report.
 	zeroCurve := newFakeTLSConn(remote, 0)
-	if _, ok := DefaultSuiteMapper(libp2ptls.ID, zeroCurve); ok {
-		t.Fatal("TLS connection with no key exchange mechanism reported a suite")
+	if suite, ok := DefaultSuiteMapper(libp2ptls.ID, zeroCurve); !ok || suite != 0 {
+		t.Fatalf("TLS CurveID 0 mapped to 0x%04x, %t; want 0x0000, true", suite, ok)
 	}
 	if _, ok := DefaultSuiteMapper("/future-security/1.0", plain); ok {
 		t.Fatal("unknown protocol reported a suite")
@@ -128,9 +130,9 @@ func TestUnreportedTLSGroupAfterPinNotRefused(t *testing.T) {
 		t.Fatalf("required level %d after 0x11ec; want 3", got)
 	}
 
-	// The transport reports no group for this session, so it cannot tell
-	// which group ran. The session is unobservable and must not be refused.
-	outcome := guard.observe(newFakeTLSConn(peerID, 0), libp2ptls.ID)
+	// The connection exposes no TLS state, so the runtime cannot report which
+	// group ran. The session is unobservable and must not be refused.
+	outcome := guard.observe(newFakeSecureConn(peerID), libp2ptls.ID)
 	if outcome.Verdict != picr.VerdictAccept {
 		t.Fatalf("unreported group verdict %s; want Accept: %#v", outcome.Verdict, outcome.Events)
 	}
@@ -175,5 +177,74 @@ func TestReportedWeakerTLSGroupAfterPinIsRefused(t *testing.T) {
 	}
 	if !hasFinding(outcome.Events, peerID, weakened) {
 		t.Fatalf("outcome lacks SuiteWeakened: %#v", outcome.Events)
+	}
+}
+
+func TestReportedZeroTLSGroupAfterPinIsRefused(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+
+	pinned := guard.observe(newFakeTLSConn(peerID, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID)
+	if pinned.Verdict != picr.VerdictAccept {
+		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
+	}
+
+	// CurveID 0 is reported: no key exchange group ran. It is suite 0, which
+	// is level 0 and weaker than the live level 3 pin, so it is refused. The
+	// session is observed, not unobservable.
+	outcome := guard.observe(newFakeTLSConn(peerID, 0), libp2ptls.ID)
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("reported zero group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
+	}
+	weakened := func(event picr.FindingEvent) bool {
+		finding, ok := event.Finding.(picr.SuiteWeakened)
+		return ok && finding == picr.SuiteWeakened{Pinned: 3, Actual: 0}
+	}
+	if !hasFinding(outcome.Events, peerID, weakened) {
+		t.Fatalf("outcome lacks SuiteWeakened{3,0}: %#v", outcome.Events)
+	}
+	for _, event := range outcome.Events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			t.Fatalf("reported zero group produced TransportUnobserved: %#v", outcome.Events)
+		}
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("required level %d after refused zero group; want 3", got)
+	}
+}
+
+func TestReportedUnknownTLSGroupAfterPinIsRefused(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+
+	pinned := guard.observe(newFakeTLSConn(peerID, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID)
+	if pinned.Verdict != picr.VerdictAccept {
+		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
+	}
+
+	// 0x9999 is reported but not in the registry: an unknown suite at level 0,
+	// which is weaker than the live level 3 pin, so it is refused.
+	outcome := guard.observe(newFakeTLSConn(peerID, tls.CurveID(0x9999)), libp2ptls.ID)
+	unknown := func(event picr.FindingEvent) bool {
+		_, ok := event.Finding.(picr.SuiteUnknown)
+		return ok
+	}
+	if !hasFinding(outcome.Events, peerID, unknown) {
+		t.Fatalf("outcome lacks SuiteUnknown: %#v", outcome.Events)
+	}
+	for _, event := range outcome.Events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			t.Fatalf("unknown reported group produced TransportUnobserved: %#v", outcome.Events)
+		}
+	}
+	weakened := func(event picr.FindingEvent) bool {
+		_, ok := event.Finding.(picr.SuiteWeakened)
+		return ok
+	}
+	if !hasFinding(outcome.Events, peerID, weakened) {
+		t.Fatalf("outcome lacks SuiteWeakened: %#v", outcome.Events)
+	}
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("unknown reported group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
 	}
 }

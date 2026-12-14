@@ -132,6 +132,11 @@ type Session struct {
 	// transport, not about the peer. An unobservable session ignores Suite
 	// and BindingVerified, and it neither reads nor writes the peer's
 	// learned record (spec section 7.2 rule 8).
+	//
+	// Go silently drops Suite and BindingVerified when Unobservable is set.
+	// The Python Session raises ValueError if either is set on an
+	// unobservable session. The verdicts are the same; only the input
+	// validation differs.
 	Unobservable bool
 }
 
