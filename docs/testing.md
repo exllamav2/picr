@@ -79,8 +79,10 @@ positive evidence:
 - A protocol id or TLS group outside the registry is unknown evidence,
   not hybrid evidence. Unsettled hybrid Noise draft ids are therefore
   unknown until the specification and implementation ids settle.
-- An unreported TLS key-exchange group is unknown; it must not fall
-  back to a common hybrid suite such as X25519MLKEM768.
+- A reported but unknown or unmappable TLS key-exchange group is
+  unknown evidence; it must not fall back to a common hybrid suite such
+  as X25519MLKEM768. A runtime or transport class that cannot report the
+  group is unobservable instead, with the learned-record boundary below.
 - Nonzero global floors, static pins, and `on_unknown_suite=Refuse`
   each independently refuse unknown-suite evidence where they apply.
 - An accepted unknown-suite session can consume an expired record. A

@@ -9,15 +9,15 @@ checklist, and per-stack notes. The reference code is `impl/picr-core`
 and `impl/picr-js` (TypeScript). Where a port disagrees with the Rust
 reference, Rust is correct.
 
-The Rust core is currently ahead of draft v0.2 in one implementation
-detail: it uses typed session evidence (`AuthenticatedPeer`,
-`VerifiedBinding`, and `Session::unobservable`). The spec text and the
-Python/Go/TypeScript ports still use the legacy session fields; shared
-vector entries use those fields too, with an optional unobservable
-marker for typed implementations. `docs/design/typed-evidence.md`
-records the design and `impl/picr-core/MIGRATION.md` documents the exact
-translation. This is an implementation/API split, not a second wire
-protocol.
+The Rust core is currently ahead of the portable API in one
+implementation detail: it uses typed session evidence
+(`AuthenticatedPeer`, `VerifiedBinding`, and `Session::unobservable`).
+The spec text and the Python/Go/TypeScript ports still use the legacy
+session fields, now including the portable unobservable marker used by
+shared vector entries. `docs/design/typed-evidence.md` records the
+Rust-only typed design and `impl/picr-core/MIGRATION.md` documents the
+exact translation. This is an implementation/API split, not a second
+wire protocol.
 
 ## 1. The two calls and where they go
 
@@ -240,13 +240,17 @@ with the same meaning.
   the fact means both offers rode inside the authenticated transcript
   and the recomputed selection matched what ran.
 - `suite`: `Some(id)` only for the suite the transport reports
-  actually negotiated. If the transport can report suites but cannot
-  report one for this session, pass `None`; the store treats it as
-  level 0 and emits `SuiteUnknown`. In Rust, use the distinct
-  `Session::unobservable` only when the whole transport class cannot
-  report what ran (Rust QUIC today): global floors and static pins
-  still apply, but the learned record is neither read nor written.
-  Do not use it for a measured unknown or unmapped suite.
+  actually negotiated. If the runtime reports a suite outcome that is
+  absent, zero-valued, or outside the registry, pass `None` or that
+  unknown id according to the implementation API; either way it is
+  measured as level 0/unknown evidence. If the runtime or transport
+  class cannot report what ran for this session, mark the session
+  unobservable (`Session::unobservable` in Rust or the portable
+  unobservable field/marker in Python, Go, and TypeScript). Global
+  floors, static pins, and unknown-suite policy still apply, but the
+  learned record is neither read nor written. Do not use unobservable
+  for a measured unknown or unmapped suite, and do not report `None`
+  as a substitute for an unobservable transport.
 - `time`: a clock that does not go backwards, including across
   restarts.
 
@@ -302,9 +306,10 @@ Common mistakes, each a real failure mode:
   transports differ in binding support unless you key by
   `(peer, transport)`; see below.
 - `on_unknown_suite`: `Log` by default. Setting it to `Refuse` refuses
-  every session whose suite the transport cannot report. On stacks where
-  some transports cannot report a suite (QUIC today, stdlib-ssl TLS in
-  py-libp2p), this refuses them all.
+  unknown-suite and unobservable sessions. On stacks where some
+  transports cannot report a suite (QUIC today, stdlib-ssl TLS in
+  py-libp2p, inbound Node TLS on v26), this refuses those paths even
+  though they did not weaken a learned pin.
 - `global_min_pq_level`: a hard floor for everyone, always enforced.
   A nonzero value refuses all classical peers.
 - `set_static_pin(peer, level)`: operator configuration, applies from
@@ -379,9 +384,10 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   restarts (§7.6).
 - Persist or otherwise process the audit events before acting on the
   verdict (§7.6).
-- Report what actually ran; report no suite when the transport cannot
-  say for this session. In Rust use `Session::unobservable` only for a
-  transport class that can never report what ran (§7.6).
+- Report what actually ran; mark the session unobservable when the
+  runtime or transport class cannot say what ran. Report no suite only
+  for a measurable/reporting path whose suite is absent or unknown
+  (§7.6).
 - Create authenticated peer and bound session evidence only from the
   transport's and binding check's own results. In Python, Go and
   TypeScript the same rule applies to the identity-authenticated and
@@ -416,12 +422,12 @@ From `docs/research/012-rust-libp2p-integration.md` (rust-libp2p),
 | rust-libp2p Noise | New `NoiseExtensions` field in `NoiseHandshakePayload`; payload bytes are inside the transcript and AEAD, bound to the static key and through `identity_sig` to the peer ID (note 012 §2) | Negotiated protocol id: `/noise` is 0x001d, `/noise-mlkem768-hfs/0.1.0` is 0x11ec | Upgrade wrapper around `SelectSecurityUpgrade`; sees `info` and `(PeerId, stream)`, runs before the muxer | Dialer `verify_binding_as` must run between `recv_identity` and `send_identity` inside `noise::Config`, not at `finish()`; remote extensions and a verification result are not surfaced today; ML-KEM-768 in snow is still upstream work (note 012 §2) |
 | rust-libp2p TLS | None defined. TLS 1.3 group selection is server-preferred and key-share-weighted, so generic `expected` does not apply; a BP-C profile for TLS needs its own selection check and a capability signal negotiated before any confirm bytes (note 012 §3, note 013 §3, spec §5) | rustls `CommonState::negotiated_key_exchange_group()`; `u16::from(g.name())` is the IANA codepoint, hence the `SuiteId` | Same upgrade wrapper; the group is readable off the output stream | No BP-T or BP-C profile for TLS yet, so sessions stay `Session::unbound`. `require_post_quantum` strict mode is on rust-libp2p main, not in 0.57.1. The TLS transcript already covers `supported_groups`; PICR's value here is the pin store |
 | rust-libp2p QUIC | No transport parameter path through quinn's public API; BP-C inside the channel is the option (note 012 §4) | Always none in picr-libp2p-rs today: quinn exposes no stable negotiated group and libp2p-quic hides the inner connection, so the guard must not infer one from configuration or offers | QUIC bypasses the security upgrade. `picr_libp2p::quic_transport` uses `Transport::and_then` after QUIC authentication and before swarm registration; `PicrHandle::with_observe_unguarded_transports(true)` is required and is off by default | With the setting off QUIC is unguarded and floors, static pins and learned pins do not apply. With it on, each session is observed exactly once as `Session::unobservable`: nonzero floors/static pins still refuse it, the store emits `SuiteUnknown` plus `TransportUnobserved`, and the learned record is neither read nor written (no `SuiteWeakened`, refresh, or lazy expiry). Refusal is before normal swarm registration/protocol dispatch but cannot stop QUIC wire bytes reaching the local stack. Positive evidence needs a stable quinn/rustls group accessor; `Config::require_post_quantum` on rust-libp2p main is handshake enforcement once released (note 012 §3, §4) |
-| py-libp2p | None on main. PR 1310 adds `security_protocols` and `transcript_sig` to `NoiseExtensions` for the Noise family | `negotiated_security_protocol` maps `/noise` to 0x001d and only `/noise-mlkem768-hfs/0.1.0` to 0x11ec; the unsettled 0.2.0/0.3.0 draft ids are unknown. `/tls/1.0.0` reports none because stdlib `ssl` cannot expose the negotiated group | Wrap `TransportUpgrader.upgrade_security` (`GuardedUpgrader` in picr-libp2p-py); runs after the security upgrade, before the muxer | TLS counts as authenticated only when the peer certificate carries the libp2p extension (OID 1.3.6.1.4.1.53594.1.1), its SignedKey signature verifies and the peer ID it derives equals `get_remote_peer()`; AutoTLS sessions without it do not. QUIC, WebTransport and WebRTC skip the security upgrader entirely. The guard covers QUIC by wrapping `Swarm.add_conn` and reading the group aioquic selected through its private key exchange methods (prototype grade, aioquic 1.9.3 only; note 016). WebTransport and WebRTC are not covered |
+| py-libp2p | None on main. PR 1310 adds `security_protocols` and `transcript_sig` to `NoiseExtensions` for the Noise family | `negotiated_security_protocol` maps `/noise` to 0x001d and only `/noise-mlkem768-hfs/0.1.0` to 0x11ec; the unsettled 0.2.0/0.3.0 draft ids are unknown. `/tls/1.0.0` is unobservable because stdlib `ssl` cannot expose the negotiated group | Wrap `TransportUpgrader.upgrade_security` (`GuardedUpgrader` in picr-libp2p-py); runs after the security upgrade, before the muxer | TLS counts as authenticated only when the peer certificate carries the libp2p extension (OID 1.3.6.1.4.1.53594.1.1), its SignedKey signature verifies and the peer ID it derives equals `get_remote_peer()`; AutoTLS sessions without it do not. QUIC, WebTransport and WebRTC skip the security upgrader entirely. The guard covers QUIC by wrapping `Swarm.add_conn` and reading the group aioquic selected through its private key exchange methods (prototype grade, aioquic 1.9.3 only; note 016). WebTransport and WebRTC are not covered |
 | go-libp2p Noise | None on main. `NoiseExtensions` has no PICR field; remote extensions are already handed to the public `EarlyDataHandler.Received` inside the handshake, at exactly the `VerifyAs` point, so BP-T needs only a proto field or a zero-change proto2 unknown-field carrier (note 014 §3) | `/noise` reports 0x001d. Only `/noise-mlkem768-hfs/0.1.0` maps to 0x11ec; the unsettled 0.2.0/0.3.0 draft ids are unknown. No go-libp2p release implements them; flynn/noise v1.1.0 has no HFS pattern | A `sec.SecureTransport` wrapper sees the authenticated peer and the protocol id and runs before the muxer. For Noise, a `SessionTransport` with a PICR `EarlyDataHandler` is where the Go port's `VerifyAs` check and the host-recorded `BindingVerified` evidence would live (note 014 §5) | No hybrid Noise exists to protect: the noiseHFS request was closed pending a spec. A custom `SessionTransport` replaces the muxer handler and silently loses early muxer negotiation unless it reimplements `stream_muxers`, and `Received` gets the `net.Conn`, not the peer (note 014 §3) |
 | go-libp2p TLS | None. TLS 1.3 group selection follows an internal preference order, so the initiator-ordered `expected` cannot be reused; a BP-C profile needs its own selection check and a capability signal negotiated before any confirm bytes (note 014 §2, spec §5) | `crypto/tls` `ConnectionState().CurveID` is the IANA codepoint, hence the `SuiteId`. Read it by asserting the secure conn to `interface{ ConnectionState() tls.ConnectionState }`, which `libp2ptls.conn` satisfies by embedding `*tls.Conn` | Same `SecureTransport` wrapper as Noise, installed with `libp2p.Security`; runs after `SecureInbound`/`SecureOutbound`, before the muxer setup | No BP-T or BP-C profile for TLS, so `binding_verified` stays false. The wrapper sees only the negotiated outcome, not which proposals were sent or `na`'d. `GODEBUG=tlsmlkem=0` or `tlssecpmlkem=0` disables the default hybrids and changes what a session reports (note 014 §2) |
 | go-libp2p QUIC | No public API for custom QUIC transport parameters; BP-C inside the channel is the option, or report the suite and skip binding evidence (note 014 §4) | Readable with zero upstream change: quic-go `ConnectionState().TLS.CurveID` is the IANA codepoint, reached through `conn.As` to `**quic.Conn` on QUIC and WebTransport conns. The `SecureTransport` wrapper never sees the QUIC family | `ConnectionGater.InterceptUpgraded` gets the full `network.Conn`; `As` reaches the `*quic.Conn` and its `CurveID`. The gater slot is single-tenant, so the pin gater must compose with the application's own `ConnectionGater` (note 014 §4, §5) | QUIC, WebTransport and WebRTC bypass the security upgrader entirely; `ConnState().Security` is empty for QUIC conns, so the wrapper covers only TCP-style transports. picr-libp2p-go adds `NewGater`, which observes QUIC and WebTransport at `InterceptUpgraded` and composes with one application gater. Bytes can reach the listener's quic-go connection before the gater refuses, but no protocol handler sees them (note 014 §1, §4, OQ-G3). WebRTC is not covered |
 | js-libp2p Noise | Remote extensions are authenticated inside the handshake and exposed as `SecuredConnection.remoteExtensions` (Noise `extensions` field 4), but the stock upgrader destructures only `connection`, `remotePeer`, `protocol` and `streamMuxer`, so extensions are invisible after the upgrade. The `NoiseExtensions` interface names only `webtransportCerthashes`, so a PICR field needs a widening or an opaque carrier, and the proto decoder drops unknown fields (note 015 §3) | The negotiated protocol id survives on `Connection.encryption`: `/noise` is 0x001d and only `/noise-mlkem768-hfs/0.1.0` is 0x11ec. The 0.2.0/0.3.0 implementation draft ids are unknown until the draft and id settle. No hybrid implementation is merged; draft PRs 3761 and 3762 use the pattern `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` (note 015 §1, §3) | A `ConnectionEncrypter` wrapper installed in the `connectionEncrypters` array wraps `noise()` in place, runs before muxer negotiation, and sees the authenticated remote peer plus `remoteExtensions`. The security gater hooks `denyInboundEncryptedConnection` and `denyOutboundEncryptedConnection` also run after the handshake and before the muxer but receive only the `MultiaddrConnection` (note 015 §5) | No clean BP-T timing: the simple wrapper sees remote extensions only after `secureOutbound` returns, by which point message 3 is already written to the stream; the transactional-send shim is an unverified hack. No PQ Noise on main. The wrapper never covers the browser transports (note 015 §3, §5) |
-| js-libp2p TLS (Node) | None. `@libp2p/tls` builds `node:tls` socket options with TLS 1.3 pinned and no `ecdhCurve` configuration, so group selection is entirely the Node runtime default (note 015 §2) | Node v26 reports the negotiated group on the client side only via `getEphemeralKeyInfo()`, with non-uniform string names (`prime256v1` for secp256r1) and no numeric codepoint. The `TLSSocket` sits in a private `socket` field on `EncryptedMultiaddrConnection`, an unstable detail. Node v27 alpha adds `getNegotiatedGroup()` returning IANA-style names on both sides. An untested fallback tees the plaintext stream and parses the ServerHello `key_share` (note 015 §2) | Same `ConnectionEncrypter` wrapper position as Noise, wrapping `tls()`; before muxer negotiation it can read `Connection.encryption` and, via the private socket field or the v27 accessor once available, the group. A pass-through `ConnectionProtector` tee sees the plaintext TLS handshake earlier and is the untested wire-parse point (note 015 §2, §5) | Inbound TLS sessions have no group report on v26; `getNegotiatedGroup()` exists only in v27 alpha. Group selection is server-driven with key-share and HelloRetryRequest behaviour, so the initiator-ordered `expected` cannot be reused and PICR's value is the pin store, not a strip defence for the extension itself (note 015 §2) |
+| js-libp2p TLS (Node) | None. `@libp2p/tls` builds `node:tls` socket options with TLS 1.3 pinned and no `ecdhCurve` configuration, so group selection is entirely the Node runtime default (note 015 §2) | Node v26 reports the negotiated group on the client side only via `getEphemeralKeyInfo()`, with non-uniform string names (`prime256v1` for secp256r1) and no numeric codepoint. The `TLSSocket` sits in a private `socket` field on `EncryptedMultiaddrConnection`, an unstable detail. Node v27 alpha adds `getNegotiatedGroup()` returning IANA-style names on both sides. An untested fallback tees the plaintext stream and parses the ServerHello `key_share` (note 015 §2) | Same `ConnectionEncrypter` wrapper position as Noise, wrapping `tls()`; before muxer negotiation it can read `Connection.encryption` and, via the private socket field or the v27 accessor once available, the group. A pass-through `ConnectionProtector` tee sees the plaintext TLS handshake earlier and is the untested wire-parse point (note 015 §2, §5) | Inbound TLS sessions have no group report on v26 and are unobservable; `getNegotiatedGroup()` exists only in v27 alpha. A reported finite-field, non-ephemeral, or otherwise unmappable group is measured level-0/unknown evidence, not unobservable. Group selection is server-driven with key-share and HelloRetryRequest behaviour, so the initiator-ordered `expected` cannot be reused and PICR's value is the pin store, not a strip defence for the extension itself (note 015 §2) |
 | js-libp2p browser transports (WebTransport and WebRTC) | None as a negotiation. WebTransport and WebRTC Direct run Noise only as an authentication exchange over a single handshake stream, then the connection upgrades with `skipEncryption: true` and reports `cryptoProtocol` as the literal string `native`; the relay-signalled WebRTC authentication path is unconfirmed. `Connection.encryption` cannot distinguish the transports or report the real key exchange (note 015 §1, §4). That authentication Noise exchange is not the suite protecting application data | WebTransport exposes no cipher or key exchange API at all in the w3c/webtransport spec. WebRTC has only `RTCTransportStats.tlsGroup` from the IANA TLS Supported Groups registry, merged into webrtc-stats on 2026-12-10, optional (not marked `required`), absent in a live Firefox 161 probe, and never read by js-libp2p (note 015 §4) | The `ConnectionEncrypter` wrapper cannot see these transports because they bypass the encrypter interface. `connection:open` events carry the final `Connection` but only after muxer creation; the encrypted gater hooks receive a `MultiaddrConnection` whose WebRTC conn privately holds the `RTCPeerConnection`, an unstable implementation detail with no useful stat today (note 015 §4, §5) | They remain unguarded in picr-libp2p-js: no observe-as-unknown code ships because the hook/transport classification and per-path peer authentication are unproven and browser WebTransport cannot be driven in this CI. Global floors, static pins and learned pins do not apply to these sessions; relay-signalled WebRTC stays excluded. Even after evidence APIs exist, `binding_verified` cannot be set from them (note 015 §4, §6) |
 
 The implemented guard rows are pinned together by

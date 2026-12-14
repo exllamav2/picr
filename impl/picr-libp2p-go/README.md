@@ -102,7 +102,12 @@ draft ids are unknown until the draft and id settle. No go-libp2p release
 implements any of them today. Plain `/noise` really is classical X25519.
 `WithQUICSuiteMapper` can replace the QUIC-family mapping for private TLS
 groups or tests. It must report the group that actually ran, never the
-strongest group that was configured or offered.
+strongest group that was configured or offered. If a TLS connection or
+QUIC-family connection does not expose a group at all, the session is
+unobservable: `SuiteUnknown` and `TransportUnobserved` are emitted,
+floors and the unknown-suite action still apply, and the learned record
+is neither read nor written. A reported TLS `CurveID` of 0 is different:
+it is suite 0, measured unknown/level-0 evidence, not unobservable.
 
 The shared conformance oracle for these rows is
 `../../tests/vectors/guard_mapping.json`. The Go tests check vector rows

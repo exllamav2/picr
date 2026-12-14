@@ -79,8 +79,8 @@ uses process-wide monkeypatches on private aioquic TLS methods and
 records only the group whose key exchange computation succeeds. This is
 negotiated-group capture, not a read of the offered group list, but it
 is not a stable upstream API. If those private methods are absent,
-capture is absent and the QUIC suite is reported as `None` (unknown),
-never as the offered list. Other changes to their behavior are
+capture is absent and the QUIC session is unobservable, never a guess
+from the offered list. Other changes to their behavior are
 unsupported prototype risk. See
 `../../docs/research/016-py-libp2p-quic.md` for exact source citations.
 
@@ -233,9 +233,11 @@ statements are checked against the installed libp2p 0.8.3 and aioquic
   stdlib `ssl` module, which has no accessor for the negotiated key
   exchange group (checked on Python 3.14.10 with OpenSSL 3.5.10; only
   `SSLContext.set_ecdh_curve` exists). So a `/tls/1.0.0` session cannot
-  report a suite; the guard treats it as unknown (level 0, never
-  evidence). OpenSSL 3.5 does negotiate X25519MLKEM768 by default, so
-  real TLS sessions may be hybrid while the guard cannot see it.
+  report a suite; the guard marks it unobservable. It emits
+  `SuiteUnknown`/`TransportUnobserved` and floors can still refuse it,
+  but it never reads or writes learned-pin evidence. OpenSSL 3.5 does
+  negotiate X25519MLKEM768 by default, so real TLS sessions may be
+  hybrid while the guard cannot see it.
 - **Stable QUIC reporting and hook points.** QUIC bypasses
   `TransportUpgrader.upgrade_security` entirely. The prototype covers
   it by wrapping `Swarm.add_conn` and monkeypatching private aioquic
@@ -309,8 +311,8 @@ transports differ.
 
 QUIC support is prototype-grade. It depends on process-wide patches to
 private aioquic TLS methods, so another library patch or an aioquic
-upgrade can disable capture; capture failure means an unknown suite,
-not a guess from the offer. Install the guard before starting QUIC
+upgrade can disable capture; capture failure means an unobservable
+session, not a guess from the offer. Install the guard before starting QUIC
 listeners or handshakes, and after registering the QUIC transport.
 Only transports registered when `install()` runs enable the hook, and
 existing QUIC connections are not observed retroactively. QUIC

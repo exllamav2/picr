@@ -807,8 +807,9 @@ What PICR does not claim:
 - **Coverage depends on where the host can hook in.** In py-libp2p,
   QUIC, WebTransport and WebRTC sessions skip the security upgrader,
   so an upgrader-only integration does not cover them. Python's `ssl`
-  module cannot report the negotiated group, so TLS sessions there
-  report no suite and are treated as unknown (level 0, never evidence).
+  module cannot report the negotiated group, so TLS sessions there are
+  unobservable (§7.2 rule 8): unknown for floor/policy purposes, never
+  positive evidence, and not a learned-pin weakening measurement.
 - **Downgrade within a PQ level is not a finding.** Floors are in
   `pq_level`, not in fine-grained strength. A move from a level 5
   suite to a level 1 suite is caught; a move between two suites at

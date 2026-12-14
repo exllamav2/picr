@@ -123,8 +123,9 @@ profile, not with pretending that configuration is evidence.
 A conservative adoption sequence is:
 
 1. **Inventory transports.** List every inbound and outbound path. Mark
-   paths that cannot report authenticated identity and negotiated suite
-   as unguarded rather than pretending they are covered.
+   paths that never reach `observe` as unguarded, and paths that reach
+   it without suite visibility as unobservable, rather than pretending
+   either is positive coverage.
 2. **Choose the learned-pin posture explicitly.** The default
    `OnWeakened = Refuse` blocks a live pinned peer that later weakens.
    If the first rollout is measurement-only, set `OnWeakened = Log`

@@ -1,15 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Standard suite registry gains four assigned TLS groups:
-  0x11e9 SecP256r1MLKEM512 (level 1), 0x11ea MLKEM512X25519 (level 1),
-  0x11ee curveSM2MLKEM768 (level 3), and 0x11ef MLKEM1024X448 (level 5).
-  `STANDARD_REGISTRY_VERSION` and `standard_registry.json` move to 2.
-  A pinned peer that moves to one of these groups is now classified at
-  its real level instead of level 0; pins are still never lowered by
-  default (`on_weakened` stays `Refuse`).
-
 ## 0.2.0-alpha — local pre-release preparation
 
 Status: prepared locally on 2026-12-14. This alpha has **not** been
@@ -20,8 +10,11 @@ Version naming: `0.2.0-alpha` is the single project alpha label. Rust
 and npm package metadata use that exact semver spelling. Go module
 versions require a leading `v`, so their form is `v0.2.0-alpha`. Python
 artifacts use PEP 440's canonical spelling `0.2.0a0`; this is the same
-alpha, not a different or zero-versioned release. Protocol and vector
-format versions are unchanged and are not package release versions.
+alpha, not a different or zero-versioned release. `PICR_VERSION` remains
+2. `STANDARD_REGISTRY_VERSION` and `standard_registry.json` are version
+2 after the assigned-group additions below, while the guard-mapping
+vector schema remains version 1; those are wire/test-data versions, not
+package release versions.
 
 ### Security posture
 
@@ -44,18 +37,28 @@ format versions are unchanged and are not package release versions.
 - Rust `picr-core` implements the offer record, recompute-and-compare
   negotiation check, suite registry, learned-pin store, persistence,
   expiry, static pins, dialer queries, and exact audit events.
+- The standard suite registry is version 2 and includes four additional
+  assigned TLS groups: 0x11e9 SecP256r1MLKEM512 (level 1), 0x11ea
+  MLKEM512X25519 (level 1), 0x11ee curveSM2MLKEM768 (level 3), and
+  0x11ef MLKEM1024X448 (level 5). Their level records only the ML-KEM
+  parameter set. A pinned peer moving to one of these suites is now
+  classified at its real level instead of level 0; pins are still never
+  lowered by default (`on_weakened` stays `Refuse`).
 - Python, Go, and TypeScript ports implement the same portable core
   semantics and replay the shared vectors and randomized Rust traces.
+- Spec draft v0.2 and the shared pin vectors now distinguish
+  unobservable sessions from measured unknown suites. An unobservable
+  transport session emits `SuiteUnknown` plus `TransportUnobserved`;
+  unknown-suite policy, global floors, and static pins still apply, but
+  learned-pin state is neither read nor written, so absence of
+  measurement cannot fabricate or erase a downgrade finding.
 - Rust additionally uses typed session evidence: `VerifiedBinding`,
   `AuthenticatedPeer`, `Session::bound`, `Session::unbound`, and
   `Session::unobservable` make accidental host evidence misuse
   unrepresentable. This is Rust implementation/API hardening ahead of
-  normative spec language; the other cores still expose the legacy
-  portable session shape.
-- Rust `Session::unobservable` represents transports that cannot report
-  what ran. Global floors, static pins, and unknown-suite policy still
-  apply, but learned-pin state is neither read nor written, so absence
-  of measurement cannot fabricate a downgrade finding.
+  normative spec language. Python, Go, and TypeScript still expose the
+  legacy portable session shape, now with an explicit unobservable
+  marker and shared-vector coverage.
 - Pin records carry `last_suite` and emit `SuiteChanged` for suite-trail
   changes. Restore, expiry, reset, capacity, and export/import behavior
   are pinned down, including the trusted-storage boundary: forged stored
@@ -73,8 +76,17 @@ format versions are unchanged and are not package release versions.
   directions where a production mapping exists.
 - Only the spec-draft `/noise-mlkem768-hfs/0.1.0` id receives hybrid
   suite credit. The unsettled 0.2.0/0.3.0 implementation draft ids,
-  unknown protocols, unknown TLS groups, and unreported TLS groups
-  receive no PQ credit rather than optimistic hybrid credit.
+  unknown protocols, and unknown TLS groups receive no PQ credit rather
+  than optimistic hybrid credit.
+- The Go, JavaScript, and Python guards distinguish a reported weak or
+  unknown TLS group from a runtime that cannot report the group at all.
+  Reported classical, finite-field, zero-valued, or otherwise unmappable
+  groups remain measured level-0/unknown evidence and can refuse against
+  a live pin. Runtime-unobservable TLS/QUIC sessions instead follow the
+  core unobservable rule: they do not weaken, refresh, create, or expire
+  learned pins. Go also has a real QUIC-learned-pin followed by TCP
+  fallback test covering default refusal, hybrid-TLS acceptance, and the
+  explicit log-only opt-out.
 - TLS group coverage includes the TLS 1.3 brainpool groups, remaining
   draft hybrid ids, exact rustls-style capitalization aliases, and
   negative near-miss spellings. These rows improve audit precision;
@@ -118,7 +130,9 @@ format versions are unchanged and are not package release versions.
   replayed evidence, binding-order-dependent outcomes, equal-time suite
   ownership, truncated evidence, restore trust boundaries, stale
   occupants, capacity, expiry/reset suite-trail erasure, backwards-time
-  edges, and export/import round trips.
+  edges, export/import round trips, and unobservable-session behavior
+  under default, floor, static-pin, unauthenticated, expiry, and
+  unknown-suite-refusal policies.
 - `tools/difftest.sh 20 200` generates Rust reference pin-store,
   negotiation, and decode cases and replays them through Python, Go, and
   TypeScript, including hostile export/restore migrations, clock edges,

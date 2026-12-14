@@ -350,7 +350,7 @@ to the current compatible releases for the TCP transport and yamux muxer:
 | `@libp2p/yamux` | 8.0.12 |
 | `@libp2p/crypto` | 5.2.1 |
 | `@multiformats/multiaddr` | 13.0.3 |
-| `picr-js` | local `../picr-js`, version 0.2.0 |
+| `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
 and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
