@@ -136,9 +136,13 @@ A conservative adoption sequence is:
    lock out honest peers during migration.
 5. **Opt into refusal narrowly.** `OnWeakened = Refuse` is the high-assurance
    learned-pin setting, but an attacker who can keep a peer
-   weak can turn it into denial of service. See
+   weak can turn it into denial of service. `OnBindingLost = Refuse` is
+   narrower still: once the historical binding latch is set, it also refuses
+   later unbound sessions even when they are stronger than the current pin.
+   That is correct for an enforce-bind fleet and wrong for a mixed migration
+   that still produces unbound strong sessions. See
    [the enforcement trade-off note](./design/learned-pin-default-enforcement.md)
-   before making it a fleet default.
+   before making either setting a fleet default.
 6. **Test downgrade and false-positive cases.** At minimum test: strong
    evidence followed by weak unbound evidence, first contact with no pin,
    a legitimate classical-only peer, unknown-suite evidence, restart
