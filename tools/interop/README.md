@@ -61,6 +61,13 @@ This harness does not test PICR offer binding. Neither libp2p stack has a
 PICR offer carrier or verification result yet, so both guards honestly
 report `binding_verified` as false.
 
+On a successful TLS connection the two helpers coordinate shutdown through
+the connection itself. The listener prints its summary as soon as the
+connection is registered and then exits; the dialer waits briefly for that
+close before exiting. This ordering keeps a fast dialer exit from tearing
+down the connection before the listener has finished registering it on a
+loaded machine.
+
 ## How to run
 
 From the repository root:

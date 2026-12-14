@@ -465,7 +465,6 @@ async fn listener_outcome(
         loop {
             match swarm.select_next_some().await {
                 SwarmEvent::ConnectionEstablished { peer_id, .. } => {
-                    wait_for_close(swarm, peer_id).await;
                     return SessionOutcome {
                         remote: Some(peer_id),
                         security: protocols.get(&peer_id),
@@ -525,9 +524,11 @@ async fn dial_outcome(
         loop {
             match swarm.select_next_some().await {
                 SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == target => {
+                    let security = protocols.get(&target);
+                    wait_for_close(swarm, target).await;
                     return SessionOutcome {
                         remote: Some(target),
-                        security: protocols.get(&target),
+                        security,
                         connected: true,
                         refused: false,
                         error: None,

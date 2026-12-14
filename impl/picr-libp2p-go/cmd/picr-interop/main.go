@@ -169,9 +169,9 @@ func run() error {
 	defer cancel()
 	var outcome sessionOutcome
 	if cfg.role == "listener" {
-		outcome, err = waitForListenerOutcome(ctx, connected, disconnected)
+		outcome, err = waitForListenerOutcome(ctx, connected)
 	} else {
-		outcome, err = dialOutcome(ctx, h, cfg.dial, connected)
+		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected)
 	}
 	if err != nil {
 		return err
@@ -379,10 +379,9 @@ func printReady(h host.Host, cfg config) error {
 	return json.NewEncoder(os.Stdout).Encode(line)
 }
 
-func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
+func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice) (sessionOutcome, error) {
 	select {
 	case notice := <-connected:
-		waitForPeerClose(notice.peer, disconnected, 2*time.Second)
 		return sessionOutcome{
 			remote:    notice.peer,
 			security:  observedSecurity(notice.security),
@@ -408,7 +407,7 @@ func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Du
 	}
 }
 
-func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice) (sessionOutcome, error) {
+func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
 	address, err := ma.NewMultiaddr(dial)
 	if err != nil {
 		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
@@ -445,6 +444,7 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 	if len(conns) != 0 {
 		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
+	waitForPeerClose(info.ID, disconnected, 2*time.Second)
 	return outcome, nil
 }
 

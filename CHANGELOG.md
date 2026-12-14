@@ -54,6 +54,7 @@ entry says so explicitly.
 
 ### Testing and verification
 
+- Interop harness: successful TLS helper shutdown is coordinated through the connection. The listener exits after registering the connection and the dialer waits briefly for that close, so a fast dialer cannot race the listener's registration on a loaded CI runner
 - Vectors: `tests/vectors/pin.json` gained audit metadata, multi-record purge cases, and later `last_suite`/`SuiteChanged` cases; `tests/vectors/standard_registry.json` covers every 16 bit suite id, plus two negotiation vector files (55ed1e2, 7784fb8)
 - Adversarial vectors: `tests/vectors/pin_adversarial.json` adds 18 cross-port cases for restore trust boundaries, forged or missing `last_suite`, stale occupants, capacity, expiry/reset suite-trail erasure, ordering, backwards time, and refused sessions (e8201b8, 6e36761, c1454ac, 644e72d, 973950e)
 - Rust pin fuzz: `impl/picr-core/tests/pin_fuzz.rs` generates 512 pin-store operation sequences per run and checks capacity, audit-field integrity, exact event counts, floor monotonicity, restore effects, round trips, and deletion effects; refused and unauthenticated observations must leave the pin map byte-identical (9d00f6b, 2451748, 2a8ce33)
