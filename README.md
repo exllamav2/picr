@@ -73,6 +73,10 @@ yet, no formal verification, no stack carries PICR offers yet (so no
 guard can report a verified binding), no production use. Expect the
 design to change.
 
+Local package metadata is aligned on the logical `0.2.0-alpha`
+pre-release (`0.2.0a0` in the Python packages). That is preparation
+metadata only: no alpha tag, release, or package publication exists yet.
+
 | Path | What |
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |

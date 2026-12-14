@@ -1,6 +1,6 @@
 {
   "name": "picr-js",
-  "version": "0.2.0",
+  "version": "0.2.0-alpha",
   "description": "TypeScript port of the PICR v0.2 core",
   "type": "module",
   "exports": {
