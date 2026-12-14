@@ -105,6 +105,7 @@ publication exists yet.
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
 | `docs/release-checklist.md` | Local 0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
 | `docs/alpha-decisions-for-owner.md` | The small set of owner-only alpha release decisions, each with a recommendation but no decision taken. |
+| `docs/internal-tidy-plan.md` | Inventory and disposition plan separating public design history from local process notes. |
 
 ## Reproduce the active downgrade proof
 
