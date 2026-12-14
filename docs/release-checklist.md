@@ -95,4 +95,36 @@ preparation is considered complete. At minimum, Reddux should preserve
 the exact commit hash, command list, pass/fail counts, and any known
 skips or environmental caveats with the release decision record.
 
-Pending final matrix run.
+2026-12-14 local matrix before the final alpha-preparation commit:
+
+- Input head: `8eca688d931b3fa2e21663f1b16e66edf5aab7e5`; the worktree
+  was clean before the run, and the final commit after this evidence update
+  changes only this checklist.
+- Result: 31/31 matrix steps passed, 0 failures.
+- Required lanes included `tools/check_docs.sh` (32 relative links across
+  48 files), `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, and `PICR_REQUIRE_ALL_REPLAYS=1
+  tools/difftest.sh 20 200`.
+- Differential result: 20/20 seeds passed; 4,000 pin cases and 60,982 pin
+  steps; 4,000 negotiation-expected, 4,000 negotiation-verify, and 4,000
+  offer-decode case groups; Go and JavaScript replay enabled.
+- Python core: 121 tests passed under both Python lanes with the known one
+  skipped fixture. Python guard: 58 tests passed in each dependency-limited
+  lane with dependency skips, and 58/58 passed in the full-dependency lane
+  with no dependency skips.
+- Go core and guard: vet passed, tests passed, race tests passed, and the
+  core decode fuzz target completed 4,314,191 executions in 30 seconds
+  with no failure. After the matrix, both modules also passed uncached
+  `go test -count=1 ./...` and `go test -race -count=1 ./...`.
+- JavaScript core: 493/493 tests passed. libp2p-js: 19/19 tests passed;
+  `npm ci --ignore-scripts` and TypeScript `--noEmit` also passed.
+- Rust workspace tests passed, including 33/33 regressions, 56/56 vector
+  tests, the default-depth exhaustive model check (the documented deeper
+  model-check test remains an explicit ignored long run), and compile-fail
+  typed-evidence doctests.
+- MITM decode robustness: 10/10 tests passed. Go/Rust interop passed.
+  MITM matrix: 68/68 cases passed, including both guard-contrast rows
+  (`guard_off=Accept/action=['log']`, `guard_on=Refuse/action=['refuse']`).
+- rust-libp2p guard: fmt/clippy/test passed; 14/14 library tests, 4/4 QUIC
+  tests, and 4/4 TCP tests passed.
