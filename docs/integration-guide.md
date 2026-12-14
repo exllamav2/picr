@@ -14,9 +14,10 @@ detail: it uses typed session evidence (`AuthenticatedPeer`,
 `VerifiedBinding`, and `Session::unobservable`). The spec text and the
 Python/Go/TypeScript ports still use the legacy session fields; shared
 vector entries use those fields too, with an optional unobservable
-marker for typed implementations. `impl/picr-core/MIGRATION.md`
-documents the exact translation. This is an implementation/API split,
-not a second wire protocol.
+marker for typed implementations. `docs/design/typed-evidence.md`
+records the design and `impl/picr-core/MIGRATION.md` documents the exact
+translation. This is an implementation/API split, not a second wire
+protocol.
 
 ## 1. The two calls and where they go
 

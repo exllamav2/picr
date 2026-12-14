@@ -17,8 +17,8 @@ added as a third evidence kind. The section 1 version watermark and
 carries the verified offer's PICR version as evidence metadata, but the
 pin store does not watermark versions. Python, Go and TypeScript still
 use the legacy session fields. See `impl/picr-core/MIGRATION.md` and
-`docs/design/typed-evidence-spec-draft.md`. The other sections remain
-proposals unless their own notes say otherwise.
+`docs/design/typed-evidence.md`. The other sections remain proposals
+unless their own notes say otherwise.
 
 ---
 

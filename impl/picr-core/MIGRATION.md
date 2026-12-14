@@ -1,7 +1,9 @@
 # Migrating to the typed evidence API
 
 This crate now represents two pin store security facts as values that
-only the relevant check can produce.
+only the relevant check can produce. The design rationale and exact
+evidence mapping are in
+[the typed-evidence note](../../docs/design/typed-evidence.md).
 
 ## Negotiation check
 
