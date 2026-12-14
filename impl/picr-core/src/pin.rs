@@ -3,10 +3,10 @@
 //! This is HSTS for key exchange. For each authenticated peer the store
 //! keeps two facts: the highest PQ level that peer has actually run with
 //! us, and whether it has ever completed a handshake with its offer bound
-//! and verified. A later session below either is a finding. By default
-//! findings are logged, not refused (detection); an operator opts into
-//! prevention per finding with [`Action::Refuse`], or per peer with a
-//! static pin.
+//! and verified. A later session below either is a finding. By default a
+//! live pinned-peer weakening is refused, while unknown-suite and
+//! binding-loss findings are logged; an operator can tune those actions or
+//! use a static pin.
 //!
 //! What counts as evidence is deliberately narrow:
 //!
@@ -126,6 +126,23 @@ impl std::fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl PinPolicy {
+    /// The enforcing policy. This is exactly the reference default: a live
+    /// pinned-peer weakening refuses, while unknown-suite and binding-loss
+    /// findings are logged.
+    pub fn enforce() -> Self {
+        Self::default()
+    }
+
+    /// The report-only policy: a live pinned-peer weakening is logged and
+    /// accepted instead of refused. Every other field keeps the reference
+    /// default, so global floors and static pins still refuse.
+    pub fn report_only() -> Self {
+        PinPolicy {
+            on_weakened: Action::Log,
+            ..Self::default()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.global_min_pq_level > MAX_PQ_LEVEL {
             return Err(ConfigError::GlobalMinAboveMax(self.global_min_pq_level));

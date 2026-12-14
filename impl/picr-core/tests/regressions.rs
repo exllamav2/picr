@@ -58,6 +58,69 @@ fn new_store(policy: PinPolicy) -> TestStore {
     PinStore::new(policy).expect("test policy must be valid")
 }
 
+// Named policies make the two supported postures explicit while keeping
+// PinPolicy::default() as the reference enforce posture.
+#[test]
+fn named_policies_enforce_matches_default() {
+    assert_eq!(PinPolicy::enforce(), PinPolicy::default());
+    assert_eq!(PinPolicy::enforce().on_weakened, Action::Refuse);
+    assert_eq!(PinPolicy::enforce().on_binding_lost, Action::Log);
+    assert_eq!(PinPolicy::enforce().on_unknown_suite, Action::Log);
+}
+
+#[test]
+fn named_policies_report_only_differs_only_in_weakened_action() {
+    let expected = PinPolicy {
+        on_weakened: Action::Log,
+        ..PinPolicy::default()
+    };
+    assert_eq!(PinPolicy::report_only(), expected);
+    assert_ne!(PinPolicy::report_only(), PinPolicy::enforce());
+}
+
+#[test]
+fn named_policies_enforce_refuses_and_report_only_logs_weakening() {
+    let reg = registry();
+    let mut enforcing = new_store(PinPolicy::enforce());
+    let mut reporting = new_store(PinPolicy::report_only());
+
+    for store in [&mut enforcing, &mut reporting] {
+        let raised = store.observe(
+            &auth_peer("peer"),
+            &session(&reg, 0, Some(HYBRID3), false),
+            &reg,
+        );
+        assert_eq!(raised.verdict, Verdict::Accept);
+    }
+
+    let weakened = session(&reg, 1, Some(CLASSICAL), false);
+    let refused = enforcing.observe(&auth_peer("peer"), &weakened, &reg);
+    assert_eq!(refused.verdict, Verdict::Refuse);
+    assert_eq!(
+        finding_actions(&refused),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Refuse
+        )]
+    );
+
+    let accepted = reporting.observe(&auth_peer("peer"), &weakened, &reg);
+    assert_eq!(accepted.verdict, Verdict::Accept);
+    assert_eq!(
+        finding_actions(&accepted),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Log
+        )]
+    );
+}
+
 // Weakness: unbound hybrid sessions were ignored as evidence, so starvation expired the floor.
 #[test]
 fn unbound_hybrid_starvation_is_gone() {

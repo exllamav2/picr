@@ -97,6 +97,24 @@ export function defaultPinPolicy(): PinPolicy {
   };
 }
 
+/**
+ * The enforcing policy. This is exactly the reference default: a live
+ * pinned-peer weakening refuses, while unknown-suite and binding-loss
+ * findings are logged.
+ */
+export function enforce(): PinPolicy {
+  return defaultPinPolicy();
+}
+
+/**
+ * The report-only policy: a live pinned-peer weakening is logged and
+ * accepted instead of refused. Every other field keeps the reference
+ * default, so global floors and static pins still refuse.
+ */
+export function reportOnly(): PinPolicy {
+  return { ...defaultPinPolicy(), onWeakened: Action.Log };
+}
+
 function requireAction(field: string, action: unknown): asserts action is Action {
   if (action !== Action.Log && action !== Action.Refuse) {
     throw new InvalidActionError(field, action);
