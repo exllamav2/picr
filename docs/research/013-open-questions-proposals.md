@@ -8,7 +8,7 @@ options with costs, the wire or API change each needs, a recommendation,
 and the test that would show it works.
 
 Integration update, 2026-12-13: section 2's typed-evidence proposal was
-adopted in the Rust core on `merge-rehearsal`, but in a different final
+adopted in the Rust core, but in a different final
 shape than the sketch below: `verify_binding`/`verify_binding_as` are
 additive rather than replacing `verify`/`verify_as`, the unauthenticated
 method is `observe_unauthenticated`, and `Session::unobservable` was
