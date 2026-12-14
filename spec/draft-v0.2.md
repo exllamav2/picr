@@ -756,9 +756,9 @@ What PICR does not claim:
   it does not make identity post quantum.
 - **Coverage depends on where the host can hook in.** In py-libp2p,
   QUIC, WebTransport and WebRTC sessions skip the security upgrader,
-  so they are not covered. Python's `ssl` module cannot report the
-  negotiated group, so TLS sessions there report no suite and are
-  treated as unknown (level 0, never evidence).
+  so an upgrader-only integration does not cover them. Python's `ssl`
+  module cannot report the negotiated group, so TLS sessions there
+  report no suite and are treated as unknown (level 0, never evidence).
 - **Downgrade within a PQ level is not a finding.** Floors are in
   `pq_level`, not in fine-grained strength. A move from a level 5
   suite to a level 1 suite is caught; a move between two suites at

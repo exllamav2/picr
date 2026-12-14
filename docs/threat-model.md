@@ -195,10 +195,10 @@ current design or deployment state:
 - **Store exhaustion.** Identity creation is cheap. Capacity prevents
   unbounded memory use, but a full store cannot pin new peers. Existing
   live pins are not evicted.
-- **Availability attacks under strict policy.** If learned weakening is
-  configured to refuse, an attacker who can keep a peer weak can turn a
-  detection event into a connection failure. That is an explicit policy
-  trade-off, not a mistake the store can detect.
+- **Availability attacks under strict policy.** With learned-weakening
+  refusal enabled, as it is by default, an attacker who can keep a peer
+  weak can turn a detection event into a connection failure. That is an
+  explicit policy trade-off, not a mistake the store can detect.
 - **Unguarded transports and bad host evidence.** A transport that
   bypasses `observe`, an adapter that reports offered rather than
   negotiated suites, or a wrapper around a non-authenticating transport
