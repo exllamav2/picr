@@ -74,6 +74,8 @@ design to change.
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
 | `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
+| `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
+| `SECURITY.md` | Security status, reporting guidance, and scope. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |

@@ -71,6 +71,10 @@ entry says so explicitly.
 
 ### Documentation and research notes
 
+- Security documentation: `docs/threat-model.md` states the
+  implementation-current attacker model, detection and non-detection
+  claims, per-guard transport coverage, and security-critical host
+  obligations; `SECURITY.md` records status, reporting guidance, and scope
 - Explainer: a five minute `docs/explainer.md` for readers coming from libp2p/specs#727, linked from the README (f958b75, cc7f7e8)
 - Integration guide: `docs/integration-guide.md` with Rust, Python, and Go examples, common mistakes, a host checklist, and per stack rows for rust-libp2p, py-libp2p, go-libp2p, and js-libp2p (c1c2bb2, f1ae8b8, d21c6b1)
 - Research notes: 012 rust-libp2p integration sketch (2860e7c), 013 open questions as proposals (a3a2423), 014 go-libp2p integration (2550bf8), 015 js-libp2p integration (05e9907), 016 py-libp2p QUIC (0b61a90), 018 adversarial pin import review (e8201b8), 019 guard hardening audit (aff6d1b), 020 pin-store generative fuzzing (9d00f6b), and 021 core mutation testing (e7424fb)
