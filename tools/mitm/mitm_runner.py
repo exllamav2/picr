@@ -291,7 +291,13 @@ def write_lines(path, lines):
 def write_artifacts(out_dir, label, run):
     directory = out_dir / "cases"
     directory.mkdir(parents=True, exist_ok=True)
-    prefix = directory / label
+    # Artifact uploads reject names containing ">" and similar characters, and
+    # case labels such as "control-go->rust-01" contain ">". Use a file-safe
+    # form of the label for the files on disk; the label itself is unchanged.
+    file_label = label.replace("->", "-to-")
+    for bad in '"\\:<>|*?\r\n':
+        file_label = file_label.replace(bad, "_")
+    prefix = directory / file_label
     metadata = {"case": label, "processes": {}}
     for name, process in run["processes"].items():
         write_lines(Path(f"{prefix}.{name}.stdout.jsonl"), process["stdout_lines"])
