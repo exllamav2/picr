@@ -169,6 +169,9 @@ enum EdgeMode {
     PeerIdExtremes,
     RestoreBoundary,
     ExpiryExactBoundary,
+    /// Scripted only as case zero when `--unobservable` is enabled; not
+    /// part of the legacy observable-only edge rotation.
+    UnobservableBinding,
 }
 
 const EDGE_MODES: &[EdgeMode] = &[
@@ -212,6 +215,7 @@ fn edge_mode_name(mode: EdgeMode) -> &'static str {
         EdgeMode::PeerIdExtremes => "peer_id_extremes",
         EdgeMode::RestoreBoundary => "restore_boundary",
         EdgeMode::ExpiryExactBoundary => "expiry_exact_boundary",
+        EdgeMode::UnobservableBinding => "unobservable_binding_boundary",
     }
 }
 
@@ -1060,6 +1064,40 @@ fn edge_spec(
     }
 }
 
+fn unobservable_binding_case(seed: u64, index: usize) -> CaseSpec {
+    let peer = "peer-unobservable-binding";
+    edge_spec(
+        seed,
+        index,
+        EdgeMode::UnobservableBinding,
+        PinPolicy {
+            global_min_pq_level: 0,
+            on_weakened: Action::Refuse,
+            on_binding_lost: Action::Refuse,
+            on_unknown_suite: Action::Log,
+            max_age: 100,
+            capacity: 10,
+        },
+        Vec::new(),
+        vec![
+            edge_observe(peer, 0, Some(0x11ec), true),
+            edge_query(peer, 0),
+            StepSpec::Observe {
+                peer: peer.to_string(),
+                session: SessionSpec {
+                    time: 1,
+                    identity_authenticated: true,
+                    suite: None,
+                    binding_verified: false,
+                    unobservable: true,
+                },
+            },
+            edge_query(peer, 1),
+            edge_check(1),
+        ],
+    )
+}
+
 fn edge_case(seed: u64, index: usize, ordinal: usize) -> CaseSpec {
     let edge_mode = EDGE_MODES[ordinal % EDGE_MODES.len()];
     match edge_mode {
@@ -1426,6 +1464,7 @@ fn edge_case(seed: u64, index: usize, ordinal: usize) -> CaseSpec {
                 ],
             )
         }
+        EdgeMode::UnobservableBinding => unobservable_binding_case(seed, index),
     }
 }
 
@@ -1535,7 +1574,9 @@ fn generated_case_json(
     reg: &SuiteRegistry,
     unobservable: bool,
 ) -> Value {
-    let spec = if index % 5 == 4 {
+    let spec = if unobservable && index == 0 {
+        unobservable_binding_case(seed, index)
+    } else if index % 5 == 4 {
         edge_case(seed, index, index / 5)
     } else {
         random_case(rng, seed, index, unobservable)
