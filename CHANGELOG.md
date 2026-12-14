@@ -71,6 +71,10 @@ entry says so explicitly.
 
 ### Documentation and research notes
 
+- Default-enforcement proposal: `docs/design/learned-pin-default-enforcement.md`
+  weighs fail-closed learned pins against rollback and transport
+  heterogeneity, recommending explicit strict policy now and a narrow
+  future `on_weakened` default review after binding and coverage mature
 - Security documentation: `docs/threat-model.md` states the
   implementation-current attacker model, detection and non-detection
   claims, per-guard transport coverage, and security-critical host
