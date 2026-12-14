@@ -111,6 +111,26 @@ configured `Log` and `Refuse` policies. Guard-protocol mapping vectors
 are orthogonal to this policy change because they map negotiated protocol
 evidence to suites; they are still part of the validation matrix.
 
+### Learned pin over QUIC, then TCP fallback (Go core)
+
+`TestQUICPinThenTCP` in `impl/picr-libp2p-go/quic_fallback_test.go`
+(milestone PICR-06, threat T4) learns a hybrid pin over real QUIC
+(`X25519MLKEM768`, 0x11ec, pin level 3), closes that session, and dials
+the same peer identity over TCP. Each subtest learns its own pin, and the
+TCP listener uses a fresh guard so that only the dialer's decision is
+under test. The default-refuse policy is kept in all subtests.
+
+| Subtest | Transport | Expected | Observed |
+|---|---|---|---|
+| `NoiseOnlyRefused` | TCP + `/noise` (classical X25519, 0x001d), default policy (`ActionRefuse`) | refused: dial error unwraps to `ErrRefused`; `SuiteWeakened{Pinned: 3, Actual: 0}` with `Refuse` | refused as expected: `picr pin store refused session ... negotiated as /noise: picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)`; gater saw 0x001d; pin still level 3 |
+| `TLSHybridAccepted` | TCP + `/tls/1.0.0` negotiating X25519MLKEM768 (0x11ec) | accepted; no `SuiteWeakened` finding; pin still level 3 | accepted as expected; wrapper observed 0x11ec; no `SuiteWeakened` event; pin still level 3 |
+| `ReportOnlyAcceptsAndLogs` | TCP + `/noise`, dialer policy `OnWeakened = ActionLog` | accepted; `SuiteWeakened{Pinned: 3, Actual: 0}` logged with `Log`; pin still level 3 | accepted as expected; `SuiteWeakened{Pinned:3 Actual:0}` with `Log` logged; pin still level 3 |
+
+Observation: a TLS session that matches the pinned level raises no audit
+event, because the pin watermark does not move. The suite that ran is
+therefore read from a recording suite mapper in the test, not from the
+audit log.
+
 ## Remaining risk
 
 This is a behavior-breaking security default, not a claim that every
