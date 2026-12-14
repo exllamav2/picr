@@ -52,15 +52,18 @@ or production key material.
 
 The cases cover malformed, truncated, and oversized handshake envelopes;
 fixed-field truncation and invalid vector lengths; extension header/body
-truncation and duplicates; malformed `supported_groups`; missing classical
-fallback; malformed or duplicate key-share entries; shares not advertised in
-`supported_groups`; exact X25519 boundaries; exact X25519MLKEM768 hybrid key
-boundaries around the required 1184+32=1216 bytes (ML-KEM first, then
-X25519); pure MLKEM768 boundaries; and an oversized TLS plaintext record.
-Correct-length non-canonical ML-KEM encapsulation-key encodings are rejected
-through the FIPS 203 modulus check. Every error kind produced by the parser
-has at least one vector. Unknown or GREASE groups remain extensibility input:
-their key-share bytes may have any nonzero length.
+truncation and duplicates; malformed or duplicate `supported_groups`;
+missing classical fallback; malformed or duplicate key-share entries; shares
+not advertised in `supported_groups` or out of its preference order; exact
+X25519 boundaries; exact X25519MLKEM768 hybrid key boundaries around the
+required 1184+32=1216 bytes (ML-KEM first, then X25519); pure MLKEM768
+boundaries; and an oversized TLS plaintext record. Correct-length
+non-canonical ML-KEM encapsulation-key encodings are rejected through the
+FIPS 203 modulus check. A valid empty `client_shares` vector is preserved:
+it is a HelloRetryRequest signal, not a share to strip. Every error kind
+produced by the parser has at least one vector. Unknown or GREASE groups
+remain extensibility input: their key-share bytes may have any nonzero
+length.
 
 ## multistream_decode.json
 
@@ -69,9 +72,9 @@ the same MITM harness. Inputs are a stream prefix containing one
 length-delimited frame. Its provenance is likewise `asserted` synthetic
 structure. Success cases compare exact payload bytes; error cases compare
 exact `MultistreamDecodeError.kind` values. The cases cover the valid
-4096-byte maximum, empty streams, unterminated and overlong varints,
-zero-length frames, the first oversized length, very large varints, and
-truncated frame bodies.
+4096-byte maximum, empty streams, unterminated, non-minimal, and overlong
+varints, zero-length frames, the first oversized length, very large varints,
+and truncated frame bodies.
 
 ## nego.json
 

@@ -83,6 +83,12 @@ async def read_varint(reader: asyncio.StreamReader) -> int:
         byte = raw[0]
         value |= (byte & 0x7F) << shift
         if byte < 0x80:
+            if index > 0 and byte == 0:
+                raise MultistreamDecodeError(
+                    "nonminimal_varint",
+                    "multistream frame length varint is not minimally encoded",
+                    index,
+                )
             return value
         shift += 7
     raise MultistreamDecodeError(
@@ -284,9 +290,18 @@ def rewrite_supported_groups(data: bytes) -> tuple[bytes, list[int], list[int]]:
             end - 1,
         )
     groups = []
+    seen_groups = set()
     pos = 2
     while pos < end:
-        groups.append(read_u16(data, pos, "truncated_supported_groups", "group id is truncated"))
+        group = read_u16(data, pos, "truncated_supported_groups", "group id is truncated")
+        if group in seen_groups:
+            raise ClientHelloError(
+                "duplicate_supported_group",
+                f"group 0x{group:04x} is advertised more than once",
+                pos,
+            )
+        seen_groups.add(group)
+        groups.append(group)
         pos += 2
     kept = [group for group in groups if group not in PQ_TLS_GROUPS]
     if not kept:
@@ -386,6 +401,8 @@ def rewrite_key_share(data: bytes) -> tuple[bytes | None, list[int], list[int]]:
     original_groups = [group for group, _ in entries]
     kept_entries = [(group, share) for group, share in entries if group not in PQ_TLS_GROUPS]
     kept_groups = [group for group, _ in kept_entries]
+    if not entries:
+        return data, original_groups, kept_groups
     if not kept_entries:
         return None, original_groups, kept_groups
     body = b"".join(
@@ -591,12 +608,21 @@ def rewrite_client_hello(record_payload: bytes) -> ClientHelloRewrite:
         advertised_groups = set(supported_groups)
     if rewritten_shares is not None:
         _, key_share_groups, kept_key_share_groups = rewritten_shares
+        preference_positions = {group: index for index, group in enumerate(supported_groups)}
+        previous_position = -1
         for group in key_share_groups:
             if group not in advertised_groups:
                 raise ClientHelloError(
                     "key_share_group_not_advertised",
                     f"key share group 0x{group:04x} is absent from supported_groups",
                 )
+            position = preference_positions[group]
+            if position < previous_position:
+                raise ClientHelloError(
+                    "key_share_order_mismatch",
+                    "key shares are not in supported_groups preference order",
+                )
+            previous_position = position
 
     rewritten_extensions = bytearray()
     for kind, data in extensions:

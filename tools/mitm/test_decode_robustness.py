@@ -52,6 +52,7 @@ CLIENT_HELLO_ERROR_KINDS = {
     "bad_key_share_length",
     "bad_mlkem_key_encoding",
     "duplicate_extension",
+    "duplicate_supported_group",
     "duplicate_key_share_group",
     "empty_key_share_entry",
     "empty_supported_groups",
@@ -61,6 +62,7 @@ CLIENT_HELLO_ERROR_KINDS = {
     "invalid_session_id_length",
     "key_share_group_not_advertised",
     "key_share_length_mismatch",
+    "key_share_order_mismatch",
     "no_classical_groups_remain",
     "not_client_hello",
     "odd_supported_groups",
@@ -85,6 +87,7 @@ CLIENT_HELLO_ERROR_KINDS = {
 
 MULTISTREAM_ERROR_KINDS = {
     "empty_frame",
+    "nonminimal_varint",
     "frame_too_large",
     "truncated_frame",
     "truncated_varint",
@@ -201,7 +204,7 @@ class ClientHelloVectorsTest(unittest.TestCase):
                 )
                 self.assertEqual(result.original_len, len(data))
                 self.assertEqual(result.rewritten_len, len(result.handshake))
-        self.assertEqual(success_count, 4)
+        self.assertEqual(success_count, 5)
         self.assertEqual(error_count, len(vectors["cases"]) - success_count)
         self.assertEqual(vector_error_kinds, CLIENT_HELLO_ERROR_KINDS)
 
@@ -263,9 +266,10 @@ class ClientHelloVectorsTest(unittest.TestCase):
     def test_known_key_share_size_boundaries(self) -> None:
         x25519 = 0x001D
         for group, exact_size in sorted(mitm.KEY_SHARE_LENGTHS.items()):
+            fallback = 0x001E if group == x25519 else x25519
             for length in sorted({max(1, exact_size - 1), exact_size, exact_size + 1}):
                 with self.subTest(group=f"0x{group:04x}", length=length):
-                    data = synthetic_client_hello([(group, bytes(length))], [group, x25519])
+                    data = synthetic_client_hello([(group, bytes(length))], [group, fallback])
                     if length == exact_size:
                         result = mitm.rewrite_client_hello(data)
                         self.assertIn(group, result.key_share_groups)

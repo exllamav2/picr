@@ -115,6 +115,26 @@
           "kind": "truncated_frame"
         }
       }
+    },
+    {
+      "name": "nonminimal_noise_length",
+      "hex": "87002f6e6f6973650a",
+      "comment": "frame length 7 is encoded in two bytes with a zero terminal group; minimal unsigned-varint encoding requires 07",
+      "expect": {
+        "error": {
+          "kind": "nonminimal_varint"
+        }
+      }
+    },
+    {
+      "name": "nonminimal_zero_length",
+      "hex": "8000",
+      "comment": "zero encoded with a continuation byte is nonminimal; the error precedes any empty-frame check",
+      "expect": {
+        "error": {
+          "kind": "nonminimal_varint"
+        }
+      }
     }
   ]
 }
