@@ -56,7 +56,7 @@ entry says so explicitly.
 
 ### Testing and verification
 
-- Interop harness: successful TLS helper shutdown is coordinated through the connection. The listener exits after registering the connection and the dialer waits briefly for that close, so a fast dialer cannot race the listener's registration on a loaded CI runner
+- Interop harness: successful TLS helper shutdown is synchronized by a listener-written registration marker. The dialer keeps the connection open until the marker appears, so a fast dialer cannot race the listener's registration even on a loaded CI runner; manual helper use without the marker retains the older close wait fallback
 - MITM harness: `tools/mitm/run.sh` runs 20 direct controls per direction, both proxied strip directions, TLS tamper negative proofs, first-contact-under-MITM checks, and 20 classical-only controls with machine-readable assertions in `tools/mitm/out/results.json`; CI runs it immediately after the existing interop harness
 - MITM decode hardening: TLS ClientHello and multistream frame parsing now fail closed with typed, machine-readable errors; 62 fixed vectors plus deterministic truncation/mutation fuzzing cover malformed, truncated, oversized, and hybrid key-share boundary inputs, and CI runs the oracle before the interop/MITM harnesses
 - Vectors: negotiation verification gains a hybrid-offer/X25519-actual mismatch oracle, and pin-store vectors gain strict refusal preserving level/`last_suite`/`last_refreshed` plus a same-level `SuiteChanged` audit-only oracle, all replayed by the four cores

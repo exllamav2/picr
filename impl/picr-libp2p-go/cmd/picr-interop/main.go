@@ -36,12 +36,13 @@ import (
 )
 
 type config struct {
-	role     string
-	mode     string
-	keyFile  string
-	pinsFile string
-	dial     string
-	timeout  time.Duration
+	role           string
+	mode           string
+	keyFile        string
+	pinsFile       string
+	dial           string
+	registeredFile string
+	timeout        time.Duration
 }
 
 type readyLine struct {
@@ -249,8 +250,14 @@ func run() error {
 	var outcome sessionOutcome
 	if cfg.role == "listener" {
 		outcome, err = waitForListenerOutcome(ctx, connected)
+		if err == nil && outcome.connected && cfg.registeredFile != "" {
+			err = writeFileAtomic(cfg.registeredFile, []byte(outcome.remote.String()+"\n"), 0o600)
+			if err != nil {
+				err = fmt.Errorf("write listener registration marker: %w", err)
+			}
+		}
 	} else {
-		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected)
+		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected, cfg.registeredFile)
 	}
 	if err != nil {
 		return err
@@ -271,6 +278,7 @@ func parseFlags() (config, error) {
 	flag.StringVar(&cfg.keyFile, "key-file", "", "private key file")
 	flag.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
 	flag.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
+	flag.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
 	flag.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flag.Parse()
 
@@ -498,7 +506,24 @@ func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Du
 	}
 }
 
-func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
+func waitForRegisteredFile(ctx context.Context, path string) error {
+	for {
+		_, err := os.Stat(path)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("stat registration marker: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("timed out waiting for listener registration marker: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice, disconnected <-chan peer.ID, registeredFile string) (sessionOutcome, error) {
 	address, err := ma.NewMultiaddr(dial)
 	if err != nil {
 		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
@@ -538,7 +563,13 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 	if len(conns) != 0 {
 		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
-	waitForPeerClose(info.ID, disconnected, 2*time.Second)
+	if registeredFile != "" {
+		if err := waitForRegisteredFile(ctx, registeredFile); err != nil {
+			return sessionOutcome{}, err
+		}
+	} else {
+		waitForPeerClose(info.ID, disconnected, 2*time.Second)
+	}
 	return outcome, nil
 }
 

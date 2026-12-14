@@ -3,6 +3,7 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
+use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ struct Args {
     key_file: Option<String>,
     pins_file: Option<String>,
     dial: Option<String>,
+    registered_file: Option<String>,
     timeout_secs: u64,
 }
 
@@ -242,13 +244,26 @@ async fn run() -> Result<(), RunFailure> {
 
     let timeout = Duration::from_secs(args.timeout_secs);
     let outcome = if args.role == "listener" {
-        listener_outcome(&mut swarm, timeout, &security_protocols).await?
+        let outcome = listener_outcome(&mut swarm, timeout, &security_protocols).await?;
+        if outcome.connected
+            && let Some(path) = args.registered_file.as_deref()
+        {
+            write_registered_file(path, &outcome)?;
+        }
+        outcome
     } else {
         let dial = args
             .dial
             .as_deref()
             .ok_or_else(|| "dialer requires --dial".to_owned())?;
-        dial_outcome(&mut swarm, timeout, dial, &security_protocols).await?
+        dial_outcome(
+            &mut swarm,
+            timeout,
+            dial,
+            &security_protocols,
+            args.registered_file.as_deref(),
+        )
+        .await?
     };
     print_outcome(&handle, &args, &local_peer, &outcome)?;
     if outcome.refused {
@@ -263,6 +278,7 @@ fn parse_args() -> Result<Args, String> {
     let mut key_file = None;
     let mut pins_file = None;
     let mut dial = None;
+    let mut registered_file = None;
     let mut timeout_secs = 12_u64;
 
     let mut arguments = env::args().skip(1);
@@ -273,6 +289,9 @@ fn parse_args() -> Result<Args, String> {
             "--key-file" => key_file = Some(next_value("--key-file", &mut arguments)?),
             "--pins-file" => pins_file = Some(next_value("--pins-file", &mut arguments)?),
             "--dial" => dial = Some(next_value("--dial", &mut arguments)?),
+            "--registered-file" => {
+                registered_file = Some(next_value("--registered-file", &mut arguments)?)
+            }
             "--timeout" => {
                 let value = next_value("--timeout", &mut arguments)?;
                 timeout_secs = value
@@ -310,6 +329,7 @@ fn parse_args() -> Result<Args, String> {
         key_file,
         pins_file,
         dial,
+        registered_file,
         timeout_secs,
     })
 }
@@ -594,6 +614,27 @@ async fn listener_outcome(
     })
 }
 
+fn write_registered_file(path: &str, outcome: &SessionOutcome) -> Result<(), String> {
+    let temporary = format!("{path}.tmp");
+    let peer = outcome
+        .remote
+        .map(|peer| peer.to_string())
+        .unwrap_or_default();
+    fs::write(&temporary, format!("{peer}\n"))
+        .map_err(|error| format!("write listener registration marker {temporary}: {error}"))?;
+    fs::rename(&temporary, path)
+        .map_err(|error| format!("install listener registration marker {path}: {error}"))
+}
+
+async fn wait_for_registered_file(path: &str) {
+    loop {
+        if FsPath::new(path).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn wait_for_close(swarm: &mut InteropSwarm, peer: PeerId) {
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -612,6 +653,7 @@ async fn dial_outcome(
     timeout: Duration,
     dial: &str,
     protocols: &SecurityProtocols,
+    registered_file: Option<&str>,
 ) -> Result<SessionOutcome, String> {
     let address: Multiaddr = dial
         .parse()
@@ -627,7 +669,11 @@ async fn dial_outcome(
             match swarm.select_next_some().await {
                 SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == target => {
                     let recorded = protocols.get(&target);
-                    wait_for_close(swarm, target).await;
+                    if let Some(path) = registered_file {
+                        wait_for_registered_file(path).await;
+                    } else {
+                        wait_for_close(swarm, target).await;
+                    }
                     return SessionOutcome {
                         remote: Some(target),
                         security: recorded.as_ref().map(|session| session.protocol.clone()),

@@ -123,7 +123,7 @@ def replace_tcp_port(address, port):
     return replaced
 
 
-def helper_command(binary, role, mode, key_file, pins_file, dial, implementation):
+def helper_command(binary, role, mode, key_file, pins_file, dial, implementation, registered_file=None):
     command = interop.command_for(
         binary,
         role,
@@ -132,6 +132,7 @@ def helper_command(binary, role, mode, key_file, pins_file, dial, implementation
         pins_file,
         dial,
         implementation,
+        registered_file,
     )
     index = command.index("--timeout")
     command[index + 1] = "30s" if implementation == "go" else "30"
@@ -166,6 +167,8 @@ def run_connection(
     expect_listener_exit=True,
 ):
     binaries = {"go": go_binary, "rust": rust_binary}
+    registered_file = listener_key.parent / f"{label}.registered"
+    registered_file.unlink(missing_ok=True)
     listener_command = helper_command(
         binaries[listener_impl],
         "listener",
@@ -174,6 +177,7 @@ def run_connection(
         None,
         None,
         listener_impl,
+        registered_file,
     )
     if classical_listener:
         listener_command = classical_command(listener_command)
@@ -217,6 +221,7 @@ def run_connection(
             pins_file,
             dial_address,
             dialer_impl,
+            registered_file,
         )
         dialer = interop.Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(CASE_TIMEOUT)

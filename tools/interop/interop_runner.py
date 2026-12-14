@@ -202,6 +202,7 @@ def command_for(
     pins_file: Path | None,
     dial: str | None,
     implementation: str,
+    registered_file: Path | None = None,
 ) -> list[str]:
     timeout = "12s" if implementation == "go" else "12"
     command = [
@@ -219,6 +220,8 @@ def command_for(
         command.extend(["--pins-file", str(pins_file)])
     if dial is not None:
         command.extend(["--dial", dial])
+    if registered_file is not None:
+        command.extend(["--registered-file", str(registered_file)])
     return command
 
 
@@ -235,6 +238,8 @@ def run_pair(
     rust_binary: str,
 ) -> PairResult:
     binaries = {"go": go_binary, "rust": rust_binary}
+    registered_file = dialer_pins.parent / f"{label}.registered"
+    registered_file.unlink(missing_ok=True)
     listener_command = command_for(
         binaries[listener_impl],
         "listener",
@@ -243,6 +248,7 @@ def run_pair(
         None,
         None,
         listener_impl,
+        registered_file,
     )
     listener = Process(f"{label} listener", listener_command)
     dialer = None
@@ -266,6 +272,7 @@ def run_pair(
             dialer_pins,
             address,
             dialer_impl,
+            registered_file,
         )
         dialer = Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(15.0)
