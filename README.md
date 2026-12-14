@@ -100,6 +100,7 @@ metadata only: no alpha tag, release, or package publication exists yet.
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
+| `docs/release-checklist.md` | Local v0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
 
 ## Reproduce the active downgrade proof
 
