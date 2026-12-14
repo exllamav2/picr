@@ -90,6 +90,19 @@ test("TLS group extraction maps Node client names and handles server silence", (
   });
   assert.equal(tlsGroupSuite(unrecognisedName), null);
 
+  // Real Node 26 client reports for a finite-field group and a
+  // non-ephemeral exchange: reported, so never unobservable.
+  const ffdhe = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 2048 }) });
+  assert.equal(tlsGroupSuite(ffdhe), 0x0100);
+  const ffdhe3072 = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 3072 }) });
+  assert.equal(tlsGroupSuite(ffdhe3072), 0x0101);
+  const oddDh = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 1024 }) });
+  assert.equal(tlsGroupSuite(oddDh), null);
+  const nonEphemeral = fakeSecured(peer, { getEphemeralKeyInfo: () => ({}) });
+  assert.equal(tlsGroupSuite(nonEphemeral), null);
+  const noReportingMethod = fakeSecured(peer, {});
+  assert.equal(tlsGroupSuite(noReportingMethod), UNOBSERVABLE);
+
   const newerNode = fakeSecured(peer, {
     getNegotiatedGroup: () => "x25519",
     getEphemeralKeyInfo: () => ({ type: "TLSGroup", name: "X25519MLKEM768" }),
@@ -135,6 +148,33 @@ test("pinned peer, TLS reports a weaker group, default policy: refused", () => {
   ));
   assert.equal(guard.pin(peer)?.level, 3);
 });
+
+for (const [label, info] of [
+  ["ffdhe2048 as Node reports it", { type: "DH", size: 2048 }],
+  ["ffdhe3072 as Node reports it", { type: "DH", size: 3072 }],
+  ["a non-ephemeral exchange", {}],
+] as const) {
+  test(`pinned peer, outbound TLS on ${label}, default policy: refused`, () => {
+    let now = 1_000n;
+    const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+    const peer = fakePeer("tls-reported-classical");
+    guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+    assert.equal(guard.pin(peer)?.level, 3);
+
+    now += 1n;
+    const outbound = fakeSecured(peer, { getEphemeralKeyInfo: () => info });
+    const outcome = guard.observeSecuredConnection("/tls/1.0.0", outbound);
+    assert.equal(outcome.verdict, Verdict.Refuse);
+    assert.ok(outcome.events.some((event) =>
+      event.kind.kind === "Finding"
+        && event.kind.finding.kind === "SuiteWeakened"
+        && event.kind.finding.pinned === 3
+        && event.kind.finding.actual === 0
+        && event.kind.action === Action.Refuse));
+    assert.ok(!outcome.events.some((event) => event.kind.kind === "TransportUnobserved"));
+    assert.equal(guard.pin(peer)?.level, 3);
+  });
+}
 
 test("bounded audit queue drops new events and counts them", () => {
   const guard = new Guard(defaultPinPolicy(), {

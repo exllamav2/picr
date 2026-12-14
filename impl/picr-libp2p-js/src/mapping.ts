@@ -68,6 +68,8 @@ export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<str
 
 interface EphemeralKeyInfoLike {
   name?: unknown;
+  type?: unknown;
+  size?: unknown;
 }
 
 interface TLSSocketLike {
@@ -89,11 +91,31 @@ function asTLSSocket(value: unknown): TLSSocketLike | null {
   return value as TLSSocketLike;
 }
 
+/** RFC 7919 finite-field groups, as Node reports them: `{ type: "DH", size }`. */
+const FFDHE_BY_SIZE: ReadonlyMap<number, SuiteId> = new Map<number, SuiteId>([
+  [2048, 0x0100],
+  [3072, 0x0101],
+  [4096, 0x0102],
+  [6144, 0x0103],
+  [8192, 0x0104],
+]);
+
 /**
- * Read the negotiated TLS group from the private socket field emitted by
- * @libp2p/tls 3.1.17. This is a prototype-only access path. On Node 26 the
- * public getEphemeralKeyInfo method reports a group only for the TLS client,
- * so inbound TLS sessions usually report no group and return UNOBSERVABLE.
+ * Read the negotiated TLS group of one connection.
+ *
+ * Returns `UNOBSERVABLE` only when the runtime cannot report a group for
+ * this connection at all: there is no TLS socket, the socket has no
+ * reporting method, a reporting method throws, or `getEphemeralKeyInfo`
+ * returns `null` (Node 26 returns `null` on every server-side socket, so
+ * inbound TLS is unobservable).
+ *
+ * Any object returned by `getEphemeralKeyInfo` is a report from the TLS
+ * stack, so the result is a suite or `null` (an unknown reported suite,
+ * level 0), never `UNOBSERVABLE`. This matters because the remote side
+ * chooses the group: Node reports a finite-field group as
+ * `{ type: "DH", size }` with no name, and a non-ephemeral (PSK-only)
+ * exchange as `{}`. Treating those as unobservable would let the remote
+ * side dodge a learned pin by picking such a group.
  */
 export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | null | UnobservableSuite {
   let socket: TLSSocketLike | null = null;
@@ -107,25 +129,42 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
     return UNOBSERVABLE;
   }
 
-  let groupName: unknown;
+  // Not in Node 26; used if a later runtime adds it.
   if (typeof socket.getNegotiatedGroup === "function") {
+    let negotiated: unknown;
     try {
-      groupName = socket.getNegotiatedGroup();
+      negotiated = socket.getNegotiatedGroup();
     } catch {
-      groupName = undefined;
+      negotiated = undefined;
+    }
+    if (typeof negotiated === "string") {
+      return tlsGroupNameToSuite(negotiated);
     }
   }
-  if (groupName == null && typeof socket.getEphemeralKeyInfo === "function") {
-    try {
-      groupName = socket.getEphemeralKeyInfo()?.name;
-    } catch {
-      groupName = undefined;
-    }
-  }
-  if (groupName == null) {
+
+  if (typeof socket.getEphemeralKeyInfo !== "function") {
     return UNOBSERVABLE;
   }
-  return tlsGroupNameToSuite(groupName);
+  let info: unknown;
+  try {
+    info = socket.getEphemeralKeyInfo();
+  } catch {
+    return UNOBSERVABLE;
+  }
+  if (info === null || info === undefined) {
+    return UNOBSERVABLE;
+  }
+  if (typeof info !== "object") {
+    return null;
+  }
+  const report = info as { name?: unknown; type?: unknown; size?: unknown };
+  if (typeof report.name === "string") {
+    return tlsGroupNameToSuite(report.name);
+  }
+  if (report.type === "DH" && typeof report.size === "number") {
+    return FFDHE_BY_SIZE.get(report.size) ?? null;
+  }
+  return null;
 }
 
 /**

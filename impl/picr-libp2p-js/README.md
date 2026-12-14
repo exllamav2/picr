@@ -29,7 +29,8 @@ Noise or TLS encrypter. After the inner `secureInbound` or
 3. maps the negotiated security protocol id to a PICR suite;
 4. for `/tls/1.0.0`, reads the negotiated TLS key exchange group when the
    Node runtime and the emitted `@libp2p/tls` object make it reachable, and
-   reports the session as unobservable when no group is reported;
+   reports the session as unobservable only when the runtime cannot report
+   a group at all (see below);
 5. calls `PinStore.observe` with `identityAuthenticated: true` and
    `bindingVerified: false`;
 6. puts the audit events in a bounded queue shared through the `Guard`;
@@ -52,7 +53,7 @@ The default protocol mapping is:
 | `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
 | `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
 | `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
-| `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768; unobservable (`TransportUnobserved`, no learned-record read or write) when no group is reported |
+| `/tls/1.0.0` | the negotiated TLS group when it can be read, such as `0x11ec` for X25519MLKEM768; unobservable (`TransportUnobserved`, no learned-record read or write) only when the runtime cannot report a group (inbound TLS on Node 26); a reported group without a usable name (finite-field DH, non-ephemeral) is level 0 |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
 Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
@@ -169,6 +170,21 @@ default policy (`onWeakened: Action.Refuse`). A TLS session that reports a
 recognised group below the learned level is still refused with
 `SuiteWeakened`. A reported group name the mapping does not recognise is
 still an unknown suite (`null`), not unobservable.
+
+Unobservable means the runtime cannot report: no TLS socket, no reporting
+method, a reporting method that throws, or `getEphemeralKeyInfo()` returning
+`null` (the server side). Anything the client socket does report counts as
+a report, because the remote side chooses the group. Node reports a
+finite-field group as `{ type: "DH", size: 2048 }` with no name; that maps
+to `ffdhe2048` (0x0100) through `ffdhe8192` (0x0104), level 0. A
+non-ephemeral exchange is reported as `{}`, an unknown suite at level 0.
+Both are refused with `SuiteWeakened` against a learned pin under the
+default policy. Treating them as unobservable would let the remote side
+dodge a learned pin by choosing such a group.
+
+A consequence of the Node 26 limit: a js-libp2p listener never enforces
+learned pins on inbound `/tls/1.0.0`. Global floors and static pins still
+apply there.
 
 The default policy stays `Action.Refuse` for `onWeakened`. Setting
 `onUnknownSuite` to `Action.Refuse` still refuses every inbound TLS session
