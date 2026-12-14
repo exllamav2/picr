@@ -439,7 +439,9 @@ Per peer the store keeps:
 
 A session is described to the store by a `Session` record with four
 fields: the time, the suite that actually ran (if the transport can
-report one), `identity_authenticated`, and `binding_verified`. Every
+report one), `identity_authenticated`, and `binding_verified`. A
+transport class that cannot report the suite at all produces an
+unobservable session instead (§7.2 rule 8). Every
 field is a host security assertion, not a transport claim: set
 `identity_authenticated` from the transport's verification result of
 the peer identity, and set `binding_verified` from the result of
@@ -564,6 +566,40 @@ handshake, before any application data, and returns `Accept` or
    carries the record's level and binding. Static pins are operator
    configuration, kept separately: they never expire, are not touched
    by `reset`, and a violation always refuses.
+8. **Unobservable sessions.** A session is unobservable when the host
+   knows the transport class cannot report which suite ran for any
+   session of that class (for example a QUIC stack that hides the
+   negotiated group). It is passed to `observe` as an unobservable
+   session (`Session::unobservable`; the shared vector marker is
+   `"unobservable": true`, with `suite` null and `binding_verified`
+   false). It is a statement about the host's transport, not about the
+   peer's offers, so it is not the same as an unbound session that
+   reports no suite: that session is measured as level 0 and can
+   produce `SuiteWeakened` against a live pin. Hosts MUST NOT report
+   `None` for a transport class that can never report a suite. An
+   unobservable session is handled as follows, in this order:
+   * `SuiteUnknown` is emitted and governed by `on_unknown_suite`,
+     exactly as for an unknown suite.
+   * `BelowGlobalFloor` applies with level 0: refused whenever
+     `global_min_pq_level` is above 0.
+   * An unauthenticated unobservable session stops after the global
+     findings and an `Unauthenticated` event (rule 1), as any other
+     unauthenticated session does.
+   * `BelowStaticPin` applies with level 0: refused whenever the peer
+     has a static pin above 0. A static pin is host-asserted, so an
+     unobservable session cannot waive it.
+   * The learned record is neither read nor written. A live pin is not
+     weakened (no `SuiteWeakened`, `BindingLost`, or post-expiry
+     finding), is not refreshed, and is not expired. An unobservable
+     session never creates a pin, even when accepted.
+   * A `TransportUnobserved` event is emitted last, with the session's
+     time, `suite` null, and `binding_verified` false. It is an
+     observation about the transport, not a finding about the peer.
+
+   The verdict is `Refuse` exactly when a global floor or static pin
+   refused. A refused session changes nothing. Dialer queries (§7.4)
+   are computed from the stored record exactly as before; an
+   unobservable session does not change them.
 
 An earlier revision of this draft required several spaced
 confirmations before the watermark could rise. Review showed that the
@@ -668,13 +704,16 @@ pins (see §9).
   returned by `observe` before acting on its verdict. Post-expiry
   findings are one shot once an `Accept` verdict consumes the expired
   record.
-- Report what actually ran. If the transport cannot say which suite
-  was negotiated, report `None`; the store treats it as unknown,
-  which is level 0 and is never evidence. Set `identity_authenticated`
-  and `binding_verified` only from the transport's and `verify`'s own
-  results, never from offer contents.
+- Report what actually ran. If a session's transport can say which
+  suite was negotiated but did not, report `None`: the store treats
+  it as unbound and unknown, which is level 0 and is never evidence.
+  If the transport class can never say which suite ran, pass the
+  session as unobservable (§7.2 rule 8) instead; reporting `None` for
+  such a class refuses honest pinned peers with `SuiteWeakened`.
+  Set `identity_authenticated` and `binding_verified` only from the
+  transport's and `verify`'s own results, never from offer contents.
 - Pass every authenticated session on every enabled transport to
-  `observe`, with the suite reported as `None` when the transport
+  `observe`, as unobservable (§7.2 rule 8) when the transport class
   cannot say which one ran. A transport whose sessions never reach
   `observe` MUST be treated as unguarded: the global floor, static
   pins and learned pins do not apply to it, and the host MUST NOT

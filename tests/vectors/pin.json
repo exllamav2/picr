@@ -2114,6 +2114,96 @@
           "peer-multi-refusal": { "level": 3, "binding": true, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
+    },
+    {
+      "name": "unobservable_after_pin_is_not_weakened",
+      "comment": "A transport that cannot report the suite is logged as unknown and never reads or writes the learned pin, so a live level 3 pin is neither weakened nor refreshed.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 1, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        { "op": "check_pins", "time": 1, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } }
+      ]
+    },
+    {
+      "name": "unobservable_does_not_create_pin",
+      "comment": "An unobservable session carries no evidence about the peer, so it creates no pin and dialers see no requirement.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {} } },
+        { "op": "query", "peer": "peer-a", "time": 1, "expect": { "required_pq_level": 0, "binding_expected": false } }
+      ]
+    },
+    {
+      "name": "unobservable_still_fails_static_pin",
+      "comment": "An operator static pin is a host-asserted floor that an unobservable session cannot waive. The refusal leaves the learned record untouched.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": { "peer-a": 3 },
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 3, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-a", "time": 0, "suite": null, "binding_verified": false, "kind": "TransportUnobserved" }
+          ] }
+        },
+        { "op": "check_pins", "time": 0, "expect": { "pins": {} } }
+      ]
     }
   ]
 }

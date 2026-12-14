@@ -606,9 +606,9 @@ fn json_pin_store_cases() {
 }
 
 /// The optional `"unobservable": true` session marker is additive to the
-/// shared pin.json schema (tests/vectors/README.md). Shared cases cannot
-/// use it while the other ports cannot mint `TransportUnobserved`, so a
-/// permanent runner-level fixture exercises it here.
+/// shared pin.json schema (tests/vectors/README.md). The shared
+/// `unobservable_*` cases in pin.json replay through `json_pin_store_cases`;
+/// this runner-level fixture also exercises the marker's validation directly.
 #[test]
 fn json_pin_unobservable_marker() {
     let data = load("pin.json");
@@ -653,6 +653,34 @@ fn json_pin_unobservable_marker() {
         },
     ]);
     assert_events(&out.events, &expected, "unobservable marker");
+}
+
+/// The three shared unobservable cases are the conformance contract the
+/// other ports must replay (spec v0.2 §7.2 "Unobservable sessions"). They
+/// must stay in pin.json, and each must contain an unobservable session.
+#[test]
+fn json_pin_unobservable_shared_cases_present() {
+    let data = load("pin.json");
+    let cases = data["cases"].as_array().unwrap();
+    for name in [
+        "unobservable_after_pin_is_not_weakened",
+        "unobservable_does_not_create_pin",
+        "unobservable_still_fails_static_pin",
+    ] {
+        let case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("pin.json is missing the shared case {name}"));
+        let has_unobservable_session = case["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step["session"]["unobservable"].as_bool() == Some(true));
+        assert!(
+            has_unobservable_session,
+            "{name} has no unobservable session"
+        );
+    }
 }
 
 #[test]
