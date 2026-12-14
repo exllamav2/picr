@@ -74,6 +74,7 @@ design to change.
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
 | `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
+| `docs/ADOPTION.md` | Quickstart adoption path for libp2p and CometBFT-style persistent-peer systems, including rollout order and current claims. |
 | `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
 | `docs/design/learned-pin-default-enforcement.md` | Proposal on when learned downgrade findings should become fail-closed by default. |
 | `SECURITY.md` | Security status, reporting guidance, and scope. |
