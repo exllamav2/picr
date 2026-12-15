@@ -315,6 +315,89 @@ Common mistakes, each a real failure mode:
   pins early, and a far future timestamp makes a pin last until the
   clock catches up; the store cannot detect either (spec §7.6, §9).
 
+### Reported suite, absent suite, or unobservable
+
+Choose one of three descriptions for each session:
+
+- **The transport reported a suite**, including `0`: pass it as the
+  suite. An id the registry does not know is level 0 with
+  `SuiteUnknown`, not unobservable. A TLS CurveID of `0` means no key
+  exchange group ran (for example PSK-only resumption). The Go TLS
+  mapper reports it as suite `0` (`impl/picr-libp2p-go/mapping.go`,
+  `TLSGroupSuite`), and a live learned pin refuses it under the default
+  `on_weakened: Refuse` (`impl/picr-libp2p-go/mapping_test.go`,
+  `TestReportedZeroTLSGroupAfterPinIsRefused`).
+- **The transport reported no suite for this session**, in a class
+  that can report one: pass no suite (`None`, `null`, or nil). The
+  store treats it as unbound and unknown, which is level 0, and a
+  learned pin can refuse it with `SuiteWeakened`.
+- **The transport class can never report which suite ran** (for
+  example a QUIC stack that hides the negotiated group): pass the
+  session as unobservable (spec §7.2 rule 8). Reporting `None` for
+  such a class refuses honest pinned peers with `SuiteWeakened`, so
+  do not do it.
+
+An unobservable session keeps some checks and loses the learned-pin
+checks. The rows below are from `impl/picr-core/src/pin.rs` `observe`;
+the other ports follow the same order.
+
+| Check | Reported suite or no suite | Unobservable |
+| --- | --- | --- |
+| `SuiteUnknown`, governed by `on_unknown_suite` (default `Log`) | Yes | Yes |
+| `BelowGlobalFloor` (level 0 below the floor) | Yes | Yes |
+| `BelowStaticPin` | Yes | Yes |
+| `SuiteWeakened`, `BindingLost`, post-expiry findings | Yes | No |
+| Learned pin read, refresh, expiry, or creation | Yes | No |
+| `TransportUnobserved` event | No | Yes |
+
+Static pins and floors only apply to an authenticated session. An
+unobservable session with `identity_authenticated` false stops after
+the global findings and emits `Unauthenticated`, the same as any other
+unauthenticated session (spec §7.2 rule 8).
+
+Per-port API:
+
+- Rust: `Session::unobservable(time)` (`impl/picr-core/src/pin.rs`).
+  A reported suite, or none, uses `Session::unbound(time, suite)` on
+  the same file.
+- Go: set `Session.Unobservable` and leave `Suite` nil
+  (`impl/picr-go/pin.go`). Go silently drops `Suite` and
+  `BindingVerified` when `Unobservable` is set.
+- Python: `Session(..., unobservable=True)` (`impl/picr-py/picr/pin.py`).
+  It raises `ValueError` if `suite` or `binding_verified` is set.
+- TypeScript: `Session.unobservable` (`impl/picr-js/src/pin.ts`). It
+  must come with `suite: null` and `bindingVerified: false`, or
+  `observe` throws `TypeError`.
+- js-libp2p: the default mapper returns the `UNOBSERVABLE` value
+  (`impl/picr-libp2p-js/src/mapping.ts`); `guard.ts` turns it into
+  `unobservable: true` and `suite: null`. A custom `suiteMapper` can
+  return the same value.
+- Python libp2p: `impl/picr-libp2p-py/picr_libp2p/guard.py` marks a
+  per-session protocol unobservable when no `tls_group` is reported.
+- Go libp2p: `impl/picr-libp2p-go/mapping.go` (`groupUnobservable`)
+  and `guard.go` (`observeQUIC`).
+- Rust libp2p: the QUIC hook observes unobservable sessions only with
+  `with_observe_unguarded_transports(true)`, which is off by default
+  (`impl/picr-libp2p-rs/src/handle.rs`).
+
+Two port details to keep in mind:
+
+- Go's QUIC/WebTransport mapper (`QUICGroupSuite` in
+  `impl/picr-libp2p-go/mapping.go`) treats CurveID `0` as not reported,
+  so it is unobservable. The Go TLS mapper treats the same value as
+  suite `0`, level 0.
+- js-libp2p on Node 26 cannot report the server side of TLS.
+  `getEphemeralKeyInfo()` returns `null` on every server socket, so
+  inbound `/tls/1.0.0` is unobservable (`impl/picr-libp2p-js/README.md`,
+  "An unobservable session" and the Node 26 notes). A js-libp2p
+  listener does not enforce learned pins on inbound TLS; floors and
+  static pins still apply. Outbound TLS is measured. Setting
+  `onUnknownSuite` to `Refuse` refuses every inbound TLS session on
+  Node 26, so use that only where that lockout is acceptable. A
+  reported finite-field DH group or a non-ephemeral exchange is level 0,
+  not unobservable (`impl/picr-libp2p-js/src/mapping.ts`,
+  `tlsGroupSuite`).
+
 ## 4. Policy choices
 
 `PinPolicy` defaults to narrow enforcement: `global_min_pq_level` 0,
