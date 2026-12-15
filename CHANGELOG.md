@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- BREAKING for Go callers who build `PinPolicy` literals: the zero
+  `Action` is now `ActionUnset`, not `ActionLog`, and `NewPinStore` and
+  the libp2p `NewGuard` return `ErrInvalidAction` when any action is
+  unset. A literal that left `OnWeakened`, `OnBindingLost` or
+  `OnUnknownSuite` empty used to mean log-only; set each action, or start
+  from `DefaultPinPolicy()`, `EnforcePolicy()` or `ReportOnlyPolicy()`.
+- Named pin policies in every core: `enforce` (equal to the default) and
+  `report_only` (the default with `on_weakened` set to `Log`). Rust
+  `PinPolicy::enforce()`/`report_only()`, Go `EnforcePolicy()`/
+  `ReportOnlyPolicy()`, Python `PinPolicy.enforce()`/`report_only()`,
+  TypeScript `enforce()`/`reportOnly()`.
+- libp2p guard audit queues hold at most 1024 events by default. When
+  full, the oldest event is dropped and a dropped-events counter
+  increases (Rust `dropped_events()`, Go `DroppedEvents()`, JS
+  `droppedEvents()`; Go `WithAuditCapacity` and the JS `auditCapacity`
+  option set the size). The Rust queue was unbounded before; the Go and
+  JS queues used to drop the newest event instead. Verdicts never depend
+  on the queue.
+- picr-libp2p-go: `Guard.Stats()` returns accept, refuse and per-finding
+  counters (`GuardStats`).
+- py-libp2p: a repeated `install()` on the same network with the same
+  guard keeps the strictest settings (`require_group_capture` is the OR
+  of all calls); a repeat with a different guard raises `ValueError`
+  before changing anything. A connection whose type looks like QUIC but
+  lacks the expected shape is warned about once per type, and refused
+  under `require_group_capture=True`.
 - picr-libp2p-go: bump indirect `pion/dtls/v3` 3.1.2 -> 3.1.14 and
   `pion/stun/v3` 3.1.1 -> 3.1.5 (pulled in by go-libp2p's WebRTC
   transport) to clear eight govulncheck findings reachable from
@@ -26,6 +52,9 @@
 - Known limit: a peer whose protobuf decoder discards unknown fields reads
   the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
   aborts) are resolved in `spec/bp-t-noise.md`.
+- Tooling: deterministic source-release script and tag-triggered draft
+  release workflow, CodeQL, Scorecard, a CI supply-chain job (cargo-deny,
+  govulncheck), and Rust MSRV 1.88.
 
 ## 0.2.0-alpha — local pre-release preparation
 
@@ -218,9 +247,11 @@ package release versions.
 
 - No independent external security review, formal verification,
   production deployment, or upstream libp2p integration is claimed.
-- No stack currently carries PICR offers in its upstream handshake, so
-  the guards exercise learned-floor evidence but cannot report a real
-  verified PICR binding.
+- Only the experimental Go BP-T Noise profile (`BindNoiseConstructor`)
+  carries PICR offers in the handshake and reports a verified binding
+  after `picr.Verify`. Every other stack and transport still carries no
+  offer, so those guards exercise learned-floor evidence but cannot
+  report a real verified PICR binding.
 - Rust QUIC cannot expose positive suite evidence through quinn's public
   API; the default QUIC path records sessions as unobservable evidence
   only. Browser
