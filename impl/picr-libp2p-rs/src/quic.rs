@@ -22,11 +22,12 @@ pub type QuicTransportError = either::Either<libp2p_quic::Error, PicrError<Infal
 /// quinn does not expose the negotiated TLS key-exchange group through a
 /// stable public API, and libp2p-quic does not expose the inner quinn
 /// connection. This transport therefore never guesses a suite. When the
-/// handle's `observe_unguarded_transports` setting is enabled, each session
-/// is observed exactly once with `suite: None`. A `Refuse` verdict is the
-/// transport upgrade error, so the connection object is dropped before the
-/// swarm registers it. When the setting is disabled, the pin store is not
-/// called and QUIC remains unguarded.
+/// handle's `observe_unguarded_transports` setting is enabled, which is the
+/// default, each session is observed exactly once with `suite: None`, so
+/// floors, static pins and `on_unknown_suite` apply. A `Refuse` verdict is
+/// the transport upgrade error, so the connection object is dropped before
+/// the swarm registers it. Disabling the setting is an explicit opt-out: the
+/// pin store is not called and QUIC remains unguarded.
 ///
 /// QUIC packets and stream bytes can reach the local QUIC stack before this
 /// policy decision. The guarantee is refusal before normal libp2p swarm

@@ -47,6 +47,15 @@ package release versions.
   first-contact strip and is not claimed as detected.
 - The exact decision, rationale, implementation behavior, and opt-out
   settings are in `docs/design/learned-pin-default-enforcement.md`.
+- Rust QUIC sessions are observed as unobservable by default (spec
+  section 7.2 rule 8), so global floors, static pins, and
+  `on_unknown_suite` apply to them. Previously
+  `with_observe_unguarded_transports` defaulted to off, which left a
+  configured floor or static pin silently unenforced on QUIC. This is a
+  default change. `with_observe_unguarded_transports(false)` is the
+  explicit opt-out; it disables rule 8 enforcement on QUIC. Learned-pin
+  behavior is unchanged: unobservable sessions still never read or write
+  a learned pin.
 
 ### Core implementations
 
@@ -117,8 +126,8 @@ package release versions.
   draft hybrid ids, exact rustls-style capitalization aliases, and
   negative near-miss spellings. These rows improve audit precision;
   suites outside the standard registry still receive no PQ credit.
-- Transport rows are honest capability inventory. Rust QUIC is opt-in
-  unobservable evidence, JavaScript browser QUIC-family transports are
+- Transport rows are honest capability inventory. Rust QUIC is
+  unobservable evidence by default (opt-out available), JavaScript browser QUIC-family transports are
   marked unguarded where they bypass the hook, and WebTransport coverage
   is represented explicitly rather than silently omitted.
 - The Go/Rust interop harness establishes real cross-implementation TLS
@@ -195,7 +204,8 @@ package release versions.
   the guards exercise learned-floor evidence but cannot report a real
   verified PICR binding.
 - Rust QUIC cannot expose positive suite evidence through quinn's public
-  API; the opt-in path is unobservable evidence only. Browser
+  API; the default QUIC path records sessions as unobservable evidence
+  only. Browser
   QUIC-family transports and other bypassing transports remain honestly
   marked as unguarded.
 - Python QUIC observation depends on prototype aioquic internals, and

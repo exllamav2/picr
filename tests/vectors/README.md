@@ -214,7 +214,8 @@ transport ids, and TLS group names map to PICR suite evidence.
 - `transportProtocols` covers transports such as QUIC that bypass the
   security-upgrade interface. Their per-implementation `support` cells
   are honest capability statements (for example Rust's
-  `opt-in-unobservable` and JavaScript's `unguarded` browser rows), not
+  `unobservable` QUIC rows, which record sessions as unobservable
+  evidence by default, and JavaScript's `unguarded` browser rows), not
   permission to guess a suite. An `unguarded` row is inventory of a
   bypassing transport; it does not require a production mapping key in
   that implementation.

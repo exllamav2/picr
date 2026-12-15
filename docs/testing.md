@@ -88,7 +88,8 @@ positive evidence:
 - An accepted unknown-suite session can consume an expired record. A
   refused unknown-suite session may report the expiry finding but must
   retain the stale record because refused evidence is non-mutating.
-- Rust QUIC's opt-in unobservable path is not measured suite evidence.
+- Rust QUIC's default unobservable path (with an explicit opt-out) is not
+  measured suite evidence.
   Global floors, static pins, and the unknown-suite action still apply,
   but learned-pin state is neither read nor written and unobservable
   evidence cannot mint `SuiteWeakened`, refresh a pin, or trigger lazy

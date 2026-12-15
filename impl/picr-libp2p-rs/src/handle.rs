@@ -118,7 +118,7 @@ impl PicrHandle {
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
             clock: system_clock(),
-            observe_unguarded_transports: false,
+            observe_unguarded_transports: true,
         })
     }
 
@@ -139,12 +139,17 @@ impl PicrHandle {
         self
     }
 
-    /// Opt in to pin-store observation for authenticated transports that
+    /// Control pin-store observation for authenticated transports that
     /// bypass the security-upgrade wrapper but cannot report their suite.
-    /// This is off by default because it is a policy change: a nonzero
-    /// global floor or static pin refuses those sessions; the store emits
+    /// This is on by default (spec section 7.2 rule 8): global floors,
+    /// static pins and `on_unknown_suite` apply to those sessions. A
+    /// nonzero global floor or static pin refuses them; the store emits
     /// `SuiteUnknown` plus `TransportUnobserved`; and the unobservable
     /// session never reads, creates, refreshes or consumes a learned pin.
+    ///
+    /// Passing `false` is an explicit opt-out that disables rule 8
+    /// enforcement on QUIC: the pin store is not called for QUIC sessions,
+    /// so floors and static pins are not applied to them.
     ///
     /// The QUIC transport constructor in this crate reads this setting.
     /// Configure it before cloning the handle into transports.
@@ -504,7 +509,7 @@ mod tests {
             assert_eq!(row["kind"], "tls-negotiated-group");
             let id = row["id"].as_str().expect("transport protocol id");
             let expected = match id {
-                "/quic" | "/quic-v1" => "opt-in-unobservable",
+                "/quic" | "/quic-v1" => "unobservable",
                 "/webtransport" => "unguarded",
                 other => panic!("unreviewed Rust support row for {other}"),
             };
@@ -1077,5 +1082,14 @@ mod tests {
             handle.dropped_events(),
             (observed.len() - DEFAULT_AUDIT_CAPACITY) as u64
         );
+    }
+
+    #[test]
+    fn unguarded_transport_observation_is_on_by_default() {
+        let handle = handle(PinPolicy::default());
+        assert!(handle.observe_unguarded_transports());
+
+        let opted_out = handle.with_observe_unguarded_transports(false);
+        assert!(!opted_out.observe_unguarded_transports());
     }
 }

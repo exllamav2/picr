@@ -119,7 +119,7 @@ rust-libp2p 0.57.1 has no offer on the wire in which to place
 `required_pq_level`. The query is still useful for local policy, address
 selection and future offer support.
 
-### Optional unobservable QUIC observation
+### Default unobservable QUIC observation
 
 QUIC does not use the security-upgrade wrapper: libp2p-quic authenticates
 the peer and multiplexes inside the transport itself. `quic_transport`
@@ -128,13 +128,14 @@ after QUIC authentication and before the swarm can register the
 connection; a refusal is a transport error and the connection object is
 dropped rather than registered.
 
-The setting is off by default. Enable it before cloning the handle into
-transports:
+The setting is on by default, so QUIC sessions are subject to spec section
+7.2 rule 8 (global floors, static pins and `on_unknown_suite`) without any
+extra configuration:
 
 ```rust
 use picr_libp2p::quic_transport;
 
-let quic_handle = handle.clone().with_observe_unguarded_transports(true);
+let quic_handle = handle.clone();
 let swarm = SwarmBuilder::with_new_identity()
     .with_tokio()
     .with_other_transport(move |key: &libp2p::identity::Keypair| {
@@ -142,6 +143,15 @@ let swarm = SwarmBuilder::with_new_identity()
     })?
     .with_behaviour(|_| my_behaviour)?
     .build();
+```
+
+To opt out, call `with_observe_unguarded_transports(false)` before cloning
+the handle into transports. This disables rule 8 enforcement on QUIC: the
+pin store is not called for QUIC sessions, so global floors and static pins
+do not apply to them, and QUIC stays unguarded:
+
+```rust
+let quic_handle = handle.clone().with_observe_unguarded_transports(false);
 ```
 
 The same constructor can be added with `.with_other_transport` after a
@@ -172,8 +182,8 @@ other deletion paths.
 QUIC packets and stream bytes can reach the local QUIC stack before this
 decision. The guarantee is no normal libp2p swarm registration or
 protocol-handler dispatch after refusal, not prevention of wire input.
-When the setting is off the pin store is not called at all and QUIC is
-unguarded in the spec section 7.6 sense.
+When the opt-out is used the pin store is not called at all for QUIC and
+QUIC is unguarded in the spec section 7.6 sense.
 
 ## What it cannot do yet
 
@@ -298,10 +308,10 @@ Test coverage:
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
-| `setting_on_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
-| `setting_on_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
-| `setting_on_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
-| `setting_off_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts connect while observation is off and both audit queues stay empty | Nothing |
+| `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
+| `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
+| `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default handles connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
+| `opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts with the opt-out connect despite a static pin, and both audit queues stay empty | Rule 8 is disabled on QUIC by the explicit opt-out |
 
 The Noise test with simulated mapping exists because the requested
 Noise-only strong-to-weak sequence cannot be real in this release: there

@@ -22,18 +22,16 @@ fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
         .build()
 }
 
-fn observed_handle() -> PicrHandle {
-    observed_handle_with_policy(PinPolicy::default())
+/// The default handle: QUIC sessions are observed under rule 8.
+fn default_handle_with_policy(policy: PinPolicy) -> PicrHandle {
+    PicrHandle::new(policy).expect("valid policy")
 }
 
-fn observed_handle_with_policy(policy: PinPolicy) -> PicrHandle {
-    PicrHandle::new(policy)
+/// The explicit opt-out, which disables rule 8 enforcement on QUIC.
+fn opted_out_handle() -> PicrHandle {
+    PicrHandle::new(PinPolicy::default())
         .expect("valid policy")
-        .with_observe_unguarded_transports(true)
-}
-
-fn unobserved_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::default()).expect("valid policy")
+        .with_observe_unguarded_transports(false)
 }
 
 async fn listen_addr(swarm: &mut TestSwarm) -> Multiaddr {
@@ -137,12 +135,13 @@ fn assert_transport_unobserved(events: &[picr_core::AuditEvent<PeerId>], peer: &
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setting_on_static_pin_refuses_quic_before_registration() {
+async fn default_static_pin_refuses_quic_before_registration() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = observed_handle();
-    let dialer_handle = observed_handle();
+    let listener_handle = default_handle_with_policy(PinPolicy::default());
+    let dialer_handle = default_handle_with_policy(PinPolicy::default());
+    assert!(dialer_handle.observe_unguarded_transports());
     dialer_handle
         .set_static_pin(listener_peer, 3)
         .expect("valid static pin");
@@ -176,16 +175,16 @@ async fn setting_on_static_pin_refuses_quic_before_registration() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setting_on_global_floor_refuses_quic_before_registration() {
+async fn default_global_floor_refuses_quic_before_registration() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = observed_handle();
+    let listener_handle = default_handle_with_policy(PinPolicy::default());
     let policy = PinPolicy {
         global_min_pq_level: 1,
         ..PinPolicy::default()
     };
-    let dialer_handle = observed_handle_with_policy(policy);
+    let dialer_handle = default_handle_with_policy(policy);
 
     let mut listener = quic_swarm(listener_key, listener_handle);
     let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
@@ -216,13 +215,13 @@ async fn setting_on_global_floor_refuses_quic_before_registration() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setting_on_floor_zero_accepts_and_logs_unknown() {
+async fn default_floor_zero_accepts_and_logs_unknown() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
     let dialer_peer = dialer_key.public().to_peer_id();
-    let listener_handle = observed_handle();
-    let dialer_handle = observed_handle();
+    let listener_handle = default_handle_with_policy(PinPolicy::default());
+    let dialer_handle = default_handle_with_policy(PinPolicy::default());
 
     let mut listener = quic_swarm(listener_key, listener_handle.clone());
     let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
@@ -241,11 +240,17 @@ async fn setting_on_floor_zero_accepts_and_logs_unknown() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setting_off_accepts_without_calling_the_pin_store() {
+async fn opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
-    let listener_handle = unobserved_handle();
-    let dialer_handle = unobserved_handle();
+    let listener_peer = listener_key.public().to_peer_id();
+    let listener_handle = opted_out_handle();
+    let dialer_handle = opted_out_handle();
+    assert!(!dialer_handle.observe_unguarded_transports());
+    // A static pin would refuse an observed session; the opt-out must not apply it.
+    dialer_handle
+        .set_static_pin(listener_peer, 3)
+        .expect("valid static pin");
 
     let mut listener = quic_swarm(listener_key, listener_handle.clone());
     let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
@@ -253,10 +258,10 @@ async fn setting_off_accepts_without_calling_the_pin_store() {
 
     assert!(
         listener_handle.drain_events().is_empty(),
-        "listener pin store was called while observation was off"
+        "listener pin store was called while observation was opted out"
     );
     assert!(
         dialer_handle.drain_events().is_empty(),
-        "dialer pin store was called while observation was off"
+        "dialer pin store was called while observation was opted out"
     );
 }
