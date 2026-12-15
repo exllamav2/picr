@@ -151,7 +151,7 @@ A prototype js-libp2p `ConnectionEncrypter` wrapper (js-libp2p 3.5.6)
 built on `picr-js`. It wraps the stock Noise and TLS encrypters and
 observes each authenticated session after the handshake and before the
 muxer. Node 26 reports the TLS group only on the dialing side, so
-inbound TLS sessions report no suite; see `picr-libp2p-js/README.md`
+inbound TLS sessions are unobservable; see `picr-libp2p-js/README.md`
 and `docs/research/015-js-libp2p-integration.md`.
 
 ```
