@@ -1,0 +1,575 @@
+{
+  "source_url": "https://www.iana.org/assignments/tls-parameters/tls-parameters-8.csv",
+  "fetched_at": "2026-12-14",
+  "fetch_method": "urllib",
+  "csv_sha256": "d35959b23d588f8b4daa038788f168227cc1e909500a8a4d8412b0f6aeffbc17",
+  "entries": [
+    {
+      "value": 0,
+      "description": "Reserved",
+      "dtls_ok": "",
+      "recommended": "",
+      "reference": "[RFC 8447]"
+    },
+    {
+      "value": 1,
+      "description": "sect163k1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 2,
+      "description": "sect163r1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 3,
+      "description": "sect163r2",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 4,
+      "description": "sect193r1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 5,
+      "description": "sect193r2",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 6,
+      "description": "sect233k1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 7,
+      "description": "sect233r1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 8,
+      "description": "sect239k1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 9,
+      "description": "sect283k1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 10,
+      "description": "sect283r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 11,
+      "description": "sect409k1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 12,
+      "description": "sect409r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 13,
+      "description": "sect571k1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 14,
+      "description": "sect571r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 15,
+      "description": "secp160k1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 16,
+      "description": "secp160r1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 17,
+      "description": "secp160r2",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 18,
+      "description": "secp192k1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 19,
+      "description": "secp192r1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 20,
+      "description": "secp224k1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 21,
+      "description": "secp224r1",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[RFC 8422]; [RFC 9847]"
+    },
+    {
+      "value": 22,
+      "description": "secp256k1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 23,
+      "description": "secp256r1",
+      "dtls_ok": "Y",
+      "recommended": "Y",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 24,
+      "description": "secp384r1",
+      "dtls_ok": "Y",
+      "recommended": "Y",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 25,
+      "description": "secp521r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 26,
+      "description": "brainpoolP256r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7027]"
+    },
+    {
+      "value": 27,
+      "description": "brainpoolP384r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7027]"
+    },
+    {
+      "value": 28,
+      "description": "brainpoolP512r1",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7027]"
+    },
+    {
+      "value": 29,
+      "description": "x25519",
+      "dtls_ok": "Y",
+      "recommended": "Y",
+      "reference": "[RFC 9846]; [RFC 8422]"
+    },
+    {
+      "value": 30,
+      "description": "x448",
+      "dtls_ok": "Y",
+      "recommended": "Y",
+      "reference": "[RFC 9846]; [RFC 8422]"
+    },
+    {
+      "value": 31,
+      "description": "brainpoolP256r1tls13",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8734]"
+    },
+    {
+      "value": 32,
+      "description": "brainpoolP384r1tls13",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8734]"
+    },
+    {
+      "value": 33,
+      "description": "brainpoolP512r1tls13",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8734]"
+    },
+    {
+      "value": 34,
+      "description": "GC256A",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 35,
+      "description": "GC256B",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 36,
+      "description": "GC256C",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 37,
+      "description": "GC256D",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 38,
+      "description": "GC512A",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 39,
+      "description": "GC512B",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 40,
+      "description": "GC512C",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 9189]"
+    },
+    {
+      "value": 41,
+      "description": "curveSM2",
+      "dtls_ok": "N",
+      "recommended": "N",
+      "reference": "[RFC 8998]"
+    },
+    {
+      "value": 42,
+      "description": "bign-curve256v1",
+      "dtls_ok": "N",
+      "recommended": "N",
+      "reference": "[draft-kalosha-stb-tls13]"
+    },
+    {
+      "value": 43,
+      "description": "bign-curve384v1",
+      "dtls_ok": "N",
+      "recommended": "N",
+      "reference": "[draft-kalosha-stb-tls13]"
+    },
+    {
+      "value": 44,
+      "description": "bign-curve512v1",
+      "dtls_ok": "N",
+      "recommended": "N",
+      "reference": "[draft-kalosha-stb-tls13]"
+    },
+    {
+      "value": 256,
+      "description": "ffdhe2048",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7919]"
+    },
+    {
+      "value": 257,
+      "description": "ffdhe3072",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7919]"
+    },
+    {
+      "value": 258,
+      "description": "ffdhe4096",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7919]"
+    },
+    {
+      "value": 259,
+      "description": "ffdhe6144",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7919]"
+    },
+    {
+      "value": 260,
+      "description": "ffdhe8192",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 7919]"
+    },
+    {
+      "value": 512,
+      "description": "MLKEM512",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC-ietf-tls-mlkem-10]"
+    },
+    {
+      "value": 513,
+      "description": "MLKEM768",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC-ietf-tls-mlkem-10]"
+    },
+    {
+      "value": 514,
+      "description": "MLKEM1024",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC-ietf-tls-mlkem-10]"
+    },
+    {
+      "value": 2570,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 4585,
+      "description": "SecP256r1MLKEM512",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[draft-rosomakho-tls-ecdhe-mlkem512-00]"
+    },
+    {
+      "value": 4586,
+      "description": "MLKEM512X25519",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[draft-rosomakho-tls-ecdhe-mlkem512-00]"
+    },
+    {
+      "value": 4587,
+      "description": "SecP256r1MLKEM768",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 10024]"
+    },
+    {
+      "value": 4588,
+      "description": "X25519MLKEM768",
+      "dtls_ok": "Y",
+      "recommended": "Y",
+      "reference": "[RFC 10024]"
+    },
+    {
+      "value": 4589,
+      "description": "SecP384r1MLKEM1024",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 10024]"
+    },
+    {
+      "value": 4590,
+      "description": "curveSM2MLKEM768",
+      "dtls_ok": "N",
+      "recommended": "N",
+      "reference": "[draft-yang-tls-hybrid-sm2-mlkem-03]"
+    },
+    {
+      "value": 4591,
+      "description": "MLKEM1024X448",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[draft-preussmattsson-tls-mlkem1024-x448-01]"
+    },
+    {
+      "value": 6682,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 10794,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 14906,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 19018,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 23130,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 25497,
+      "description": "X25519Kyber768Draft00 (OBSOLETE)",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[draft-tls-westerbaan-xyber768d00-02]; [RFC 10024]"
+    },
+    {
+      "value": 25498,
+      "description": "SecP256r1Kyber768Draft00 (OBSOLETE)",
+      "dtls_ok": "Y",
+      "recommended": "D",
+      "reference": "[draft-kwiatkowski-tls-ecdhe-kyber-01]; [RFC 10024]"
+    },
+    {
+      "value": 27242,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 31354,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 35466,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 39578,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 43690,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 47802,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 51914,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 56026,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 60138,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 64250,
+      "description": "Reserved",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8701]"
+    },
+    {
+      "value": 65280,
+      "description": "Unassigned",
+      "dtls_ok": "",
+      "recommended": "",
+      "reference": ""
+    },
+    {
+      "value": 65281,
+      "description": "arbitrary_explicit_prime_curves",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    },
+    {
+      "value": 65282,
+      "description": "arbitrary_explicit_char2_curves",
+      "dtls_ok": "Y",
+      "recommended": "N",
+      "reference": "[RFC 8422]"
+    }
+  ]
+}
