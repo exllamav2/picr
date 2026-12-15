@@ -333,6 +333,14 @@ def _registered_quic_transports(network: Any) -> int:
     )
 
 
+def _aioquic_importable() -> bool:
+    try:
+        from aioquic import tls  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
 def _install_capture_or_warn() -> bool:
     if _install_aioquic_group_capture():
         return True
@@ -356,8 +364,10 @@ def install_add_conn_hook(
 
     add_conn is wrapped whatever is registered at install time, so a QUIC
     transport registered later is still observed. Only non-QUIC
-    connections pass through unobserved. The aioquic capture is installed
-    now when a QUIC transport is registered, and otherwise on the first
+    connections pass through unobserved. The aioquic capture is process-wide
+    and acts only on aioquic handshakes, so it is installed now whenever
+    aioquic is importable, regardless of registered transports. Only when
+    aioquic is not importable at install time is it attempted on the first
     QUIC connection seen. That connection's handshake has already run
     without the capture, so it is judged as unobservable. Later
     handshakes report a group.
@@ -365,7 +375,7 @@ def install_add_conn_hook(
     Returns the number of registered transports that look like QUIC.
     """
     quic_transports = _registered_quic_transports(network)
-    if quic_transports:
+    if quic_transports or _aioquic_importable():
         _install_capture_or_warn()
 
     original_add_conn = getattr(network, "add_conn", None)

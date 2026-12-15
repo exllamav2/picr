@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,9 @@ sys.path.insert(0, str(ROOT))
 
 import picr
 from picr_libp2p import DowngradeGuard, DowngradeRefused
+from picr_libp2p import quic as quic_module
 from picr_libp2p.quic import (
+    _aioquic_importable,
     enforce_connection,
     install_add_conn_hook,
     is_quic_connection,
@@ -24,6 +27,43 @@ from picr_libp2p.quic import (
 X25519 = 0x001D
 X25519_MLKEM768 = 0x11EC
 T0 = 1_000_000
+
+
+def fake_aioquic_modules():
+    """sys.modules entries that let the real capture install without aioquic.
+
+    Fresh classes per call: the capture monkeypatches them in place, so
+    sharing them across tests would stack wrappers.
+    """
+
+    class KeyExchange:
+        def __init__(self, group):
+            self.key_share = (group, b"")
+
+        def complete(self, peer_key_share):
+            return b"shared"
+
+        @classmethod
+        def respond(cls, group, peer_key_share):
+            return b"server-share", (group, b"shared")
+
+    class Context:
+        """Stands in for aioquic.tls.Context; handle_message runs one respond."""
+
+        def __init__(self, handshake_group=None):
+            self.handshake_group = handshake_group
+
+        def handle_message(self, input_data, output_buf):
+            if self.handshake_group is not None:
+                KeyExchange.respond(self.handshake_group, b"")
+            return "handled"
+
+    tls_module = types.ModuleType("aioquic.tls")
+    tls_module.Context = Context
+    tls_module.KeyExchange = KeyExchange
+    package = types.ModuleType("aioquic")
+    package.tls = tls_module
+    return {"aioquic": package, "aioquic.tls": tls_module}
 
 
 def findings(outcome):
@@ -295,18 +335,55 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
         self.assertEqual(network.added, [(conn, "outbound")])
 
-    def test_late_registration_installs_capture_for_later_handshakes(
+    def test_eager_capture_reports_group_on_first_late_connection(
         self,
     ) -> None:
+        # aioquic importable at install(), no QUIC transport registered yet:
+        # the capture is installed eagerly, so the first QUIC connection
+        # from a transport registered later reports its group.
         network = FakeSwarm()
         network.transport_manager = FakeTransportManager([])
         guard = DowngradeGuard(clock=lambda: T0)
-        install_add_conn_hook(network, guard, DowngradeRefused)
-        first = FakeQuicConnection(group=None)
-        with patch("picr_libp2p.quic._capture_installed", False), patch(
+        modules = fake_aioquic_modules()
+        with patch.dict(sys.modules, modules), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            install_add_conn_hook(network, guard, DowngradeRefused)
+            self.assertTrue(quic_module._capture_installed)
+            handshake = modules["aioquic.tls"].Context(
+                handshake_group=X25519_MLKEM768
+            )
+            handshake.handle_message(b"", None)
+            conn = FakeQuicConnection(group=None)
+            conn._quic.tls = handshake
+
+            async def scenario():
+                return await network.add_conn(conn, direction="inbound")
+
+            self.assertEqual(run(scenario()), "swarm-conn")
+        self.assertEqual(negotiated_group(conn), X25519_MLKEM768)
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+        self.assertFalse(conn.closed)
+        self.assertEqual(network.added, [(conn, "inbound")])
+
+    def test_stdlib_only_late_registration_judges_first_connection_unobservable(
+        self,
+    ) -> None:
+        # aioquic not importable: no capture at install(). The first QUIC
+        # connection from a transport registered later is judged
+        # unobservable, and add_conn then tries the capture for later ones.
+        network = FakeSwarm()
+        network.transport_manager = FakeTransportManager([])
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._aioquic_importable", return_value=False), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ), patch(
             "picr_libp2p.quic._install_aioquic_group_capture",
             return_value=True,
         ) as install:
+            install_add_conn_hook(network, guard, DowngradeRefused)
+            install.assert_not_called()
+            first = FakeQuicConnection(group=None)
 
             async def scenario():
                 return await network.add_conn(first, direction="inbound")
@@ -317,6 +394,12 @@ class QuicObservationTest(unittest.TestCase):
         install.assert_called_once_with()
         self.assertIsNone(guard.pin("peer-quic", now=T0))
         self.assertFalse(first.closed)
+
+    def test_aioquic_importable_reflects_import(self) -> None:
+        with patch.dict(sys.modules, {"aioquic": None, "aioquic.tls": None}):
+            self.assertFalse(_aioquic_importable())
+        with patch.dict(sys.modules, fake_aioquic_modules()):
+            self.assertTrue(_aioquic_importable())
 
     def test_require_group_capture_refuses_without_capture(self) -> None:
         # Without capture no group is ever recorded, so the session is

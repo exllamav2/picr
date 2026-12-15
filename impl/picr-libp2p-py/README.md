@@ -86,13 +86,17 @@ records only the group whose key exchange computation succeeds. This is
 negotiated-group capture, not a read of the offered group list, but it
 is not a stable upstream API. Two cases are kept apart:
 
-- Capture not installed (the private methods are absent, or no QUIC
-  transport was registered yet when `install` ran): the runtime cannot
-  report a group, so the QUIC session is unobservable. It is accepted
-  under a pin by default and never guessed from the offered list. If a
-  QUIC transport is registered later, the first connection is judged
-  unobservable because its handshake already ran; `add_conn` then
-  installs the capture for later handshakes.
+- Capture not installed (the private methods are absent, or aioquic is
+  not importable when `install` ran): the runtime cannot report a group,
+  so the QUIC session is unobservable. It is accepted under a pin by
+  default and never guessed from the offered list. When aioquic is not
+  importable at `install` time, the capture is attempted on the first
+  QUIC connection; that connection's handshake already ran, so it is
+  judged unobservable, and `add_conn` installs the capture for later
+  handshakes. When aioquic is importable, the capture is installed at
+  `install` whether or not a QUIC transport is registered yet, so the
+  first QUIC connection, including one from a transport registered
+  later, reports its group.
 - Opt-in `require_group_capture=True` on `install()` (default `False`):
   a QUIC connection whose handshake ran without the capture is closed
   with `DowngradeRefused`, whatever the pin state, so no QUIC session
@@ -341,10 +345,11 @@ a connection records no group, that session is an unknown suite (level 0)
 and the default `Refuse` posture refuses it under a live pin.
 Install the guard before starting QUIC
 listeners or handshakes. `add_conn` is wrapped regardless of registration
-order, but the aioquic capture is installed at `install()` only when a
-QUIC transport is already registered. Otherwise it is installed on the
-first QUIC connection, so that connection, and any handshake that ran
-before the capture, is unobservable. Existing QUIC connections are not
+order, and the aioquic capture is installed at `install()` whenever aioquic
+is importable, whatever transports are registered. Only when aioquic is not
+importable at `install()` is it attempted on the first QUIC connection, so
+that connection, and any handshake that ran before the capture, is
+unobservable. Existing QUIC connections are not
 observed retroactively. Use `require_group_capture=True` to refuse such
 sessions instead of accepting them. QUIC
 background tasks can receive stream bytes before the guard runs;
