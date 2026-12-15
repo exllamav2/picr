@@ -32,10 +32,13 @@ run, the same idea as HSTS applied to key exchange.
 The fix for the announcement itself is to put each side's offer inside
 the authenticated handshake transcript, where the transport's own
 integrity already protects it. This is binding profile BP-T in the
-spec: Noise `NoiseExtensions`, TLS extensions, QUIC transport
-parameters. For the demo Noise profile, the responder's offer rides in
-message 2 and the initiator's in message 3, both covered by the
-handshake transcript and the peer's static key.
+spec: transports with extensible authenticated handshake payloads, such
+as Noise `NoiseExtensions`, TLS extensions, or QUIC transport
+parameters. The demo implements the Noise profile: the responder's
+offer rides in message 2 and the initiator's in message 3, both covered
+by the handshake transcript and the peer's static key. TLS 1.3 group
+selection does not follow `expected`, so a TLS profile must define how
+`expected` is computed; no such profile exists yet (spec §5).
 
 Each offer is a small record: a `picr_version` (2), a `min_pq_level`
 floor, and an ordered list of suite ids, most preferred first. The
@@ -87,7 +90,7 @@ move is to remove the binding entirely, which is what part two is for.
 A stripped offer looks exactly like an honest peer that never
 upgraded, so no single handshake can tell them apart. `PinStore`
 answers this the way HSTS does for HTTPS: per authenticated peer, it
-remembers two things.
+remembers two things that drive decisions, plus two bookkeeping fields.
 
 - `level`: the highest post quantum level this peer has actually run
   with us. This is the watermark.
@@ -95,6 +98,10 @@ remembers two things.
   handshake, including one on a classical suite. A peer that once
   bound its offer and later shows up without it is the stripped
   extension case.
+- `last_refreshed`: when a session last met the pin's level. It only
+  moves forward.
+- `last_suite`: the suite of the session that last created or
+  refreshed the pin. This is audit data, not a security fact.
 
 In Rust each completed session is typed evidence:
 `Session::bound(time, binding)` when the binding check passed,
@@ -139,7 +146,8 @@ static pin, stricter explicit actions, or having the dialer put
 itself cannot settle lower.
 
 Pins are not forever. `max_age` (180 days by default) expires a pin
-that has not been refreshed, lazily, the next time the peer is seen.
+that has not been refreshed. Expiry is lazy: the record is deleted the
+next time the peer is seen, or by a capacity purge.
 `reset` is the audited per peer forget. `iter` and `restore` support
 persistence if protection should survive a restart.
 
@@ -165,7 +173,9 @@ This is early research, and the honest limits matter.
   can explicitly choose the log-only posture. Unknown-suite and
   binding-loss findings are still log-only by default. Pins only track
   `pq_level`, so a move between two suites at the same level is not a
-  downgrade finding. Post-expiry findings are best effort.
+  downgrade finding; it is recorded only as a `SuiteChanged` audit
+  event when a refreshing session's suite differs from `last_suite`.
+  Post-expiry findings are best effort.
 - **Decay is not prevented.** An attacker who keeps strong evidence from
   completing for `max_age` (180 days by default) lets the pin expire.
   After expiry, an unbound session below the old level is logged as
@@ -195,8 +205,10 @@ the legacy path produces `SuiteWeakened` and `BindingLost` under an
 explicit log-only measurement posture; the same attack refused by the
 default `Action::Refuse` posture; a dialer putting
 `required_pq_level` into `min_pq_level` so the handshake itself
-aborts; bit flips and malformed offers dying in the transport or
-`Offer::decode`; a wrong static key producing `Unauthenticated`; and
+aborts; a faulty peer whose bound offer names a different suite than
+it offers, which `verify` catches; bit flips and malformed offers dying
+in the transport or `Offer::decode`; a wrong static key producing
+`Unauthenticated`; and
 a bound classical run that still pins `binding`, so a later legacy
 session reports `BindingLost`.
 
