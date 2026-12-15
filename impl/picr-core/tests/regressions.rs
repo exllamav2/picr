@@ -1333,3 +1333,15 @@ fn pin_restore_getter_and_iter_do_not_alias_store_state() {
     corrupt(&mut exported);
     assert_eq!(store.pin(&"peer", 0), Some(original));
 }
+
+// Spec draft-v0.2.md §7.1 "Reference defaults" table, field by field.
+#[test]
+fn pin_policy_defaults_match_spec_reference_table() {
+    let policy = PinPolicy::default();
+    assert_eq!(policy.global_min_pq_level, 0);
+    assert_eq!(policy.on_weakened, Action::Refuse);
+    assert_eq!(policy.on_binding_lost, Action::Log);
+    assert_eq!(policy.on_unknown_suite, Action::Log);
+    assert_eq!(policy.max_age, 180 * DAY);
+    assert_eq!(policy.capacity, 100_000);
+}
