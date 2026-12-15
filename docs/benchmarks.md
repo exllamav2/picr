@@ -32,9 +32,11 @@ Measured on 2026-12-10 on a single machine:
 | 16               |            76.4 |            83.7 |
 
 Encoding allocates one `Vec` and writes fixed width fields; decoding
-allocates one `Vec` for the suite list and runs a quadratic duplicate
-check, which is why 16 suites costs noticeably more than 4. Real offers
-carry a handful of suites, so expect the 4 suite row to be typical.
+allocates one `Vec` for the suite list, then runs `validate`, which
+includes a quadratic duplicate check. Both encode and decode grow about
+4x from 4 to 16 suites. Encode has no duplicate check, so that growth is
+not caused by the check. Real offers carry a handful of suites, so
+expect the 4 suite row to be typical.
 
 ### Negotiation check
 
@@ -88,8 +90,9 @@ wave, not on every handshake.
 
 Before the bound was added, the "none stale" row cost about 128,000 ns:
 every handshake from a new peer rescanned the whole full store and
-found nothing. A peer that could fill the store (see spec section 9 on
-store filling) could make every later new peer pay that cost.
+found nothing. A peer that could fill the store (see "Filling the
+store" in `spec/draft-v0.2.md` section 9) could make every later new
+peer pay that cost.
 
 ### Memory per stored pin
 
@@ -110,8 +113,9 @@ Key type used: `[u8; 32]` (a stand-in for a peer ID hash).
 The entire PICR check per handshake (offer decode, `verify`, one
 `observe`) is on the order of 100 ns of CPU, which is negligible next to
 the key exchange itself: an X25519 or ML-KEM operation costs orders of
-magnitude more (roughly tens to hundreds of microseconds depending on
-the primitive and implementation). Per peer, the pin store costs on the
+magnitude more. Those primitives are not measured in this repository;
+the comparison is an external, approximate figure (tens to hundreds of
+microseconds depending on the primitive and implementation). Per peer, the pin store costs on the
 order of 60 bytes, so 100k pinned peers is about 6 MB, again small
 beside the rest of a libp2p host's per-peer state.
 
@@ -196,9 +200,12 @@ set, sessions authenticated and reporting a known suite.
 | full, all records stale (purge removes all, then insert) | 1,516,655 / 10,988,551 | 100,032 |
 | full, none stale (no scan, StoreFull event) | 381 / 61 | 2 |
 
-The Rust figure for the none stale row times one observe per rep with
-`Instant`, so it includes the timer's own cost; the Go figure is an
-amortized benchmark loop. Both show the same thing: a full store with
+The Rust columns in this section are from the 2026-12-11 rerun, so they
+differ slightly from the 2026-12-10 tables earlier in this file (for
+example, the all stale row is 1,516,655 ns here and 2,116,600 ns in the
+Capacity edge section). The Rust figure for the none stale row times one
+observe per rep with `Instant`, so it includes the timer's own cost; the
+Go figure is an amortized benchmark loop. Both show the same thing: a full store with
 nothing stale no longer pays an O(n) scan.
 
 ### Memory per stored pin
