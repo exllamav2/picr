@@ -1,0 +1,41 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /impl
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: gomod
+    directory: /impl/picr-go
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: gomod
+    directory: /impl/picr-libp2p-go
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /impl/picr-js
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /impl/picr-libp2p-js
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /impl/picr-py
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /impl/picr-libp2p-py
+    schedule:
+      interval: weekly
