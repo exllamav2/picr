@@ -116,7 +116,7 @@ After every handshake the store may report findings. Exact names from
 | `BelowStaticPin` | An operator set a static pin for this peer and the session is below it. Always refused. |
 | `SuiteWeakened` | A live pin says this peer reached a higher level, and this unbound session is below it. |
 | `BindingLost` | The pin says this peer has bound its offer before, and this session is unbound. |
-| `SuiteUnknown` | The transport ran a suite the registry does not know, or could not report one. Treated as level 0. |
+| `SuiteUnknown` | The session's suite is not in the registry, or the transport reported none for a measurable session. Treated as level 0. Unobservable sessions (`TransportUnobserved`) also emit it. |
 | `PostExpiryBelowPrior` | The pin had already expired, and this unbound session is below what it said. Always logged, never refused. |
 | `PostExpiryBindingLost` | The expired pin had `binding` set, and this session is unbound. Logged, best effort. |
 
