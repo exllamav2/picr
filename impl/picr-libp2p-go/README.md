@@ -345,9 +345,11 @@ closes the connection before either is used.
 
 This wrapper delegates to the standard Noise transport and does not
 replace its `EarlyDataHandler`, so it does not disable Noise early muxer
-negotiation. A future Noise binding implementation that installs a custom
-handler must preserve or compose the muxer handler. Note 014 explains
-that replacing it silently loses early muxer negotiation.
+negotiation. The experimental BP-T Noise profile (`BindNoiseConstructor`)
+does install its own handler, so it composes the muxer handling. It sends
+the same muxer list and sets the negotiated muxer in `ConnState()`, which
+keeps early muxer negotiation. Note 014 explains that replacing the handler
+without this composition silently loses early muxer negotiation.
 
 ### The integration sees only the outcome
 

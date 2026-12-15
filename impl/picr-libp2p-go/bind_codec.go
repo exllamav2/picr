@@ -44,12 +44,22 @@ var ErrOfferCarrierMalformed = errors.New("picr offer carrier malformed")
 // picr_offer field. The bytes match spec §7 T1 exactly. It fails if the
 // offer is outside the valid domain.
 func EncodeOfferField(offer picr.Offer) ([]byte, error) {
+	extensions, err := encodeOfferExtension(offer)
+	if err != nil {
+		return nil, err
+	}
+	return appendBytesField(nil, noiseExtensionsField, extensions), nil
+}
+
+// encodeOfferExtension returns the NoiseExtensions body holding offer as
+// picr_offer (field 100). The BP-T handler puts it in the message's unknown
+// fields, since go-libp2p's generated type does not know field 100.
+func encodeOfferExtension(offer picr.Offer) ([]byte, error) {
 	body, err := offer.Encode()
 	if err != nil {
 		return nil, err
 	}
-	extensions := appendBytesField(nil, picrOfferField, body)
-	return appendBytesField(nil, noiseExtensionsField, extensions), nil
+	return appendBytesField(nil, picrOfferField, body), nil
 }
 
 // DecodeOfferCarrier reads the picr_offer carried in a Noise handshake
