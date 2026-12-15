@@ -45,6 +45,32 @@ Two parts:
    weakening, and operators can pin important peers ahead of time. First
    contact stays unprotected; nothing fixes that.
 
+The cross-session pin is the only part that spans handshakes: property C of
+the spec (no regression over time) rests on it, and the pin store is
+described in `spec/draft-v0.2.md` §7.
+
+## Prerequisites
+
+Each component needs the version its own manifest declares:
+
+- **Rust 1.88 or newer**, with Cargo, for `impl/picr-core`, `impl/picr-demo`
+  and `impl/picr-libp2p-rs` (`rust-version = "1.88"` in each `Cargo.toml`).
+  The `picr-core` tests and examples use let chains, which need Rust 1.88
+  with edition 2024.
+- **Go 1.26.0 or newer** for `impl/picr-libp2p-go` (`go 1.26.0` in its
+  `go.mod`), and **Go 1.22 or newer** for `impl/picr-go` (`go 1.22` in its
+  `go.mod`).
+- **Node 26 or newer** for `impl/picr-js` and `impl/picr-libp2p-js`
+  (`"node": ">=26"` in each `package.json`).
+- **Python 3.11 or newer** for `impl/picr-py` and `impl/picr-libp2p-py`
+  (`requires-python = ">=3.11"` in each `pyproject.toml`).
+
+`tools/mitm/reproduce.sh` needs Go (it builds `impl/picr-libp2p-go`), Cargo
+with Rust 1.88 or newer (it builds the `interop` example of
+`impl/picr-libp2p-rs`), and `python3`, which `tools/mitm/run.sh` invokes
+without a pinned version (`tools/interop/README.md` says Python 3.10 or
+newer).
+
 ## See it
 
 ```
