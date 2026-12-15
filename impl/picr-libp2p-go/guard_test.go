@@ -501,13 +501,14 @@ func TestGuardStats(t *testing.T) {
 		t.Fatalf("stats after refusal %+v; want %+v", got, want)
 	}
 
-	// Unreported-group session after a TLS pin is accepted and counted as
-	// unobserved, not as a weakening.
+	// A TLS session whose connection exposes no TLS state (the group cannot
+	// be reported) after a TLS pin is accepted and counted as unobserved, not
+	// as a weakening. A reported CurveID 0 would instead be level 0 and refused.
 	tlsPeer := randomPeerID(t)
 	if outcome := guard.observe(newFakeTLSConn(tlsPeer, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
 		t.Fatalf("TLS pin verdict %s; want Accept", outcome.Verdict)
 	}
-	if outcome := guard.observe(newFakeTLSConn(tlsPeer, 0), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
+	if outcome := guard.observe(newFakeSecureConn(tlsPeer), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
 		t.Fatalf("unreported group verdict %s; want Accept", outcome.Verdict)
 	}
 	// The unreported group is also flagged SuiteUnknown, which is logged
