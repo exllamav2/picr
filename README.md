@@ -130,8 +130,6 @@ publication exists yet.
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
 | `docs/release-checklist.md` | Local 0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
-| `docs/alpha-decisions-for-owner.md` | The small set of owner-only alpha release decisions, each with a recommendation but no decision taken. |
-| `docs/internal-tidy-plan.md` | Inventory and disposition plan separating public design history from local process notes. |
 
 ## Reproduce the active downgrade proof
 
