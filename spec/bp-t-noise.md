@@ -1,0 +1,301 @@
+# EXPERIMENTAL: BP-T carriage of a PICR offer in the libp2p Noise handshake
+
+**EXPERIMENTAL. Not normative. Not part of draft-v0.2.** This is a
+research draft of one way to fill the BP-T gap that draft-v0.2 §6
+leaves open for Noise. No libp2p stack on `main` carries a PICR offer
+in its Noise payload (see `docs/integration-guide.md`, rows for
+rust-libp2p, go-libp2p, js-libp2p and py-libp2p). Nothing here is
+proposed upstream. Field numbers, placement and encodings may change
+or be dropped without a version bump.
+
+Scope: the Noise XX pattern, as used by the `/noise` transport
+(id 0x001d, draft-v0.2 §3). It does not cover TLS, QUIC, WebTransport
+or WebRTC. Draft-v0.2 §6 says a BP-T profile for TLS must define how
+`expected` is computed; that is out of scope here.
+
+## 1. Sources
+
+Every fact below is taken from this repository. A search of the repository
+for `NoiseHandshakePayload` and `NoiseExtensions` found only research
+notes, the draft specs, and the impl READMEs. No libp2p source or
+Noise spec text is vendored, so claims about wire layout are quoted
+from the notes, not checked against libp2p code.
+
+- Offer encoding: `impl/picr-core/src/offer.rs` (module doc, `encode`,
+  `decode`, `validate`) and `spec/draft-v0.2.md` §4.
+- Handshake layout and where the payload is authenticated:
+  `docs/research/012-rust-libp2p-integration.md` ("Where the offer
+  can ride"), `docs/research/014-go-libp2p-integration.md` ("Where the
+  offer can ride"), `docs/research/015-js-libp2p-integration.md` §3.
+- Stock `NoiseExtensions` fields and the existing `identity_sig`
+  prefix: `docs/research/004-libp2p-transcript-binding.md` §4.1 and
+  §4.3.
+- Absent and malformed binding rules: `spec/draft-v0.2.md` §5 (R3, R4)
+  and §7.2 (rules 1, 2 and the findings table).
+
+Message numbering: in Noise XX, message 2 is the responder's and
+message 3 is the initiator's (012, "Where the offer can ride").
+
+## 2. Field placement and number
+
+The offer rides in the existing `NoiseHandshakePayload` `extensions`
+field, as one new field of `NoiseExtensions`:
+
+```protobuf
+// existing, from 012 / 014 / 015
+message NoiseHandshakePayload {
+  bytes identity_key = 1;
+  bytes identity_sig = 2;
+  NoiseExtensions extensions = 4;
+}
+
+// this profile adds one field
+message NoiseExtensions {
+  repeated bytes webtransport_certhashes = 1;  // existing
+  repeated string stream_muxers = 2;           // existing
+  bytes picr_offer = 100;                      // this profile, EXPERIMENTAL
+}
+```
+
+**Field number 100.** Chosen so that:
+
+- Field numbers 1 and 2 are taken by every stock stack the repository
+  cites (012, 014, 015).
+- Field 3 is taken by py-libp2p's `early_data` (004 §4.1).
+- Fields 4 and 5 are the numbers py-libp2p PR 1310 proposes for
+  `security_protocols` and `transcript_sig` (004 §4.1, 012 OQ-R2). This
+  profile does not adopt them: that proposal is not ours to fix, and
+  reusing its numbers would make a private field look like an
+  interop commitment.
+- Field 100 is outside the single-byte tag range (fields 1 to 15).
+  Those are the numbers a stack is most likely to assign first, so a
+  private experiment should not spend them. This is a judgment, not a
+  cited fact.
+
+Wire tag: field 100, wire type 2 gives the key 100 << 3 | 2 = 802,
+encoded as the varint `a2 06`. The tag of `extensions` (field 4,
+wire type 2) is `22`.
+
+Carrier: the value is the canonical offer bytes of §5, unchanged.
+A zero-change alternative is a proto2 unknown-field carrier
+(014 §3, OQ-G1). Whether this profile uses a typed field or an
+unknown-field carrier is open question Q1.
+
+## 3. Placement and who sends what
+
+Each side sends exactly its own offer, once, in its own handshake
+message. Neither side sends the other's offer back.
+
+| Message | Sender | Payload carries | Verified by | Check timing |
+|---|---|---|---|---|
+| 2 | responder | responder's `picr_offer` | initiator | on receipt of message 2, before message 3 is written (draft-v0.2 R3) |
+| 3 | initiator | initiator's `picr_offer` | responder | on receipt of message 3, after message 2 has already been written |
+
+The initiator can check the responder's offer before it sends anything
+it would regret. The responder has already sent message 2 when it
+sees the initiator's offer, so its check runs after its own payload is
+on the wire. No application data has been exchanged at that point, so
+an abort still happens before the first application byte. This
+follows from R3 only; draft-v0.2 has no BP-T rule on this point.
+
+Both messages carry the offer in the handshake payload, so the
+payload's AEAD protects it (§4). Neither message has a separate
+negotiation step.
+
+## 4. Signed bytes
+
+### 4.1 Default variant (the only variant this draft specifies)
+
+**No new signature is added.** The offer is authenticated by the AEAD
+that already covers each handshake payload. In the cited stacks the
+payload is encrypted with `EncryptAndHash`, which uses the current
+handshake hash `h` as associated data (015 §3, 014 "Where the offer
+can ride").
+
+The bytes this profile relies on are therefore:
+
+- Authenticated by AEAD (associated data `h`): the serialized
+  `NoiseExtensions` bytes inside the payload plaintext. For the
+  `picr_offer` field this is the tag, the length and the offer bytes,
+  for example `a2 06 08 00 02 03 02 11 ec 00 1d` (§7, transcript T1).
+- Signed by `identity_sig`: unchanged from the stock stack. 004 §4.3
+  describes the stock signed bytes as the prefix plus the static public
+  key:
+
+  ```text
+  identity_sig = Sign_idkey( b"noise-libp2p-static-key:" || s_pub )
+  ```
+
+  The offer is not in this signature. The stock signature is
+  session-independent (004 §4.3), so it does not prove that the offer
+  belongs to this session. The AEAD is what binds it.
+
+### 4.2 Experimental identity variant (not specified, Q2)
+
+004 §4.3 describes an identity variant that folds the transcript into
+the stock signature:
+
+```text
+sig = Sign_idkey( b"noise-libp2p-static-key:" || s_pub || h || canonical(list) )
+```
+
+For this profile the candidate would replace `canonical(list)` with
+the offer bytes of §5. It is a flag day: a peer that does not sign
+this message fails signature verification before any policy state is
+read, and it would need its own protocol id (004 §4.3). It is listed
+only as an option, not as part of this draft.
+
+## 5. Offer bytes
+
+From `impl/picr-core/src/offer.rs`, all integers big-endian:
+
+```text
+u16 picr_version         // MUST be 2
+u8  min_pq_level         // 0 to 5
+u8  n_suites             // 1 to 64
+n_suites x u16 suite id  // preference order, never sorted
+```
+
+Rules, as enforced by `Offer::validate` and applied by both encoder
+and decoder: the version must be 2; `min_pq_level` must be at most 5;
+`n_suites` must be between 1 and 64; no suite id may appear twice;
+unknown suite ids are allowed (draft-v0.2 §4, §5). `decode` rejects
+truncated input and trailing bytes. It checks `n_suites` before
+allocating.
+
+The encoding has no length prefix of its own. The length comes from
+the enclosing protobuf `bytes` field.
+
+## 6. Absent and malformed states
+
+Two states are distinct and must not be merged.
+
+**`BindingAbsent` (named policy state).** The remote handshake payload
+has no `picr_offer` in `NoiseExtensions`, or has no `extensions` field
+at all. This is not an error. It is indistinguishable from a legacy
+peer (draft-v0.2 R4), so the host:
+
+- does not abort, in any policy mode;
+- records the session with `binding_verified` false;
+- applies the draft-v0.2 §7.2 rules for an unbound session. Rule 2
+  and the findings table give `BindingLost` (log) when the pin
+  recorded a verified binding, and `SuiteWeakened` (refuse) when the
+  session is below the pin level;
+- makes the state visible in its own log or audit entry. Silence is
+  not allowed (R4).
+
+**Malformed (present but invalid).** The field is present but
+`decode` or `validate` fails, for example `n_suites` is 0 (transcript
+note in §7). The host aborts in every policy mode (R4; `offer.rs`,
+`Offer::decode` doc).
+
+A repeated `picr_offer` field in one `NoiseExtensions` is not
+specified (Q3).
+
+## 7. Hex transcripts
+
+Both transcripts were written by hand from the encoding in §5, not
+generated by running the code. They have not been checked against a
+test vector (Q4).
+
+The transcripts show only the extension bytes. A real
+`NoiseHandshakePayload` also contains `identity_key` (field 1) and
+`identity_sig` (field 2) before `extensions`, which are elided here.
+The first two bytes of each fragment are the tag and length of
+`extensions`.
+
+### T1: both offers present (happy path)
+
+- Responder offer (message 2): `picr_version` 2, `min_pq_level` 3,
+  suites `[0x11ec, 0x001d]`.
+- Initiator offer (message 3): `picr_version` 2, `min_pq_level` 0,
+  suites `[0x001d]`.
+
+Message 2 fragment:
+
+```text
+22 0b a2 06 08 00 02 03 02 11 ec 00 1d
+```
+
+| Offset | Bytes | Meaning |
+|---|---|---|
+| 0 | `22` | `extensions` tag: field 4, wire type 2 |
+| 1 | `0b` | length of `NoiseExtensions` body: 11 |
+| 2-3 | `a2 06` | `picr_offer` tag: field 100, wire type 2 (varint 802) |
+| 4 | `08` | length of offer: 8 |
+| 5-6 | `00 02` | `picr_version` = 2 |
+| 7 | `03` | `min_pq_level` = 3 |
+| 8 | `02` | `n_suites` = 2 |
+| 9-10 | `11 ec` | suite 0x11ec (x25519_mlkem768, level 3, hybrid) |
+| 11-12 | `00 1d` | suite 0x001d (x25519, level 0) |
+
+Message 3 fragment:
+
+```text
+22 09 a2 06 06 00 02 00 01 00 1d
+```
+
+| Offset | Bytes | Meaning |
+|---|---|---|
+| 0 | `22` | `extensions` tag: field 4, wire type 2 |
+| 1 | `09` | length of `NoiseExtensions` body: 9 |
+| 2-3 | `a2 06` | `picr_offer` tag: field 100, wire type 2 |
+| 4 | `06` | length of offer: 6 |
+| 5-6 | `00 02` | `picr_version` = 2 |
+| 7 | `00` | `min_pq_level` = 0 |
+| 8 | `01` | `n_suites` = 1 |
+| 9-10 | `00 1d` | suite 0x001d (x25519, level 0) |
+
+Suite levels and hybrid flags are from the standard table in
+`draft-v0.2.md` §3. The suite ids are the codepoints listed there.
+
+### T2: initiator omits the field (`BindingAbsent`)
+
+Message 2 is the same 13-byte fragment as in T1.
+
+Message 3 contributes no bytes: the initiator sends no `extensions`
+field carrying `picr_offer`. The responder records `BindingAbsent`
+(§6) for the initiator and does not abort. The responder's own
+offer still went out in message 2, so the initiator has the
+responder's offer and can apply the same rule to its own side.
+
+### Malformed example (not a breakdown)
+
+`extensions` with a `picr_offer` whose `n_suites` is 0 would be
+`22 07 a2 06 04 00 02 00 00`. This is present but invalid: the
+decoder rejects it with `NoSuites`, and the host aborts (§6).
+
+## 8. Limits of this draft
+
+- No BP-C fallback. A peer that does not carry the field is handled
+  only by the absent-state rules of §6.
+- No TLS or QUIC binding. draft-v0.2 §6 requires a TLS BP-T profile
+  to define `expected` separately; this draft does not.
+- Stack support is not present. `docs/integration-guide.md` (Noise
+  rows) records that rust-libp2p, go-libp2p and py-libp2p have no PICR
+  field on `main`. js-libp2p's stock upgrader does not surface
+  `remoteExtensions` (015 §3).
+
+## 9. Open questions
+
+- **Q1.** Typed `bytes picr_offer = 100`, or an opaque unknown-field
+  carrier (014 §3, OQ-G1)? The typed field needs a regenerated proto
+  in every stack. The carrier needs each stack to preserve unknown
+  fields, which 015 §3 says js-libp2p's proto decoder does not do.
+- **Q2.** Is the identity variant of §4.2 wanted? It is a flag day
+  and needs a new protocol id. The default variant of §4.1 needs no
+  new signature.
+- **Q3.** Duplicate `picr_offer` in one `NoiseExtensions`: reject as
+  malformed, or take the last value? Protobuf decoders differ.
+- **Q4.** Add a test vector for T1 and T2 to the shared vectors before
+  this profile leaves EXPERIMENTAL. The hex here was written by hand
+  and is not checked by any test.
+- **Q5.** Is 100 the right number? Check whether protobuf reserves any
+  field-number range for private or implementation use before an
+  implementation picks one. No such range is cited in this repository,
+  so none is used as a reason in §2.
+- **Q6.** Stock `identity_sig` prefix: the prefix in §4.1 is taken from
+  004 §4.3. It must be checked against libp2p's Noise sources before any
+  implementation relies on it. None are vendored here.
+- **Q7.** Should `BindingAbsent` ever refuse on its own, or only
+  through the §7.2 findings? This draft says only through the findings.

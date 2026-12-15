@@ -9,6 +9,7 @@ The PICR specification.
   the draft opens with a list of changes from v0.1.
 - `draft-v0.1.md`: previous draft, superseded, kept for history. Backed
   by research notes 003 to 010 in `../docs/research/`.
+- `bp-t-noise.md`: EXPERIMENTAL draft of a Noise carriage for the PICR offer (BP-T); not normative.
 
 Key changes from v0 to v0.1:
 
