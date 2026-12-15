@@ -13,7 +13,9 @@ answers two questions before the first application byte:
 1. `verify_binding(initiator_offer, responder_offer, actual_suite,
    &registry)`: did this handshake negotiate what both authenticated
    offers say it should have? On success it returns a `VerifiedBinding`
-   token. This is the recompute-and-compare check from spec §5.
+   token. This is the recompute-and-compare check from spec §5. The
+   caller MUST supply only offers authenticated by the handshake
+   transcript (spec §5, R1); the binding check does not verify this.
 2. `PinStore::observe(&authenticated_peer, &session, &registry)`: given
    the highest PQ level this authenticated peer has actually run with us,
    and whether it has bound its offer before, is this session weaker?

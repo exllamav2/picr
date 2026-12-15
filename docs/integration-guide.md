@@ -42,6 +42,15 @@ PICR adds two calls to a transport's handshake path.
   checks and touches no per-peer state. On `Refuse` the host closes
   the connection.
 
+**Only pass authenticated offers to the binding check.** `verify`,
+`verify_as` and `verify_binding_as` do not check where an offer came
+from; they accept any `Offer` value. The host MUST pass only the offers
+each peer sent inside the authenticated handshake transcript (spec §5,
+R1, and the binding profiles in §6). An offer read from an
+unauthenticated source, such as plaintext before the channel is
+secured, makes the recomputed `expected` value meaningless, and a
+passing check then proves nothing about the negotiated suite.
+
 In the demo's Noise profile (binding profile BP-T, spec §6) the
 responder's offer rides in message 2 and the initiator's in message 3,
 each covered by the handshake transcript and that peer's static key.
