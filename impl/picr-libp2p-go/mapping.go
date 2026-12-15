@@ -32,7 +32,14 @@ func TLSGroupSuite(conn sec.SecureConn) (picr.SuiteID, bool) {
 	if !ok {
 		return 0, false
 	}
-	return picr.SuiteID(stateConn.ConnectionState().CurveID), true
+	return tlsStateSuite(stateConn.ConnectionState())
+}
+
+// tlsStateSuite maps a reported TLS state to its suite. Every reported state
+// is known, so the boolean is always true. CurveID 0 is suite 0, the same
+// level-0 result on TCP and QUIC.
+func tlsStateSuite(state tls.ConnectionState) (picr.SuiteID, bool) {
+	return picr.SuiteID(state.CurveID), true
 }
 
 // quicConn reaches the underlying quic-go connection on QUIC and
@@ -54,18 +61,15 @@ func quicConn(conn network.Conn) (*quic.Conn, bool) {
 
 // QUICGroupSuite reads the negotiated TLS key exchange group from a QUIC or
 // WebTransport connection as an IANA u16 codepoint, which PICR uses directly
-// as a suite id. The boolean is false when the connection does not expose a
-// quic-go connection or when TLS reports no key exchange mechanism.
+// as a suite id. The boolean is false only when the connection does not
+// expose a quic-go connection. A reported CurveID of 0 is suite 0, as in
+// TLSGroupSuite, not unobservable.
 func QUICGroupSuite(conn network.Conn) (picr.SuiteID, bool) {
 	qconn, ok := quicConn(conn)
 	if !ok {
 		return 0, false
 	}
-	curve := qconn.ConnectionState().TLS.CurveID
-	if curve == 0 {
-		return 0, false
-	}
-	return picr.SuiteID(curve), true
+	return tlsStateSuite(qconn.ConnectionState().TLS)
 }
 
 // DefaultQUICSuiteMapper is the default QUIC-family mapping. QUIC uses TLS
