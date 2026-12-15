@@ -60,8 +60,9 @@ v0.52.0, `p2p/security/tls/conn.go` lines 12 to 13 define the secure
 connection as a struct embedding `*tls.Conn`, and `transport.go` lines 168
 to 169 store that TLS connection in the returned secure connection. The
 standard library `*tls.Conn` method `ConnectionState() tls.ConnectionState`
-is therefore promoted onto the `sec.SecureConn`. `TLSGroupSuite` type
-asserts that small interface and reads `ConnectionState().CurveID`. The
+is therefore promoted onto the `sec.SecureConn`. The `TLSGroupSuite`
+function type-asserts that small interface and reads
+`ConnectionState().CurveID`. The
 same upstream file reads the promoted state for the negotiated ALPN
 protocol at `transport.go` line 158.
 
