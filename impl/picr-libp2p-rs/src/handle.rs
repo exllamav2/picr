@@ -761,6 +761,99 @@ mod tests {
         assert!(handle.pin(&peer).is_none());
     }
 
+    /// A handle whose clock the test moves explicitly, so refresh
+    /// behaviour is observable without sleeping.
+    fn stepped_handle(policy: PinPolicy) -> (PicrHandle, Arc<AtomicU64>) {
+        let now = Arc::new(AtomicU64::new(T0));
+        let clock_now = Arc::clone(&now);
+        let handle = PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(move || clock_now.load(Ordering::Relaxed));
+        (handle, now)
+    }
+
+    /// Learn a level 3 pin on session A, then return the pinned record.
+    fn learned_hybrid_pin(handle: &PicrHandle, peer: &PeerId) -> Pin {
+        let outcome = handle.observe(peer, HYBRID_NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        handle.pin(peer).expect("hybrid session creates a pin")
+    }
+
+    #[test]
+    fn quic_pin_then_same_suite_session_is_accepted() {
+        let (handle, now) = stepped_handle(PinPolicy::default());
+        let peer = PeerId::random();
+        learned_hybrid_pin(&handle, &peer);
+
+        now.store(T0 + 5, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(!outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened { .. },
+                ..
+            }
+        )));
+        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+    }
+
+    #[test]
+    fn quic_pin_then_classical_session_is_refused_and_pin_unchanged() {
+        let (handle, now) = stepped_handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let original = learned_hybrid_pin(&handle, &peer);
+
+        now.store(T0 + 5, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        assert_eq!(
+            handle.pin(&peer),
+            Some(original),
+            "refused weakened session must not refresh or lower the pin"
+        );
+    }
+
+    #[test]
+    fn quic_pin_then_unobservable_session_is_accepted_and_pin_untouched() {
+        let (handle, now) = stepped_handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let original = learned_hybrid_pin(&handle, &peer);
+
+        // Move the clock so a refresh would be visible in last_refreshed.
+        now.store(T0 + 5, Ordering::Relaxed);
+        let outcome = handle.observe_unknown_suite(&peer);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
+        );
+        assert!(!outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened { .. },
+                ..
+            }
+        )));
+        assert_eq!(
+            handle.pin(&peer),
+            Some(original),
+            "unobservable session must neither read-update nor write the pin"
+        );
+    }
+
     #[test]
     fn unknown_suite_action_refuses_session() {
         let policy = PinPolicy {
