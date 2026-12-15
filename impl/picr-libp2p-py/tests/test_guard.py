@@ -474,6 +474,160 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(event.kind, picr.Reset(level=3, binding=True))
         self.assertIsNone(guard.store.pin(peer, T0 + 1))
 
+    def test_refuse_on_binding_lost(self) -> None:
+        """on_binding_lost=Refuse refuses an unbound session from a peer
+        whose live pin says it binds. The refused session leaves the pin
+        untouched."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_binding_lost=picr.Action.Refuse)
+        )
+        peer = "peer-binding-refuse"
+        guard.after_handshake(peer, NOISE, True, True, now=T0)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.BindingLost, {type(f) for f in findings(out)})
+        pin = guard.pin(peer, now=T0 + 10)
+        self.assertIsNotNone(pin)
+        self.assertTrue(pin.binding)
+
+    def test_refuse_on_unknown_suite(self) -> None:
+        """on_unknown_suite=Refuse refuses an authenticated session whose
+        suite the mapping does not know, and learns nothing from it."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
+        )
+        out = guard.after_handshake(
+            "peer-unknown-refuse", "/future-sec/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+        self.assertIsNone(guard.pin("peer-unknown-refuse", now=T0))
+
+    def test_expiry_boundary(self) -> None:
+        """A pin is live until max_age after its last refresh. One second
+        before that, an unbound weaker session is a SuiteWeakened refusal
+        under on_weakened=Refuse; at exactly max_age the record is stale,
+        so the same session is accepted and only logs a post-expiry
+        finding."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(
+                max_age=100, on_weakened=picr.Action.Refuse
+            )
+        )
+        peer = "peer-expiry-boundary"
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 99)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.SuiteWeakened, {type(f) for f in findings(out)})
+        self.assertIsNotNone(guard.pin(peer, now=T0 + 99))
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 100)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        kinds = {type(f) for f in findings(out)}
+        self.assertNotIn(picr.SuiteWeakened, kinds)
+        self.assertIn(picr.Expired, {type(e.kind) for e in out.events})
+
+    def test_expired_pin_is_gone_for_dial_and_observe(self) -> None:
+        """After expiry the peer has no pin: before_dial advises the
+        floor again, and the accepted classical session starts a fresh
+        record with no watermark."""
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=100))
+        peer = "peer-expired-gone"
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        self.assertEqual(guard.before_dial(peer, now=T0 + 100).required_pq_level, 0)
+        self.assertFalse(guard.before_dial(peer, now=T0 + 100).binding_expected)
+        self.assertIsNone(guard.pin(peer, now=T0 + 100))
+
+        guard.after_handshake(peer, NOISE, True, False, now=T0 + 100)
+        self.assertIsNone(guard.pin(peer, now=T0 + 100))
+
+    def test_post_expiry_findings_are_informational(self) -> None:
+        """Expiry never refuses: a session below an expired hybrid pin,
+        with the binding gone, logs PostExpiryBelowPrior and
+        PostExpiryBindingLost even when both refusal policies are set."""
+        guard = self.make_guard(
+            policy=picr.PinPolicy(
+                max_age=100,
+                on_weakened=picr.Action.Refuse,
+                on_binding_lost=picr.Action.Refuse,
+            )
+        )
+        peer = "peer-post-expiry"
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 100)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        kinds = {type(f) for f in findings(out)}
+        self.assertIn(picr.PostExpiryBelowPrior, kinds)
+        self.assertIn(picr.PostExpiryBindingLost, kinds)
+        self.assertNotIn(picr.SuiteWeakened, kinds)
+        self.assertNotIn(picr.BindingLost, kinds)
+        for e in out.events:
+            if isinstance(e.kind, picr.FindingEvent):
+                self.assertEqual(e.kind.action, picr.Action.Log)
+        prior = next(
+            f for f in findings(out) if isinstance(f, picr.PostExpiryBelowPrior)
+        )
+        self.assertEqual(prior.prior, 3)
+        self.assertEqual(prior.actual, 0)
+
+    def test_global_floor_refuses_unknown_peer(self) -> None:
+        """The global floor applies to peers with no pin, and to
+        unauthenticated sessions too: it is checked before the identity
+        gate, so it refuses from anyone."""
+        guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=3))
+        self.assertEqual(
+            guard.before_dial("peer-floor", now=T0).required_pq_level, 3
+        )
+
+        out = guard.after_handshake("peer-floor", NOISE, True, False, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.BelowGlobalFloor, {type(f) for f in findings(out)})
+        self.assertIsNone(guard.pin("peer-floor", now=T0))
+
+        out = guard.after_handshake("peer-floor", NOISE, False, False, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.BelowGlobalFloor, {type(f) for f in findings(out)})
+
+    def test_static_pin_survives_reset_and_skips_unauthenticated(self) -> None:
+        """Static pins are configuration: reset forgets the learned pin
+        but the static floor still refuses. An unauthenticated session is
+        never checked against the static pin, because no per-peer state
+        is read for it."""
+        guard = self.make_guard()
+        peer = "peer-static-reset"
+        guard.set_static_pin(peer, 3)
+        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+
+        event = guard.reset(peer, now=T0 + 1)
+        self.assertEqual(event.kind, picr.Reset(level=3, binding=True))
+        self.assertIsNone(guard.pin(peer, now=T0 + 1))
+        self.assertEqual(
+            guard.before_dial(peer, now=T0 + 1).required_pq_level, 3
+        )
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 2)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.BelowStaticPin, {type(f) for f in findings(out)})
+
+        out = guard.after_handshake(peer, NOISE, False, False, now=T0 + 2)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertNotIn(picr.BelowStaticPin, {type(f) for f in findings(out)})
+
+    def test_peers_are_isolated(self) -> None:
+        """Learning about one peer does not raise the requirement, the
+        binding expectation or the weakened check for another peer."""
+        guard = self.make_guard()
+        guard.after_handshake("peer-known", HYBRID, True, True, now=T0)
+
+        self.assertEqual(guard.before_dial("peer-other", now=T0), DialAdvice(0, False))
+        self.assertIsNone(guard.pin("peer-other", now=T0))
+        out = guard.after_handshake("peer-other", NOISE, True, False, now=T0 + 1)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(findings(out), [])
+
     def test_default_clock_never_goes_backwards(self) -> None:
         """A backwards step of the system clock is clamped within the
         process, as in the Rust, Go and JS guards."""
