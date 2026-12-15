@@ -97,16 +97,16 @@ is not a stable upstream API. Two cases are kept apart:
   `install` whether or not a QUIC transport is registered yet, so the
   first QUIC connection, including one from a transport registered
   later, reports its group.
-- Opt-in `require_group_capture=True` on `install()` (default `False`):
-  a QUIC connection whose handshake ran without the capture is closed
-  with `DowngradeRefused`, whatever the pin state, so no QUIC session
-  is accepted unobservable. Its handshake writes no pin evidence. The
-  default keeps the unobservable acceptance above, and a live pin's
-  refusal policy is unchanged either way.
-- Capture installed but this connection recorded no group: an
-  unexpected reporting gap. The session is a reported but unknown suite
-  (level 0). Under a live pin the default `on_weakened = Refuse` refuses
-  it (`SuiteWeakened`). It is never treated as unobservable.
+- Capture installed but this connection recorded no group: by default
+  the session is also unobservable. It is accepted under a pin, leaves
+  the pin unchanged, and is logged as a warning.
+- Opt-in `require_group_capture=True` on `install()` (default `False`)
+  makes both cases fail closed. A QUIC connection whose handshake ran
+  without the capture is closed with `DowngradeRefused`, whatever the
+  pin state; its handshake writes no pin evidence. A connection that ran
+  with the capture but recorded no group is a reported but unknown suite
+  (level 0); under a live pin the default `on_weakened = Refuse` refuses
+  it (`SuiteWeakened`). No QUIC session is accepted unobservable.
 
 Other changes to their behavior are unsupported prototype risk. See
 `../../docs/research/016-py-libp2p-quic.md` for exact source citations.
@@ -341,8 +341,10 @@ QUIC support is prototype-grade. It depends on process-wide patches to
 private aioquic TLS methods, so another library patch or an aioquic
 upgrade can disable capture. If capture is not installed, QUIC sessions
 are unobservable, not a guess from the offer. If capture is installed but
-a connection records no group, that session is an unknown suite (level 0)
-and the default `Refuse` posture refuses it under a live pin.
+a connection records no group, that session is also unobservable by
+default (logged as a warning); with `require_group_capture=True` it is an
+unknown suite (level 0) that the default `Refuse` posture refuses under a
+live pin.
 Install the guard before starting QUIC
 listeners or handshakes. `add_conn` is wrapped regardless of registration
 order, and the aioquic capture is installed at `install()` whenever aioquic
@@ -351,7 +353,8 @@ importable at `install()` is it attempted on the first QUIC connection, so
 that connection, and any handshake that ran before the capture, is
 unobservable. Existing QUIC connections are not
 observed retroactively. Use `require_group_capture=True` to refuse such
-sessions instead of accepting them. QUIC
+sessions, and sessions with capture but no recorded group, instead of
+accepting them. QUIC
 background tasks can receive stream bytes before the guard runs;
 refusal prevents those streams from reaching application handlers, but
 cannot unsend bytes already received. An inbound QUIC refusal is

@@ -3,8 +3,10 @@
 ## Unreleased
 
 - py-libp2p QUIC: a connection whose TLS group is not recorded while
-  capture is installed is now a reported unknown suite (level 0), refused
-  under a live pin by default. Capture not installed remains unobservable.
+  capture is installed stays unobservable by default (accepted, pin
+  unchanged) and is now logged as a warning. With
+  `install(..., require_group_capture=True)` it is a reported unknown
+  suite (level 0), refused under a live pin by the default policy.
 - picr-libp2p-js TLS group reading: a numeric `getNegotiatedGroup` value in
   0..0xffff is the codepoint, other numbers are unknown (`null`, level 0),
   and a throwing property read on the `getEphemeralKeyInfo` result is a
@@ -128,8 +130,9 @@ package release versions.
   handshake, which already ran without capture, is judged unobservable.
 - Opt-in `install(..., require_group_capture=True)` on py-libp2p closes any
   QUIC connection whose handshake ran without the group capture, whatever
-  the pin state. The default (`False`) accepts such sessions as
-  unobservable.
+  the pin state, and treats a connection that ran with the capture but
+  recorded no group as a reported unknown suite (level 0). The default
+  (`False`) accepts both as unobservable.
 - TLS group coverage includes the TLS 1.3 brainpool groups, remaining
   draft hybrid ids, exact rustls-style capitalization aliases, and
   negative near-miss spellings. These rows improve audit precision;

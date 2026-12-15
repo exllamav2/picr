@@ -178,13 +178,28 @@ class QuicObservationTest(unittest.TestCase):
         observe_connection(conn, guard)
         self.assertIsNone(guard.pin("fallback-peer", now=T0))
 
-    def test_observe_unreadable_group_with_capture_is_unknown(self) -> None:
+    def test_observe_unreadable_group_with_group_capture_flag_is_unknown(
+        self,
+    ) -> None:
+        conn = FakeQuicConnection(group=None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", True):
+            outcome = observe_connection(conn, guard, group_capture=True)
+        kinds = {type(f) for f in findings(outcome)}
+        self.assertIn(picr.SuiteUnknown, kinds)
+        self.assertNotIn(picr.TransportUnobserved, event_kinds(outcome))
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_observe_unreadable_group_with_capture_defaults_unobservable(
+        self,
+    ) -> None:
+        # Capture installed but no group recorded: unobservable by default.
         conn = FakeQuicConnection(group=None)
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             outcome = observe_connection(conn, guard)
-        kinds = {type(f) for f in findings(outcome)}
-        self.assertIn(picr.SuiteUnknown, kinds)
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
         self.assertIsNone(guard.pin("peer-quic", now=T0))
 
     def test_observe_unreadable_group_without_capture_is_unobservable(
@@ -214,7 +229,9 @@ class QuicObservationTest(unittest.TestCase):
         self.assertNotIn(picr.SuiteWeakened, kinds)
         self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
 
-    def test_unreadable_group_after_pin_with_capture_refuses(self) -> None:
+    def test_unreadable_group_after_pin_with_capture_accepts_by_default(
+        self,
+    ) -> None:
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             observe_connection(
@@ -222,8 +239,41 @@ class QuicObservationTest(unittest.TestCase):
             )
             self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
             conn = FakeQuicConnection(group=None)
-            with self.assertRaises(DowngradeRefused):
-                run(enforce_connection(conn, guard, DowngradeRefused))
+            with self.assertLogs("picr_libp2p.quic", level="WARNING") as logs:
+                outcome = run(
+                    enforce_connection(conn, guard, DowngradeRefused)
+                )
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
+        kinds = {type(f) for f in findings(outcome)}
+        self.assertNotIn(picr.SuiteWeakened, kinds)
+        self.assertFalse(conn.closed)
+        self.assertTrue(
+            any("recorded no TLS group" in line for line in logs.output)
+        )
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+
+    def test_unreadable_group_after_pin_with_capture_refuses_when_required(
+        self,
+    ) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", True):
+            observe_connection(
+                FakeQuicConnection(group=X25519_MLKEM768), guard
+            )
+            self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+            conn = FakeQuicConnection(group=None)
+            with self.assertRaises(DowngradeRefused) as refused:
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        kinds = {type(f) for f in findings(refused.exception.outcome)}
+        self.assertIn(picr.SuiteWeakened, kinds)
         self.assertTrue(conn.closed)
         self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
 

@@ -436,10 +436,14 @@ def install(
     the adapter touches a libp2p symbol, and only to refuse an object
     that is not a Swarm.
 
-    require_group_capture (default False) is opt-in. When True, a QUIC
-    connection whose handshake ran without the aioquic group capture is
-    closed with DowngradeRefused, whatever the pin state. The default
-    accepts it as unobservable, as spec rule 8 allows.
+    require_group_capture (default False) is opt-in fail-closed handling.
+    When True, a QUIC connection whose handshake ran without the aioquic
+    group capture is closed with DowngradeRefused, whatever the pin state,
+    and a connection that ran with the capture but recorded no group is a
+    reported unknown suite (level 0), refused under a live pin by the
+    default policy. The default accepts both as unobservable, as spec
+    rule 8 allows; the capture-installed-but-no-group case is logged as a
+    warning.
 
     A repeat install() on the same network with the same guard keeps the
     strictest setting: require_group_capture is the OR of all calls. A

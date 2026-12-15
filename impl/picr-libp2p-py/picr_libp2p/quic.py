@@ -13,12 +13,14 @@ it records the group whose key exchange computation succeeds, on the
 TLS context performing that handshake. It never reads the offered group
 list. Other changes to their behavior are unsupported prototype risk.
 
-Two cases are distinguished. If the capture is not installed (the private
-methods are absent), the runtime cannot report a group, so the session is
-unobservable. If the capture is installed but a connection records no
-group, that is a reporting gap: the session is a reported but unknown
-suite (level 0), which the default policy refuses under a live pin. It is
-never treated as unobservable.
+If the capture is not installed (the private methods are absent), the
+runtime cannot report a group, so the session is unobservable. If the
+capture is installed but a connection records no group, the default is
+the same: the session is unobservable (accepted under a pin, logged as a
+warning). A host that opts in with install(..., require_group_capture=True)
+gets fail-closed handling instead: such a session is a reported but unknown
+suite (level 0), which the default policy refuses under a live pin, and a
+session whose handshake ran without the capture is refused outright.
 """
 
 from __future__ import annotations
@@ -203,16 +205,18 @@ def observe_connection(
     connection: Any,
     guard: DowngradeGuard,
     *,
-    group_capture: Optional[bool] = None,
+    group_capture: bool = False,
 ) -> Outcome[str]:
     """Feed one post-verification QUIC connection into the pin store.
 
     identity_authenticated is true only when py-libp2p's QUIC connection
     reports that certificate peer verification succeeded and a remote
     peer ID exists. QUIC carries no PICR offer binding in py-libp2p, so
-    binding_verified is always false. group_capture defaults to whether
-    the aioquic capture is installed now; callers that know the capture
-    state at handshake time pass it explicitly.
+    binding_verified is always false. group_capture is the fail-closed
+    switch: when True, a connection with no recorded group is a reported
+    unknown suite (level 0). The default False judges it unobservable.
+    enforce_connection passes True only with require_group_capture and
+    the capture installed for this handshake.
     """
     authenticated_peer = verified_remote_peer_id(connection)
     peer = authenticated_peer
@@ -221,8 +225,6 @@ def observe_connection(
     peer_str = str(peer) if peer is not None else "unknown"
     verified = getattr(connection, "is_peer_verified", False) is True
     authenticated = verified and authenticated_peer is not None
-    if group_capture is None:
-        group_capture = _capture_installed
     return guard.after_handshake(
         peer_str,
         protocol_id_for(connection),
@@ -253,7 +255,10 @@ async def enforce_connection(
 
     With require_group_capture, a connection whose handshake ran without
     the aioquic group capture installed is also closed, whatever the pin
-    verdict. The default accepts it as unobservable (spec rule 8).
+    verdict, and a connection that ran with the capture but recorded no
+    group is a reported unknown suite (level 0), refused under a live pin
+    by the default policy. Without it (the default) both are accepted as
+    unobservable (spec rule 8); the second case is logged as a warning.
     """
     peer = remote_peer_id(connection)
     peer_str = str(peer) if peer is not None else "unknown"
@@ -269,9 +274,22 @@ async def enforce_connection(
         # The handshake already ran, so record whether capture was in place
         # for it; a capture installed after this point does not apply to it.
         capture_at_handshake = _capture_installed
+        if (
+            capture_at_handshake
+            and not require_group_capture
+            and negotiated_group(connection) is None
+        ):
+            logger.warning(
+                "QUIC session with %s recorded no TLS group although the "
+                "capture is installed; judged unobservable (set "
+                "require_group_capture=True to fail closed)",
+                peer_str,
+            )
         try:
             outcome = observe_connection(
-                connection, guard, group_capture=capture_at_handshake
+                connection,
+                guard,
+                group_capture=capture_at_handshake and require_group_capture,
             )
         except BaseException:
             await close_connection(connection)

@@ -235,12 +235,13 @@ class DowngradeGuard:
         carriage, so binding_verified is always False there; it becomes
         meaningful once a transport exposes it.
 
-        group_capture is True when the host has a working per-session
-        group capture installed. Then a per-session protocol with no
-        reported group is a reporting gap: it is a reported but unknown
-        suite (level 0), not unobservable. When False (the default, as
-        for TCP /tls/1.0.0), a missing group means the transport cannot
-        report one at all, so the session is unobservable.
+        group_capture is True when the host asserts a working per-session
+        group capture and wants a missing group to fail closed (the QUIC
+        hook sets it only under require_group_capture). Then a per-session
+        protocol with no reported group is a reporting gap: it is a
+        reported but unknown suite (level 0), not unobservable. When False
+        (the default, as for TCP /tls/1.0.0), a missing group is treated
+        as the transport not reporting one, so the session is unobservable.
 
         Returns the picr Outcome: a verdict plus the audit events. The
         caller must process the events and close the connection on
