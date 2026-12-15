@@ -497,8 +497,11 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   data; close the connection on `Refuse`. In Rust the authenticated
   call takes an `AuthenticatedPeer`; otherwise use
   `observe_unauthenticated` (§7.2).
-- Serialize `observe` calls per peer; the store is not internally
-  synchronized (§7.6).
+- Serialize all calls on one store, not only `observe` calls for one
+  peer; the store is not internally synchronized. `observe` can purge
+  other peers' records (the capacity purge runs inside it in all four
+  ports), so per-peer locking is not enough. The Go snippet in §1 uses
+  one mutex for this reason. Spec §7.6 still says "for the same peer".
 - Supply a clock that does not go backwards, including across
   restarts (§7.6).
 - Persist or otherwise process the audit events before acting on the
