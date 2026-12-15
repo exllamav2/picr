@@ -17,6 +17,13 @@ pre-typed sketch, not current API: the integrated Rust core uses
 See `impl/picr-libp2p-rs/README.md` and
 `impl/picr-core/MIGRATION.md` before copying anything.
 
+Update, 2026-12-14: QUIC observation is now on by default. The default
+of `PicrHandle::with_observe_unguarded_transports` is `true`
+(`impl/picr-libp2p-rs/src/handle.rs:96`), so QUIC sessions are observed
+as `Session::unobservable` under spec 7.2 rule 8 and nonzero floors and
+static pins apply. `with_observe_unguarded_transports(false)` is the
+opt-out. The "opt-in" wording above describes the state on 2026-12-13.
+
 ---
 
 ## 1. Where security protocol selection happens
