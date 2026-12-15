@@ -1,0 +1,74 @@
+name: Bug report
+description: Report a reproducible defect in PICR (not a security issue)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issues must not be reported here.** If you think you have found a
+        vulnerability, report it privately through the GitHub Security tab as described
+        in [SECURITY.md](../../SECURITY.md). Do not include exploit details, traffic
+        captures, private keys, or victim peer identifiers in any public issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Commit hash or release tag you tested (for example `ff123a9`).
+      placeholder: ff123a9
+    validations:
+      required: true
+
+  - type: dropdown
+    id: port
+    attributes:
+      label: Port or adapter
+      description: Which implementation shows the problem.
+      options:
+        - Rust (impl/picr-core, picr-demo)
+        - Go (impl/picr-go)
+        - Python (impl/picr-py)
+        - TypeScript (impl/picr-js)
+        - libp2p Go adapter (impl/picr-libp2p-go)
+        - libp2p Python adapter (impl/picr-libp2p-py)
+        - libp2p Rust adapter (impl/picr-libp2p-rs)
+        - libp2p TypeScript adapter (impl/picr-libp2p-js)
+        - Test vectors (tests/vectors)
+        - Documentation or other
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, inputs, or a minimal test case that shows the problem.
+      placeholder: |
+        1. cd impl/picr-go
+        2. go test ./...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen, and which spec section or doc says so if known.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead. Paste the relevant output or error text.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Environment, toolchain versions, or anything else that may help.
+    validations:
+      required: false
