@@ -587,9 +587,11 @@ handshake, before any application data, and returns `Accept` or
    * An unauthenticated unobservable session stops after the global
      findings and an `Unauthenticated` event (rule 1), as any other
      unauthenticated session does.
-   * `BelowStaticPin` applies with level 0: refused whenever the peer
-     has a static pin above 0. A static pin is host-asserted, so an
-     unobservable session cannot waive it.
+   * `BelowStaticPin` applies with level 0, and only to an authenticated
+     unobservable session (an unauthenticated one has already stopped
+     under rule 1): refused whenever the peer has a static pin above 0.
+     A static pin is host-asserted, so an unobservable session cannot
+     waive it.
    * The learned record is neither read nor written. A live pin is not
      weakened (no `SuiteWeakened`, `BindingLost`, or post-expiry
      finding), is not refreshed, and is not expired. An unobservable
