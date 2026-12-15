@@ -81,6 +81,30 @@ network. Creating a tag, publishing an artifact, or creating a GitHub
 release is done only by the owner at gates G4 and G5. Nothing in this
 checklist or in the build script authorizes those actions.
 
+## Tag-triggered draft release workflow
+
+`.github/workflows/release.yml` runs on a pushed tag matching `v*`. It
+never publishes. Its single `release` job:
+
+1. Checks out the tag and validates it as `v<version>` (no unsupported
+   characters).
+2. Generates an SPDX JSON SBOM of the checkout with
+   `anchore/sbom-action`.
+3. Runs `tools/release/build.sh` for the tag and checks the resulting
+   `.sha256` file with `sha256sum --check`.
+4. Writes build provenance for the tarball with `actions/attest`.
+5. Signs the tarball keylessly with `cosign sign-blob --bundle`, which
+   writes `picr-<version>.tar.gz.sigstore.json`.
+6. Creates a draft GitHub release with `gh release create --draft`
+   holding four assets: the tarball, its `.sha256`, the `.spdx.json`
+   SBOM, and the cosign bundle.
+
+Only `contents: read` is granted at the top level. The job alone holds
+`contents: write`, `id-token: write`, and `attestations: write`.
+
+The owner reviews the draft and publishes it by hand at gate G5. Gate G4
+(creating the tag) also remains with the owner.
+
 ## Dependency wiring resolved as far as possible without publication
 
 This is the exact local-only resolution state. It does not publish or

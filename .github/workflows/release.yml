@@ -1,0 +1,88 @@
+name: release
+
+# Tag-triggered draft release. Builds the H4 source tarball, checksums it,
+# generates an SBOM, attests build provenance, signs the tarball keylessly
+# with cosign, and creates a DRAFT GitHub release. This workflow never
+# publishes: the owner reviews the draft and publishes it by hand (gate G5).
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Derive release names from tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "error: tag '$TAG' must look like v<version>" >&2; exit 1 ;;
+          esac
+          case "$TAG" in
+            *[!A-Za-z0-9._+-]*) echo "error: tag '$TAG' has unsupported characters" >&2; exit 1 ;;
+          esac
+          {
+            echo "tag=$TAG"
+            echo "name=picr-${TAG#v}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Generate SBOM (SPDX JSON)
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Build source tarball with H4 script
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: tools/release/build.sh "$TAG"
+      - name: Verify tarball checksum
+        working-directory: dist
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+        run: sha256sum --check "$NAME.tar.gz.sha256"
+      - name: Stage SBOM next to tarball
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+        run: mv sbom.spdx.json "dist/$NAME.spdx.json"
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/${{ steps.version.outputs.name }}.tar.gz
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign tarball with cosign (keyless)
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          cosign sign-blob --yes \
+            --bundle "dist/$NAME.tar.gz.sigstore.json" \
+            "dist/$NAME.tar.gz"
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag \
+            --title "$NAME" \
+            --notes "Draft for $TAG. Not published: review the assets, then publish manually." \
+            "dist/$NAME.tar.gz" \
+            "dist/$NAME.tar.gz.sha256" \
+            "dist/$NAME.spdx.json" \
+            "dist/$NAME.tar.gz.sigstore.json"
