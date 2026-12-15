@@ -2382,6 +2382,42 @@
         },
         { "op": "check_pins", "time": 2, "expect": { "pins": {} } }
       ]
+    },
+    {
+      "name": "unobservable_unauthenticated_refused_by_global_floor",
+      "comment": "An unauthenticated unobservable session is level 0, so a global floor above 0 refuses it after the unknown-suite log and before the Unauthenticated stop (rule 8 with rule 1). No TransportUnobserved is emitted on this path and the live pin is neither read nor refreshed.",
+      "policy": {
+        "global_min_pq_level": 1,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 1, "identity_authenticated": false, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Unauthenticated" }
+          ] }
+        },
+        { "op": "check_pins", "time": 2, "expect": { "pins": {
+          "peer-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
+        } } }
+      ]
     }
   ]
 }
