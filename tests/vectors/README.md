@@ -25,6 +25,17 @@ The standard suite table from spec section 3: `version` (the
 its built in table from this file or check against it. The Rust test
 checks it against `SuiteRegistry::standard()` for every 16 bit id.
 
+`tools/check_registry_parity.py` (stdlib only) reads the standard table
+from each core's source with simple regular expressions and compares
+`STANDARD_REGISTRY_VERSION`, every codepoint, name, `pq_level` and
+`hybrid` with this file. On any disagreement it prints a unified diff and
+exits 1. Run `python3 tools/check_registry_parity.py` from the repository
+root; pass a directory as an argument to check a scratch copy. The
+script is not wired into `tools/check_docs.sh`, which only checks
+documentation links. Its unit test is
+`tools/test_check_registry_parity.py`, run with
+`python3 -m unittest discover -s tools -p 'test_*.py'`.
+
 ## offer.json
 
 Two arrays.
