@@ -1,9 +1,10 @@
 # OpenSSF Best Practices: passing-level answers for PICR
 
-Status: working draft prepared on 2026-12-14 from the tree at base
-`d731193`. Every "Met" below cites a file in this repository that was
-checked by reading it. Items marked **Pending** need an action by the
-repository owner, or a branch that is not merged into `main`. Nothing here
+Status: working draft prepared on 2026-12-14 and updated on 2026-12-15
+for the 0.2.0-alpha release-preparation tree (this tree, which is not yet
+merged into `main`). Every "Met" below cites a file in this repository
+that was checked by reading it. Items marked **Pending** need an action
+by the repository owner, or need this tree merged into `main`. Nothing here
 has been submitted to bestpractices.dev. Criterion wording should be
 re-checked against the current OpenSSF criteria before submission; the
 ids below are the ones this document uses.
@@ -17,10 +18,10 @@ criterion is supported; **Pending** = needs owner action or unmerged work;
 | Criterion id | Status | Short reason |
 |---|---|---|
 | repo_public | Met | The GitHub repository is already public (owner's roadmap). |
-| vulnerability_report_private | Pending | The reporting path is documented on the H1 branch; the owner must enable GitHub private reporting. |
-| vulnerability_report_response | Pending | 14-day acknowledgement and 90-day disclosure target are on `swarm/picr-h1-security-contributing`, not `main`. |
+| vulnerability_report_private | Met | GitHub private vulnerability reporting is enabled (owner confirmed); `SECURITY.md` in this tree links it. |
+| vulnerability_report_response | Pending merge | 14-day acknowledgement and 90-day response targets are in `SECURITY.md` in this tree; Met once merged to `main`. |
 | static_analysis | Pending | Linters, cargo-deny and govulncheck (CI `supply-chain` job) and CodeQL run in CI on this tree; Met once it is merged to `main` and the results are reviewed. |
-| test_policy | Pending | The "new behaviour needs a test" rule is on `swarm/picr-h1-security-contributing`, not `main`. |
+| test_policy | Pending merge | The "new behaviour needs a test" rule is in `CONTRIBUTING.md` in this tree; Met once merged to `main`. |
 | release_notes | Met (for prepared alpha) | Curated `0.2.0-alpha` entry; no tag or release exists yet. |
 | repo_track | Met | Changes are tracked in git. |
 | version_unique | Partial | One alpha label is used, but no tag exists. |
@@ -40,10 +41,8 @@ Status: **Met**.
   is outside this repository, so it is cited as the owner's statement, not
   as a file in the tree.
 - The public URL is not in [README.md](../README.md), which has no
-  repository link. The only repository URL found in the tree is on the
-  `swarm/picr-h1-security-contributing` branch: its `SECURITY.md` links
-  `https://github.com/exllamav2/picr/security/advisories/new`. That
-  branch is unmerged, so this document does not add a URL to `main`.
+  repository link. [SECURITY.md](../SECURITY.md) in this tree links
+  `https://github.com/exllamav2/picr/security/advisories/new`.
 - The release checklist still lists "whether and how to make the
   repository public" as an owner decision
   ([docs/release-checklist.md](release-checklist.md)). That decision
@@ -62,34 +61,32 @@ Status: **Met**.
 
 ## vulnerability_report_private
 
-Status: **Pending**.
+Status: **Met**.
 
-- [SECURITY.md](../SECURITY.md), section "Reporting", says suspected
-  vulnerabilities are to be reported "privately through the repository's
-  GitHub Security tab". If no private channel exists, it asks reporters to
-  open a minimal public issue requesting a private contact, without exploit
-  details.
-- The file on `main` does not show that GitHub private vulnerability
-  reporting is enabled. That setting is in the GitHub repository settings
-  and was not verified from this checkout.
-- The H1 branch's `SECURITY.md` names GitHub private vulnerability
-  reporting as the channel, but that branch is unmerged.
-- Needed: the owner enables private vulnerability reporting on GitHub and
-  confirms it works, and the H1 branch is merged. Until then the fallback
-  in `SECURITY.md` on `main` is the only channel.
+- GitHub private vulnerability reporting is enabled on `exllamav2/picr`
+  (confirmed by the owner on 2026-12-15; it is a repository setting, not a
+  file in the tree).
+- [SECURITY.md](../SECURITY.md), section "Reporting", in this tree tells
+  reporters to use it and links
+  `https://github.com/exllamav2/picr/security/advisories/new`. If the
+  channel is ever unavailable, it asks for a minimal public issue
+  requesting a private contact, without exploit details.
+- `main`'s older `SECURITY.md` points at the repository's GitHub Security
+  tab; this tree's wording replaces it on merge.
 
 ## vulnerability_report_response
 
-Status: **Pending merge** of `swarm/picr-h1-security-contributing`.
+Status: **Pending merge**; Met once this tree is merged to `main`.
 
-- `main`'s [SECURITY.md](../SECURITY.md) says there is "no promised
-  response or remediation deadline".
-- `swarm/picr-h1-security-contributing` `SECURITY.md` (checked with
-  `git show`) adds: "PICR acknowledges each report within 14 days. The
-  coordinated disclosure target is 90 days from the report; it is a target
-  for disclosure, not a guaranteed remediation deadline."
-- Needed: merge that branch to `main`. This document does not set the
-  periods; they are the owner's choice in that branch.
+- [SECURITY.md](../SECURITY.md), section "Reporting", in this tree sets
+  the targets: acknowledge a complete report within 14 days, and publish a
+  fix, mitigation, or reasoned non-vulnerability assessment within 90 days.
+  These are volunteer response targets, not a paid service-level
+  commitment.
+- `main`'s older `SECURITY.md` says there is "no promised response or
+  remediation deadline".
+- Needed: merge this tree to `main`. This document does not set the
+  periods; they are the owner's choice.
 
 ## vulnerability_report_process
 
@@ -133,14 +130,14 @@ Automated tests exist for every port:
 
 | Area | Command | Evidence |
 |---|---|---|
-| Rust core | `cargo test --workspace` | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) line 35 |
-| Go core | `go test ./...` | ci.yml line 80 |
-| JavaScript core | `node --test` | ci.yml line 93 |
-| Python core | `python -m unittest discover -s tests -v` | ci.yml line 64 |
-| Go libp2p guard | `go test -race ./...` | ci.yml line 108 |
-| JavaScript libp2p guard | `node --test` | ci.yml line 122 |
-| Differential traces | `../tools/difftest.sh 20 200` | ci.yml line 46 |
-| MITM and interop | `tools/mitm/run.sh`, `tools/interop/run.sh` | ci.yml lines 143-144 |
+| Rust core | `cargo test --workspace` | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) line 71 |
+| Go core | `go test ./...` | ci.yml line 116 |
+| JavaScript core | `node --test` | ci.yml line 129 |
+| Python core and libp2p guard | `python -m unittest discover -s tests -v` | ci.yml lines 100-101 |
+| Go libp2p guard | `go test -race ./...` | ci.yml line 144 |
+| JavaScript libp2p guard | `node --test` | ci.yml line 158 |
+| Differential traces | `../tools/difftest.sh 20 200` | ci.yml line 82 |
+| MITM and interop | `tools/interop/run.sh`, `tools/mitm/run.sh` | ci.yml lines 181-182 |
 
 Test layers and the invariants they check are described in
 [docs/testing.md](testing.md).
@@ -160,21 +157,18 @@ commands listed under `test`.
 
 ## test_policy
 
-Status: **Partial**.
+Status: **Pending merge**; Met once this tree is merged to `main`.
 
-What exists:
-
+- [CONTRIBUTING.md](../CONTRIBUTING.md), section "Test policy", in this
+  tree says new behaviour needs a test, bug fixes should start from a
+  failing test, and a failing test must not be deleted or weakened to make
+  a change pass.
 - [docs/testing.md](testing.md), section "Maintenance rule", says that a
   failing implementation must not be fixed by deleting or weakening its
   negative case, and that behavior changes update the shared oracle and
   every runner in the same change.
-
-Pending merge:
-
-- `swarm/picr-h1-security-contributing` adds the CONTRIBUTING test policy,
-  "new behaviour needs a test". That rule is not on `main`, so
-  [CONTRIBUTING.md](../CONTRIBUTING.md) on `main` has no test policy.
-- Needed: merge that branch to `main`.
+- `main`'s older `CONTRIBUTING.md` has no test policy. Needed: merge this
+  tree to `main`.
 
 ## warnings
 
@@ -182,25 +176,25 @@ Status: **Partial**.
 
 - Rust core and Rust libp2p guard: clippy warnings are errors
   (`-D warnings`) in CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-  lines 34 and 166).
-- Go core and Go libp2p guard: `go vet` runs in CI (lines 79 and 107).
-- Python and JavaScript: no linter or type checker runs in CI on `main`.
-  The libp2p JavaScript job runs `npx tsc -p tsconfig.json --noEmit` (ci.yml
-  line 121), which is a type check of that guard only.
+  lines 70 and 205).
+- Go core and Go libp2p guard: `go vet` runs in CI (lines 115 and 143).
+- Python and JavaScript: no linter runs in CI. The libp2p JavaScript job
+  runs `npx tsc -p tsconfig.json --noEmit` (ci.yml line 157), which is a
+  type check of that guard only.
 
 ## dynamic_analysis
 
 Status: **Partial**.
 
 - Go native fuzzing of `FuzzDecodeOffer` runs in CI for 30 seconds
-  (ci.yml line 81). The target is in
+  (ci.yml line 117). The target is in
   [`impl/picr-go/fuzz_test.go`](../impl/picr-go/fuzz_test.go) line 10.
-- The Go libp2p guard runs under the race detector (ci.yml line 108).
+- The Go libp2p guard runs under the race detector (ci.yml line 144).
 - Rust: [`impl/picr-core/tests/pin_fuzz.rs`](../impl/picr-core/tests/pin_fuzz.rs)
   drives randomized operation sequences. These are generated property
   tests, not coverage-guided fuzzing, and this document does not count
   them as a fuzzer.
-- Rust, Python, and JavaScript have no fuzzing job in CI on `main`.
+- Rust, Python, and JavaScript have no fuzzing job in CI.
 
 ## license_location
 
@@ -214,11 +208,11 @@ contributions are Apache-2.0.
 Status: **Met for the prepared alpha; no release has been published**.
 
 - [CHANGELOG.md](../CHANGELOG.md) has one curated entry for `0.2.0-alpha`
-  (section heading at line 3). It covers changes in functionality, a
-  "Known alpha limits" section (line 164), and the version naming rules
-  (lines 9-17).
+  (section heading at line 30), after an "Unreleased" section. It covers
+  changes in functionality, a "Known alpha limits" section (line 217),
+  and the version naming rules (lines 36-44).
 - The entry is marked as not tagged, pushed, released, or published
-  (lines 5-7). No GitHub release, tag, or registry upload exists. Those are
+  (lines 32-34). No GitHub release, tag, or registry upload exists. Those are
   listed as external actions for the owner in
   [docs/release-checklist.md](release-checklist.md).
 - Needed before a release: the owner tags and publishes, and the
@@ -228,7 +222,7 @@ Status: **Met for the prepared alpha; no release has been published**.
 
 Status: **Partial**. The project uses one alpha label, `0.2.0-alpha`, with
 ecosystem spellings documented in [CHANGELOG.md](../CHANGELOG.md) lines
-9-17 and [docs/release-checklist.md](release-checklist.md). No git tag
+36-44 and [docs/release-checklist.md](release-checklist.md). No git tag
 exists yet, so a version in the release sense is not yet assigned.
 
 ## Not answered in this document
@@ -247,17 +241,18 @@ limited to documentation evidence that was checked against files:
 
 ## Pending items, in one list
 
-1. Owner: enable GitHub private vulnerability reporting
-   (`vulnerability_report_private`).
-2. Merge `swarm/picr-h1-security-contributing` to `main`: the 14-day
-   acknowledgement and 90-day disclosure policy
-   (`vulnerability_report_response`) and the CONTRIBUTING test policy
-   (`test_policy`).
-3. Merge this tree to `main`: CodeQL and the CI `supply-chain` job
-   (cargo-deny, govulncheck) for `static_analysis`, and the CI
-   least-privilege and SHA-pinning changes.
-6. Owner: tag and publish the alpha, attaching release notes
-   (`release_notes`, `version_unique`). A release script is expected on the
-   unmerged branch `swarm/picr-h4-release-script`; that branch's contents
-   were not inspected in this session, so no release script is claimed here.
-   No release workflow is on `main`.
+1. Merge this tree to `main`. That brings the `SECURITY.md` 14-day and
+   90-day response targets (`vulnerability_report_response`), the
+   `CONTRIBUTING.md` test policy (`test_policy`), CodeQL and the CI
+   `supply-chain` job (cargo-deny, govulncheck) for `static_analysis`, the
+   CI least-privilege and SHA-pinning changes, and the release tooling
+   below.
+2. Owner: review CodeQL and supply-chain results once they run on `main`.
+3. Owner: tag and publish the alpha, attaching release notes
+   (`release_notes`, `version_unique`). This tree has the release tooling:
+   [`tools/release/build.sh`](../tools/release/build.sh) builds a
+   deterministic source tarball,
+   [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+   runs on a pushed `v*` tag, and
+   [docs/release-checklist.md](release-checklist.md) lists the steps.
+   Tagging and publishing remain owner actions.
