@@ -43,7 +43,8 @@ The shared `PicrHandle` exposes:
   `binding_expected`;
 - `required_pq_level(peer)` and `binding_expected(peer)` separately;
 - `pin(peer)`, `set_static_pin(peer, level)` and `reset(peer)`;
-- `drain_events()` for the audit trail; and
+- `drain_events()` for the audit trail, and `dropped_events()` for the
+  number of events lost to overflow;
 - `export_pins()` and `restore_pin()` so a host can persist pins.
 
 The default protocol mapping is:
@@ -253,8 +254,14 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
 
 - Pins are process-local unless the host persists values returned by
   `export_pins()` and later calls `restore_pin()`. Audit events are also
-  held in memory until `drain_events()` is called. This crate does not
-  choose a serialization format or storage medium.
+  held in memory until `drain_events()` is called. The queue holds at most
+  `DEFAULT_AUDIT_CAPACITY` (1024) events unless the host sets another bound
+  with `PicrHandle::with_audit_capacity`. When it is full the oldest event
+  is dropped, and `dropped_events()` counts every loss since the handle was
+  created, so a host that never drains cannot grow memory without bound and
+  can detect the loss. Drain at least as often as your session rate
+  requires. This crate does not choose a serialization format or storage
+  medium.
 - The default clock clamps backward movement within this process, but no
   in-process clock can prove monotonic time across restarts. A host that
   persists pins must provide a clock meeting spec section 7.6.
@@ -286,7 +293,7 @@ Test coverage:
 
 | Test | What is real | What is simulated |
 |---|---|---|
-| `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing and the refuse decision | No network I/O |
+| `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
