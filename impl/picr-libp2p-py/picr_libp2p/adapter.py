@@ -65,6 +65,7 @@ import picr
 from picr import Offer, Outcome, Role, Verdict
 
 from .guard import DowngradeGuard
+from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
 
 logger = logging.getLogger(__name__)
@@ -439,11 +440,19 @@ def install(
     connection whose handshake ran without the aioquic group capture is
     closed with DowngradeRefused, whatever the pin state. The default
     accepts it as unobservable, as spec rule 8 allows.
+
+    A repeat install() on the same network with the same guard keeps the
+    strictest setting: require_group_capture is the OR of all calls. A
+    repeat install() with a different guard raises ValueError before the
+    network is changed, since the QUIC hook can only enforce one guard.
     """
     from libp2p.network.swarm import Swarm
 
     if not isinstance(network, Swarm):
         raise TypeError(f"expected a Swarm, got {type(network)!r}")
+    # Checked before the upgrader is swapped, so a refused repeat install
+    # leaves the network exactly as the first install() left it.
+    check_quic_repeat_install(network, guard)
     wrapped = GuardedUpgrader(network.upgrader, guard)
     network.upgrader = wrapped
     wrapped.quic_transports = install_quic_add_conn_hook(

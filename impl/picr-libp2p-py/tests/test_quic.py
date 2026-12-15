@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 import picr
 from picr_libp2p import DowngradeGuard, DowngradeRefused
+from picr_libp2p import adapter as adapter_module
 from picr_libp2p import quic as quic_module
 from picr_libp2p.quic import (
     _aioquic_importable,
@@ -467,6 +468,213 @@ class QuicObservationTest(unittest.TestCase):
         self.assertTrue(conn.closed)
         self.assertEqual(network.added, [])
         self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_repeat_install_ors_require_group_capture(self) -> None:
+        # The second call's require_group_capture=True must stick even
+        # though the first call left it False.
+        conn = FakeQuicConnection(group=None)
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, DowngradeRefused)
+        install_add_conn_hook(
+            network, guard, DowngradeRefused, require_group_capture=True
+        )
+
+        async def scenario():
+            with self.assertRaises(DowngradeRefused):
+                await network.add_conn(conn, direction="inbound")
+
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture",
+            return_value=False,
+        ):
+            run(scenario())
+        self.assertTrue(conn.closed)
+        self.assertEqual(network.added, [])
+
+    def test_repeat_install_never_weakens_require_group_capture(self) -> None:
+        conn = FakeQuicConnection(group=None)
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(
+            network, guard, DowngradeRefused, require_group_capture=True
+        )
+        install_add_conn_hook(network, guard, DowngradeRefused)
+
+        async def scenario():
+            with self.assertRaises(DowngradeRefused):
+                await network.add_conn(conn, direction="inbound")
+
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture",
+            return_value=False,
+        ):
+            run(scenario())
+        self.assertTrue(conn.closed)
+
+    def test_repeat_install_different_guard_raises_and_keeps_hook(self) -> None:
+        network = FakeSwarm()
+        first_guard = DowngradeGuard(clock=lambda: T0)
+        other_guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(network, first_guard, DowngradeRefused)
+        hook = network.add_conn
+        with self.assertRaises(ValueError):
+            install_add_conn_hook(network, other_guard, DowngradeRefused)
+        self.assertIs(network.add_conn, hook)
+
+    def test_install_rejects_different_guard_before_wrapping_upgrader(
+        self,
+    ) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        network.upgrader = object()
+        first_guard = DowngradeGuard(clock=lambda: T0)
+        other_guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            first_upgrader = adapter_module.install(network, first_guard)
+            hook = network.add_conn
+            with self.assertRaises(ValueError):
+                adapter_module.install(network, other_guard)
+        self.assertIs(network.upgrader, first_upgrader)
+        self.assertIs(network.add_conn, hook)
+
+    def test_install_repeat_same_guard_combines_settings(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        network.upgrader = object()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            adapter_module.install(network, guard)
+            adapter_module.install(network, guard, require_group_capture=True)
+        conn = FakeQuicConnection(group=None)
+
+        async def scenario():
+            with self.assertRaises(DowngradeRefused):
+                await network.add_conn(conn, direction="inbound")
+
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture",
+            return_value=False,
+        ):
+            run(scenario())
+        self.assertTrue(conn.closed)
+
+    def test_unrecognised_quic_type_warns_once_and_passes_by_default(
+        self,
+    ) -> None:
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, DowngradeRefused)
+        mystery = QuicLookalike()
+        other = QuicLookalike()
+
+        async def scenario():
+            await network.add_conn(mystery, direction="inbound")
+            await network.add_conn(other, direction="inbound")
+
+        with patch.object(
+            quic_module, "_unrecognised_warned", set()
+        ), patch.object(quic_module.logger, "warning") as warning:
+            run(scenario())
+        self.assertEqual(warning.call_count, 1)
+        self.assertIn("QuicLookalike", warning.call_args.args[1])
+        self.assertEqual(
+            network.added, [(mystery, "inbound"), (other, "inbound")]
+        )
+        self.assertFalse(mystery.closed)
+
+    def test_unrecognised_quic_type_refused_with_require_group_capture(
+        self,
+    ) -> None:
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(
+            network, guard, DowngradeRefused, require_group_capture=True
+        )
+        mystery = QuicLookalike()
+
+        async def scenario():
+            with self.assertRaises(DowngradeRefused):
+                await network.add_conn(mystery, direction="inbound")
+
+        with patch.object(quic_module, "_unrecognised_warned", set()):
+            run(scenario())
+        self.assertTrue(mystery.closed)
+        self.assertEqual(network.added, [])
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_non_quic_type_name_is_not_flagged(self) -> None:
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(
+            network, guard, DowngradeRefused, require_group_capture=True
+        )
+        plain = PlainConnection()
+
+        async def scenario():
+            return await network.add_conn(plain, direction="inbound")
+
+        with patch.object(
+            quic_module, "_unrecognised_warned", set()
+        ), patch.object(quic_module.logger, "warning") as warning:
+            self.assertEqual(run(scenario()), "swarm-conn")
+        warning.assert_not_called()
+        self.assertFalse(plain.closed)
+
+    def test_memo_is_keyed_by_guard_object_not_id(self) -> None:
+        # Simulate an id() collision between two guards. Keyed by id, the
+        # second guard would read the first guard's memoized outcome and
+        # never observe the connection. Keyed by the guard object, it does.
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        first = CountingGuard(clock=lambda: T0)
+        second = CountingGuard(clock=lambda: T0)
+        with patch.object(quic_module, "id", lambda obj: 4242, create=True):
+            run(enforce_connection(conn, first, DowngradeRefused))
+            run(enforce_connection(conn, second, DowngradeRefused))
+        self.assertEqual(first.calls, 1)
+        self.assertEqual(second.calls, 1)
+        self.assertEqual(second.pin("peer-quic", now=T0).level, 3)
+
+
+class QuicLookalike:
+    """Named like a QUIC connection but without the py-libp2p QUIC shape."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def remote_peer_id(self):
+        return "peer-quic"
+
+    async def close(self):
+        self.closed = True
+
+
+class PlainConnection:
+    # Module name without "quic", so the type is not a QUIC lookalike.
+    __module__ = "plain_transport"
+
+    def __init__(self) -> None:
+        self.closed = False
+
+
+def fake_libp2p_swarm_modules():
+    """sys.modules entries so adapter.install() accepts a stand-in Swarm."""
+
+    class Swarm:
+        pass
+
+    swarm_module = types.ModuleType("libp2p.network.swarm")
+    swarm_module.Swarm = Swarm
+    network_module = types.ModuleType("libp2p.network")
+    network_module.swarm = swarm_module
+    libp2p_module = types.ModuleType("libp2p")
+    libp2p_module.network = network_module
+    modules = {
+        "libp2p": libp2p_module,
+        "libp2p.network": network_module,
+        "libp2p.network.swarm": swarm_module,
+    }
+    return modules, Swarm
 
 
 if __name__ == "__main__":

@@ -261,7 +261,9 @@ async def enforce_connection(
         memo = _observed_outcomes.get(connection)
     except TypeError:
         memo = None
-    observed = memo.get(id(guard)) if memo is not None else None
+    # Keyed by the guard object itself, weakly: a dead guard's entry is
+    # dropped, so a recycled id() can never return another guard's outcome.
+    observed = memo.get(guard) if memo is not None else None
     new_observation = observed is None
     if observed is None:
         # The handshake already ran, so record whether capture was in place
@@ -279,13 +281,13 @@ async def enforce_connection(
         # turn one handshake into two pin-store observations. If the
         # connection cannot be weakly referenced it is simply not memoized.
         if memo is None:
-            memo = {}
+            memo = weakref.WeakKeyDictionary()
             try:
                 _observed_outcomes[connection] = memo
             except TypeError:
                 memo = None
         if memo is not None:
-            memo[id(guard)] = observed
+            memo[guard] = observed
     outcome, capture_at_handshake = observed
     if new_observation:
         for event in outcome.events:
@@ -348,6 +350,88 @@ def _install_capture_or_warn() -> bool:
     return False
 
 
+_HOOK_STATE_ATTRIBUTE = "_picr_quic_hook_state"
+_unrecognised_lock = threading.Lock()
+_unrecognised_warned: set = set()
+
+
+class _HookState:
+    """Settings enforced by the single add_conn hook on one network."""
+
+    def __init__(
+        self, guard: DowngradeGuard, require_group_capture: bool
+    ) -> None:
+        self.guard = guard
+        self.require_group_capture = require_group_capture
+
+
+def _existing_hook_state(network: Any) -> Optional[_HookState]:
+    add_conn = getattr(network, "add_conn", None)
+    if not getattr(add_conn, "_picr_quic_wrapped", False):
+        return None
+    return getattr(add_conn, _HOOK_STATE_ATTRIBUTE, None)
+
+
+def check_repeat_install(network: Any, guard: DowngradeGuard) -> None:
+    """Refuse a repeat install() that names a different guard.
+
+    The add_conn hook enforces exactly one guard per network, and the
+    upgrader wrapper from the first install() already feeds that guard. A
+    second guard would be silently ignored for QUIC, so it is an error.
+    Repeating the same guard is accepted; see install_add_conn_hook.
+    """
+    state = _existing_hook_state(network)
+    if state is not None and state.guard is not guard:
+        raise ValueError(
+            "network already has a PICR QUIC hook bound to a different "
+            "DowngradeGuard; a repeat install() must pass the same guard"
+        )
+
+
+def _connection_type_name(connection: Any) -> str:
+    cls = type(connection)
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _looks_like_unrecognised_quic(connection: Any) -> bool:
+    """A connection whose type name says QUIC but has no QUIC shape.
+
+    Such a connection is not observed by the guard: is_quic_connection
+    cannot see the attributes it needs. Warned about once per type.
+    """
+    if is_quic_connection(connection):
+        return False
+    return "quic" in _connection_type_name(connection).lower()
+
+
+async def _handle_unrecognised_quic(
+    connection: Any,
+    require_group_capture: bool,
+    refused_error: type,
+) -> None:
+    type_name = _connection_type_name(connection)
+    with _unrecognised_lock:
+        first_sighting = type_name not in _unrecognised_warned
+        _unrecognised_warned.add(type_name)
+    if first_sighting:
+        logger.warning(
+            "connection type %s looks like QUIC but lacks the expected "
+            "transport attributes; the PICR guard does not observe it",
+            type_name,
+        )
+    if not require_group_capture:
+        return
+    peer = remote_peer_id(connection)
+    peer_str = str(peer) if peer is not None else "unknown"
+    logger.warning(
+        "refusing unrecognised QUIC-shaped session with %s: cannot observe "
+        "it and require_group_capture is set",
+        peer_str,
+    )
+    await close_connection(connection)
+    raise refused_error(peer_str, Outcome(verdict=Verdict.Refuse, events=[]))
+
+
 def install_add_conn_hook(
     network: Any,
     guard: DowngradeGuard,
@@ -372,8 +456,16 @@ def install_add_conn_hook(
     without the capture, so it is judged as unobservable. Later
     handshakes report a group.
 
+    A repeat call on the same network with the same guard keeps the
+    strictest setting: require_group_capture becomes the OR of every call.
+    A repeat call with a different guard raises ValueError (see
+    check_repeat_install). Connections whose type name contains "quic" but
+    lack the QUIC shape are warned about once per type; with
+    require_group_capture they are refused, since they cannot be observed.
+
     Returns the number of registered transports that look like QUIC.
     """
+    check_repeat_install(network, guard)
     quic_transports = _registered_quic_transports(network)
     if quic_transports or _aioquic_importable():
         _install_capture_or_warn()
@@ -381,8 +473,14 @@ def install_add_conn_hook(
     original_add_conn = getattr(network, "add_conn", None)
     if not callable(original_add_conn):
         return quic_transports
-    if getattr(original_add_conn, "_picr_quic_wrapped", False):
+    existing = _existing_hook_state(network)
+    if existing is not None:
+        existing.require_group_capture = (
+            existing.require_group_capture or require_group_capture
+        )
         return quic_transports
+
+    state = _HookState(guard, require_group_capture)
 
     @functools.wraps(original_add_conn)
     async def guarded_add_conn(
@@ -392,17 +490,22 @@ def install_add_conn_hook(
             try:
                 await enforce_connection(
                     muxed_conn,
-                    guard,
+                    state.guard,
                     refused_error,
-                    require_group_capture=require_group_capture,
+                    require_group_capture=state.require_group_capture,
                 )
             finally:
                 # Late registration: capture for later handshakes. This runs
                 # after enforce_connection, which already judged this one.
                 if not _capture_installed:
                     _install_capture_or_warn()
+        elif _looks_like_unrecognised_quic(muxed_conn):
+            await _handle_unrecognised_quic(
+                muxed_conn, state.require_group_capture, refused_error
+            )
         return await original_add_conn(muxed_conn, direction)
 
     guarded_add_conn._picr_quic_wrapped = True  # type: ignore[attr-defined]
+    setattr(guarded_add_conn, _HOOK_STATE_ATTRIBUTE, state)
     network.add_conn = guarded_add_conn
     return quic_transports
