@@ -196,9 +196,15 @@ current design or deployment state:
   alive too long; backwards movement is treated as no time passing. The
   default process-local clocks cannot prove monotonic time across
   restarts.
-- **Store exhaustion.** Identity creation is cheap. Capacity prevents
-  unbounded memory use, but a full store cannot pin new peers. Existing
-  live pins are not evicted.
+- **Decay.** An attacker who can keep strong evidence from completing
+  for `max_age` lets the pin expire. While the pin is live, the default
+  `on_weakened = Refuse` blocks a weakened unbound session. After expiry,
+  an unbound session below the old level is only logged
+  (`PostExpiryBelowPrior`) and nothing is refused.
+- **Store exhaustion.** Identity creation is cheap. Any authenticated,
+  observable session that is evidence (PQ level 1 or above, or bound)
+  creates a record. Capacity prevents unbounded memory use, but a full
+  store cannot pin new peers. Existing live pins are not evicted.
 - **Availability attacks under strict policy.** With learned-weakening
   refusal enabled, as it is by default, an attacker who can keep a peer
   weak can turn a detection event into a connection failure. That is an

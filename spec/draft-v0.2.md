@@ -851,10 +851,12 @@ Known weaknesses:
   for `max_age` lets the pin expire. Default refusal makes the attack
   visible while the pin is live, but after expiry the applicable
   post-expiry findings are logged and nothing is refused.
-- **Filling the store.** libp2p identities are free. A bound
-  classical session creates a binding-only record, so an attacker who
-  completes bound classical PICR sessions under many identities can
-  fill the store and keep new honest peers from being pinned. Live
+- **Filling the store.** libp2p identities are free. Any
+  authenticated, observable session that is evidence (PQ level 1 or
+  above, or bound) creates a record, and a bound classical session
+  creates a binding-only record. An attacker who completes such
+  sessions under many identities can fill the store and keep new
+  honest peers from being pinned. Live
   pins are never evicted, so existing protection is kept. An
   implementation SHOULD NOT rescan a full store on every new peer
   when no record can have expired yet; keeping the earliest possible

@@ -166,6 +166,10 @@ This is early research, and the honest limits matter.
   binding-loss findings are still log-only by default. Pins only track
   `pq_level`, so a move between two suites at the same level is not a
   downgrade finding. Post-expiry findings are best effort.
+- **Decay is not prevented.** An attacker who keeps strong evidence from
+  completing for `max_age` (180 days by default) lets the pin expire.
+  After expiry, an unbound session below the old level is logged as
+  `PostExpiryBelowPrior` but is not refused.
 - **Identity is not post quantum.** libp2p peer IDs are classical
   signatures today. PICR protects key exchange against harvest now,
   decrypt later; it does not make identity post quantum.
