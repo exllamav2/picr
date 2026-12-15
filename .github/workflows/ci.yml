@@ -37,13 +37,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: impl
-      - run: cargo install --locked cargo-deny
+      - run: cargo install --locked cargo-deny --version 0.22.3
       - run: cargo deny check
         working-directory: impl
+      # Scan with the latest patch of a supported Go, not picr-go's go 1.22
+      # floor: govulncheck v1.11.0 needs Go >= 1.26.0 to build and to load
+      # picr-libp2p-go, and Go 1.22's standard library has fixed-upstream
+      # vulnerabilities a supported toolchain does not.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: impl/picr-go/go.mod
-      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+          go-version: "1.26.x"
+          check-latest: true
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: govulncheck ./...
         working-directory: impl/picr-go
