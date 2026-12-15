@@ -9,6 +9,14 @@
   0..0xffff is the codepoint, other numbers are unknown (`null`, level 0),
   and a throwing property read on the `getEphemeralKeyInfo` result is a
   reported-but-unreadable group (`null`, level 0), not unobservable.
+- EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
+  (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
+  not part of draft-v0.2. The offer rides as protobuf field 100 written as
+  an unknown field (no fork, no proto change). Each side verifies the
+  peer's offer inside the handshake. `NoiseConstructor` is unchanged.
+- Known limit: a peer whose protobuf decoder discards unknown fields reads
+  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
+  aborts) are resolved in `spec/bp-t-noise.md`.
 
 ## 0.2.0-alpha — local pre-release preparation
 

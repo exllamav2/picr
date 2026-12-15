@@ -284,6 +284,49 @@ QUIC packets, stream state, or bytes from arriving at the transport before a
 refusal. Operators must not treat `InterceptUpgraded` as a point before all
 wire activity.
 
+## Experimental BP-T Noise profile
+
+`BindNoiseConstructor` is the EXPERIMENTAL, Go-only BP-T profile of
+[spec/bp-t-noise.md](../../spec/bp-t-noise.md). It carries a PICR offer
+in the Noise handshake payload, as protobuf field 100 written as an
+unknown field, and it verifies the peer's offer inside the handshake. It
+is not normative and is not part of draft-v0.2. Use it in place of
+`NoiseConstructor` on the `/noise` arm, and only when both peers run it:
+
+```go
+// Noise runs X25519, so the offer must verify against 0x001d (spec §5.1).
+offer := picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519})
+
+// In the libp2p.New options, in place of picrlibp2p.NoiseConstructor(guard):
+libp2p.Security(noise.ID, picrlibp2p.BindNoiseConstructor(guard, offer)),
+```
+
+- The offer must list `picr.GroupX25519` and use `min_pq_level` 0. A
+  hybrid suite listed before it can make an honest handshake abort
+  (spec §5.1).
+- Each side verifies the peer's offer against the suite that ran. A
+  malformed, duplicate or unverified offer aborts the handshake in every
+  policy mode.
+- A peer that sends no `picr_offer` does not abort the handshake. The
+  session is recorded as unbound, and the pin policy decides (spec §6).
+  Under the default `OnWeakened` of `Refuse`, a learned pin at level 1 or
+  above refuses it. A `BindingLost` refusal needs `OnBindingLost` set to
+  `Refuse`.
+- Early muxer negotiation is kept. The session reports the muxer chosen
+  during the handshake, as in stock Noise.
+
+Interop limits:
+
+- A stock Noise peer sends no `picr_offer`, so a BP-T peer sees it as
+  absent. No test in this repository runs a BP-T peer against a stock
+  Noise peer. The tests pair BP-T with BP-T.
+- A decoder that discards unknown fields cannot carry the offer.
+  js-libp2p's proto decoder skips unknown fields and does not keep them
+  ([015 §3](../../docs/research/015-js-libp2p-integration.md)), so a
+  js-libp2p peer reads a BP-T offer as absent.
+- Rust is unverified. This repository does not check whether
+  rust-libp2p's decoder keeps unknown fields. Do not assume it does.
+
 ## What it cannot see or do
 
 These are protocol and upstream API limits, not implementation choices
@@ -293,12 +336,15 @@ that can be patched around in this module.
 
 Current go-libp2p Noise does not carry a PICR offer in
 `NoiseHandshakePayload`, and neither TCP TLS nor QUIC TLS has a PICR BP-T
-or BP-C profile. This integration never runs `Verify`, so it always reports
-`BindingVerified` as false.
+or BP-C profile. The default `NoiseConstructor`, `TLSConstructor` and the
+QUIC gater never run `Verify`, so they always report `BindingVerified` as
+false. The experimental BP-T Noise profile does run it (see
+[Experimental BP-T Noise profile](#experimental-bp-t-noise-profile)), but
+only between peers that both run it.
 
-Consequences:
+Consequences for the default constructors and the gater:
 
-- No session observed by this integration can set the binding latch.
+- No session observed by those paths can set the binding latch.
   Unless the host restores a binding pin written by some future
   implementation, `BindingExpected` remains false and `BindingLost` cannot
   occur.
@@ -320,7 +366,9 @@ false evidence.
 
 Plain `/noise` is classical X25519 and maps to PQ level 0. With no
 binding, it is not evidence, so a Noise-only deployment never creates a
-learned pin. The real protection in this prototype comes from TCP TLS and
+learned floor. A verified BP-T Noise session does record a binding at
+level 0 (`impl/picr-go/pin.go`, `learn`). The binding is what
+`BindingLost` checks, but level 0 does not raise the floor. The real protection in this prototype comes from TCP TLS and
 the QUIC family. With the Go 1.26 and Go 1.27 toolchains tested here, two
 go-libp2p TLS or QUIC v1 hosts negotiate X25519MLKEM768 (`0x11ec`) by
 default. That is level 3 evidence. A later plain Noise session to the same

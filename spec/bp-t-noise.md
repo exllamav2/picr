@@ -8,6 +8,10 @@ rust-libp2p, go-libp2p, js-libp2p and py-libp2p). Nothing here is
 proposed upstream. Field numbers, placement and encodings may change
 or be dropped without a version bump.
 
+The only implementation is Go: `impl/picr-libp2p-go`, through
+`BindNoiseConstructor`. No other stack implements this profile. It stays
+EXPERIMENTAL and Go-only until Q4 is closed.
+
 Scope: the Noise XX pattern, as used by the `/noise` transport
 (id 0x001d, draft-v0.2 §3). It does not cover TLS, QUIC, WebTransport
 or WebRTC. Draft-v0.2 §6 says a BP-T profile for TLS must define how
@@ -32,6 +36,10 @@ from the notes, not checked against libp2p code.
   §4.3.
 - Absent and malformed binding rules: `spec/draft-v0.2.md` §5 (R3, R4)
   and §7.2 (rules 1, 2 and the findings table).
+- Go implementation: `impl/picr-libp2p-go/bind_codec.go` (carrier and
+  decode), `bind_transport.go` (early-data handler and placement),
+  `bind.go` (verify) and `bind_verify_test.go` (strip, tamper and
+  mismatch cases).
 
 Message numbering: in Noise XX, message 2 is the responder's and
 message 3 is the initiator's (012, "Where the offer can ride").
@@ -76,10 +84,14 @@ Wire tag: field 100, wire type 2 gives the key 100 << 3 | 2 = 802,
 encoded as the varint `a2 06`. The tag of `extensions` (field 4,
 wire type 2) is `22`.
 
-Carrier: the value is the canonical offer bytes of §5, unchanged.
-A zero-change alternative is a proto2 unknown-field carrier
-(014 §3, OQ-G1). Whether this profile uses a typed field or an
-unknown-field carrier is open question Q1.
+Carrier (resolved, Q1): the value is the canonical offer bytes of §5,
+unchanged, carried as a protobuf unknown field of `NoiseExtensions`
+(014 §3, OQ-G1). The Go handler calls `SetUnknown` on go-libp2p's
+generated `pb.NoiseExtensions` (`bind_transport.go`, `Send`) and reads the
+raw unknown bytes back in `Received`. go-libp2p is not forked and the
+proto is not regenerated. The typed field in the block above describes
+the wire format only; no code in this repository declares it. A receiver
+whose decoder discards unknown fields reads the offer as absent (§6, §8).
 
 ## 3. Placement and who sends what
 
@@ -166,6 +178,27 @@ allocating.
 The encoding has no length prefix of its own. The length comes from
 the enclosing protobuf `bytes` field.
 
+### 5.1 Noise suite constraint
+
+Noise XX as used by `/noise` runs X25519 only: suite 0x001d, PQ level 0
+(`impl/picr-libp2p-go/mapping.go`). Verify (§4.1, draft-v0.2 §5)
+therefore needs every honest offer in this profile to meet two
+conditions:
+
+- It lists 0x001d.
+- Its `min_pq_level` is 0. `Expected` takes the larger of the two
+  offers' `min_pq_level` values as the floor (`impl/picr-go/nego.go`).
+  Any floor above 0 excludes 0x001d, so `Expected` can never name it and
+  the honest handshake aborts.
+
+The first suite in the initiator's list that both offers share and the
+registry knows must also be 0x001d. Otherwise `Expected` names a
+different suite, and the handshake aborts with a mismatch. A hybrid
+suite may therefore appear in an offer only after 0x001d, or where the
+peer does not also offer it. The Go tests use `min_pq_level` 0 with
+0x001d in every honest case (`bind_verify_test.go`,
+`bind_transport_test.go`).
+
 ## 6. Absent and malformed states
 
 Two states are distinct and must not be merged.
@@ -175,28 +208,53 @@ has no `picr_offer` in `NoiseExtensions`, or has no `extensions` field
 at all. This is not an error. It is indistinguishable from a legacy
 peer (draft-v0.2 R4), so the host:
 
-- does not abort, in any policy mode;
+- does not abort inside the handshake (`bindEDH.Received` returns nil);
 - records the session with `binding_verified` false;
-- applies the draft-v0.2 §7.2 rules for an unbound session. Rule 2
-  and the findings table give `BindingLost` (log) when the pin
-  recorded a verified binding, and `SuiteWeakened` (refuse) when the
-  session is below the pin level;
+- applies the draft-v0.2 §7.2 rules for an unbound session. Those rules
+  can still refuse the session, in two cases:
+  - `BindingLost` (log by default, refuse under `OnBindingLost` =
+    `Refuse`) when the pin recorded a verified binding;
+  - `SuiteWeakened` (refuse under the default `OnWeakened` = `Refuse`)
+    when the session is below the pin level. A `/noise` session is
+    level 0, so any learned pin at level 1 or above refuses it.
 - makes the state visible in its own log or audit entry. Silence is
   not allowed (R4).
 
-**Malformed (present but invalid).** The field is present but
-`decode` or `validate` fails, for example `n_suites` is 0 (transcript
-note in §7). The host aborts in every policy mode (R4; `offer.rs`,
-`Offer::decode` doc).
+So an absent offer never aborts by itself. It is refused only through
+these findings, applied by the pin store after the handshake
+(`transport.go`).
 
-A repeated `picr_offer` field in one `NoiseExtensions` is not
-specified (Q3).
+**Why an on-path attacker cannot produce `BindingAbsent`.** The
+`picr_offer` sits inside the Noise payload, which the AEAD protects
+(§4.1). Changing one byte of a handshake message makes the peer abort
+(`bind_verify_test.go`, `faultConn`: the tampered message 2 and message
+3 cases). The profile has no separate negotiation step (§3), so no
+message can select a handshake that omits the offer. `BindingAbsent`
+therefore arises only from a peer that does not send `picr_offer`, such
+as a stock Noise or non-BP-T peer.
+
+**Malformed (present but invalid).** The field is present but
+`decode` or `validate` fails, for example `n_suites` is 0 (§7). The
+host aborts in every policy mode (R4; `DecodeOffer` in
+`impl/picr-go/offer.go`). A `picr_offer` or `extensions` field with a
+wire type other than length-delimited is also malformed.
+
+**Present and valid but not verified.** The offer decodes, but
+`VerifyAs` fails against the suite that ran (§5.1). The host aborts in
+every policy mode (`bind.go`, `ErrBindingVerify`).
+
+**Duplicate `picr_offer` (resolved, Q3).** A repeated `picr_offer`, in
+one `NoiseExtensions` or across several field-4 entries, is malformed.
+The handshake aborts. The offer is not taken as last-value-wins
+(`DecodeOfferCarrier` in `bind_codec.go`).
 
 ## 7. Hex transcripts
 
-Both transcripts were written by hand from the encoding in §5, not
-generated by running the code. They have not been checked against a
-test vector (Q4).
+Both transcripts were written by hand from the encoding in §5. The Go
+tests check the exact T1 bytes against the codec (`bind_codec_test.go`,
+`specT1Message2` and `specT1Message3`), and check the absent and
+malformed cases. They are not yet in the shared vectors under
+`tests/vectors/` (Q4).
 
 The transcripts show only the extension bytes. A real
 `NoiseHandshakePayload` also contains `identity_key` (field 1) and
@@ -271,25 +329,36 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   only by the absent-state rules of §6.
 - No TLS or QUIC binding. draft-v0.2 §6 requires a TLS BP-T profile
   to define `expected` separately; this draft does not.
-- Stack support is not present. `docs/integration-guide.md` (Noise
-  rows) records that rust-libp2p, go-libp2p and py-libp2p have no PICR
-  field on `main`. js-libp2p's stock upgrader does not surface
+- Go only. Only `impl/picr-libp2p-go` implements the profile. The
+  upstream stacks carry no PICR field (`docs/integration-guide.md`,
+  Noise rows). js-libp2p's stock upgrader does not surface
   `remoteExtensions` (015 §3).
+- Unknown-field interop. The carrier (§2) needs the receiver to keep
+  field 100. js-libp2p's proto decoder skips unknown fields and does not
+  keep them (015 §3, `proto/payload.ts`), so it reads a BP-T peer's
+  offer as absent (§6). The repository has no check of rust-libp2p's
+  decoder. 012 proposes a typed field and does not say whether the
+  current decoder keeps unknown fields. Treat Rust as unverified.
+- No test here runs a BP-T peer against a stock Noise peer. The Go
+  tests in `bind_transport_test.go` run stock and BP-T pairs in
+  separate handshakes and compare only the muxer outcome. Each handshake
+  pairs two peers of the same kind.
 
 ## 9. Open questions
 
-- **Q1.** Typed `bytes picr_offer = 100`, or an opaque unknown-field
-  carrier (014 §3, OQ-G1)? The typed field needs a regenerated proto
-  in every stack. The carrier needs each stack to preserve unknown
-  fields, which 015 §3 says js-libp2p's proto decoder does not do.
+- **Q1. Resolved.** The carrier is an unknown field, not a typed field
+  (§2). No fork and no proto regeneration. The cost is §8: a decoder
+  that discards unknown fields cannot carry the offer.
 - **Q2.** Is the identity variant of §4.2 wanted? It is a flag day
   and needs a new protocol id. The default variant of §4.1 needs no
   new signature.
-- **Q3.** Duplicate `picr_offer` in one `NoiseExtensions`: reject as
-  malformed, or take the last value? Protobuf decoders differ.
-- **Q4.** Add a test vector for T1 and T2 to the shared vectors before
-  this profile leaves EXPERIMENTAL. The hex here was written by hand
-  and is not checked by any test.
+- **Q3. Resolved.** A duplicate `picr_offer` is malformed and aborts
+  (§6). It is not last-value-wins. The Go codec does this in
+  `DecodeOfferCarrier` (`bind_codec.go`).
+- **Q4.** Add a test vector for T1 and T2 to `tests/vectors/` before
+  this profile leaves EXPERIMENTAL. The Go tests check the T1 bytes,
+  but no shared vector exists yet, so another implementation cannot
+  check them.
 - **Q5.** Is 100 the right number? Check whether protobuf reserves any
   field-number range for private or implementation use before an
   implementation picks one. No such range is cited in this repository,
