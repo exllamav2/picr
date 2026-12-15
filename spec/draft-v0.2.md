@@ -598,6 +598,23 @@ handshake, before any application data, and returns `Accept` or
      time, `suite` null, and `binding_verified` false. It is an
      observation about the transport, not a finding about the peer.
 
+   An unobservable session that carries a non-null `suite` or a true
+   `binding_verified` is malformed. Implementations MUST NOT use such
+   a claim. They SHOULD reject the session input as malformed. Where
+   the API cannot report an error, they MAY instead discard the claim
+   and handle the session as unobservable, with `suite` null and
+   `binding_verified` false.
+
+   *Non-normative note.* The reference cores currently differ on this
+   input. `impl/picr-py` raises `ValueError` when the `Session` is
+   constructed (`pin.py:232-237`). `impl/picr-js` throws `TypeError`
+   from `validateSession`, which `observe` calls (`pin.ts:148-152`,
+   `pin.ts:306`). `impl/picr-go` cannot return an error from `Observe`,
+   so it silently drops `Suite` and `BindingVerified`
+   (`pin.go:383-388`, documented at `pin.go:136-138`). That is the
+   discard option above. The Python and TypeScript cores take the
+   reject option and produce no verdict for such input.
+
    The verdict is `Refuse` exactly when a finding refused: a global
    floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or
    `SuiteUnknown` with `on_unknown_suite` set to `Refuse`. With the
