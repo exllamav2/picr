@@ -11,6 +11,8 @@ package picrlibp2p
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 
@@ -135,14 +137,15 @@ func firstCommonMuxer(initiatorMuxers, responderMuxers []protocol.ID) protocol.I
 // bindNoise is the BP-T Noise sec.SecureTransport. It is wrapped by
 // Transport, which observes the authenticated session.
 type bindNoise struct {
+	id             protocol.ID
 	inner          *noise.Transport
 	guard          *Guard
 	offer          picr.Offer
 	ownMuxers      []protocol.ID
 	offerExtension []byte
-	// suite is the Noise suite that ran, from the guard's mapper. The mapper
-	// is called with a nil connection, which is safe for Noise ids: the
-	// default mapping is fixed by protocol id (mapping.go).
+	// suite is the Noise suite that verify uses, from handshakeSuite (mapping.go).
+	// It needs no connection, so it is safe to read before the handshake. It is
+	// not the guard's mapper, which is called with the session in wrap.
 	suite      picr.SuiteID
 	suiteKnown bool
 	omitOffer  bool
@@ -161,6 +164,10 @@ type bindOptions struct {
 var _ sec.SecureTransport = (*bindNoise)(nil)
 
 func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer, offer picr.Offer, guard *Guard, opts bindOptions) (*bindNoise, error) {
+	// Validate before anything else. The guard is used in every later step.
+	if guard == nil {
+		return nil, errors.New("picr guard must not be nil")
+	}
 	inner, err := noise.New(id, key, muxers)
 	if err != nil {
 		return nil, err
@@ -173,8 +180,9 @@ func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer,
 	for _, m := range muxers {
 		ownMuxers = append(ownMuxers, m.ID)
 	}
-	suite, suiteKnown := guard.mapper(id, nil)
+	suite, suiteKnown := handshakeSuite(id)
 	return &bindNoise{
+		id:             id,
 		inner:          inner,
 		guard:          guard,
 		offer:          offer,
@@ -232,6 +240,16 @@ func (b *bindNoise) newHandler(initiator bool) *bindEDH {
 func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.SecureConn, error) {
 	if err != nil {
 		return nil, err
+	}
+	// The guard resolves the suite from the actual session. If verify ran on a
+	// suite, the session must report the same one, or the handshake is refused.
+	// Otherwise verify and observe could disagree on what was bound.
+	if edh.suiteKnown {
+		observed, known := b.guard.mapper(b.id, sconn)
+		if !known || observed != edh.suite {
+			_ = sconn.Close()
+			return nil, fmt.Errorf("%w: verified suite %#x, session reports %#x (known %t)", ErrBindingSuite, edh.suite, observed, known)
+		}
 	}
 	session := &bindSession{
 		SecureConn: sconn,

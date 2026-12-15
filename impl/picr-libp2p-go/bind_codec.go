@@ -117,15 +117,31 @@ func appendBytesField(dst []byte, num uint64, body []byte) []byte {
 	return append(dst, body...)
 }
 
+// readVarint reads one protobuf varint from buf and returns its value and
+// encoded length. It fails on truncated input and on a non-minimal (overlong)
+// encoding, such as a2 86 00 for 802, which has a redundant final 0x00 byte.
+// Only the canonical encoding is accepted (spec/bp-t-noise.md §2 and §7).
+func readVarint(buf []byte) (uint64, int, error) {
+	value, n := binary.Uvarint(buf)
+	if n <= 0 {
+		return 0, 0, errors.New("truncated varint")
+	}
+	if n > 1 && buf[n-1] == 0 {
+		return 0, 0, errors.New("non-minimal varint")
+	}
+	return value, n, nil
+}
+
 // walkFields calls visit for each top-level field of a protobuf message
 // body. For length-delimited fields, body is the value; for other wire
 // types it is nil. Groups (wire types 3 and 4) and unknown wire types are
-// rejected, so the walker fails closed on framing it cannot skip.
+// rejected, so the walker fails closed on framing it cannot skip. Tags,
+// varint values and lengths must use the canonical encoding.
 func walkFields(buf []byte, visit func(num, wire uint64, body []byte) error) error {
 	for len(buf) > 0 {
-		key, n := binary.Uvarint(buf)
-		if n <= 0 {
-			return errors.New("truncated field tag")
+		key, n, err := readVarint(buf)
+		if err != nil {
+			return fmt.Errorf("field tag: %w", err)
 		}
 		buf = buf[n:]
 		num, wire := key>>3, key&7
@@ -135,9 +151,9 @@ func walkFields(buf []byte, visit func(num, wire uint64, body []byte) error) err
 		var body []byte
 		switch wire {
 		case wireVarint:
-			_, n := binary.Uvarint(buf)
-			if n <= 0 {
-				return errors.New("truncated varint")
+			_, n, err := readVarint(buf)
+			if err != nil {
+				return err
 			}
 			buf = buf[n:]
 		case wireFixed64:
@@ -146,9 +162,9 @@ func walkFields(buf []byte, visit func(num, wire uint64, body []byte) error) err
 			}
 			buf = buf[8:]
 		case wireBytes:
-			length, n := binary.Uvarint(buf)
-			if n <= 0 {
-				return errors.New("truncated length")
+			length, n, err := readVarint(buf)
+			if err != nil {
+				return fmt.Errorf("length: %w", err)
 			}
 			buf = buf[n:]
 			if length > uint64(len(buf)) {

@@ -24,10 +24,17 @@ import (
 // sentinels.
 var ErrBindingVerify = errors.New("picr binding verification failed")
 
+// ErrBindingSuite reports that the suite verify used differs from the suite
+// the guard observes on the session, or that the session reports none. The
+// handshake is refused, so verify and observe never disagree.
+var ErrBindingSuite = errors.New("picr binding suite does not match the session")
+
 // verify runs draft-v0.2 §5 verify for this side on the peer's offer, which
 // bindEDH.Received has just recorded. It returns true only when the check
-// passes. When the suite that ran is unknown to the mapper, it returns false
-// and no error. The session is then unbound, as in draft-v0.2 §7.2 rule 2.
+// passes. When the handshake suite is unknown (handshakeSuite), it returns
+// false and no error. That is the explicit unknown-suite state: the session
+// is not binding-verified, as in draft-v0.2 §7.2 rule 2, and the handshake
+// continues.
 func (e *bindEDH) verify() (bool, error) {
 	if !e.suiteKnown {
 		return false, nil

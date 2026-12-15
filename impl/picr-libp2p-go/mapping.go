@@ -106,6 +106,20 @@ func groupUnobservable(protocolID protocol.ID) bool {
 	return ok && mapping.kind == securityProtocolTLSNegotiatedGroup
 }
 
+// handshakeSuite is the suite that a fixed-mapping protocol id runs, read from
+// the table DefaultSuiteMapper uses. It needs no connection and runs no user
+// code, so the BP-T handler can verify before message 3 (R3). It is unknown for
+// a TLS-negotiated or unlisted id, and verification is then skipped. In wrap,
+// the guard's mapper must report the same suite for the session, or the
+// handshake is refused.
+func handshakeSuite(protocolID protocol.ID) (picr.SuiteID, bool) {
+	mapping, ok := defaultSecurityProtocolMappings[protocolID]
+	if !ok || mapping.kind != securityProtocolFixed {
+		return 0, false
+	}
+	return mapping.suite, true
+}
+
 // DefaultSuiteMapper is the default go-libp2p security protocol mapping.
 // Plain /noise is classical X25519. Only /noise-mlkem768-hfs/0.1.0, the
 // hybrid Noise id named by the spec draft, denotes X25519 plus ML-KEM-768;

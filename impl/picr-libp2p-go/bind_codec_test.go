@@ -208,3 +208,58 @@ func TestEncodeOfferFieldRejectsInvalidOffer(t *testing.T) {
 		t.Fatal("encode min_pq_level 6: no error")
 	}
 }
+
+func TestOfferCarrierRejectsNonMinimalVarints(t *testing.T) {
+	// Each tag, length and varint value must use the canonical (minimal)
+	// encoding. The overlong forms carry a redundant trailing 0x00 byte.
+	const offerBody = "a2 06 08 00 02 03 02 11 ec 00 1d"
+	tests := []struct {
+		name    string
+		payload string
+	}{
+		// 802 is a2 06. a2 86 00 is the same value with a redundant byte.
+		{"overlong picr_offer tag", "22 0c a2 86 00 08 00 02 03 02 11 ec 00 1d"},
+		// Field 4 wire type 2 is 0x22. a2 00 is the same value.
+		{"overlong extensions tag", "a2 00 0b " + offerBody},
+		// Length 11 is 0b. 8b 00 is the same value.
+		{"overlong extensions length", "22 8b 00 " + offerBody},
+		// Field 101 varint, tag a8 06. The overlong a8 86 00 is rejected.
+		{"overlong unknown field tag", "a8 86 00 01"},
+		// Value 1 is 01. 81 00 is the same value.
+		{"overlong unknown varint value", "a8 06 81 00"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := mustHex(t, tc.payload)
+			_, present, err := DecodeOfferCarrier(payload)
+			if err == nil {
+				t.Fatalf("decode %x: no error", payload)
+			}
+			if present {
+				t.Fatalf("decode %x: present set alongside error", payload)
+			}
+			if !errors.Is(err, ErrOfferCarrierMalformed) {
+				t.Fatalf("decode %x: error %v does not wrap ErrOfferCarrierMalformed", payload, err)
+			}
+		})
+	}
+
+	// The canonical multi-byte forms still decode. Field 101 = 128 is 80 01,
+	// and it is skipped as an unknown field.
+	t.Run("canonical multi-byte unknown varint is skipped", func(t *testing.T) {
+		payload := mustHex(t, "22 04 a8 06 80 01")
+		_, present, err := DecodeOfferCarrier(payload)
+		if err != nil {
+			t.Fatalf("decode %x: unexpected error %v", payload, err)
+		}
+		if present {
+			t.Fatalf("decode %x: reported present, want absent", payload)
+		}
+	})
+	t.Run("canonical zero varint value is accepted", func(t *testing.T) {
+		payload := mustHex(t, "a8 06 00")
+		if _, _, err := DecodeOfferCarrier(payload); err != nil {
+			t.Fatalf("decode %x: unexpected error %v", payload, err)
+		}
+	})
+}
