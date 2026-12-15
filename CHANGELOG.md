@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- py-libp2p QUIC: a connection whose TLS group is not recorded while
+  capture is installed is now a reported unknown suite (level 0), refused
+  under a live pin by default. Capture not installed remains unobservable.
+
 ## 0.2.0-alpha — local pre-release preparation
 
 Status: prepared locally on 2026-12-14. This alpha has **not** been

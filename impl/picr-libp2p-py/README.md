@@ -325,8 +325,10 @@ transports differ.
 
 QUIC support is prototype-grade. It depends on process-wide patches to
 private aioquic TLS methods, so another library patch or an aioquic
-upgrade can disable capture; capture failure means an unobservable
-session, not a guess from the offer. Install the guard before starting QUIC
+upgrade can disable capture. If capture is not installed, QUIC sessions
+are unobservable, not a guess from the offer. If capture is installed but
+a connection records no group, that session is an unknown suite (level 0)
+and the default `Refuse` posture refuses it under a live pin. Install the guard before starting QUIC
 listeners or handshakes, and after registering the QUIC transport.
 Only transports registered when `install()` runs enable the hook, and
 existing QUIC connections are not observed retroactively. QUIC
