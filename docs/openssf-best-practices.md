@@ -19,7 +19,7 @@ criterion is supported; **Pending** = needs owner action or unmerged work;
 | repo_public | Met | The GitHub repository is already public (owner's roadmap). |
 | vulnerability_report_private | Pending | The reporting path is documented on the H1 branch; the owner must enable GitHub private reporting. |
 | vulnerability_report_response | Pending | 14-day acknowledgement and 90-day disclosure target are on `swarm/picr-h1-security-contributing`, not `main`. |
-| static_analysis | Pending | Linters run in CI on `main`; CodeQL and cargo-deny/govulncheck are on `swarm/picr-h3-supply-chain-codeql` (in progress). |
+| static_analysis | Pending | Linters, cargo-deny and govulncheck (CI `supply-chain` job) and CodeQL run in CI on this tree; Met once it is merged to `main` and the results are reviewed. |
 | test_policy | Pending | The "new behaviour needs a test" rule is on `swarm/picr-h1-security-contributing`, not `main`. |
 | release_notes | Met (for prepared alpha) | Curated `0.2.0-alpha` entry; no tag or release exists yet. |
 | repo_track | Met | Changes are tracked in git. |
@@ -99,27 +99,31 @@ report contains and what is in and out of scope. Its channel depends on
 
 ## static_analysis
 
-Status: **Partial**.
+Status: **Partial** on `main`; **Met** once this tree is merged.
 
-Analyzers that run on `main` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+Analyzers in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
 
-- Rust: `cargo fmt --all -- --check` (line 33), `cargo clippy --workspace
-  --all-targets -- -D warnings` (line 34), and the same clippy and fmt
-  checks in the `libp2p-rs` job (lines 165-166).
-- Go: `gofmt -l` and `go vet ./...` in the `go` job (lines 78-79) and the
-  `libp2p-go` job (lines 106-107).
+- Rust: `cargo fmt --all -- --check` (line 69), `cargo clippy --workspace
+  --all-targets -- -D warnings` (line 70), and the same fmt and clippy
+  checks in the `libp2p-rs` job (lines 204-205).
+- Go: `gofmt -l` and `go vet ./...` in the `go` job (lines 114-115) and the
+  `libp2p-go` job (lines 142-143).
+- Supply chain, in the `supply-chain` job: `cargo deny check` for the
+  `impl/` Rust workspace (advisories, bans, licenses, sources; config in
+  [`impl/deny.toml`](../impl/deny.toml)), and `govulncheck ./...` for
+  `impl/picr-go` and `impl/picr-libp2p-go` on the latest Go 1.26 patch.
+  Tool versions are pinned (cargo-deny 0.22.3, govulncheck v1.11.0).
 
-These are linters and compiler-style checks. They are not a
-security-focused analyzer for the criterion's purposes.
+Security-focused analysis: CodeQL runs for Go, JavaScript/TypeScript,
+Python and Rust in [`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml)
+on pushes and pull requests to `main` and weekly.
 
-Pending merge:
+Still needed:
 
-- `swarm/picr-h3-supply-chain-codeql` is in progress and will add CodeQL
-  and cargo-deny/govulncheck. None of these are on `main` yet.
-- The CI least-privilege and SHA-pinning changes are on
-  `swarm/picr-h2-ci-least-privilege`, not `main`.
-- Needed: merge the H3 branch to `main`, and confirm the analyzers run in
-  CI and their results are reviewed.
+- Merge this tree to `main` so these jobs run there.
+- Owner: review CodeQL and supply-chain results as they arrive.
+- The separate `impl/picr-libp2p-rs` workspace is not covered by
+  `cargo deny` in CI.
 
 ## test
 
@@ -249,10 +253,9 @@ limited to documentation evidence that was checked against files:
    acknowledgement and 90-day disclosure policy
    (`vulnerability_report_response`) and the CONTRIBUTING test policy
    (`test_policy`).
-3. Merge `swarm/picr-h3-supply-chain-codeql` to `main` once it is complete:
-   CodeQL and cargo-deny/govulncheck (`static_analysis`). The CI
-   least-privilege change is on `swarm/picr-h2-ci-least-privilege`; it is
-   not on `main`.
+3. Merge this tree to `main`: CodeQL and the CI `supply-chain` job
+   (cargo-deny, govulncheck) for `static_analysis`, and the CI
+   least-privilege and SHA-pinning changes.
 6. Owner: tag and publish the alpha, attaching release notes
    (`release_notes`, `version_unique`). A release script is expected on the
    unmerged branch `swarm/picr-h4-release-script`; that branch's contents
