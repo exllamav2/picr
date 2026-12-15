@@ -208,6 +208,13 @@ absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee. When events are dropped, it also cannot claim that every audit
 event was processed before the refusal action, as spec section 7.6 asks.
 
+`guard.Stats()` returns a `GuardStats` copy with `Accepted` and `Refused`
+session counts and one counter per finding kind, plus `TransportUnobserved`.
+The copy is taken under the guard mutex, so its fields describe the same
+sessions. Finding counters count finding events, so one session can increase
+several fields. Counting never changes a verdict, and stats are kept even
+when audit events are dropped.
+
 `TLSConstructor` and `NoiseConstructor` are conveniences for the standard
 transports. For another authenticated transport, construct it and pass it
 to `NewTransport` with the shared guard. WebTransport uses the same gater

@@ -40,6 +40,24 @@ type DialAdvice struct {
 	BindingExpected bool
 }
 
+// GuardStats counts session verdicts and findings seen by a guard. Accepted
+// and Refused count sessions. Each finding field counts finding events, so
+// one session can increase several fields. TransportUnobserved counts
+// unobservable sessions that were accepted without touching the learned
+// record. Stats are not audit events and are never dropped.
+type GuardStats struct {
+	Accepted              uint64
+	Refused               uint64
+	BelowGlobalFloor      uint64
+	BelowStaticPin        uint64
+	SuiteWeakened         uint64
+	SuiteUnknown          uint64
+	BindingLost           uint64
+	PostExpiryBelowPrior  uint64
+	PostExpiryBindingLost uint64
+	TransportUnobserved   uint64
+}
+
 // Guard is shared access to the pin store used by every wrapped security
 // transport. It is safe for concurrent use. The pin store key is peer.ID,
 // which is itself a string type in go-libp2p.
@@ -57,6 +75,7 @@ type Guard struct {
 
 	events        chan picr.AuditEvent[peer.ID]
 	droppedEvents atomic.Uint64
+	stats         GuardStats
 }
 
 // GuardOption configures a Guard at construction time.
@@ -258,6 +277,46 @@ func (g *Guard) DroppedEvents() uint64 {
 	return g.droppedEvents.Load()
 }
 
+// Stats returns a copy of the session and finding counters. The copy is
+// taken under the guard mutex, so all fields describe the same set of
+// observed sessions. Counting never changes a verdict.
+func (g *Guard) Stats() GuardStats {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.stats
+}
+
+func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
+	if outcome.Verdict == picr.VerdictRefuse {
+		s.Refused++
+	} else {
+		s.Accepted++
+	}
+	for _, event := range outcome.Events {
+		switch kind := event.Kind.(type) {
+		case picr.FindingEvent:
+			switch kind.Finding.(type) {
+			case picr.BelowGlobalFloor:
+				s.BelowGlobalFloor++
+			case picr.BelowStaticPin:
+				s.BelowStaticPin++
+			case picr.SuiteWeakened:
+				s.SuiteWeakened++
+			case picr.SuiteUnknown:
+				s.SuiteUnknown++
+			case picr.BindingLost:
+				s.BindingLost++
+			case picr.PostExpiryBelowPrior:
+				s.PostExpiryBelowPrior++
+			case picr.PostExpiryBindingLost:
+				s.PostExpiryBindingLost++
+			}
+		case picr.TransportUnobserved:
+			s.TransportUnobserved++
+		}
+	}
+}
+
 func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
 	unobservable := !known && groupUnobservable(protocolID)
@@ -285,6 +344,7 @@ func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable
 		BindingVerified: false,
 	}
 	outcome := g.store.Observe(peerID, session, g.registry)
+	g.stats.record(outcome)
 	g.enqueueLocked(outcome.Events)
 	return outcome
 }

@@ -1,14 +1,17 @@
 package picrlibp2p
 
 import (
+	"crypto/tls"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 )
 
 const testTime picr.Time = 1_000_000
@@ -443,5 +446,81 @@ func TestRefusedErrorNamesFindings(t *testing.T) {
 		if !strings.Contains(text, part) {
 			t.Fatalf("refusal error %q does not contain %q", text, part)
 		}
+	}
+}
+
+func TestGuardStats(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.OnWeakened = picr.ActionRefuse
+	guard := newTestGuard(t, policy)
+	peerID := randomPeerID(t)
+
+	// Accepted session that creates a hybrid pin.
+	if outcome := observeForTest(guard, peerID, hybridNoiseProtocol); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("hybrid verdict %s; want Accept", outcome.Verdict)
+	}
+	// Refused weakened session after the hybrid pin.
+	if outcome := observeForTest(guard, peerID, plainNoiseProtocol); outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("weakened verdict %s; want Refuse", outcome.Verdict)
+	}
+	want := GuardStats{Accepted: 1, Refused: 1, SuiteWeakened: 1}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats after refusal %+v; want %+v", got, want)
+	}
+
+	// Unreported-group session after a TLS pin is accepted and counted as
+	// unobserved, not as a weakening.
+	tlsPeer := randomPeerID(t)
+	if outcome := guard.observe(newFakeTLSConn(tlsPeer, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("TLS pin verdict %s; want Accept", outcome.Verdict)
+	}
+	if outcome := guard.observe(newFakeTLSConn(tlsPeer, 0), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("unreported group verdict %s; want Accept", outcome.Verdict)
+	}
+	// The unreported group is also flagged SuiteUnknown, which is logged
+	// under the default policy and does not refuse.
+	want = GuardStats{Accepted: 3, Refused: 1, SuiteWeakened: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats after unobserved session %+v; want %+v", got, want)
+	}
+
+	// Counter updates from several goroutines. Peers are created on the
+	// test goroutine because randomPeerID may call t.Fatal.
+	const workers = 8
+	const perWorker = 10
+	peers := make([][]peer.ID, workers)
+	for w := range peers {
+		for i := 0; i < perWorker; i++ {
+			peers[w] = append(peers[w], randomPeerID(t))
+		}
+	}
+	var wg sync.WaitGroup
+	for w := range peers {
+		wg.Add(1)
+		go func(ids []peer.ID) {
+			defer wg.Done()
+			for _, id := range ids {
+				if outcome := observeForTest(guard, id, hybridNoiseProtocol); outcome.Verdict != picr.VerdictAccept {
+					t.Errorf("concurrent hybrid verdict %s; want Accept", outcome.Verdict)
+				}
+				if outcome := observeForTest(guard, id, plainNoiseProtocol); outcome.Verdict != picr.VerdictRefuse {
+					t.Errorf("concurrent weakened verdict %s; want Refuse", outcome.Verdict)
+				}
+				_ = guard.Stats()
+			}
+		}(peers[w])
+	}
+	wg.Wait()
+
+	total := uint64(workers * perWorker)
+	want = GuardStats{
+		Accepted:            3 + total,
+		Refused:             1 + total,
+		SuiteWeakened:       1 + total,
+		SuiteUnknown:        1,
+		TransportUnobserved: 1,
+	}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats after concurrent sessions %+v; want %+v", got, want)
 	}
 }
