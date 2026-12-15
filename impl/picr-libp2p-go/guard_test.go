@@ -396,6 +396,39 @@ func TestResetQueuesAuditEvent(t *testing.T) {
 	}
 }
 
+func TestGuardRejectsUnsetAction(t *testing.T) {
+	unset := map[string]func(*picr.PinPolicy){
+		"on_weakened":      func(p *picr.PinPolicy) { p.OnWeakened = picr.ActionUnset },
+		"on_binding_lost":  func(p *picr.PinPolicy) { p.OnBindingLost = picr.ActionUnset },
+		"on_unknown_suite": func(p *picr.PinPolicy) { p.OnUnknownSuite = picr.ActionUnset },
+	}
+	for name, mutate := range unset {
+		policy := picr.DefaultPinPolicy()
+		mutate(&policy)
+		guard, err := NewGuard(policy, WithClock(func() picr.Time { return testTime }))
+		if guard != nil {
+			t.Fatalf("%s unset: NewGuard returned a guard", name)
+		}
+		if !errors.Is(err, picr.ErrInvalidAction) {
+			t.Fatalf("%s unset: NewGuard error = %v, want picr.ErrInvalidAction", name, err)
+		}
+	}
+
+	literal := picr.PinPolicy{MaxAge: 180 * picr.Day, Capacity: 100_000}
+	if _, err := NewGuard(literal); !errors.Is(err, picr.ErrInvalidAction) {
+		t.Fatalf("zero-value literal: NewGuard error = %v, want picr.ErrInvalidAction", err)
+	}
+
+	for name, policy := range map[string]picr.PinPolicy{
+		"EnforcePolicy":    picr.EnforcePolicy(),
+		"ReportOnlyPolicy": picr.ReportOnlyPolicy(),
+	} {
+		if _, err := NewGuard(policy, WithClock(func() picr.Time { return testTime })); err != nil {
+			t.Fatalf("%s: NewGuard error = %v, want nil", name, err)
+		}
+	}
+}
+
 func TestAuditChannelFullDropsNewEvents(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(1))
 	firstPeer := randomPeerID(t)
