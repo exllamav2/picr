@@ -83,10 +83,18 @@ negotiated group in public post-handshake state. The prototype therefore
 uses process-wide monkeypatches on private aioquic TLS methods and
 records only the group whose key exchange computation succeeds. This is
 negotiated-group capture, not a read of the offered group list, but it
-is not a stable upstream API. If those private methods are absent,
-capture is absent and the QUIC session is unobservable, never a guess
-from the offered list. Other changes to their behavior are
-unsupported prototype risk. See
+is not a stable upstream API. Two cases are kept apart:
+
+- Capture not installed (the private methods are absent, so
+  `install` reports no capture): the runtime cannot report a group, so
+  the QUIC session is unobservable. It is accepted under a pin and never
+  guessed from the offered list.
+- Capture installed but this connection recorded no group: an
+  unexpected reporting gap. The session is a reported but unknown suite
+  (level 0). Under a live pin the default `on_weakened = Refuse` refuses
+  it (`SuiteWeakened`). It is never treated as unobservable.
+
+Other changes to their behavior are unsupported prototype risk. See
 `../../docs/research/016-py-libp2p-quic.md` for exact source citations.
 
 QUIC sessions are reported under the prototype-local guard protocol ids

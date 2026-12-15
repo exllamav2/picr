@@ -11,9 +11,14 @@ aioquic 1.9.3 computes the negotiated TLS group but does not retain it
 in public post-handshake state. The capture below is prototype surgery:
 it records the group whose key exchange computation succeeds, on the
 TLS context performing that handshake. It never reads the offered group
-list. If these private methods are absent, capture degrades to an
-unreadable suite (None), which the pin store treats as unknown. Other
-changes to their behavior are unsupported prototype risk.
+list. Other changes to their behavior are unsupported prototype risk.
+
+Two cases are distinguished. If the capture is not installed (the private
+methods are absent), the runtime cannot report a group, so the session is
+unobservable. If the capture is installed but a connection records no
+group, that is a reporting gap: the session is a reported but unknown
+suite (level 0), which the default policy refuses under a live pin. It is
+never treated as unobservable.
 """
 
 from __future__ import annotations
@@ -65,8 +70,8 @@ def _install_aioquic_group_capture() -> bool:
     """Install the process-wide aioquic group capture once.
 
     Returns False when this aioquic version lacks the private methods
-    the capture relies on. In that case QUIC sessions still run, but the
-    guard sees an unknown suite rather than an offered group.
+    the capture relies on. In that case QUIC sessions still run, but no
+    group is reported, so the guard treats them as unobservable.
     """
     global _capture_installed
     if _capture_installed:
@@ -78,7 +83,8 @@ def _install_aioquic_group_capture() -> bool:
             from aioquic import tls
         except Exception as exc:
             logger.warning(
-                "aioquic is not importable; QUIC suite unreadable: %s", exc
+                "aioquic is not importable; QUIC sessions unobservable: %s",
+                exc,
             )
             return False
 
@@ -93,7 +99,8 @@ def _install_aioquic_group_capture() -> bool:
             original_respond = raw_respond.__func__
         except (AttributeError, KeyError) as exc:
             logger.warning(
-                "aioquic TLS internals changed; QUIC suite unreadable: %s", exc
+                "aioquic TLS internals changed; QUIC sessions unobservable: %s",
+                exc,
             )
             return False
 
@@ -213,6 +220,7 @@ def observe_connection(connection: Any, guard: DowngradeGuard) -> Outcome[str]:
         authenticated,
         False,
         tls_group=negotiated_group(connection),
+        group_capture=_capture_installed,
     )
 
 
@@ -315,7 +323,7 @@ def install_add_conn_hook(
     capture_installed = _install_aioquic_group_capture()
     if not capture_installed:
         logger.warning(
-            "QUIC sessions will be observed with an unreadable suite"
+            "QUIC sessions will be unobservable: no TLS group capture"
         )
 
     original_add_conn = getattr(network, "add_conn", None)

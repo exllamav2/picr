@@ -223,6 +223,7 @@ class DowngradeGuard:
         binding_verified: bool,
         now: Optional[int] = None,
         tls_group: Optional[int] = None,
+        group_capture: bool = False,
     ) -> Outcome[str]:
         """Report one completed handshake, before application data.
 
@@ -234,21 +235,30 @@ class DowngradeGuard:
         carriage, so binding_verified is always False there; it becomes
         meaningful once a transport exposes it.
 
+        group_capture is True when the host has a working per-session
+        group capture installed. Then a per-session protocol with no
+        reported group is a reporting gap: it is a reported but unknown
+        suite (level 0), not unobservable. When False (the default, as
+        for TCP /tls/1.0.0), a missing group means the transport cannot
+        report one at all, so the session is unobservable.
+
         Returns the picr Outcome: a verdict plus the audit events. The
         caller must process the events and close the connection on
         Verdict.Refuse.
         """
         t = self._clock() if now is None else now
         # A per-session protocol (/tls/1.0.0, QUIC) whose negotiated group
-        # was not reported is unobservable: the transport cannot say what
-        # ran, so the session is not evidence about the peer and must not
-        # be refused for the lack of a suite. An unknown protocol id stays
-        # an unknown suite.
+        # cannot be reported at all is unobservable: the transport cannot
+        # say what ran, so the session is not evidence about the peer and
+        # must not be refused for the lack of a suite. When the host can
+        # report, a missing group is unexpected and stays an unknown suite,
+        # which fails closed. An unknown protocol id stays an unknown suite.
         unobservable = (
             protocol_id is not None
             and protocol_id in self.protocol_suites
             and self.protocol_suites[protocol_id] is None
             and tls_group is None
+            and not group_capture
         )
         suite = (
             self.suite_for(protocol_id, tls_group)

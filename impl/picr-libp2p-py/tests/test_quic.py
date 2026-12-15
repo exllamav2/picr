@@ -5,6 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 import picr
 from picr_libp2p import DowngradeGuard, DowngradeRefused
 from picr_libp2p.quic import (
+    enforce_connection,
     install_add_conn_hook,
     is_quic_connection,
     negotiated_group,
@@ -30,6 +32,10 @@ def findings(outcome):
         for e in outcome.events
         if isinstance(e.kind, picr.FindingEvent)
     ]
+
+
+def event_kinds(outcome):
+    return {type(e.kind) for e in outcome.events}
 
 
 class FakeNativeQuic:
@@ -131,13 +137,54 @@ class QuicObservationTest(unittest.TestCase):
         observe_connection(conn, guard)
         self.assertIsNone(guard.pin("fallback-peer", now=T0))
 
-    def test_observe_unreadable_group_is_unknown(self) -> None:
+    def test_observe_unreadable_group_with_capture_is_unknown(self) -> None:
         conn = FakeQuicConnection(group=None)
         guard = DowngradeGuard(clock=lambda: T0)
-        outcome = observe_connection(conn, guard)
+        with patch("picr_libp2p.quic._capture_installed", True):
+            outcome = observe_connection(conn, guard)
         kinds = {type(f) for f in findings(outcome)}
         self.assertIn(picr.SuiteUnknown, kinds)
         self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_observe_unreadable_group_without_capture_is_unobservable(
+        self,
+    ) -> None:
+        conn = FakeQuicConnection(group=None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", False):
+            outcome = observe_connection(conn, guard)
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_unreadable_group_after_pin_without_capture_accepts(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", True):
+            observe_connection(
+                FakeQuicConnection(group=X25519_MLKEM768), guard
+            )
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+        conn = FakeQuicConnection(group=None)
+        with patch("picr_libp2p.quic._capture_installed", False):
+            outcome = observe_connection(conn, guard)
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
+        kinds = {type(f) for f in findings(outcome)}
+        self.assertNotIn(picr.SuiteWeakened, kinds)
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+
+    def test_unreadable_group_after_pin_with_capture_refuses(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", True):
+            observe_connection(
+                FakeQuicConnection(group=X25519_MLKEM768), guard
+            )
+            self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+            conn = FakeQuicConnection(group=None)
+            with self.assertRaises(DowngradeRefused):
+                run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertTrue(conn.closed)
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
 
     def test_refusal_closes_before_add_conn(self) -> None:
         conn = FakeQuicConnection(group=X25519)
