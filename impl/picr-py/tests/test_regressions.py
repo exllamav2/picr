@@ -1073,5 +1073,61 @@ class UnobservableTests(unittest.TestCase):
             )
 
 
+class NegoPrecedenceTests(unittest.TestCase):
+    """A malformed offer is reported by role, and with both offers
+    malformed the initiator's error comes first (impl/picr-core/src/nego.rs
+    `expected`)."""
+
+    STALE = picr.PICR_VERSION - 1
+    FUTURE = picr.PICR_VERSION + 1
+
+    def offer(self, version: int, suites: List[int]) -> picr.Offer:
+        return picr.Offer(picr_version=version, min_pq_level=0, suites=suites)
+
+    def test_unsupported_initiator_version_is_reported(self) -> None:
+        reg = registry()
+        bad_i = self.offer(self.STALE, [HYBRID3])
+        good_r = picr.Offer.new(0, [HYBRID3])
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.expected(bad_i, good_r, reg)
+        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertEqual(cm.exception.error.version, self.STALE)
+        with self.assertRaises(picr.InitiatorMalformed):
+            picr.verify(bad_i, good_r, HYBRID3, reg)
+
+    def test_unsupported_responder_version_is_reported(self) -> None:
+        reg = registry()
+        good_i = picr.Offer.new(0, [HYBRID3])
+        bad_r = self.offer(self.FUTURE, [HYBRID3])
+        with self.assertRaises(picr.ResponderMalformed) as cm:
+            picr.expected(good_i, bad_r, reg)
+        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertEqual(cm.exception.error.version, self.FUTURE)
+        with self.assertRaises(picr.ResponderMalformed):
+            picr.verify(good_i, bad_r, HYBRID3, reg)
+
+    def test_both_malformed_reports_initiator_first(self) -> None:
+        reg = registry()
+        bad_i = self.offer(self.STALE, [HYBRID3])
+        bad_r = picr.Offer.new(0, [])  # NoSuites on the responder side
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.expected(bad_i, bad_r, reg)
+        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        with self.assertRaises(picr.InitiatorMalformed):
+            picr.verify(bad_i, bad_r, HYBRID3, reg)
+
+    def test_both_malformed_precedence_holds_through_verify_as(self) -> None:
+        reg = registry()
+        bad_i = self.offer(self.STALE, [HYBRID3])
+        bad_r = self.offer(self.FUTURE, [HYBRID3])
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.verify_as(Role.Initiator, bad_i, bad_r, HYBRID3, reg)
+        self.assertEqual(cm.exception.error.version, self.STALE)
+        # Responder is the local side: local is bad_r, remote is bad_i.
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.verify_as(Role.Responder, bad_r, bad_i, HYBRID3, reg)
+        self.assertEqual(cm.exception.error.version, self.STALE)
+
+
 if __name__ == "__main__":
     unittest.main()
