@@ -6,6 +6,8 @@ security upgrade. It implements the cross-session half of PICR from
 the highest post-quantum level that peer has actually run with us, then
 log or refuse a later session below that floor.
 
+Status: prototype. It has had no independent security review.
+
 This crate is a standalone Cargo workspace. It depends on
 `impl/picr-core` by path and on the crates.io `libp2p` crate. It is not a
 member of the workspace in `impl/Cargo.toml`, so the main workspace and

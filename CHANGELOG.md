@@ -18,13 +18,19 @@ package release versions.
 
 ### Security posture
 
-- All four cores default `on_weakened` to `Refuse`: once an authenticated
+- The default `PinPolicy` in each core sets `on_weakened` to `Refuse`
+  (Rust `PinPolicy::default()`, Go `DefaultPinPolicy()`, Python
+  `PinPolicy()`, TypeScript `defaultPinPolicy()`): once an authenticated
   peer has a live learned pin, later measurable evidence below that pin is
   refused by default rather than only reported.
 - `Log` remains an explicit measurement/migration opt-out for learned-pin
-  weakening. Unknown-suite and binding-loss findings remain log-only by
-  default, static pins and nonzero global floors always refuse, and
-  post-expiry findings remain best-effort audit rather than enforcement.
+  weakening. Binding-loss findings are log-only by default. A reported
+  suite the registry does not know counts as level 0 and is refused as
+  weakened against a live pin. An unreported group from an unobservable
+  transport class is not refused as weakened and never creates or raises a
+  pin. All four cores implement this. Static pins
+  and nonzero global floors always refuse, and post-expiry findings remain
+  best-effort audit rather than enforcement.
 - The security documentation now states the boundary explicitly: PICR is
   detect-on-change/TOFU for the deployed guards. First contact with a
   peer that honestly lacks hybrid support is indistinguishable from a

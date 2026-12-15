@@ -1,13 +1,18 @@
 # picr-libp2p-py
 
-A prototype downgrade guard for py-libp2p, built on the `picr` package
+An experimental downgrade guard for py-libp2p, built on the `picr` package
 (`impl/picr-py`). It implements the cross-session half of PICR (spec
 draft v0.2 section 7): for each authenticated peer ID it remembers the
 highest post-quantum level that peer has actually run with us, and
 whether it has ever bound its offer into the handshake. A later unbound
-session below the learned level is refused by default; binding-loss and
-unknown-suite findings are logged unless their separate policy actions
-are tightened.
+session below the learned level is refused by default. A reported suite
+the registry does not know counts as level 0, so it is refused as weakened
+against a live pin under the default policy; its `SuiteUnknown` finding is
+logged unless `on_unknown_suite` is tightened. Binding-loss findings are
+logged unless `on_binding_lost` is tightened. A group the transport cannot
+report at all (a QUIC or `/tls/1.0.0` session with no group reported) is unobservable: it is
+not refused as weakened, never creates or raises a pin, and still fails a
+static pin or the global floor.
 
 The guard is pure picr plus a protocol-id mapping; it does not import
 libp2p. The py-libp2p wrappers live in `picr_libp2p/adapter.py` and
@@ -293,10 +298,11 @@ or unbound sessions to the same peer are findings.
 
 ## Limits
 
-A live pinned peer that weakens is refused by default; measurement-first
-deployments can explicitly select `PinPolicy(on_weakened=Action.Log)`.
-Unknown-suite and binding-loss findings remain log-only unless separately
-configured. First contact is unprotected by construction. Pins live in
+A live pinned peer that weakens is refused by default, including a reported
+unknown suite (level 0); measurement-first deployments can explicitly
+select `PinPolicy(on_weakened=Action.Log)`. Binding-loss findings remain
+log-only unless separately configured, and an unobservable session is not
+refused as weakened (see the top of this file). First contact is unprotected by construction. Pins live in
 memory; persist them with `export_pins`/`restore_pin` or protection
 ends at restart. The default clock clamps backwards steps of the system
 clock within one process; a host that persists pins must also supply a

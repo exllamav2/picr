@@ -8,6 +8,8 @@ authenticated peer identity, remember the highest post-quantum level that
 peer has actually run with us, then log or refuse a later session below
 that floor.
 
+Status: experimental. It is not a supported security product.
+
 The package uses `impl/picr-js` through the relative `file:../picr-js`
 dependency. That keeps local `npm ci` reproducible before `picr-js` is
 published; it is not publishable dependency wiring and must be rewritten

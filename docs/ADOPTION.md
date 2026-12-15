@@ -156,6 +156,29 @@ A conservative adoption sequence is:
    persistence, and an uncovered transport. [`tools/mitm`](../tools/mitm/README.md) shows
    the active-downgrade proof shape used by this repository.
 
+## Rolling back a fleet change
+
+A fleet-wide change to the reported group can look like a downgrade to the
+pins. For example, `GODEBUG=tlsmlkem=0` on Go hosts disables the default
+hybrid groups (see [the integration guide](integration-guide.md), section
+6). Hosts that already pinned a hybrid level then see classical sessions as
+weakened. Under the default `on_weakened = Refuse`, each host whose store
+holds such a pin refuses those sessions, and refused sessions do not refresh
+the pin. Without intervention the refusals last until each pin expires,
+which is up to `max_age` (180 days by default) after its last accepted
+session.
+
+Recover in this order:
+
+1. Revert the group setting (for example, remove `GODEBUG=tlsmlkem=0`) and
+   roll the hosts back. Accepted hybrid sessions clear the refusals and
+   refresh the pins.
+2. If the classical setting must stay for now, set `on_weakened = Log` on
+   the affected hosts while the fleet converges, and restore `Refuse`
+   afterwards. Log mode records `SuiteWeakened` instead of refusing.
+3. For one peer that must reconnect immediately, reset its pin after
+   verifying it out of band, as the integration guide describes.
+
 ## Reproduce the active downgrade proof
 
 Before choosing the enforcement or measurement posture for an integration,

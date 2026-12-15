@@ -56,7 +56,10 @@ use picr_core::*;
 // Startup, once: the shared suite table. SuiteRegistry::standard_with
 // adds private use entries for experiments.
 let reg = SuiteRegistry::standard();
-let mut pins = PinStore::new(PinPolicy::default()).expect("valid policy");
+// First rollout: report-only. A live learned pin's weakening is logged
+// (SuiteWeakened), not refused. Global floors and static pins still refuse.
+let policy = PinPolicy { on_weakened: Action::Log, ..PinPolicy::default() };
+let mut pins = PinStore::new(policy).expect("valid policy");
 
 // The local offer: the suites this transport actually proposes on the
 // wire, most preferred first.
@@ -97,10 +100,11 @@ integer):
 
 ```python
 import picr
-from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group, verify_as
+from picr import Action, Offer, PinPolicy, PinStore, Role, Session, Verdict, group, verify_as
 
 reg = picr.SuiteRegistry.standard()
-pins = PinStore(PinPolicy())
+# Enforce: a live learned pin refuses a weakened unbound session (the default).
+pins = PinStore(PinPolicy(on_weakened=Action.Refuse))
 
 my_suites = [group.X25519_MLKEM768, group.X25519]
 assert reg.check_own_offer(my_suites) is None
@@ -126,6 +130,29 @@ for ev in out.events:
 if out.verdict is Verdict.Refuse:
     close_connection()
 ```
+
+**Lockout under enforce.** With `on_weakened = Refuse`, once a peer has a
+live pin, a later unbound session below the pinned level is refused and the
+host closes the connection. A bound, verified session below the pin is
+accepted, because both offers were authenticated. A refused session changes
+nothing, so it does not refresh the pin. An honest peer whose transport
+moved to a weaker group therefore stays refused until its pin expires after
+`max_age` (180 days by default) or an operator resets it.
+
+**Reset steps.** Reset only after verifying the peer out of band.
+
+1. Call the reset method on the store that holds the pin. Rust
+   `PinStore::reset(&peer, now)`, Python `PinStore.reset(peer, now)`, Go
+   `PinStore.Reset(peer, now)`, TypeScript `PinStore.reset(peer, now)`.
+   Through the libp2p guards: Rust `PicrHandle::reset(&peer_id)`, Go
+   `Guard.Reset(peerID)`, Python `guard.reset(peer_id)`, js-libp2p
+   `guard.reset(peer)`. Each returns the `Reset` audit event, or reports that
+   there was no record.
+2. Persist that audit event like any other event.
+3. Persist the store again, so the reset survives a restart: Rust `iter` and
+   `restore`, or Python `export_pins` and `restore_pin` on the libp2p guard.
+
+Static pins are configuration and survive a reset.
 
 The equivalent Go (`impl/picr-go`; `PinStore` is generic over the peer
 identity type `K` and is not internally synchronized, so `Observe`

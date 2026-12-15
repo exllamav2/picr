@@ -8,6 +8,8 @@ section 7: for each authenticated peer identity, remember the highest
 post-quantum level that peer has actually run with us, then log or refuse
 a later session below that floor.
 
+Status: prototype. It has had no independent security review.
+
 This is a standalone Go module. Its `require` records the intended
 `v0.2.0-alpha` core module. For local development only, a `replace`
 directive points that requirement at `../picr-go`; the Go tool ignores
