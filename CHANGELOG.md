@@ -103,6 +103,16 @@ package release versions.
   learned pins. Go also has a real QUIC-learned-pin followed by TCP
   fallback test covering default refusal, hybrid-TLS acceptance, and the
   explicit log-only opt-out.
+- The py-libp2p guard always wraps `Swarm.add_conn`, so a QUIC transport
+  registered after `install()` is observed like one registered before it.
+  The aioquic group capture is installed at `install()` whenever aioquic
+  is importable. Only when aioquic is not importable at that point is the
+  capture attempted on the first QUIC connection, and that connection's
+  handshake, which already ran without capture, is judged unobservable.
+- Opt-in `install(..., require_group_capture=True)` on py-libp2p closes any
+  QUIC connection whose handshake ran without the group capture, whatever
+  the pin state. The default (`False`) accepts such sessions as
+  unobservable.
 - TLS group coverage includes the TLS 1.3 brainpool groups, remaining
   draft hybrid ids, exact rustls-style capitalization aliases, and
   negative near-miss spellings. These rows improve audit precision;
