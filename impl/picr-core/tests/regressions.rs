@@ -1345,3 +1345,70 @@ fn pin_policy_defaults_match_spec_reference_table() {
     assert_eq!(policy.max_age, 180 * DAY);
     assert_eq!(policy.capacity, 100_000);
 }
+
+fn offer_with_version(picr_version: u16, min_pq_level: u8, suites: Vec<SuiteId>) -> Offer {
+    Offer {
+        picr_version,
+        min_pq_level,
+        suites,
+    }
+}
+
+// Negotiation names the malformed side and the version it rejected.
+#[test]
+fn unsupported_version_is_reported_per_side() {
+    let reg = registry();
+    let valid = Offer::new(0, vec![HYBRID3, HYBRID1]);
+    let stale = offer_with_version(PICR_VERSION - 1, 0, vec![HYBRID3, HYBRID1]);
+    let future = offer_with_version(PICR_VERSION + 1, 0, vec![HYBRID3, HYBRID1]);
+
+    assert_eq!(
+        expected(&stale, &valid, &reg),
+        Err(NegoError::InitiatorMalformed(
+            OfferError::UnsupportedVersion(PICR_VERSION - 1)
+        ))
+    );
+    assert_eq!(
+        expected(&valid, &future, &reg),
+        Err(NegoError::ResponderMalformed(
+            OfferError::UnsupportedVersion(PICR_VERSION + 1)
+        ))
+    );
+}
+
+// With both offers malformed the initiator is reported first, whichever
+// role the caller played.
+#[test]
+fn both_offers_unsupported_version_reports_initiator_first() {
+    let reg = registry();
+    let initiator = offer_with_version(PICR_VERSION - 1, 0, vec![HYBRID3]);
+    let responder = offer_with_version(PICR_VERSION + 1, 0, vec![HYBRID3]);
+
+    let want = NegoError::InitiatorMalformed(OfferError::UnsupportedVersion(PICR_VERSION - 1));
+    assert_eq!(expected(&initiator, &responder, &reg), Err(want.clone()));
+    assert_eq!(
+        verify_as(Role::Initiator, &initiator, &responder, HYBRID3, &reg),
+        Err(want.clone())
+    );
+    assert_eq!(
+        verify_as(Role::Responder, &responder, &initiator, HYBRID3, &reg),
+        Err(want)
+    );
+}
+
+// The version check runs before the other structural checks, so a bad
+// version is reported even when the suite list is empty and the floor is
+// out of range.
+#[test]
+fn unsupported_version_precedes_other_offer_checks() {
+    let reg = registry();
+    let initiator = offer_with_version(PICR_VERSION + 1, 9, vec![]);
+    let responder = Offer::new(0, vec![HYBRID3]);
+
+    assert_eq!(
+        expected(&initiator, &responder, &reg),
+        Err(NegoError::InitiatorMalformed(
+            OfferError::UnsupportedVersion(PICR_VERSION + 1)
+        ))
+    );
+}
