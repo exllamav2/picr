@@ -166,6 +166,35 @@ test("TLS throwing property read on the ephemeral report is reported, not unobse
   assert.equal(tlsGroupSuite(throwingSize), null);
 });
 
+test("TLS non-string non-number negotiated group is a report (null), not unobservable", () => {
+  const peer = fakePeer("peer");
+  // Object and boolean reports must not fall through to getEphemeralKeyInfo,
+  // which could otherwise yield UNOBSERVABLE.
+  for (const value of [{}, { name: "x25519" }, true, false, 0n]) {
+    const reported = fakeSecured(peer, {
+      getNegotiatedGroup: () => value,
+      getEphemeralKeyInfo: () => null,
+    });
+    assert.equal(tlsGroupSuite(reported), null, `negotiated group ${String(value)}`);
+  }
+});
+
+test("TLS undefined or null negotiated group falls through to getEphemeralKeyInfo", () => {
+  const peer = fakePeer("peer");
+  for (const value of [undefined, null]) {
+    const silent = fakeSecured(peer, {
+      getNegotiatedGroup: () => value,
+      getEphemeralKeyInfo: () => null,
+    });
+    assert.equal(tlsGroupSuite(silent), UNOBSERVABLE, `negotiated group ${String(value)}`);
+    const fallback = fakeSecured(peer, {
+      getNegotiatedGroup: () => value,
+      getEphemeralKeyInfo: () => ({ type: "TLSGroup", name: "x25519" }),
+    });
+    assert.equal(tlsGroupSuite(fallback), GROUP.X25519, `negotiated group ${String(value)}`);
+  }
+});
+
 test("TLS getEphemeralKeyInfo that returns undefined is unobservable", () => {
   const peer = fakePeer("peer");
   const undefinedInfo = fakeSecured(peer, { getEphemeralKeyInfo: () => undefined });

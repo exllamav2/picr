@@ -151,6 +151,10 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
     if (typeof negotiated === "number") {
       return tlsGroupNumberToSuite(negotiated);
     }
+    // Any other reported value (object, boolean, ...) is still a report.
+    if (negotiated !== undefined && negotiated !== null) {
+      return null;
+    }
   }
 
   if (typeof socket.getEphemeralKeyInfo !== "function") {
