@@ -100,19 +100,27 @@ const FFDHE_BY_SIZE: ReadonlyMap<number, SuiteId> = new Map<number, SuiteId>([
   [8192, 0x0104],
 ]);
 
+/** A numeric group report is a 16-bit TLS group codepoint, used as the suite. */
+function tlsGroupNumberToSuite(value: number): SuiteId | null {
+  return Number.isInteger(value) && value >= 0 && value <= 0xffff ? value : null;
+}
+
 /**
  * Read the negotiated TLS group of one connection.
  *
  * Returns `UNOBSERVABLE` only when the runtime cannot report a group for
  * this connection at all: there is no TLS socket, the socket has no
  * reporting method, a reporting method throws, or `getEphemeralKeyInfo`
- * returns `null` (Node 26 returns `null` on every server-side socket, so
- * inbound TLS is unobservable).
+ * returns `null` or `undefined` (Node 26 returns `null` on every server-side
+ * socket, so inbound TLS is unobservable).
  *
- * Any object returned by `getEphemeralKeyInfo` is a report from the TLS
- * stack, so the result is a suite or `null` (an unknown reported suite,
- * level 0), never `UNOBSERVABLE`. This matters because the remote side
- * chooses the group: Node reports a finite-field group as
+ * Any value reported by `getNegotiatedGroup` or any object returned by
+ * `getEphemeralKeyInfo` is a report from the TLS stack, so the result is a
+ * suite or `null` (an unknown reported suite, level 0), never `UNOBSERVABLE`.
+ * A numeric `getNegotiatedGroup` value in 0..0xffff is the codepoint itself.
+ * A throwing property read on the `getEphemeralKeyInfo` result is a
+ * reported-but-unreadable group, so it is `null` too. This matters because
+ * the remote side chooses the group: Node reports a finite-field group as
  * `{ type: "DH", size }` with no name, and a non-ephemeral (PSK-only)
  * exchange as `{}`. Treating those as unobservable would let the remote
  * side dodge a learned pin by picking such a group.
@@ -140,6 +148,9 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
     if (typeof negotiated === "string") {
       return tlsGroupNameToSuite(negotiated);
     }
+    if (typeof negotiated === "number") {
+      return tlsGroupNumberToSuite(negotiated);
+    }
   }
 
   if (typeof socket.getEphemeralKeyInfo !== "function") {
@@ -157,14 +168,19 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
   if (typeof info !== "object") {
     return null;
   }
-  const report = info as { name?: unknown; type?: unknown; size?: unknown };
-  if (typeof report.name === "string") {
-    return tlsGroupNameToSuite(report.name);
+  try {
+    const report = info as { name?: unknown; type?: unknown; size?: unknown };
+    if (typeof report.name === "string") {
+      return tlsGroupNameToSuite(report.name);
+    }
+    if (report.type === "DH" && typeof report.size === "number") {
+      return FFDHE_BY_SIZE.get(report.size) ?? null;
+    }
+    return null;
+  } catch {
+    // A throwing getter on a reported object is still a report, not silence.
+    return null;
   }
-  if (report.type === "DH" && typeof report.size === "number") {
-    return FFDHE_BY_SIZE.get(report.size) ?? null;
-  }
-  return null;
 }
 
 /**

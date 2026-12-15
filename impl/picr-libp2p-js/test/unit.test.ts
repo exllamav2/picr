@@ -110,6 +110,90 @@ test("TLS group extraction maps Node client names and handles server silence", (
   assert.equal(tlsGroupSuite(newerNode), GROUP.X25519);
 });
 
+test("TLS numeric negotiated group is the codepoint itself, not a name", () => {
+  const peer = fakePeer("peer");
+  const hybrid = fakeSecured(peer, { getNegotiatedGroup: () => 0x11ec });
+  assert.equal(tlsGroupSuite(hybrid), GROUP.X25519_MLKEM768);
+  const ffdhe = fakeSecured(peer, { getNegotiatedGroup: () => 0x0100 });
+  assert.equal(tlsGroupSuite(ffdhe), 0x0100);
+  const top = fakeSecured(peer, { getNegotiatedGroup: () => 0xffff });
+  assert.equal(tlsGroupSuite(top), 0xffff);
+
+  // A numeric report wins over getEphemeralKeyInfo, like a string report.
+  const numericOverPrivate = fakeSecured(peer, {
+    getNegotiatedGroup: () => 0x001d,
+    getEphemeralKeyInfo: () => ({ type: "TLSGroup", name: "X25519MLKEM768" }),
+  });
+  assert.equal(tlsGroupSuite(numericOverPrivate), GROUP.X25519);
+
+  // Outside 0..0xffff, or not an integer: reported but unknown, so null.
+  for (const value of [-1, 0x10000, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const bad = fakeSecured(peer, { getNegotiatedGroup: () => value });
+    assert.equal(tlsGroupSuite(bad), null, `numeric group ${value}`);
+  }
+});
+
+test("TLS throwing property read on the ephemeral report is reported, not unobservable", () => {
+  const peer = fakePeer("peer");
+  const throwingName = fakeSecured(peer, {
+    getEphemeralKeyInfo: () => ({
+      type: "TLSGroup",
+      get name(): string {
+        throw new Error("name getter failed");
+      },
+    }),
+  });
+  assert.equal(tlsGroupSuite(throwingName), null);
+
+  const throwingType = fakeSecured(peer, {
+    getEphemeralKeyInfo: () => ({
+      get type(): string {
+        throw new Error("type getter failed");
+      },
+      size: 2048,
+    }),
+  });
+  assert.equal(tlsGroupSuite(throwingType), null);
+
+  const throwingSize = fakeSecured(peer, {
+    getEphemeralKeyInfo: () => ({
+      type: "DH",
+      get size(): number {
+        throw new Error("size getter failed");
+      },
+    }),
+  });
+  assert.equal(tlsGroupSuite(throwingSize), null);
+});
+
+test("TLS getEphemeralKeyInfo that returns undefined is unobservable", () => {
+  const peer = fakePeer("peer");
+  const undefinedInfo = fakeSecured(peer, { getEphemeralKeyInfo: () => undefined });
+  assert.equal(tlsGroupSuite(undefinedInfo), UNOBSERVABLE);
+});
+
+test("pinned peer, outbound TLS with a throwing group getter: refused, not accepted as unobserved", () => {
+  let now = 1_000n;
+  const guard = new Guard(defaultPinPolicy(), { clock: () => now });
+  const peer = fakePeer("tls-throwing-getter");
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  assert.equal(guard.pin(peer)?.level, 3);
+
+  now += 1n;
+  const throwing = fakeSecured(peer, {
+    getEphemeralKeyInfo: () => ({
+      type: "TLSGroup",
+      get name(): string {
+        throw new Error("name getter failed");
+      },
+    }),
+  });
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", throwing);
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.ok(!outcome.events.some((event) => event.kind.kind === "TransportUnobserved"));
+  assert.equal(guard.pin(peer)?.level, 3);
+});
+
 test("pinned peer, inbound TLS without group, default policy: accepted", () => {
   let now = 1_000n;
   const guard = new Guard(defaultPinPolicy(), { clock: () => now });
