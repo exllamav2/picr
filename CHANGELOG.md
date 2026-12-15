@@ -244,6 +244,10 @@ package release versions.
   it a portable wire requirement.
 - `docs/research/` is now a curated public reading guide rather than a
   raw development journal.
+- Spec §7.6 now requires hosts to serialize all calls on one pin store,
+  not only `observe` calls for the same peer, because `observe` can
+  purge other peers' records. This matches all four ports and the
+  integration guide.
 
 ### Known alpha limits
 

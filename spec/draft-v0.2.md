@@ -715,8 +715,10 @@ pins (see §9).
 
 ### 7.6 Host obligations
 
-- Serialize `observe` calls for the same peer. The store is not
-  internally synchronized.
+- Serialize all calls on one store, not only `observe` calls for one
+  peer. The store is not internally synchronized, and `observe` can
+  purge other peers' records when the store is full, so per-peer
+  locking is not enough.
 - Supply a clock that does not go backwards, including across
   restarts. The store treats backwards time as no time passing. A
   clock that jumps forward expires pins early, and a far future
