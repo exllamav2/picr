@@ -207,8 +207,9 @@ Audit events are available from `guard.Events()`. A nonblocking snapshot
 can be taken with `guard.DrainEvents()`. Both consume the same queue, so a
 host should use one consumption style for its audit trail. The channel is
 bounded. Its capacity defaults to 1024 events and can be changed with
-`WithAuditCapacity`. When the channel is full, new events are dropped and
-`DroppedEvents` increases. The handshake never waits for an audit
+`WithAuditCapacity`. When the channel is full, the oldest queued event is
+dropped so the newest events are kept, and `DroppedEvents` increases.
+`DroppedEvents` is cumulative and draining does not reset it. The handshake never waits for an audit
 consumer, and refusal is still enforced. This means the audit trail can be
 incomplete under backpressure. Drops are counted per event, so a session
 with several events can be partially represented. A host that needs every
@@ -423,7 +424,7 @@ go test -race ./...
 | Test | What is real | What is simulated |
 |---|---|---|
 | `TestDefaultSuiteMapper` and `TestTLSGroupSuiteReadsPromotedConnectionState` | Protocol mapping and TLS state extraction logic | A fake secure connection, no network |
-| `TestLearnedFloorAndRefuseDecision`, `TestPlainNoiseIsNotEvidence`, `TestStaticPinRefusesBelowFloor`, `TestExportRestoreRoundTrip`, `TestBindingExpectedPassthrough`, `TestCustomSuiteMapperIsUsed`, `TestUnknownProtocolReportsUnknownSuite`, `TestResetQueuesAuditEvent`, `TestAuditChannelFullDropsNewEvents`, `TestRefusedErrorNamesFindings`, `TestRefusalClosesSecureConnAndReturnsError` | Pin store decisions, advice passthroughs, reset, export and restore, bounded audit behavior, error text, and refusal closing | A fake secure connection, no network |
+| `TestLearnedFloorAndRefuseDecision`, `TestPlainNoiseIsNotEvidence`, `TestStaticPinRefusesBelowFloor`, `TestExportRestoreRoundTrip`, `TestBindingExpectedPassthrough`, `TestCustomSuiteMapperIsUsed`, `TestUnknownProtocolReportsUnknownSuite`, `TestResetQueuesAuditEvent`, `TestAuditChannelFullDropsOldestEvents`, `TestAuditDrainDoesNotResetDroppedCount`, `TestAuditQueueKeepsNewestEventsInOrder`, `TestRefusedErrorNamesFindings`, `TestRefusalClosesSecureConnAndReturnsError` | Pin store decisions, advice passthroughs, reset, export and restore, bounded audit behavior, error text, and refusal closing | A fake secure connection, no network |
 | `TestGlobalFloorRefusesUnknownSuite`, `TestStaticPinRefusesUnknownSuite`, `TestUnknownSuiteActionRefusesSession`, `TestAcceptedUnknownSessionConsumesExpiredPin`, `TestRefusedUnknownSessionPreservesExpiredPin` | Unknown-suite floor, static-pin and policy refusal, plus expired-pin consumption and retention edges | A fake secure connection, no network |
 | `TestNewGaterRequiresGuard` | Constructor validation | No network |
 | `TestRealPlainNoiseConnectsButCannotPin` | Two real go-libp2p hosts over loopback TCP complete Noise and yamux through the wrapper, including early muxer negotiation | Nothing. It demonstrates the real limit that plain `/noise` is level 0 and cannot pin |

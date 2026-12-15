@@ -221,8 +221,9 @@ what crosses the encrypter boundary inside the wrapper.
 Audit events are held in a bounded in-memory array. The default capacity
 is 1024 events and can be changed with
 `new Guard(policy, { auditCapacity })`. `drainEvents()` consumes the
-current queue. When the queue is full, new events are dropped and
-`droppedEvents()` increases. The handshake never waits for an audit
+current queue. When the queue is full, the oldest queued event is dropped
+so the newest events are kept, and `droppedEvents()` increases.
+`droppedEvents()` is cumulative and draining does not reset it. The handshake never waits for an audit
 consumer, and refusal is still enforced. This means the audit trail can be
 incomplete under backpressure. Drops are counted per event, so a session
 with several events can be partially represented. A host that needs every

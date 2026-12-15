@@ -429,7 +429,7 @@ func TestGuardRejectsUnsetAction(t *testing.T) {
 	}
 }
 
-func TestAuditChannelFullDropsNewEvents(t *testing.T) {
+func TestAuditChannelFullDropsOldestEvents(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(1))
 	firstPeer := randomPeerID(t)
 	secondPeer := randomPeerID(t)
@@ -444,11 +444,49 @@ func TestAuditChannelFullDropsNewEvents(t *testing.T) {
 	if len(drained) != 1 {
 		t.Fatalf("drained %d events; want bounded capacity 1", len(drained))
 	}
-	if drained[0].Peer != firstPeer {
-		t.Fatal("the queued event was not the first audit event")
+	if drained[0].Peer != secondPeer {
+		t.Fatal("the queued event was not the newest audit event")
 	}
 	if got := guard.DroppedEvents(); got != 1 {
 		t.Fatalf("dropped event count changed after drain to %d", got)
+	}
+}
+
+func TestAuditDrainDoesNotResetDroppedCount(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(2))
+	peers := []peer.ID{randomPeerID(t), randomPeerID(t), randomPeerID(t), randomPeerID(t)}
+	for _, p := range peers[:3] {
+		observeForTest(guard, p, "/future-security/1.0")
+	}
+	if got := guard.DroppedEvents(); got != 1 {
+		t.Fatalf("dropped event count %d; want 1", got)
+	}
+	_ = guard.DrainEvents()
+	observeForTest(guard, peers[3], "/future-security/1.0")
+	if got := guard.DroppedEvents(); got != 1 {
+		t.Fatalf("dropped event count %d after drain; want 1", got)
+	}
+}
+
+func TestAuditQueueKeepsNewestEventsInOrder(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(3))
+	var peers []peer.ID
+	for range 10 {
+		p := randomPeerID(t)
+		peers = append(peers, p)
+		observeForTest(guard, p, "/future-security/1.0")
+	}
+	if got := guard.DroppedEvents(); got != 7 {
+		t.Fatalf("dropped event count %d; want 7", got)
+	}
+	drained := guard.DrainEvents()
+	if len(drained) != 3 {
+		t.Fatalf("drained %d events; want 3", len(drained))
+	}
+	for i, event := range drained {
+		if event.Peer != peers[7+i] {
+			t.Fatalf("drained event %d is for the wrong peer; want the newest three in order", i)
+		}
 	}
 }
 

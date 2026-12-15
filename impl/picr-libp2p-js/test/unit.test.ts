@@ -289,7 +289,7 @@ for (const [label, info] of [
   });
 }
 
-test("bounded audit queue drops new events and counts them", () => {
+test("bounded audit queue drops oldest events and counts them", () => {
   const guard = new Guard(defaultPinPolicy(), {
     auditCapacity: 1,
     clock: () => 1_000n,
@@ -300,8 +300,24 @@ test("bounded audit queue drops new events and counts them", () => {
   assert.equal(guard.droppedEvents(), 1);
   const events = guard.drainEvents();
   assert.equal(events.length, 1);
-  assert.equal(events[0].peer, "one");
+  assert.equal(events[0].peer, "two");
   assert.equal(guard.drainEvents().length, 0);
+  assert.equal(guard.droppedEvents(), 1);
+});
+
+test("audit drain does not reset the dropped count", () => {
+  const guard = new Guard(defaultPinPolicy(), {
+    auditCapacity: 2,
+    clock: () => 1_000n,
+  });
+  for (const name of ["a", "b", "c"]) {
+    guard.observeSecuredConnection("/future-security/1.0", fakeSecured(fakePeer(name)));
+  }
+  assert.equal(guard.droppedEvents(), 1);
+  guard.drainEvents();
+  guard.observeSecuredConnection("/future-security/1.0", fakeSecured(fakePeer("d")));
+  assert.equal(guard.droppedEvents(), 1);
+  assert.equal(guard.drainEvents().length, 1);
 });
 
 test("global floor refuses an unknown suite", () => {

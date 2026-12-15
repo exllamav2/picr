@@ -63,8 +63,8 @@ type GuardStats struct {
 // which is itself a string type in go-libp2p.
 //
 // Audit events are exposed on a bounded channel. When the channel is full,
-// new events are dropped and DroppedEvents increases. The refusal decision
-// does not wait for a consumer.
+// the oldest queued event is dropped and DroppedEvents increases, so the
+// newest events are kept. The refusal decision does not wait for a consumer.
 type Guard struct {
 	mu         sync.Mutex
 	store      *picr.PinStore[peer.ID]
@@ -136,7 +136,7 @@ func WithClock(clock func() picr.Time) GuardOption {
 }
 
 // WithAuditCapacity sets the bounded audit channel capacity. When it is
-// full, new events are dropped and counted by DroppedEvents.
+// full, the oldest queued event is dropped and counted by DroppedEvents.
 func WithAuditCapacity(capacity int) GuardOption {
 	return func(guard *Guard) error {
 		if capacity <= 0 {
@@ -252,7 +252,7 @@ func (g *Guard) RestorePin(peerID peer.ID, pin picr.Pin) bool {
 }
 
 // Events returns the bounded audit event channel. Events are in store
-// observation order, but a full channel drops new events.
+// observation order, but a full channel drops the oldest queued event.
 func (g *Guard) Events() <-chan picr.AuditEvent[peer.ID] {
 	return g.events
 }
@@ -272,7 +272,8 @@ func (g *Guard) DrainEvents() []picr.AuditEvent[peer.ID] {
 }
 
 // DroppedEvents returns how many audit events were dropped because the
-// bounded channel was full.
+// bounded channel was full. It counts evictions of the oldest queued event
+// and is cumulative: draining the channel does not reset it.
 func (g *Guard) DroppedEvents() uint64 {
 	return g.droppedEvents.Load()
 }
@@ -356,12 +357,24 @@ func suitePointer(suite picr.SuiteID, known bool) *picr.SuiteID {
 	return &suite
 }
 
+// enqueueLocked queues events in order. When the channel is full, the
+// oldest queued event is discarded and counted so the newest events survive.
+// It is called with g.mu held, so this is the only producer and the loop
+// terminates once the consumer has made room.
 func (g *Guard) enqueueLocked(events []picr.AuditEvent[peer.ID]) {
 	for _, event := range events {
-		select {
-		case g.events <- event:
-		default:
-			g.droppedEvents.Add(1)
+		for {
+			select {
+			case g.events <- event:
+			default:
+				select {
+				case <-g.events:
+					g.droppedEvents.Add(1)
+				default:
+				}
+				continue
+			}
+			break
 		}
 	}
 }
