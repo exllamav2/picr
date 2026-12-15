@@ -875,4 +875,84 @@ mod tests {
         )));
         assert!(handle.pin(&peer).is_none());
     }
+
+    #[test]
+    fn unreadable_tls_group_after_pin_is_refused_by_default_policy() {
+        // The default policy refuses a weakened session (`on_weakened`) and
+        // only logs unknown suites (`on_unknown_suite`). An unreadable TLS
+        // group is level 0, so the refusal comes from the weakened finding.
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+        assert_eq!(pinned.level, 3);
+
+        let outcome = handle.observe(&peer, "/tls/1.0.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        assert_eq!(
+            handle.pin(&peer),
+            Some(pinned),
+            "a refused unreadable-group session must not change the pin"
+        );
+    }
+
+    #[test]
+    fn unobservable_session_after_pin_is_accepted_and_leaves_pin_unchanged() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+
+        let outcome = handle.observe_unknown_suite(&peer);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
+        );
+        assert!(
+            !outcome.events.iter().any(|event| matches!(
+                event.kind,
+                EventKind::Finding {
+                    finding: Finding::SuiteWeakened { .. },
+                    ..
+                }
+            )),
+            "unobservable evidence must not mint a weakened finding"
+        );
+        assert_eq!(
+            handle.pin(&peer),
+            Some(pinned),
+            "unobservable session must leave the live pin unchanged"
+        );
+    }
 }
