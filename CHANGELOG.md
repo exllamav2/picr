@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- picr-libp2p-go: bump indirect `pion/dtls/v3` 3.1.2 -> 3.1.14 and
+  `pion/stun/v3` 3.1.1 -> 3.1.5 (pulled in by go-libp2p's WebRTC
+  transport) to clear eight govulncheck findings reachable from
+  `cmd/picr-interop`.
 - picr-js: a capacity purge that expires a very large number of records
   no longer throws `RangeError` (events were spread into `push()`); the
   JSON replay canonicalizer had the same pattern and is fixed too.
