@@ -26,7 +26,7 @@ their own.
 |---|---|
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
-| `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` wraps `Swarm.add_conn` when a QUIC transport is registered, so verified QUIC sessions are observed before swarm registration and application stream dispatch. |
+| `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so every QUIC connection reaching `add_conn` is observed before swarm registration and application stream dispatch. |
 | `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, `test_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
 
 ## Running the tests
@@ -72,10 +72,11 @@ already authenticated and multiplexed when the swarm sees it. py-libp2p
 verifies the libp2p peer identity on the QUIC certificate inside
 `QUICConnection.connect()`, before outbound dial returns and before the
 inbound listener invokes the swarm handler. Both paths then converge in
-`Swarm.add_conn`. When a QUIC transport is registered, `install()` wraps
-that single point. A refusal closes the QUIC connection before the
-original `add_conn` creates and starts a `SwarmConn`, so no application
-stream is dispatched.
+`Swarm.add_conn`. `install()` always wraps that single point, so a QUIC
+transport registered after `install()` is observed too; only non-QUIC
+connections pass through unobserved. A refusal closes the QUIC connection
+before the original `add_conn` creates and starts a `SwarmConn`, so no
+application stream is dispatched.
 
 aioquic 1.9.3 supports X25519MLKEM768 (`0x11ec`) and prefers it by
 default when the cryptography backend has ML-KEM. It does not expose the
@@ -85,10 +86,19 @@ records only the group whose key exchange computation succeeds. This is
 negotiated-group capture, not a read of the offered group list, but it
 is not a stable upstream API. Two cases are kept apart:
 
-- Capture not installed (the private methods are absent, so
-  `install` reports no capture): the runtime cannot report a group, so
-  the QUIC session is unobservable. It is accepted under a pin and never
-  guessed from the offered list.
+- Capture not installed (the private methods are absent, or no QUIC
+  transport was registered yet when `install` ran): the runtime cannot
+  report a group, so the QUIC session is unobservable. It is accepted
+  under a pin by default and never guessed from the offered list. If a
+  QUIC transport is registered later, the first connection is judged
+  unobservable because its handshake already ran; `add_conn` then
+  installs the capture for later handshakes.
+- Opt-in `require_group_capture=True` on `install()` (default `False`):
+  a QUIC connection whose handshake ran without the capture is closed
+  with `DowngradeRefused`, whatever the pin state, so no QUIC session
+  is accepted unobservable. Its handshake writes no pin evidence. The
+  default keeps the unobservable acceptance above, and a live pin's
+  refusal policy is unchanged either way.
 - Capture installed but this connection recorded no group: an
   unexpected reporting gap. The session is a reported but unknown suite
   (level 0). Under a live pin the default `on_weakened = Refuse` refuses
@@ -328,10 +338,15 @@ private aioquic TLS methods, so another library patch or an aioquic
 upgrade can disable capture. If capture is not installed, QUIC sessions
 are unobservable, not a guess from the offer. If capture is installed but
 a connection records no group, that session is an unknown suite (level 0)
-and the default `Refuse` posture refuses it under a live pin. Install the guard before starting QUIC
-listeners or handshakes, and after registering the QUIC transport.
-Only transports registered when `install()` runs enable the hook, and
-existing QUIC connections are not observed retroactively. QUIC
+and the default `Refuse` posture refuses it under a live pin.
+Install the guard before starting QUIC
+listeners or handshakes. `add_conn` is wrapped regardless of registration
+order, but the aioquic capture is installed at `install()` only when a
+QUIC transport is already registered. Otherwise it is installed on the
+first QUIC connection, so that connection, and any handshake that ran
+before the capture, is unobservable. Existing QUIC connections are not
+observed retroactively. Use `require_group_capture=True` to refuse such
+sessions instead of accepting them. QUIC
 background tasks can receive stream bytes before the guard runs;
 refusal prevents those streams from reaching application handlers, but
 cannot unsend bytes already received. An inbound QUIC refusal is

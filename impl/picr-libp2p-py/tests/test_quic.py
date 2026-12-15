@@ -259,6 +259,132 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(run(scenario()), "swarm-conn")
         self.assertEqual(network.added, [(other, "inbound")])
 
+    def test_late_registered_quic_transport_is_refused_at_add_conn(
+        self,
+    ) -> None:
+        # QUIC transport registered after install(): add_conn must still
+        # observe it, so a downgrade under a live pin is refused.
+        conn = FakeQuicConnection(group=X25519)
+        network = FakeSwarm()
+        network.transport_manager = FakeTransportManager([])
+        guard = DowngradeGuard(clock=lambda: T0)
+        guard.set_static_pin("peer-quic", 3)
+        self.assertEqual(
+            install_add_conn_hook(network, guard, DowngradeRefused), 0
+        )
+
+        async def scenario():
+            with self.assertRaises(DowngradeRefused):
+                await network.add_conn(conn, direction="inbound")
+
+        run(scenario())
+        self.assertTrue(conn.closed)
+        self.assertEqual(network.added, [])
+
+    def test_late_registered_quic_transport_pins_at_add_conn(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        network = FakeSwarm()
+        network.transport_manager = FakeTransportManager([])
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, DowngradeRefused)
+
+        async def scenario():
+            return await network.add_conn(conn, direction="outbound")
+
+        self.assertEqual(run(scenario()), "swarm-conn")
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+        self.assertEqual(network.added, [(conn, "outbound")])
+
+    def test_late_registration_installs_capture_for_later_handshakes(
+        self,
+    ) -> None:
+        network = FakeSwarm()
+        network.transport_manager = FakeTransportManager([])
+        guard = DowngradeGuard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, DowngradeRefused)
+        first = FakeQuicConnection(group=None)
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture",
+            return_value=True,
+        ) as install:
+
+            async def scenario():
+                return await network.add_conn(first, direction="inbound")
+
+            # The first connection's handshake ran with no capture, so it
+            # is unobservable and accepted by default.
+            self.assertEqual(run(scenario()), "swarm-conn")
+        install.assert_called_once_with()
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+        self.assertFalse(first.closed)
+
+    def test_require_group_capture_refuses_without_capture(self) -> None:
+        # Without capture no group is ever recorded, so the session is
+        # unobservable and writes no pin.
+        conn = FakeQuicConnection(group=None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", False):
+            with self.assertRaises(DowngradeRefused):
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        self.assertTrue(conn.closed)
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
+    def test_require_group_capture_accepts_with_capture(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", True):
+            outcome = run(
+                enforce_connection(
+                    conn,
+                    guard,
+                    DowngradeRefused,
+                    require_group_capture=True,
+                )
+            )
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertFalse(conn.closed)
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+
+    def test_default_accepts_without_capture(self) -> None:
+        conn = FakeQuicConnection(group=None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", False):
+            outcome = run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
+        self.assertFalse(conn.closed)
+
+    def test_require_group_capture_add_conn_refuses_and_closes(self) -> None:
+        conn = FakeQuicConnection(group=None)
+        network = FakeSwarm()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture",
+            return_value=False,
+        ):
+            install_add_conn_hook(
+                network,
+                guard,
+                DowngradeRefused,
+                require_group_capture=True,
+            )
+
+            async def scenario():
+                with self.assertRaises(DowngradeRefused):
+                    await network.add_conn(conn, direction="inbound")
+
+            run(scenario())
+        self.assertTrue(conn.closed)
+        self.assertEqual(network.added, [])
+        self.assertIsNone(guard.pin("peer-quic", now=T0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -422,13 +422,23 @@ class GuardedUpgrader:
         return True
 
 
-def install(network: Any, guard: DowngradeGuard) -> GuardedUpgrader:
+def install(
+    network: Any,
+    guard: DowngradeGuard,
+    *,
+    require_group_capture: bool = False,
+) -> GuardedUpgrader:
     """Wrap the upgrader on a libp2p Swarm (host.get_network()).
 
     Returns the GuardedUpgrader now in place so callers can reach the
     guard through it. The libp2p import is lazy: this is the one place
     the adapter touches a libp2p symbol, and only to refuse an object
     that is not a Swarm.
+
+    require_group_capture (default False) is opt-in. When True, a QUIC
+    connection whose handshake ran without the aioquic group capture is
+    closed with DowngradeRefused, whatever the pin state. The default
+    accepts it as unobservable, as spec rule 8 allows.
     """
     from libp2p.network.swarm import Swarm
 
@@ -437,6 +447,9 @@ def install(network: Any, guard: DowngradeGuard) -> GuardedUpgrader:
     wrapped = GuardedUpgrader(network.upgrader, guard)
     network.upgrader = wrapped
     wrapped.quic_transports = install_quic_add_conn_hook(
-        network, guard, DowngradeRefused
+        network,
+        guard,
+        DowngradeRefused,
+        require_group_capture=require_group_capture,
     )
     return wrapped
