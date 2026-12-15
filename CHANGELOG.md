@@ -2,60 +2,6 @@
 
 ## Unreleased
 
-- BREAKING for Go callers who build `PinPolicy` literals: the zero
-  `Action` is now `ActionUnset`, not `ActionLog`, and `NewPinStore` and
-  the libp2p `NewGuard` return `ErrInvalidAction` when any action is
-  unset. A literal that left `OnWeakened`, `OnBindingLost` or
-  `OnUnknownSuite` empty used to mean log-only; set each action, or start
-  from `DefaultPinPolicy()`, `EnforcePolicy()` or `ReportOnlyPolicy()`.
-- Named pin policies in every core: `enforce` (equal to the default) and
-  `report_only` (the default with `on_weakened` set to `Log`). Rust
-  `PinPolicy::enforce()`/`report_only()`, Go `EnforcePolicy()`/
-  `ReportOnlyPolicy()`, Python `PinPolicy.enforce()`/`report_only()`,
-  TypeScript `enforce()`/`reportOnly()`.
-- libp2p guard audit queues hold at most 1024 events by default. When
-  full, the oldest event is dropped and a dropped-events counter
-  increases (Rust `dropped_events()`, Go `DroppedEvents()`, JS
-  `droppedEvents()`; Go `WithAuditCapacity` and the JS `auditCapacity`
-  option set the size). The Rust queue was unbounded before; the Go and
-  JS queues used to drop the newest event instead. Verdicts never depend
-  on the queue.
-- picr-libp2p-go: `Guard.Stats()` returns accept, refuse and per-finding
-  counters (`GuardStats`).
-- py-libp2p: a repeated `install()` on the same network with the same
-  guard keeps the strictest settings (`require_group_capture` is the OR
-  of all calls); a repeat with a different guard raises `ValueError`
-  before changing anything. A connection whose type looks like QUIC but
-  lacks the expected shape is warned about once per type, and refused
-  under `require_group_capture=True`.
-- picr-libp2p-go: bump indirect `pion/dtls/v3` 3.1.2 -> 3.1.14 and
-  `pion/stun/v3` 3.1.1 -> 3.1.5 (pulled in by go-libp2p's WebRTC
-  transport) to clear eight govulncheck findings reachable from
-  `cmd/picr-interop`.
-- picr-js: a capacity purge that expires a very large number of records
-  no longer throws `RangeError` (events were spread into `push()`); the
-  JSON replay canonicalizer had the same pattern and is fixed too.
-- py-libp2p QUIC: a connection whose TLS group is not recorded while
-  capture is installed stays unobservable by default (accepted, pin
-  unchanged) and is now logged as a warning. With
-  `install(..., require_group_capture=True)` it is a reported unknown
-  suite (level 0), refused under a live pin by the default policy.
-- picr-libp2p-js TLS group reading: a numeric `getNegotiatedGroup` value in
-  0..0xffff is the codepoint, other numbers are unknown (`null`, level 0),
-  and a throwing property read on the `getEphemeralKeyInfo` result is a
-  reported-but-unreadable group (`null`, level 0), not unobservable.
-- EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
-  (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
-  not part of draft-v0.2. The offer rides as protobuf field 100 written as
-  an unknown field (no fork, no proto change). Each side verifies the
-  peer's offer inside the handshake. `NoiseConstructor` is unchanged.
-- Known limit: a peer whose protobuf decoder discards unknown fields reads
-  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
-  aborts) are resolved in `spec/bp-t-noise.md`.
-- Tooling: deterministic source-release script and tag-triggered draft
-  release workflow, CodeQL, Scorecard, a CI supply-chain job (cargo-deny,
-  govulncheck), and Rust MSRV 1.88.
-
 ## 0.2.0-alpha — local pre-release preparation
 
 Status: prepared locally on 2026-12-14. This alpha has **not** been
@@ -71,6 +17,15 @@ alpha, not a different or zero-versioned release. `PICR_VERSION` remains
 2 after the assigned-group additions below, while the guard-mapping
 vector schema remains version 1; those are wire/test-data versions, not
 package release versions.
+
+### Breaking changes
+
+- BREAKING for Go callers who build `PinPolicy` literals: the zero
+  `Action` is now `ActionUnset`, not `ActionLog`, and `NewPinStore` and
+  the libp2p `NewGuard` return `ErrInvalidAction` when any action is
+  unset. A literal that left `OnWeakened`, `OnBindingLost` or
+  `OnUnknownSuite` empty used to mean log-only; set each action, or start
+  from `DefaultPinPolicy()`, `EnforcePolicy()` or `ReportOnlyPolicy()`.
 
 ### Security posture
 
@@ -134,6 +89,14 @@ package release versions.
   changes. Restore, expiry, reset, capacity, and export/import behavior
   are pinned down, including the trusted-storage boundary: forged stored
   suite trails can mint or suppress audit, never a verdict.
+- Named pin policies in every core: `enforce` (equal to the default) and
+  `report_only` (the default with `on_weakened` set to `Log`). Rust
+  `PinPolicy::enforce()`/`report_only()`, Go `EnforcePolicy()`/
+  `ReportOnlyPolicy()`, Python `PinPolicy.enforce()`/`report_only()`,
+  TypeScript `enforce()`/`reportOnly()`.
+- picr-js: a capacity purge that expires a very large number of records
+  no longer throws `RangeError` (events were spread into `push()`); the
+  JSON replay canonicalizer had the same pattern and is fixed too.
 
 ### libp2p guard prototypes
 
@@ -180,6 +143,42 @@ package release versions.
 - The Go/Rust interop harness establishes real cross-implementation TLS
   sessions, records X25519MLKEM768 evidence, and refuses a later
   Noise-only downgrade in both directions.
+- picr-libp2p-js TLS group reading: a numeric `getNegotiatedGroup` value in
+  0..0xffff is the codepoint, other numbers are unknown (`null`, level 0),
+  and a throwing property read on the `getEphemeralKeyInfo` result is a
+  reported-but-unreadable group (`null`, level 0), not unobservable.
+- py-libp2p QUIC: a connection whose TLS group is not recorded while
+  capture is installed stays unobservable by default (accepted, pin
+  unchanged) and is now logged as a warning. With
+  `install(..., require_group_capture=True)` it is a reported unknown
+  suite (level 0), refused under a live pin by the default policy.
+- py-libp2p: a repeated `install()` on the same network with the same
+  guard keeps the strictest settings (`require_group_capture` is the OR
+  of all calls); a repeat with a different guard raises `ValueError`
+  before changing anything. A connection whose type looks like QUIC but
+  lacks the expected shape is warned about once per type, and refused
+  under `require_group_capture=True`.
+- libp2p guard audit queues hold at most 1024 events by default. When
+  full, the oldest event is dropped and a dropped-events counter
+  increases (Rust `dropped_events()`, Go `DroppedEvents()`, JS
+  `droppedEvents()`; Go `WithAuditCapacity` and the JS `auditCapacity`
+  option set the size). The Rust queue was unbounded before; the Go and
+  JS queues used to drop the newest event instead. Verdicts never depend
+  on the queue.
+- picr-libp2p-go: `Guard.Stats()` returns accept, refuse and per-finding
+  counters (`GuardStats`).
+- picr-libp2p-go: bump indirect `pion/dtls/v3` 3.1.2 -> 3.1.14 and
+  `pion/stun/v3` 3.1.1 -> 3.1.5 (pulled in by go-libp2p's WebRTC
+  transport) to clear eight govulncheck findings reachable from
+  `cmd/picr-interop`.
+- EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
+  (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
+  not part of draft-v0.2. The offer rides as protobuf field 100 written as
+  an unknown field (no fork, no proto change). Each side verifies the
+  peer's offer inside the handshake. `NoiseConstructor` is unchanged.
+- Known limit: a peer whose protobuf decoder discards unknown fields reads
+  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
+  aborts) are resolved in `spec/bp-t-noise.md`.
 
 ### Active MITM demonstration
 
@@ -225,6 +224,9 @@ package release versions.
 - Go offer decoding has a fuzz target; JavaScript decode tests include
   randomized inputs; documentation links and anchors are checked by
   `tools/check_docs.sh`.
+- Tooling: deterministic source-release script and tag-triggered draft
+  release workflow, CodeQL, Scorecard, a CI supply-chain job (cargo-deny,
+  govulncheck), and Rust MSRV 1.88.
 
 ### Documentation
 
