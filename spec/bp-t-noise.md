@@ -329,16 +329,33 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   only by the absent-state rules of §6.
 - No TLS or QUIC binding. draft-v0.2 §6 requires a TLS BP-T profile
   to define `expected` separately; this draft does not.
-- Go only. Only `impl/picr-libp2p-go` implements the profile. The
-  upstream stacks carry no PICR field (`docs/integration-guide.md`,
-  Noise rows). js-libp2p's stock upgrader does not surface
-  `remoteExtensions` (015 §3).
+- EXPERIMENTAL and Go only. Only `impl/picr-libp2p-go` implements the
+  profile, and it stays EXPERIMENTAL and Go-only. The upstream stacks
+  carry no PICR field (`docs/integration-guide.md`, Noise rows).
 - Unknown-field interop. The carrier (§2) needs the receiver to keep
-  field 100. js-libp2p's proto decoder skips unknown fields and does not
-  keep them (015 §3, `proto/payload.ts`), so it reads a BP-T peer's
-  offer as absent (§6). The repository has no check of rust-libp2p's
-  decoder. 012 proposes a typed field and does not say whether the
-  current decoder keeps unknown fields. Treat Rust as unverified.
+  field 100. Research `picr-research-bpt-rust-js` reads the upstream
+  sources; none is vendored here, so these citations are not checked
+  against this repository.
+  - js-libp2p (`@libp2p/noise`): the proto decoder skips unknown fields
+    and keeps none (`proto/payload.ts:47-69`, `:213-216`). The encoder
+    writes only tags 1 and 2 (`proto/payload.ts:21-33`). A BP-T peer's
+    offer is therefore read as absent (§6). The Noise encrypter does
+    return `remoteExtensions` to its caller (`noise.ts:98`, `:151`), so
+    a codec patch of about ten lines that encodes and decodes field 100
+    would be enough. Whether the upgrader keeps `remoteExtensions` after
+    `secureOutbound` or `secureInbound` returns is not verified. 015 §3
+    reports that it drops them (upgrader.ts:297-301), but that is not
+    checked against js-libp2p source here.
+  - rust-libp2p (`libp2p-noise` 0.47.0): prost drops unknown fields
+    (`src/io/framed.rs:134-139`; prost `encoding.rs:166`), so field 100
+    is lost on decode. The crate exposes no accessor for remote
+    extensions and no send hook for them (`src/io/handshake.rs:239-269`,
+    `src/lib.rs:113-127`). It has no early muxer negotiation in Noise.
+    BP-T on Rust therefore needs a fork or an upstream change: raw
+    unknown-field retention on decode, a `Config` setter for the offer,
+    and an `Output` getter. Rust stays out of scope until one exists.
+  - Go (`impl/picr-libp2p-go/bind_transport.go:79`, `:100`) is the
+    implementation in this repository that carries field 100.
 - No test here runs a BP-T peer against a stock Noise peer. The Go
   tests in `bind_transport_test.go` run stock and BP-T pairs in
   separate handshakes and compare only the muxer outcome. Each handshake
@@ -368,3 +385,14 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   implementation relies on it. None are vendored here.
 - **Q7.** Should `BindingAbsent` ever refuse on its own, or only
   through the §7.2 findings? This draft says only through the findings.
+- **Q8.** Rust: fork `libp2p-noise` or ask upstream for a hook (raw
+  unknown-field retention, a `Config` setter, an `Output` getter)?
+  Until one exists, §8 keeps Rust out of scope. Source: research
+  `picr-research-bpt-rust-js`, not vendored here.
+- **Q9.** JS: is a field-100 codec patch to `@libp2p/noise` worth
+  making, and does the upgrader keep `remoteExtensions`? The upgrader
+  level is unverified (§8). Timing also matters. With the stock
+  encrypter, `remoteExtensions` comes back only after message 3 is
+  written (015 §3, `performHandshake.ts:41-43`), so a check there cannot
+  run in the R3 window before the send. This is a reason not to treat
+  the JS path as strict BP-T without further work.
