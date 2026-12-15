@@ -214,6 +214,27 @@ test("pin restore getter and exports copy state", () => {
   assert.deepStrictEqual(store.pin("peer", 0n), original);
 });
 
+// A purge that expires every record at once must not overflow the call
+// stack while appending its Expired events, and must still admit the peer.
+test("purge at large capacity does not throw and still pins the new peer", () => {
+  const capacity = 200_000;
+  const registry = regressionRegistry();
+  const store = newRegressionStore(regressionPolicy(capacity, 10n));
+  for (let i = 0; i < capacity; i += 1) {
+    assert.equal(store.restore(`old-${i}`, { level: 5, binding: true, lastRefreshed: 0n, lastSuite: null }, 0n), true);
+  }
+
+  let out: ReturnType<PinStore["observe"]> | undefined;
+  assert.doesNotThrow(() => {
+    out = store.observe("new", session(20n, HYBRID5, true, true), registry);
+  }, "observe() threw while purging a large number of expired peers");
+  assert.ok(out !== undefined);
+  const names = kindNames(out.events);
+  assert.equal(names.filter((name) => name === "Expired").length, capacity);
+  assert.equal(names.includes("StoreFull"), false, "new peer was not pinned after purge");
+  assert.notEqual(store.pin("new", 20n), null);
+});
+
 test("verify reports malformed offers before checking the actual suite", () => {
   const registry = regressionRegistry();
   const valid = newOffer(0, [HYBRID3]);

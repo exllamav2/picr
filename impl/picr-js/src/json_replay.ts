@@ -467,7 +467,9 @@ export function canonicalizeExpiredRuns(value: JsonValue): JsonValue {
     }
     const run = events.slice(index, end);
     run.sort(compareExpiredEvents);
-    out.push(...run);
+    for (const event of run) {
+      out.push(event);
+    }
     index = end;
   }
   root.events = out;

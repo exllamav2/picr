@@ -407,7 +407,11 @@ export class PinStore {
     }
     if (!this.#pins.has(peer)) {
       if (this.#pins.size >= this.#policy.capacity) {
-        out.events.push(...this.#purge(now));
+        // Append one at a time: spreading a large purge into push() can
+        // exceed the engine's argument limit after records are deleted.
+        for (const event of this.#purge(now)) {
+          out.events.push(event);
+        }
       }
       if (this.#pins.size >= this.#policy.capacity) {
         out.events.push(sessionEvent(peer, session, { kind: "StoreFull" }));
