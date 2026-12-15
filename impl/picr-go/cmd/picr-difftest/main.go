@@ -359,6 +359,12 @@ func makeSession(input sessionInput) (picr.Session, error) {
 		}
 		unobservable = value
 	}
+	// Go's Observe would silently drop a suite or binding claim on an
+	// unobservable session. The JS and Python replays reject it, so the
+	// replay rejects it too rather than normalizing it away.
+	if unobservable && (suite != nil || binding) {
+		return picr.Session{}, errors.New("session: unobservable session must have a null suite and no binding claim")
+	}
 	return picr.Session{
 		Time:                  time,
 		IdentityAuthenticated: authenticated,
