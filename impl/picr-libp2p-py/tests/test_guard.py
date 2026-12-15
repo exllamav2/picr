@@ -395,6 +395,73 @@ class GuardTest(unittest.TestCase):
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteUnknown, kinds)
 
+    def test_unreported_quic_group_after_pin_not_refused(self) -> None:
+        """A pin at level 3 from a reported QUIC group survives an
+        unreported /quic-v1 session: it is Unobservable, neither refused
+        nor refreshed, the same rule as /tls/1.0.0."""
+        guard = self.make_guard()
+        peer = "peer-quic-unreported-pin"
+        guard.after_handshake(
+            peer, "/quic-v1", True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        before = guard.pin(peer, now=T0)
+        self.assertEqual(before.level, 3)
+
+        out = guard.after_handshake(
+            peer, "/quic-v1", True, False, tls_group=None, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
+        self.assertTrue(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
+        self.assertEqual(dict(guard.export_pins())[peer], before)
+
+    def test_reported_zero_quic_group_after_pin_refused(self) -> None:
+        """A reported TLS group 0 on QUIC is level 0, not unobservable,
+        so it is refused below a learned level 3 as SuiteWeakened(3, 0)."""
+        guard = self.make_guard()
+        peer = "peer-quic-zero-pin"
+        guard.after_handshake(
+            peer, "/quic-v1", True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+
+        out = guard.after_handshake(
+            peer, "/quic-v1", True, False, tls_group=0, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        weakened = next(
+            (f for f in findings(out) if isinstance(f, picr.SuiteWeakened)),
+            None,
+        )
+        self.assertIsNotNone(weakened)
+        self.assertEqual((weakened.pinned, weakened.actual), (3, 0))
+        self.assertFalse(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
+        self.assertEqual(guard.pin(peer, now=T0 + 10).level, 3)
+
+    def test_reported_classical_quic_group_after_pin_refused(self) -> None:
+        """A reported X25519 (0x001d) QUIC group below a learned level 3
+        is refused as SuiteWeakened(3, 0)."""
+        guard = self.make_guard()
+        peer = "peer-quic-classical-pin"
+        guard.after_handshake(
+            peer, "/quic-v1", True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+
+        out = guard.after_handshake(
+            peer, "/quic-v1", True, False, tls_group=X25519, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        weakened = next(
+            (f for f in findings(out) if isinstance(f, picr.SuiteWeakened)),
+            None,
+        )
+        self.assertIsNotNone(weakened)
+        self.assertEqual((weakened.pinned, weakened.actual), (3, 0))
+        self.assertEqual(guard.pin(peer, now=T0 + 10).level, 3)
+
     def test_check_offers(self) -> None:
         """verify_as over authenticated offers: initiator order
         decides."""
