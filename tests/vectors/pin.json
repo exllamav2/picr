@@ -2305,6 +2305,48 @@
       ]
     },
     {
+      "name": "unauthenticated_sessions_skip_static_pin",
+      "comment": "Static pins apply only to authenticated sessions (spec 7.2 rule 1). A weak unauthenticated observable session and an unauthenticated unobservable session are both accepted with only Unauthenticated (plus SuiteUnknown for the unobservable one). The same weak session once authenticated is refused by the static pin, so the pin is live and the difference is authentication alone.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Refuse",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 10
+      },
+      "static_pins": { "peer-a": 3 },
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 0, "identity_authenticated": false, "suite": "0x001d", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 0, "suite": "0x001d", "binding_verified": false, "kind": "Unauthenticated" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 1, "identity_authenticated": false, "suite": null, "binding_verified": false, "unobservable": true },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 1, "suite": null, "binding_verified": false, "kind": "Unauthenticated" }
+          ] }
+        },
+        { "op": "check_pins", "time": 1, "expect": { "pins": {} } },
+        {
+          "op": "observe",
+          "peer": "peer-a",
+          "session": { "time": 2, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-a", "time": 2, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 3, "actual": 0, "action": "Refuse" }
+          ] }
+        },
+        { "op": "check_pins", "time": 2, "expect": { "pins": {} } }
+      ]
+    },
+    {
       "name": "unobservable_does_not_expire_stale_pin",
       "comment": "An authenticated unobservable session at a stale time emits no Expired event and does not delete the record. A later classical session still sees the expired pin and reports it.",
       "policy": {
