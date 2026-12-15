@@ -62,7 +62,7 @@ func requireSingleSession(t *testing.T, r *sessionRecorder) *bindSession {
 func newBindHost(t *testing.T, key crypto.PrivKey, guard *Guard, offer picr.Offer, recorder *sessionRecorder) host.Host {
 	t.Helper()
 	options := append(baseHostOptions(key),
-		libp2p.Security(noise.ID, bindNoiseConstructor(guard, offer, recorder.record)),
+		libp2p.Security(noise.ID, bindNoiseConstructor(guard, offer, bindOptions{onSecured: recorder.record})),
 	)
 	h, err := libp2p.New(options...)
 	if err != nil {
@@ -118,8 +118,9 @@ func secureOverPipe(t *testing.T, initiator, responder sec.SecureTransport, resp
 
 func TestBindTransportKeepsEarlyMuxer(t *testing.T) {
 	t.Run("two hosts keep yamux and exchange offers", func(t *testing.T) {
-		listenerOffer := newOffer(t, 2, picr.GroupX25519MLKEM768)
-		dialerOffer := newOffer(t, 3, picr.GroupX25519MLKEM768, 0x1234)
+		// Noise runs X25519, so both offers must verify against it (bind.go).
+		listenerOffer := newOffer(t, 0, picr.GroupX25519)
+		dialerOffer := newOffer(t, 0, picr.GroupX25519MLKEM768, picr.GroupX25519)
 		listenerKey := generateIdentity(t)
 		dialerKey := generateIdentity(t)
 		listenerGuard := newTestGuard(t, picr.DefaultPinPolicy())
@@ -171,7 +172,9 @@ func TestBindTransportKeepsEarlyMuxer(t *testing.T) {
 				if err != nil {
 					t.Fatalf("responder id: %v", err)
 				}
-				offer := newOffer(t, 0, picr.GroupX25519MLKEM768)
+				// Noise runs X25519, so the offer must verify against it.
+				offer := newOffer(t, 0, picr.GroupX25519)
+				guard := newTestGuard(t, picr.DefaultPinPolicy())
 
 				stockInitiator, err := noise.New(noise.ID, initiatorKey, streamMuxers(tc.initiator))
 				if err != nil {
@@ -183,11 +186,11 @@ func TestBindTransportKeepsEarlyMuxer(t *testing.T) {
 				}
 				stockOut, stockIn := secureOverPipe(t, stockInitiator, stockResponder, responderID)
 
-				bindInitiator, err := newBindNoise(noise.ID, initiatorKey, streamMuxers(tc.initiator), offer, nil)
+				bindInitiator, err := newBindNoise(noise.ID, initiatorKey, streamMuxers(tc.initiator), offer, guard, bindOptions{})
 				if err != nil {
 					t.Fatalf("bind initiator: %v", err)
 				}
-				bindResponder, err := newBindNoise(noise.ID, responderKey, streamMuxers(tc.responder), offer, nil)
+				bindResponder, err := newBindNoise(noise.ID, responderKey, streamMuxers(tc.responder), offer, guard, bindOptions{})
 				if err != nil {
 					t.Fatalf("bind responder: %v", err)
 				}

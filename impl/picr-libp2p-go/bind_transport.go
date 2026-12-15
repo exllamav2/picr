@@ -47,10 +47,22 @@ type bindEDH struct {
 	initiator      bool
 	ownMuxers      []protocol.ID
 	offerExtension []byte
+	// omitOffer sends no picr_offer. It is the stripped case of spec §6 and
+	// is a test hook only.
+	omitOffer bool
+
+	// localOffer is this side's offer. suite is the Noise suite that ran,
+	// valid when suiteKnown is set. registry is the guard's registry.
+	localOffer picr.Offer
+	suite      picr.SuiteID
+	suiteKnown bool
+	registry   *picr.SuiteRegistry
 
 	receivedMuxers []protocol.ID
 	binding        bindingEvidence
 	offer          picr.Offer
+	// verified is set by Received when the peer's offer passes verify.
+	verified bool
 }
 
 var _ noise.EarlyDataHandler = (*bindEDH)(nil)
@@ -61,15 +73,18 @@ func (e *bindEDH) Send(context.Context, net.Conn, peer.ID) *pb.NoiseExtensions {
 	extensions := &pb.NoiseExtensions{
 		StreamMuxers: protocol.ConvertToStrings(e.ownMuxers),
 	}
-	extensions.ProtoReflect().SetUnknown(e.offerExtension)
+	if !e.omitOffer {
+		extensions.ProtoReflect().SetUnknown(e.offerExtension)
+	}
 	return extensions
 }
 
-// Received records the peer's muxers and offer. A malformed or duplicate
-// picr_offer returns an error, which aborts the handshake in every mode
-// (spec §6). A missing picr_offer records bindingAbsent.
+// Received records the peer's muxers and offer, then verifies the offer
+// (bind.go). A malformed or duplicate picr_offer, or a failed verify, returns
+// an error, which aborts the handshake in every mode (spec §6, R4). A missing
+// picr_offer records bindingAbsent and does not abort.
 func (e *bindEDH) Received(_ context.Context, _ net.Conn, extensions *pb.NoiseExtensions) error {
-	e.binding, e.offer = bindingAbsent, picr.Offer{}
+	e.binding, e.offer, e.verified = bindingAbsent, picr.Offer{}, false
 	if extensions == nil {
 		return nil
 	}
@@ -85,9 +100,15 @@ func (e *bindEDH) Received(_ context.Context, _ net.Conn, extensions *pb.NoiseEx
 	if err != nil {
 		return err
 	}
-	if found {
-		e.binding, e.offer = bindingPresent, offer
+	if !found {
+		return nil
 	}
+	e.binding, e.offer = bindingPresent, offer
+	verified, err := e.verify()
+	if err != nil {
+		return err
+	}
+	e.verified = verified
 	return nil
 }
 
@@ -115,15 +136,31 @@ func firstCommonMuxer(initiatorMuxers, responderMuxers []protocol.ID) protocol.I
 // Transport, which observes the authenticated session.
 type bindNoise struct {
 	inner          *noise.Transport
+	guard          *Guard
+	offer          picr.Offer
 	ownMuxers      []protocol.ID
 	offerExtension []byte
+	// suite is the Noise suite that ran, from the guard's mapper. The mapper
+	// is called with a nil connection, which is safe for Noise ids: the
+	// default mapping is fixed by protocol id (mapping.go).
+	suite      picr.SuiteID
+	suiteKnown bool
+	omitOffer  bool
 	// onSecured is a test hook. It is nil in production.
 	onSecured func(*bindSession)
 }
 
+// bindOptions are test hooks. The zero value is production behaviour.
+type bindOptions struct {
+	// onSecured observes each session that passes verification, or nil.
+	onSecured func(*bindSession)
+	// omitOffer sends no picr_offer. This is the stripped case of spec §6.
+	omitOffer bool
+}
+
 var _ sec.SecureTransport = (*bindNoise)(nil)
 
-func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer, offer picr.Offer, onSecured func(*bindSession)) (*bindNoise, error) {
+func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer, offer picr.Offer, guard *Guard, opts bindOptions) (*bindNoise, error) {
 	inner, err := noise.New(id, key, muxers)
 	if err != nil {
 		return nil, err
@@ -136,11 +173,17 @@ func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer,
 	for _, m := range muxers {
 		ownMuxers = append(ownMuxers, m.ID)
 	}
+	suite, suiteKnown := guard.mapper(id, nil)
 	return &bindNoise{
 		inner:          inner,
+		guard:          guard,
+		offer:          offer,
 		ownMuxers:      ownMuxers,
 		offerExtension: offerExtension,
-		onSecured:      onSecured,
+		suite:          suite,
+		suiteKnown:     suiteKnown,
+		omitOffer:      opts.omitOffer,
+		onSecured:      opts.onSecured,
 	}, nil
 }
 
@@ -178,6 +221,11 @@ func (b *bindNoise) newHandler(initiator bool) *bindEDH {
 		initiator:      initiator,
 		ownMuxers:      b.ownMuxers,
 		offerExtension: b.offerExtension,
+		omitOffer:      b.omitOffer,
+		localOffer:     b.offer,
+		suite:          b.suite,
+		suiteKnown:     b.suiteKnown,
+		registry:       b.guard.registry,
 	}
 }
 
@@ -190,6 +238,7 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 		muxer:      edh.matchMuxers(),
 		binding:    edh.binding,
 		offer:      edh.offer,
+		verified:   edh.verified,
 	}
 	if b.onSecured != nil {
 		b.onSecured(session)
@@ -199,12 +248,21 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 
 // bindSession is a secured Noise connection that reports the muxer chosen
 // during the handshake. SessionTransport does not set it when a custom
-// handler is used.
+// handler is used. verified is true only when the peer's offer passed
+// verify (bind.go), and Transport passes it to the guard.
 type bindSession struct {
 	sec.SecureConn
-	muxer   protocol.ID
-	binding bindingEvidence
-	offer   picr.Offer
+	muxer    protocol.ID
+	binding  bindingEvidence
+	offer    picr.Offer
+	verified bool
+}
+
+var _ bindingReporter = (*bindSession)(nil)
+
+// bindingVerified reports whether the peer's offer passed verify.
+func (s *bindSession) bindingVerified() bool {
+	return s.verified
 }
 
 // ConnState returns the stock state with the early-negotiated muxer. The
@@ -220,15 +278,19 @@ func (s *bindSession) ConnState() network.ConnectionState {
 // BindNoiseConstructor returns a go-libp2p security constructor for the
 // BP-T Noise profile (spec/bp-t-noise.md) wrapped by guard. It sends offer
 // in the picr_offer field and keeps the early muxer negotiation of stock
-// Noise. Only picr-libp2p-go peers carry the offer. NoiseConstructor is
+// Noise. Each side verifies the peer's offer against the suite that ran
+// (bind.go), and the guard sees binding verified only when that passes. A
+// verification failure aborts the handshake. Only picr-libp2p-go peers carry
+// the offer. Noise runs X25519 (0x001d), so offer must list only suites that
+// Noise can run. Otherwise the honest handshake aborts. NoiseConstructor is
 // unchanged.
 func BindNoiseConstructor(guard *Guard, offer picr.Offer) SecurityConstructor {
-	return bindNoiseConstructor(guard, offer, nil)
+	return bindNoiseConstructor(guard, offer, bindOptions{})
 }
 
-func bindNoiseConstructor(guard *Guard, offer picr.Offer, onSecured func(*bindSession)) SecurityConstructor {
+func bindNoiseConstructor(guard *Guard, offer picr.Offer, opts bindOptions) SecurityConstructor {
 	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
-		inner, err := newBindNoise(id, key, muxers, offer, onSecured)
+		inner, err := newBindNoise(id, key, muxers, offer, guard, opts)
 		if err != nil {
 			return nil, err
 		}

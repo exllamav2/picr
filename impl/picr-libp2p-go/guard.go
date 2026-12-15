@@ -319,19 +319,26 @@ func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
 }
 
 func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
+	return g.observeBinding(conn, protocolID, false)
+}
+
+// observeBinding is observe for a session whose binding result the caller
+// has decided. bindingVerified must be true only when the offers were
+// verified with picr.Verify (bind.go). The plain transports pass false.
+func (g *Guard) observeBinding(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
 	unobservable := !known && groupUnobservable(protocolID)
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable)
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable, bindingVerified)
 }
 
 func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
 	suite, known := g.quicMapper(conn)
 	// QUIC-family connections always negotiate a TLS group, so a mapper that
 	// reports none cannot tell which group ran.
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), !known)
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), !known, false)
 }
 
-func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable bool) picr.Outcome[peer.ID] {
+func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable, bindingVerified bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
@@ -339,10 +346,9 @@ func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable
 		IdentityAuthenticated: true,
 		Suite:                 suite,
 		Unobservable:          unobservable,
-		// go-libp2p v0.52.0 does not carry PICR offers in Noise, TLS,
-		// QUIC, or WebTransport and does not surface a verification result.
-		// No binding exists for this integration to report.
-		BindingVerified: false,
+		// Only the BP-T Noise profile sets this, after picr.Verify passes.
+		// The other transports carry no PICR offer, so they pass false.
+		BindingVerified: bindingVerified,
 	}
 	outcome := g.store.Observe(peerID, session, g.registry)
 	g.stats.record(outcome)
