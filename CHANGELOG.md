@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- picr-js: a capacity purge that expires a very large number of records
+  no longer throws `RangeError` (events were spread into `push()`); the
+  JSON replay canonicalizer had the same pattern and is fixed too.
 - py-libp2p QUIC: a connection whose TLS group is not recorded while
   capture is installed stays unobservable by default (accepted, pin
   unchanged) and is now logged as a warning. With
