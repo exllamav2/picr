@@ -139,10 +139,14 @@ In the emitted JavaScript for version 3.1.17 the returned message stream
 has a normal `socket` property, and this prototype reads it. That is a
 private implementation detail, not a stable upstream API.
 
-The reader first feature-detects `socket.getNegotiatedGroup()`. When that
-method is absent it falls back to `socket.getEphemeralKeyInfo()?.name`
-and maps the string to the IANA codepoint. The mapping covers the names
-observed on Node 26, including `X25519MLKEM768` to `0x11ec`,
+The reader first feature-detects `socket.getNegotiatedGroup()`. When the
+method returns a string, that name is mapped to the IANA codepoint. When
+it returns a number, a value in 0..0xffff is the codepoint itself; any
+other number is an unknown suite (`null`, level 0). When the method is
+absent, the reader falls back to `socket.getEphemeralKeyInfo()`: a string
+`name` is mapped to the IANA codepoint, and `{ type: "DH", size }` maps to
+the RFC 7919 finite-field codepoint for that size. The name mapping covers
+the names observed on Node 26, including `X25519MLKEM768` to `0x11ec`,
 `prime256v1` to `0x0017`, and uppercase `X25519` to `0x001d`, as well as
 the IANA-style spellings used by the newer Node API.
 
@@ -175,8 +179,12 @@ still an unknown suite (`null`), not unobservable.
 
 Unobservable means the runtime cannot report: no TLS socket, no reporting
 method, a reporting method that throws, or `getEphemeralKeyInfo()` returning
-`null` (the server side). Anything the client socket does report counts as
-a report, because the remote side chooses the group. Node reports a
+`null` or `undefined` (the server side). Anything the client socket does
+report counts as a report, because the remote side chooses the group. A
+throwing property read on the object returned by `getEphemeralKeyInfo()`
+(for example a throwing `name`, `type` or `size` getter) is a reported but
+unreadable group: it maps to `null`, an unknown suite at level 0, not to
+`UNOBSERVABLE`. Node reports a
 finite-field group as `{ type: "DH", size: 2048 }` with no name; that maps
 to `ffdhe2048` (0x0100) through `ffdhe8192` (0x0104), level 0. A
 non-ephemeral exchange is reported as `{}`, an unknown suite at level 0.

@@ -5,6 +5,10 @@
 - py-libp2p QUIC: a connection whose TLS group is not recorded while
   capture is installed is now a reported unknown suite (level 0), refused
   under a live pin by default. Capture not installed remains unobservable.
+- picr-libp2p-js TLS group reading: a numeric `getNegotiatedGroup` value in
+  0..0xffff is the codepoint, other numbers are unknown (`null`, level 0),
+  and a throwing property read on the `getEphemeralKeyInfo` result is a
+  reported-but-unreadable group (`null`, level 0), not unobservable.
 
 ## 0.2.0-alpha — local pre-release preparation
 
