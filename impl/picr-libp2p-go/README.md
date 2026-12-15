@@ -111,6 +111,13 @@ floors and the unknown-suite action still apply, and the learned record
 is neither read nor written. A reported TLS `CurveID` of 0 is different:
 it is suite 0, measured unknown/level-0 evidence, not unobservable.
 
+A reported TLS CurveID of 0, meaning no key exchange group, is suite 0
+(level 0) on `/tls/1.0.0`, QUIC, and WebTransport alike. Under a live pin it
+is refused by the default `on_weakened` policy, like any other weaker
+measured suite. A session is reported as `TransportUnobserved` only when the
+connection exposes no TLS state to read, that is, when the mapper cannot
+reach the TLS state at all.
+
 The shared conformance oracle for these rows is
 `../../tests/vectors/guard_mapping.json`. The Go tests check vector rows
 against the production mapper and production rows against the vector in
