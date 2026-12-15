@@ -854,3 +854,31 @@ fn main() {
         "result     : accepted; BindingLost logged. On the wire this is\n             just an older peer, but the pin remembers the binding"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The README says the demo's hybrid is a private use entry at level 5
+    // and the classical suite is level 0. Pin that here so the text cannot
+    // drift from the registry the scenarios actually use.
+    #[test]
+    fn demo_registry_levels_match_readme() {
+        let reg = registry();
+        assert_eq!(reg.pq_level(DEMO_HYBRID), Some(5));
+        assert_eq!(reg.pq_level(SUITE_CLASSICAL), Some(0));
+        assert_eq!(DEMO_HYBRID, group::PRIVATE_USE_START);
+    }
+
+    // Scenario 4 and the "Honest limits" section rely on the default
+    // policy refusing a weakened pinned peer, while binding-loss and
+    // unknown-suite findings stay log-only.
+    #[test]
+    fn default_policy_matches_readme() {
+        let policy = PinPolicy::default();
+        assert_eq!(policy.on_weakened, Action::Refuse);
+        assert_eq!(policy.on_binding_lost, Action::Log);
+        assert_eq!(policy.on_unknown_suite, Action::Log);
+        assert_eq!(policy.global_min_pq_level, 0);
+    }
+}
