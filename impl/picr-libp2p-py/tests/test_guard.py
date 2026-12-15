@@ -343,6 +343,33 @@ class GuardTest(unittest.TestCase):
             any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
         )
 
+    def test_reported_zero_tls_group_after_pin_refused(self) -> None:
+        """A reported group 0 means no key exchange group ran. It is suite
+        0, level 0, weaker than the live level 3 pin: refused as
+        SuiteWeakened(3, 0). It is observed, not unobservable, so no
+        TransportUnobserved and the pin survives."""
+        guard = self.make_guard()
+        peer = "peer-tls-zero-pin"
+        guard.after_handshake(
+            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+        )
+        before = guard.pin(peer, now=T0)
+        self.assertEqual(before.level, 3)
+
+        out = guard.after_handshake(
+            peer, TLS, True, False, tls_group=0, now=T0 + 10
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        weakened = [
+            f for f in findings(out) if isinstance(f, picr.SuiteWeakened)
+        ]
+        self.assertEqual(len(weakened), 1)
+        self.assertEqual((weakened[0].pinned, weakened[0].actual), (3, 0))
+        self.assertFalse(
+            any(isinstance(e.kind, picr.TransportUnobserved) for e in out.events)
+        )
+        self.assertEqual(dict(guard.export_pins())[peer], before)
+
     def test_quic_group_reported(self) -> None:
         """QUIC takes its suite from the negotiated TLS group."""
         guard = self.make_guard()
