@@ -48,6 +48,39 @@ actions that still need Reddux.
   contains exactly the three decisions listed below and records a
   recommendation plus reasoning for each without deciding them.
 
+## Source-release tarball (local build only)
+
+`tools/release/build.sh <version>` builds a deterministic source archive
+from `HEAD` and writes it to the git-ignored `dist/` directory:
+
+- `dist/picr-<version>.tar.gz`, produced by `git archive` from `HEAD`
+  (tracked files only) with prefix `picr-<version>/`. A leading `v` is
+  stripped, so `v0.2.0-alpha` yields `picr-0.2.0-alpha`.
+- `dist/picr-<version>.tar.gz.sha256`, naming the tarball by basename so
+  it verifies from inside `dist/`.
+- Entries carry the `HEAD` commit time as mtime and owner `0/0`, are in
+  git tree order, and are gzip-compressed with `gzip -n`. Two runs at the
+  same `HEAD` are byte-identical.
+
+Build and verify steps:
+
+1. Confirm `git status` is clean and `HEAD` is the commit to be
+   rehearsed.
+2. Run `tools/release/build.sh v0.2.0-alpha`.
+3. Run it again and compare checksums to confirm byte-identical output:
+   `sha256sum dist/picr-0.2.0-alpha.tar.gz > /tmp/a`, rebuild, then
+   `sha256sum -c /tmp/a`.
+4. Confirm the archive has no build or cache artifacts:
+   `tar tzf dist/picr-0.2.0-alpha.tar.gz` must not list `node_modules/`,
+   `/target/`, `__pycache__`, or `egg-info`.
+5. Confirm `git status --porcelain dist` is empty, since `dist/` is
+   ignored.
+
+The script is local only. It never tags, pushes, uploads, or uses the
+network. Creating a tag, publishing an artifact, or creating a GitHub
+release is done only by the owner at gates G4 and G5. Nothing in this
+checklist or in the build script authorizes those actions.
+
 ## Dependency wiring resolved as far as possible without publication
 
 This is the exact local-only resolution state. It does not publish or
