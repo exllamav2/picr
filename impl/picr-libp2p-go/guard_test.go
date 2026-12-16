@@ -1,14 +1,17 @@
 package picrlibp2p
 
 import (
+	"crypto/tls"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 )
 
 const testTime picr.Time = 1_000_000
@@ -393,7 +396,40 @@ func TestResetQueuesAuditEvent(t *testing.T) {
 	}
 }
 
-func TestAuditChannelFullDropsNewEvents(t *testing.T) {
+func TestGuardRejectsUnsetAction(t *testing.T) {
+	unset := map[string]func(*picr.PinPolicy){
+		"on_weakened":      func(p *picr.PinPolicy) { p.OnWeakened = picr.ActionUnset },
+		"on_binding_lost":  func(p *picr.PinPolicy) { p.OnBindingLost = picr.ActionUnset },
+		"on_unknown_suite": func(p *picr.PinPolicy) { p.OnUnknownSuite = picr.ActionUnset },
+	}
+	for name, mutate := range unset {
+		policy := picr.DefaultPinPolicy()
+		mutate(&policy)
+		guard, err := NewGuard(policy, WithClock(func() picr.Time { return testTime }))
+		if guard != nil {
+			t.Fatalf("%s unset: NewGuard returned a guard", name)
+		}
+		if !errors.Is(err, picr.ErrInvalidAction) {
+			t.Fatalf("%s unset: NewGuard error = %v, want picr.ErrInvalidAction", name, err)
+		}
+	}
+
+	literal := picr.PinPolicy{MaxAge: 180 * picr.Day, Capacity: 100_000}
+	if _, err := NewGuard(literal); !errors.Is(err, picr.ErrInvalidAction) {
+		t.Fatalf("zero-value literal: NewGuard error = %v, want picr.ErrInvalidAction", err)
+	}
+
+	for name, policy := range map[string]picr.PinPolicy{
+		"EnforcePolicy":    picr.EnforcePolicy(),
+		"ReportOnlyPolicy": picr.ReportOnlyPolicy(),
+	} {
+		if _, err := NewGuard(policy, WithClock(func() picr.Time { return testTime })); err != nil {
+			t.Fatalf("%s: NewGuard error = %v, want nil", name, err)
+		}
+	}
+}
+
+func TestAuditChannelFullDropsOldestEvents(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(1))
 	firstPeer := randomPeerID(t)
 	secondPeer := randomPeerID(t)
@@ -408,11 +444,49 @@ func TestAuditChannelFullDropsNewEvents(t *testing.T) {
 	if len(drained) != 1 {
 		t.Fatalf("drained %d events; want bounded capacity 1", len(drained))
 	}
-	if drained[0].Peer != firstPeer {
-		t.Fatal("the queued event was not the first audit event")
+	if drained[0].Peer != secondPeer {
+		t.Fatal("the queued event was not the newest audit event")
 	}
 	if got := guard.DroppedEvents(); got != 1 {
 		t.Fatalf("dropped event count changed after drain to %d", got)
+	}
+}
+
+func TestAuditDrainDoesNotResetDroppedCount(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(2))
+	peers := []peer.ID{randomPeerID(t), randomPeerID(t), randomPeerID(t), randomPeerID(t)}
+	for _, p := range peers[:3] {
+		observeForTest(guard, p, "/future-security/1.0")
+	}
+	if got := guard.DroppedEvents(); got != 1 {
+		t.Fatalf("dropped event count %d; want 1", got)
+	}
+	_ = guard.DrainEvents()
+	observeForTest(guard, peers[3], "/future-security/1.0")
+	if got := guard.DroppedEvents(); got != 1 {
+		t.Fatalf("dropped event count %d after drain; want 1", got)
+	}
+}
+
+func TestAuditQueueKeepsNewestEventsInOrder(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(3))
+	var peers []peer.ID
+	for range 10 {
+		p := randomPeerID(t)
+		peers = append(peers, p)
+		observeForTest(guard, p, "/future-security/1.0")
+	}
+	if got := guard.DroppedEvents(); got != 7 {
+		t.Fatalf("dropped event count %d; want 7", got)
+	}
+	drained := guard.DrainEvents()
+	if len(drained) != 3 {
+		t.Fatalf("drained %d events; want 3", len(drained))
+	}
+	for i, event := range drained {
+		if event.Peer != peers[7+i] {
+			t.Fatalf("drained event %d is for the wrong peer; want the newest three in order", i)
+		}
 	}
 }
 
@@ -443,5 +517,82 @@ func TestRefusedErrorNamesFindings(t *testing.T) {
 		if !strings.Contains(text, part) {
 			t.Fatalf("refusal error %q does not contain %q", text, part)
 		}
+	}
+}
+
+func TestGuardStats(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.OnWeakened = picr.ActionRefuse
+	guard := newTestGuard(t, policy)
+	peerID := randomPeerID(t)
+
+	// Accepted session that creates a hybrid pin.
+	if outcome := observeForTest(guard, peerID, hybridNoiseProtocol); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("hybrid verdict %s; want Accept", outcome.Verdict)
+	}
+	// Refused weakened session after the hybrid pin.
+	if outcome := observeForTest(guard, peerID, plainNoiseProtocol); outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("weakened verdict %s; want Refuse", outcome.Verdict)
+	}
+	want := GuardStats{Accepted: 1, Refused: 1, SuiteWeakened: 1}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats after refusal %+v; want %+v", got, want)
+	}
+
+	// A TLS session whose connection exposes no TLS state (the group cannot
+	// be reported) after a TLS pin is accepted and counted as unobserved, not
+	// as a weakening. A reported CurveID 0 would instead be level 0 and refused.
+	tlsPeer := randomPeerID(t)
+	if outcome := guard.observe(newFakeTLSConn(tlsPeer, tls.CurveID(picr.GroupX25519MLKEM768)), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("TLS pin verdict %s; want Accept", outcome.Verdict)
+	}
+	if outcome := guard.observe(newFakeSecureConn(tlsPeer), libp2ptls.ID); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("unreported group verdict %s; want Accept", outcome.Verdict)
+	}
+	// The unreported group is also flagged SuiteUnknown, which is logged
+	// under the default policy and does not refuse.
+	want = GuardStats{Accepted: 3, Refused: 1, SuiteWeakened: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats after unobserved session %+v; want %+v", got, want)
+	}
+
+	// Counter updates from several goroutines. Peers are created on the
+	// test goroutine because randomPeerID may call t.Fatal.
+	const workers = 8
+	const perWorker = 10
+	peers := make([][]peer.ID, workers)
+	for w := range peers {
+		for i := 0; i < perWorker; i++ {
+			peers[w] = append(peers[w], randomPeerID(t))
+		}
+	}
+	var wg sync.WaitGroup
+	for w := range peers {
+		wg.Add(1)
+		go func(ids []peer.ID) {
+			defer wg.Done()
+			for _, id := range ids {
+				if outcome := observeForTest(guard, id, hybridNoiseProtocol); outcome.Verdict != picr.VerdictAccept {
+					t.Errorf("concurrent hybrid verdict %s; want Accept", outcome.Verdict)
+				}
+				if outcome := observeForTest(guard, id, plainNoiseProtocol); outcome.Verdict != picr.VerdictRefuse {
+					t.Errorf("concurrent weakened verdict %s; want Refuse", outcome.Verdict)
+				}
+				_ = guard.Stats()
+			}
+		}(peers[w])
+	}
+	wg.Wait()
+
+	total := uint64(workers * perWorker)
+	want = GuardStats{
+		Accepted:            3 + total,
+		Refused:             1 + total,
+		SuiteWeakened:       1 + total,
+		SuiteUnknown:        1,
+		TransportUnobserved: 1,
+	}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats after concurrent sessions %+v; want %+v", got, want)
 	}
 }

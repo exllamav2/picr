@@ -17,13 +17,17 @@ import {
   defaultSuiteMapper,
 } from "../src/index.ts";
 import {
+  CONNECT_TIMEOUT_MS,
   connectNodes,
   drainEventsUntil,
   makeNode,
+  peerMultiaddrs,
+  sleep,
   waitFor,
 } from "../test-support/helpers.ts";
 
 const YAMUX_PROTOCOL = "/yamux/1.0.0";
+const APPLICATION_PROTOCOL = "/picr-refusal-probe/1.0.0";
 
 function isRaisedFor(event: AuditEvent, peer: PeerId): boolean {
   return event.peer === peer.toString() && event.kind.kind === "Raised";
@@ -176,6 +180,79 @@ test("a later Noise-only connection to the same peer is refused with SuiteWeaken
     () => noiseListener.getConnections(dialer.peerId).length === 0,
     "refused connection remained open on the listener",
   );
+});
+
+test("a refused Noise downgrade never reaches an application protocol handler", async (t) => {
+  const listenerKey = await generateKeyPair("Ed25519");
+  const dialerKey = await generateKeyPair("Ed25519");
+  const listenerGuard = new Guard(defaultPinPolicy());
+  const dialerPolicy = { ...defaultPinPolicy(), onWeakened: Action.Refuse };
+  const dialerGuard = new Guard(dialerPolicy);
+  const firstListener = await makeNode(t, listenerKey, listenerGuard, "tlsThenNoise");
+  const dialer = await makeNode(t, dialerKey, dialerGuard, "tlsThenNoise");
+
+  const firstConnection = await connectNodes(dialer, firstListener);
+  assert.equal(firstConnection.encryption, TLS_PROTOCOL);
+  await waitFor(
+    () => dialerGuard.pin(firstListener.peerId)?.level === 3,
+    "dialer did not learn the TLS floor",
+  );
+  dialerGuard.drainEvents();
+
+  await dialer.hangUp(firstListener.peerId);
+  await waitFor(
+    () => dialer.getConnections(firstListener.peerId).length === 0,
+    "first connection did not close",
+  );
+  await firstListener.stop();
+
+  const noiseListener = await makeNode(t, listenerKey, listenerGuard, "noise");
+  assert.equal(noiseListener.peerId.toString(), firstListener.peerId.toString());
+
+  let handlerCalls = 0;
+  let notifyHandler!: () => void;
+  const handlerEntered = new Promise<void>((resolve) => {
+    notifyHandler = resolve;
+  });
+  await noiseListener.handle(APPLICATION_PROTOCOL, () => {
+    handlerCalls += 1;
+    notifyHandler();
+  });
+
+  let applicationOpened = false;
+  let dialError: unknown;
+  try {
+    const stream = await dialer.dialProtocol(peerMultiaddrs(noiseListener), APPLICATION_PROTOCOL, {
+      signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+    });
+    applicationOpened = true;
+    await stream.close();
+  } catch (error) {
+    dialError = error;
+  }
+
+  if (applicationOpened) {
+    await Promise.race([handlerEntered, sleep(250)]);
+    assert.fail(`refused connection opened the application protocol; handler calls ${handlerCalls}`);
+  }
+  if (!(dialError instanceof Error)) {
+    assert.fail("application protocol dial unexpectedly succeeded without a stream result");
+  }
+  assert.equal(dialError.name, "EncryptionFailedError");
+  assert.match(dialError.message, /picr pin store refused session/);
+  assert.match(dialError.message, /SuiteWeakened/);
+  assert.equal(handlerCalls, 0);
+  assert.equal(dialerGuard.pin(noiseListener.peerId)?.level, 3);
+
+  await waitFor(
+    () => dialer.getConnections(noiseListener.peerId).length === 0,
+    "refused application connection remained open on the dialer",
+  );
+  await waitFor(
+    () => noiseListener.getConnections(dialer.peerId).length === 0,
+    "refused application connection remained open on the listener",
+  );
+  assert.equal(handlerCalls, 0);
 });
 
 test("parallel TLS connections share one guard", async (t) => {

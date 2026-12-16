@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Shared conformance oracle for picr-libp2p guard mappings. Fixed security-protocol rows and unknown rows are normative for every guard. tls-negotiated-group rows mean that an implementation must use the group negotiated by that session when its runtime exposes it, and must report no suite when it does not. transportProtocols describe transports that bypass the security-upgrade interface; their support objects are implementation capability statements, not reasons to guess a suite.",
+  "description": "Shared conformance oracle for picr-libp2p guard mappings. Fixed security-protocol rows and unknown rows are normative for every guard. tls-negotiated-group rows mean that an implementation must use the group negotiated by that session when its runtime exposes it, and when the runtime does not expose it, the session is unobservable rather than reported with no suite. transportProtocols describe transports that bypass the security-upgrade interface; their support objects are implementation capability statements, not reasons to guess a suite.",
   "provenance": {
     "observed": "The suite comes from a completed-session cryptographic measurement, such as the negotiated TLS group.",
     "asserted": "The suite or unknown marking is inferred from a protocol identifier, specification row, implementation contract, or explicit compatibility decision; it is not a per-session cryptographic measurement."
@@ -45,19 +45,19 @@
       "kind": "tls-negotiated-group",
       "provenance": "observed",
       "support": {
-        "rust": "opt-in-unobservable",
+        "rust": "unobservable",
         "go": "observed",
         "python": "observed",
         "js": "unguarded"
       },
-      "note": "QUIC uses TLS 1.3 inside the transport. Go and Python can read the negotiated group; Rust cannot read it through quinn and therefore can only opt in to recording the session as unobservable evidence with no suite; js-libp2p browser transports are unguarded."
+      "note": "QUIC uses TLS 1.3 inside the transport. Go and Python can read the negotiated group; Rust cannot read it through quinn and by default records each session as unobservable evidence with no suite (spec rule 8), with an explicit opt-out that disables that enforcement; js-libp2p browser transports are unguarded."
     },
     {
       "id": "/quic",
       "kind": "tls-negotiated-group",
       "provenance": "observed",
       "support": {
-        "rust": "opt-in-unobservable",
+        "rust": "unobservable",
         "go": "observed",
         "python": "observed",
         "js": "unguarded"

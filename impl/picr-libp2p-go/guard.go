@@ -40,13 +40,31 @@ type DialAdvice struct {
 	BindingExpected bool
 }
 
+// GuardStats counts session verdicts and findings seen by a guard. Accepted
+// and Refused count sessions. Each finding field counts finding events, so
+// one session can increase several fields. TransportUnobserved counts
+// unobservable sessions that were accepted without touching the learned
+// record. Stats are not audit events and are never dropped.
+type GuardStats struct {
+	Accepted              uint64
+	Refused               uint64
+	BelowGlobalFloor      uint64
+	BelowStaticPin        uint64
+	SuiteWeakened         uint64
+	SuiteUnknown          uint64
+	BindingLost           uint64
+	PostExpiryBelowPrior  uint64
+	PostExpiryBindingLost uint64
+	TransportUnobserved   uint64
+}
+
 // Guard is shared access to the pin store used by every wrapped security
 // transport. It is safe for concurrent use. The pin store key is peer.ID,
 // which is itself a string type in go-libp2p.
 //
 // Audit events are exposed on a bounded channel. When the channel is full,
-// new events are dropped and DroppedEvents increases. The refusal decision
-// does not wait for a consumer.
+// the oldest queued event is dropped and DroppedEvents increases, so the
+// newest events are kept. The refusal decision does not wait for a consumer.
 type Guard struct {
 	mu         sync.Mutex
 	store      *picr.PinStore[peer.ID]
@@ -57,6 +75,7 @@ type Guard struct {
 
 	events        chan picr.AuditEvent[peer.ID]
 	droppedEvents atomic.Uint64
+	stats         GuardStats
 }
 
 // GuardOption configures a Guard at construction time.
@@ -117,7 +136,7 @@ func WithClock(clock func() picr.Time) GuardOption {
 }
 
 // WithAuditCapacity sets the bounded audit channel capacity. When it is
-// full, new events are dropped and counted by DroppedEvents.
+// full, the oldest queued event is dropped and counted by DroppedEvents.
 func WithAuditCapacity(capacity int) GuardOption {
 	return func(guard *Guard) error {
 		if capacity <= 0 {
@@ -233,7 +252,7 @@ func (g *Guard) RestorePin(peerID peer.ID, pin picr.Pin) bool {
 }
 
 // Events returns the bounded audit event channel. Events are in store
-// observation order, but a full channel drops new events.
+// observation order, but a full channel drops the oldest queued event.
 func (g *Guard) Events() <-chan picr.AuditEvent[peer.ID] {
 	return g.events
 }
@@ -253,25 +272,73 @@ func (g *Guard) DrainEvents() []picr.AuditEvent[peer.ID] {
 }
 
 // DroppedEvents returns how many audit events were dropped because the
-// bounded channel was full.
+// bounded channel was full. It counts evictions of the oldest queued event
+// and is cumulative: draining the channel does not reset it.
 func (g *Guard) DroppedEvents() uint64 {
 	return g.droppedEvents.Load()
 }
 
+// Stats returns a copy of the session and finding counters. The copy is
+// taken under the guard mutex, so all fields describe the same set of
+// observed sessions. Counting never changes a verdict.
+func (g *Guard) Stats() GuardStats {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.stats
+}
+
+func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
+	if outcome.Verdict == picr.VerdictRefuse {
+		s.Refused++
+	} else {
+		s.Accepted++
+	}
+	for _, event := range outcome.Events {
+		switch kind := event.Kind.(type) {
+		case picr.FindingEvent:
+			switch kind.Finding.(type) {
+			case picr.BelowGlobalFloor:
+				s.BelowGlobalFloor++
+			case picr.BelowStaticPin:
+				s.BelowStaticPin++
+			case picr.SuiteWeakened:
+				s.SuiteWeakened++
+			case picr.SuiteUnknown:
+				s.SuiteUnknown++
+			case picr.BindingLost:
+				s.BindingLost++
+			case picr.PostExpiryBelowPrior:
+				s.PostExpiryBelowPrior++
+			case picr.PostExpiryBindingLost:
+				s.PostExpiryBindingLost++
+			}
+		case picr.TransportUnobserved:
+			s.TransportUnobserved++
+		}
+	}
+}
+
 func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
+	return g.observeBinding(conn, protocolID, false)
+}
+
+// observeBinding is observe for a session whose binding result the caller
+// has decided. bindingVerified must be true only when the offers were
+// verified with picr.Verify (bind.go). The plain transports pass false.
+func (g *Guard) observeBinding(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
 	unobservable := !known && groupUnobservable(protocolID)
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable)
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable, bindingVerified)
 }
 
 func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
 	suite, known := g.quicMapper(conn)
 	// QUIC-family connections always negotiate a TLS group, so a mapper that
 	// reports none cannot tell which group ran.
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), !known)
+	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), !known, false)
 }
 
-func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable bool) picr.Outcome[peer.ID] {
+func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable, bindingVerified bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
@@ -279,12 +346,12 @@ func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable
 		IdentityAuthenticated: true,
 		Suite:                 suite,
 		Unobservable:          unobservable,
-		// go-libp2p v0.52.0 does not carry PICR offers in Noise, TLS,
-		// QUIC, or WebTransport and does not surface a verification result.
-		// No binding exists for this integration to report.
-		BindingVerified: false,
+		// Only the BP-T Noise profile sets this, after picr.Verify passes.
+		// The other transports carry no PICR offer, so they pass false.
+		BindingVerified: bindingVerified,
 	}
 	outcome := g.store.Observe(peerID, session, g.registry)
+	g.stats.record(outcome)
 	g.enqueueLocked(outcome.Events)
 	return outcome
 }
@@ -296,12 +363,24 @@ func suitePointer(suite picr.SuiteID, known bool) *picr.SuiteID {
 	return &suite
 }
 
+// enqueueLocked queues events in order. When the channel is full, the
+// oldest queued event is discarded and counted so the newest events survive.
+// It is called with g.mu held, so this is the only producer and the loop
+// terminates once the consumer has made room.
 func (g *Guard) enqueueLocked(events []picr.AuditEvent[peer.ID]) {
 	for _, event := range events {
-		select {
-		case g.events <- event:
-		default:
-			g.droppedEvents.Add(1)
+		for {
+			select {
+			case g.events <- event:
+			default:
+				select {
+				case <-g.events:
+					g.droppedEvents.Add(1)
+				default:
+				}
+				continue
+			}
+			break
 		}
 	}
 }

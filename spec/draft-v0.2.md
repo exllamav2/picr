@@ -150,8 +150,10 @@ implementation, at `STANDARD_REGISTRY_VERSION = 2`:
 | 0x11ee | curvesm2_mlkem768 | 3 | yes |
 | 0x11ef | mlkem1024_x448 | 5 | yes |
 
-These four cite individual drafts; the level records only the ML-KEM
-parameter set.
+The 0x11eb, 0x11ec and 0x11ed rows are the IANA registrations of
+SecP256r1MLKEM768, X25519MLKEM768 and SecP384r1MLKEM1024 made by
+RFC 10024. The 0x11e9, 0x11ea, 0x11ee and 0x11ef rows cite individual
+drafts; the level records only the ML-KEM parameter set.
 
 The normative libp2p mapping is:
 
@@ -585,9 +587,11 @@ handshake, before any application data, and returns `Accept` or
    * An unauthenticated unobservable session stops after the global
      findings and an `Unauthenticated` event (rule 1), as any other
      unauthenticated session does.
-   * `BelowStaticPin` applies with level 0: refused whenever the peer
-     has a static pin above 0. A static pin is host-asserted, so an
-     unobservable session cannot waive it.
+   * `BelowStaticPin` applies with level 0, and only to an authenticated
+     unobservable session (an unauthenticated one has already stopped
+     under rule 1): refused whenever the peer has a static pin above 0.
+     A static pin is host-asserted, so an unobservable session cannot
+     waive it.
    * The learned record is neither read nor written. A live pin is not
      weakened (no `SuiteWeakened`, `BindingLost`, or post-expiry
      finding), is not refreshed, and is not expired. An unobservable
@@ -595,6 +599,23 @@ handshake, before any application data, and returns `Accept` or
    * A `TransportUnobserved` event is emitted last, with the session's
      time, `suite` null, and `binding_verified` false. It is an
      observation about the transport, not a finding about the peer.
+
+   An unobservable session that carries a non-null `suite` or a true
+   `binding_verified` is malformed. Implementations MUST NOT use such
+   a claim. They SHOULD reject the session input as malformed. Where
+   the API cannot report an error, they MAY instead discard the claim
+   and handle the session as unobservable, with `suite` null and
+   `binding_verified` false.
+
+   *Non-normative note.* The reference cores currently differ on this
+   input. `impl/picr-py` raises `ValueError` when the `Session` is
+   constructed (`pin.py:232-237`). `impl/picr-js` throws `TypeError`
+   from `validateSession`, which `observe` calls (`pin.ts:148-152`,
+   `pin.ts:306`). `impl/picr-go` cannot return an error from `Observe`,
+   so it silently drops `Suite` and `BindingVerified`
+   (`pin.go:383-388`, documented at `pin.go:136-138`). That is the
+   discard option above. The Python and TypeScript cores take the
+   reject option and produce no verdict for such input.
 
    The verdict is `Refuse` exactly when a finding refused: a global
    floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or
@@ -694,8 +715,10 @@ pins (see §9).
 
 ### 7.6 Host obligations
 
-- Serialize `observe` calls for the same peer. The store is not
-  internally synchronized.
+- Serialize all calls on one store, not only `observe` calls for one
+  peer. The store is not internally synchronized, and `observe` can
+  purge other peers' records when the store is full, so per-peer
+  locking is not enough.
 - Supply a clock that does not go backwards, including across
   restarts. The store treats backwards time as no time passing. A
   clock that jumps forward expires pins early, and a far future
@@ -807,8 +830,9 @@ What PICR does not claim:
 - **Coverage depends on where the host can hook in.** In py-libp2p,
   QUIC, WebTransport and WebRTC sessions skip the security upgrader,
   so an upgrader-only integration does not cover them. Python's `ssl`
-  module cannot report the negotiated group, so TLS sessions there
-  report no suite and are treated as unknown (level 0, never evidence).
+  module cannot report the negotiated group, so TLS sessions there are
+  unobservable (§7.2 rule 8): unknown for floor/policy purposes, never
+  positive evidence, and not a learned-pin weakening measurement.
 - **Downgrade within a PQ level is not a finding.** Floors are in
   `pq_level`, not in fine-grained strength. A move from a level 5
   suite to a level 1 suite is caught; a move between two suites at
@@ -829,10 +853,12 @@ Known weaknesses:
   for `max_age` lets the pin expire. Default refusal makes the attack
   visible while the pin is live, but after expiry the applicable
   post-expiry findings are logged and nothing is refused.
-- **Filling the store.** libp2p identities are free. A bound
-  classical session creates a binding-only record, so an attacker who
-  completes bound classical PICR sessions under many identities can
-  fill the store and keep new honest peers from being pinned. Live
+- **Filling the store.** libp2p identities are free. Any
+  authenticated, observable session that is evidence (PQ level 1 or
+  above, or bound) creates a record, and a bound classical session
+  creates a binding-only record. An attacker who completes such
+  sessions under many identities can fill the store and keep new
+  honest peers from being pinned. Live
   pins are never evicted, so existing protection is kept. An
   implementation SHOULD NOT rescan a full store on every new peer
   when no record can have expired yet; keeping the earliest possible
@@ -1025,6 +1051,9 @@ From the v0.2 redesign note:
 - [AR18] Alashwali, Rasmussen, "What's in a Downgrade? A Taxonomy of
   Downgrade Attacks in the TLS Protocol and Application Protocols
   Using TLS", ATCS 2018 (SecureComm 2018 workshop), arXiv:1809.05681.
+- RFC 10024 (IANA TLS Supported Groups 4587-4589:
+  SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024; the §3
+  hybrid codepoints).
 - RFC 9420/9750 (MLS), RFC 9171-9173 (BP/BPSec),
   draft-burleigh-dtnwg-dtka-02 (expired individual draft, 2018).
 - libp2p specs #727/#716/#446, py-libp2p #1310 (see 004); go-libp2p

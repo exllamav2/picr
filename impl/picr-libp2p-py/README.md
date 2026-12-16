@@ -1,13 +1,18 @@
 # picr-libp2p-py
 
-A prototype downgrade guard for py-libp2p, built on the `picr` package
+An experimental downgrade guard for py-libp2p, built on the `picr` package
 (`impl/picr-py`). It implements the cross-session half of PICR (spec
 draft v0.2 section 7): for each authenticated peer ID it remembers the
 highest post-quantum level that peer has actually run with us, and
 whether it has ever bound its offer into the handshake. A later unbound
-session below the learned level is refused by default; binding-loss and
-unknown-suite findings are logged unless their separate policy actions
-are tightened.
+session below the learned level is refused by default. A reported suite
+the registry does not know counts as level 0, so it is refused as weakened
+against a live pin under the default policy; its `SuiteUnknown` finding is
+logged unless `on_unknown_suite` is tightened. Binding-loss findings are
+logged unless `on_binding_lost` is tightened. A group the transport cannot
+report at all (a QUIC or `/tls/1.0.0` session with no group reported) is unobservable: it is
+not refused as weakened, never creates or raises a pin, and still fails a
+static pin or the global floor.
 
 The guard is pure picr plus a protocol-id mapping; it does not import
 libp2p. The py-libp2p wrappers live in `picr_libp2p/adapter.py` and
@@ -21,7 +26,7 @@ their own.
 |---|---|
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
-| `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` wraps `Swarm.add_conn` when a QUIC transport is registered, so verified QUIC sessions are observed before swarm registration and application stream dispatch. |
+| `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so every QUIC connection reaching `add_conn` is observed before swarm registration and application stream dispatch. |
 | `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, `test_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
 
 ## Running the tests
@@ -67,10 +72,11 @@ already authenticated and multiplexed when the swarm sees it. py-libp2p
 verifies the libp2p peer identity on the QUIC certificate inside
 `QUICConnection.connect()`, before outbound dial returns and before the
 inbound listener invokes the swarm handler. Both paths then converge in
-`Swarm.add_conn`. When a QUIC transport is registered, `install()` wraps
-that single point. A refusal closes the QUIC connection before the
-original `add_conn` creates and starts a `SwarmConn`, so no application
-stream is dispatched.
+`Swarm.add_conn`. `install()` always wraps that single point, so a QUIC
+transport registered after `install()` is observed too; only non-QUIC
+connections pass through unobserved. A refusal closes the QUIC connection
+before the original `add_conn` creates and starts a `SwarmConn`, so no
+application stream is dispatched.
 
 aioquic 1.9.3 supports X25519MLKEM768 (`0x11ec`) and prefers it by
 default when the cryptography backend has ML-KEM. It does not expose the
@@ -78,10 +84,31 @@ negotiated group in public post-handshake state. The prototype therefore
 uses process-wide monkeypatches on private aioquic TLS methods and
 records only the group whose key exchange computation succeeds. This is
 negotiated-group capture, not a read of the offered group list, but it
-is not a stable upstream API. If those private methods are absent,
-capture is absent and the QUIC suite is reported as `None` (unknown),
-never as the offered list. Other changes to their behavior are
-unsupported prototype risk. See
+is not a stable upstream API. Two cases are kept apart:
+
+- Capture not installed (the private methods are absent, or aioquic is
+  not importable when `install` ran): the runtime cannot report a group,
+  so the QUIC session is unobservable. It is accepted under a pin by
+  default and never guessed from the offered list. When aioquic is not
+  importable at `install` time, the capture is attempted on the first
+  QUIC connection; that connection's handshake already ran, so it is
+  judged unobservable, and `add_conn` installs the capture for later
+  handshakes. When aioquic is importable, the capture is installed at
+  `install` whether or not a QUIC transport is registered yet, so the
+  first QUIC connection, including one from a transport registered
+  later, reports its group.
+- Capture installed but this connection recorded no group: by default
+  the session is also unobservable. It is accepted under a pin, leaves
+  the pin unchanged, and is logged as a warning.
+- Opt-in `require_group_capture=True` on `install()` (default `False`)
+  makes both cases fail closed. A QUIC connection whose handshake ran
+  without the capture is closed with `DowngradeRefused`, whatever the
+  pin state; its handshake writes no pin evidence. A connection that ran
+  with the capture but recorded no group is a reported but unknown suite
+  (level 0); under a live pin the default `on_weakened = Refuse` refuses
+  it (`SuiteWeakened`). No QUIC session is accepted unobservable.
+
+Other changes to their behavior are unsupported prototype risk. See
 `../../docs/research/016-py-libp2p-quic.md` for exact source citations.
 
 QUIC sessions are reported under the prototype-local guard protocol ids
@@ -233,9 +260,11 @@ statements are checked against the installed libp2p 0.8.3 and aioquic
   stdlib `ssl` module, which has no accessor for the negotiated key
   exchange group (checked on Python 3.14.10 with OpenSSL 3.5.10; only
   `SSLContext.set_ecdh_curve` exists). So a `/tls/1.0.0` session cannot
-  report a suite; the guard treats it as unknown (level 0, never
-  evidence). OpenSSL 3.5 does negotiate X25519MLKEM768 by default, so
-  real TLS sessions may be hybrid while the guard cannot see it.
+  report a suite; the guard marks it unobservable. It emits
+  `SuiteUnknown`/`TransportUnobserved` and floors can still refuse it,
+  but it never reads or writes learned-pin evidence. OpenSSL 3.5 does
+  negotiate X25519MLKEM768 by default, so real TLS sessions may be
+  hybrid while the guard cannot see it.
 - **Stable QUIC reporting and hook points.** QUIC bypasses
   `TransportUpgrader.upgrade_security` entirely. The prototype covers
   it by wrapping `Swarm.add_conn` and monkeypatching private aioquic
@@ -291,10 +320,11 @@ or unbound sessions to the same peer are findings.
 
 ## Limits
 
-A live pinned peer that weakens is refused by default; measurement-first
-deployments can explicitly select `PinPolicy(on_weakened=Action.Log)`.
-Unknown-suite and binding-loss findings remain log-only unless separately
-configured. First contact is unprotected by construction. Pins live in
+A live pinned peer that weakens is refused by default, including a reported
+unknown suite (level 0); measurement-first deployments can explicitly
+select `PinPolicy(on_weakened=Action.Log)`. Binding-loss findings remain
+log-only unless separately configured, and an unobservable session is not
+refused as weakened (see the top of this file). First contact is unprotected by construction. Pins live in
 memory; persist them with `export_pins`/`restore_pin` or protection
 ends at restart. The default clock clamps backwards steps of the system
 clock within one process; a host that persists pins must also supply a
@@ -309,11 +339,22 @@ transports differ.
 
 QUIC support is prototype-grade. It depends on process-wide patches to
 private aioquic TLS methods, so another library patch or an aioquic
-upgrade can disable capture; capture failure means an unknown suite,
-not a guess from the offer. Install the guard before starting QUIC
-listeners or handshakes, and after registering the QUIC transport.
-Only transports registered when `install()` runs enable the hook, and
-existing QUIC connections are not observed retroactively. QUIC
+upgrade can disable capture. If capture is not installed, QUIC sessions
+are unobservable, not a guess from the offer. If capture is installed but
+a connection records no group, that session is also unobservable by
+default (logged as a warning); with `require_group_capture=True` it is an
+unknown suite (level 0) that the default `Refuse` posture refuses under a
+live pin.
+Install the guard before starting QUIC
+listeners or handshakes. `add_conn` is wrapped regardless of registration
+order, and the aioquic capture is installed at `install()` whenever aioquic
+is importable, whatever transports are registered. Only when aioquic is not
+importable at `install()` is it attempted on the first QUIC connection, so
+that connection, and any handshake that ran before the capture, is
+unobservable. Existing QUIC connections are not
+observed retroactively. Use `require_group_capture=True` to refuse such
+sessions, and sessions with capture but no recorded group, instead of
+accepting them. QUIC
 background tasks can receive stream bytes before the guard runs;
 refusal prevents those streams from reaching application handlers, but
 cannot unsend bytes already received. An inbound QUIC refusal is

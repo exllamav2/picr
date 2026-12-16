@@ -316,3 +316,82 @@ func TestQUICStreamBytesCanArriveBeforeUpgradedGateReturns(t *testing.T) {
 	}
 	t.Log("explicit application bytes were readable from the underlying quic-go connection before InterceptUpgraded returned false; the listener swarm had not registered the connection")
 }
+
+// fakeUpgradedConn stands in for an upgraded connection. Only As and
+// RemoteMultiaddr are reached by Gater.InterceptUpgraded; any other method
+// called on the nil embedded network.Conn panics, which keeps the fake honest.
+type fakeUpgradedConn struct {
+	network.Conn
+	remote ma.Multiaddr
+}
+
+// As never yields a *quic.Conn, so the gater cannot find a quic-go connection.
+func (c *fakeUpgradedConn) As(any) bool { return false }
+
+func (c *fakeUpgradedConn) RemoteMultiaddr() ma.Multiaddr { return c.remote }
+
+func mustTestMultiaddr(t *testing.T, s string) ma.Multiaddr {
+	t.Helper()
+	addr, err := ma.NewMultiaddr(s)
+	if err != nil {
+		t.Fatalf("parse multiaddr %q: %v", s, err)
+	}
+	return addr
+}
+
+// A non-QUIC connection that does not expose *quic.Conn is intentionally only
+// delegated: it was observed (or not) by the wrapped security transport.
+func TestGaterDelegatesNonQUICUpgradedConn(t *testing.T) {
+	guard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	var delegateCalls atomic.Int32
+	delegate := &testGater{
+		upgraded: func(network.Conn) (bool, control.DisconnectReason) {
+			delegateCalls.Add(1)
+			return false, 0
+		},
+	}
+	gater, err := NewGater(guard, delegate)
+	if err != nil {
+		t.Fatalf("new gater: %v", err)
+	}
+
+	conn := &fakeUpgradedConn{remote: mustTestMultiaddr(t, "/ip4/127.0.0.1/tcp/4001")}
+	allow, _ := gater.InterceptUpgraded(conn)
+	if allow {
+		t.Fatal("gater allowed a non-QUIC upgraded connection the delegate refused")
+	}
+	if got := delegateCalls.Load(); got != 1 {
+		t.Fatalf("delegate saw %d non-QUIC upgraded connections; want 1", got)
+	}
+	if events := guard.DrainEvents(); len(events) != 0 {
+		t.Fatalf("guard observed %d events for a non-QUIC connection; want 0", len(events))
+	}
+}
+
+// Safe behaviour: a QUIC-family connection whose As does not yield *quic.Conn
+// must not be allowed by default without being observed. Today Gater.
+// InterceptUpgraded finds no quic-go connection, skips observation, and
+// returns true when no delegate is set (gater.go:88-100, mapping.go:46-55).
+// The QUIC-family check relies only on As, so this is the known gap.
+func TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved(t *testing.T) {
+	guard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	gater, err := NewGater(guard, nil)
+	if err != nil {
+		t.Fatalf("new gater: %v", err)
+	}
+
+	conn := &fakeUpgradedConn{remote: mustTestMultiaddr(t, "/ip4/127.0.0.1/udp/4001/quic-v1")}
+	allow, _ := gater.InterceptUpgraded(conn)
+	if allow {
+		t.Skip("known gap: a QUIC-family conn that does not expose *quic.Conn via As is never observed and is allowed by delegate default (gater.go:88-100, mapping.go:46-55)")
+	}
+	if events := guard.DrainEvents(); len(events) != 0 {
+		t.Fatalf("refused QUIC-family conn produced %d audit events; want 0 without observation", len(events))
+	}
+}

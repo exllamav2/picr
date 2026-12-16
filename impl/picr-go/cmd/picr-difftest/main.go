@@ -43,6 +43,7 @@ type sessionInput struct {
 	IdentityAuthenticated *bool           `json:"identity_authenticated"`
 	Suite                 json.RawMessage `json:"suite"`
 	BindingVerified       *bool           `json:"binding_verified"`
+	Unobservable          json.RawMessage `json:"unobservable"`
 }
 
 type pinInput struct {
@@ -213,7 +214,7 @@ func parseAction(value string) (picr.Action, error) {
 	case "Refuse":
 		return picr.ActionRefuse, nil
 	default:
-		return picr.ActionLog, fmt.Errorf("bad action %q", value)
+		return picr.ActionUnset, fmt.Errorf("bad action %q", value)
 	}
 }
 
@@ -346,11 +347,30 @@ func makeSession(input sessionInput) (picr.Session, error) {
 	if err != nil {
 		return picr.Session{}, err
 	}
+	unobservable := false
+	if len(input.Unobservable) != 0 {
+		var marker any
+		if err := json.Unmarshal(input.Unobservable, &marker); err != nil {
+			return picr.Session{}, fmt.Errorf("session: bad unobservable marker: %w", err)
+		}
+		value, ok := marker.(bool)
+		if !ok {
+			return picr.Session{}, errors.New("session: unobservable marker must be a boolean")
+		}
+		unobservable = value
+	}
+	// Go's Observe would silently drop a suite or binding claim on an
+	// unobservable session. The JS and Python replays reject it, so the
+	// replay rejects it too rather than normalizing it away.
+	if unobservable && (suite != nil || binding) {
+		return picr.Session{}, errors.New("session: unobservable session must have a null suite and no binding claim")
+	}
 	return picr.Session{
 		Time:                  time,
 		IdentityAuthenticated: authenticated,
 		Suite:                 suite,
 		BindingVerified:       binding,
+		Unobservable:          unobservable,
 	}, nil
 }
 
@@ -444,6 +464,8 @@ func eventJSON(event picr.AuditEvent[string]) (map[string]any, error) {
 		out["kind"] = "StoreFull"
 	case picr.Unauthenticated:
 		out["kind"] = "Unauthenticated"
+	case picr.TransportUnobserved:
+		out["kind"] = "TransportUnobserved"
 	default:
 		return nil, fmt.Errorf("unknown event kind %T", event.Kind)
 	}

@@ -8,6 +8,8 @@ authenticated peer identity, remember the highest post-quantum level that
 peer has actually run with us, then log or refuse a later session below
 that floor.
 
+Status: experimental. It is not a supported security product.
+
 The package uses `impl/picr-js` through the relative `file:../picr-js`
 dependency. That keeps local `npm ci` reproducible before `picr-js` is
 published; it is not publishable dependency wiring and must be rewritten
@@ -137,10 +139,14 @@ In the emitted JavaScript for version 3.1.17 the returned message stream
 has a normal `socket` property, and this prototype reads it. That is a
 private implementation detail, not a stable upstream API.
 
-The reader first feature-detects `socket.getNegotiatedGroup()`. When that
-method is absent it falls back to `socket.getEphemeralKeyInfo()?.name`
-and maps the string to the IANA codepoint. The mapping covers the names
-observed on Node 26, including `X25519MLKEM768` to `0x11ec`,
+The reader first feature-detects `socket.getNegotiatedGroup()`. When the
+method returns a string, that name is mapped to the IANA codepoint. When
+it returns a number, a value in 0..0xffff is the codepoint itself; any
+other number is an unknown suite (`null`, level 0). When the method is
+absent, the reader falls back to `socket.getEphemeralKeyInfo()`: a string
+`name` is mapped to the IANA codepoint, and `{ type: "DH", size }` maps to
+the RFC 7919 finite-field codepoint for that size. The name mapping covers
+the names observed on Node 26, including `X25519MLKEM768` to `0x11ec`,
 `prime256v1` to `0x0017`, and uppercase `X25519` to `0x001d`, as well as
 the IANA-style spellings used by the newer Node API.
 
@@ -173,8 +179,12 @@ still an unknown suite (`null`), not unobservable.
 
 Unobservable means the runtime cannot report: no TLS socket, no reporting
 method, a reporting method that throws, or `getEphemeralKeyInfo()` returning
-`null` (the server side). Anything the client socket does report counts as
-a report, because the remote side chooses the group. Node reports a
+`null` or `undefined` (the server side). Anything the client socket does
+report counts as a report, because the remote side chooses the group. A
+throwing property read on the object returned by `getEphemeralKeyInfo()`
+(for example a throwing `name`, `type` or `size` getter) is a reported but
+unreadable group: it maps to `null`, an unknown suite at level 0, not to
+`UNOBSERVABLE`. Node reports a
 finite-field group as `{ type: "DH", size: 2048 }` with no name; that maps
 to `ffdhe2048` (0x0100) through `ffdhe8192` (0x0104), level 0. A
 non-ephemeral exchange is reported as `{}`, an unknown suite at level 0.
@@ -211,8 +221,9 @@ what crosses the encrypter boundary inside the wrapper.
 Audit events are held in a bounded in-memory array. The default capacity
 is 1024 events and can be changed with
 `new Guard(policy, { auditCapacity })`. `drainEvents()` consumes the
-current queue. When the queue is full, new events are dropped and
-`droppedEvents()` increases. The handshake never waits for an audit
+current queue. When the queue is full, the oldest queued event is dropped
+so the newest events are kept, and `droppedEvents()` increases.
+`droppedEvents()` is cumulative and draining does not reset it. The handshake never waits for an audit
 consumer, and refusal is still enforced. This means the audit trail can be
 incomplete under backpressure. Drops are counted per event, so a session
 with several events can be partially represented. A host that needs every
@@ -350,7 +361,7 @@ to the current compatible releases for the TCP transport and yamux muxer:
 | `@libp2p/yamux` | 8.0.12 |
 | `@libp2p/crypto` | 5.2.1 |
 | `@multiformats/multiaddr` | 13.0.3 |
-| `picr-js` | local `../picr-js`, version 0.2.0 |
+| `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
 and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,

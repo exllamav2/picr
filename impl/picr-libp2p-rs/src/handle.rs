@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,12 +46,34 @@ pub fn default_protocol_suite(protocol_id: &str) -> ProtocolSuite {
         .unwrap_or(ProtocolSuite::Unknown)
 }
 
+/// The default number of audit events held before `drain_events()`.
+pub const DEFAULT_AUDIT_CAPACITY: usize = 1024;
+
 type ProtocolMapper = dyn Fn(&str) -> ProtocolSuite + Send + Sync;
 type Clock = dyn Fn() -> Time + Send + Sync;
 
 struct Shared {
     store: PinStore<PeerId>,
-    events: Vec<AuditEvent<PeerId>>,
+    events: VecDeque<AuditEvent<PeerId>>,
+    audit_capacity: usize,
+    dropped_events: u64,
+}
+
+impl Shared {
+    /// Queue one audit event. When the queue is full the oldest event is
+    /// discarded and counted in `dropped_events`. A capacity of zero keeps
+    /// nothing, so every event is counted as dropped.
+    fn queue(&mut self, event: AuditEvent<PeerId>) {
+        if self.audit_capacity == 0 {
+            self.dropped_events = self.dropped_events.saturating_add(1);
+            return;
+        }
+        if self.events.len() >= self.audit_capacity {
+            self.events.pop_front();
+            self.dropped_events = self.dropped_events.saturating_add(1);
+        }
+        self.events.push_back(event);
+    }
 }
 
 /// What the dialer should know before connecting to a peer.
@@ -88,13 +111,25 @@ impl PicrHandle {
         Ok(Self {
             shared: Arc::new(Mutex::new(Shared {
                 store: PinStore::new(policy)?,
-                events: Vec::new(),
+                events: VecDeque::new(),
+                audit_capacity: DEFAULT_AUDIT_CAPACITY,
+                dropped_events: 0,
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
             clock: system_clock(),
-            observe_unguarded_transports: false,
+            observe_unguarded_transports: true,
         })
+    }
+
+    /// Bound the audit queue to `capacity` events, which defaults to
+    /// `DEFAULT_AUDIT_CAPACITY`. When the queue is full the oldest event is
+    /// dropped and counted; see `dropped_events()`. A capacity of zero keeps
+    /// no events. The queue is shared by every clone of this handle, so
+    /// configure it before cloning or accept that all clones see it.
+    pub fn with_audit_capacity(self, capacity: usize) -> Self {
+        lock(&self.shared).audit_capacity = capacity;
+        self
     }
 
     /// Use a non-standard suite registry. Configure this before cloning
@@ -104,12 +139,17 @@ impl PicrHandle {
         self
     }
 
-    /// Opt in to pin-store observation for authenticated transports that
+    /// Control pin-store observation for authenticated transports that
     /// bypass the security-upgrade wrapper but cannot report their suite.
-    /// This is off by default because it is a policy change: a nonzero
-    /// global floor or static pin refuses those sessions; the store emits
+    /// This is on by default (spec section 7.2 rule 8): global floors,
+    /// static pins and `on_unknown_suite` apply to those sessions. A
+    /// nonzero global floor or static pin refuses them; the store emits
     /// `SuiteUnknown` plus `TransportUnobserved`; and the unobservable
     /// session never reads, creates, refreshes or consumes a learned pin.
+    ///
+    /// Passing `false` is an explicit opt-out that disables rule 8
+    /// enforcement on QUIC: the pin store is not called for QUIC sessions,
+    /// so floors and static pins are not applied to them.
     ///
     /// The QUIC transport constructor in this crate reads this setting.
     /// Configure it before cloning the handle into transports.
@@ -183,7 +223,7 @@ impl PicrHandle {
         let mut shared = lock(&self.shared);
         let event = shared.store.reset(peer, now);
         if let Some(event) = &event {
-            shared.events.push(event.clone());
+            shared.queue(event.clone());
         }
         event
     }
@@ -191,9 +231,17 @@ impl PicrHandle {
     /// Drain audit events in observation order. Draining is how the host
     /// persists or otherwise processes events before acting on verdicts;
     /// the wrapper has already queued the events for a refused session
-    /// before it fails the upgrade.
+    /// before it fails the upgrade. If the queue overflowed, only the
+    /// newest events remain; `dropped_events()` reports the loss.
     pub fn drain_events(&self) -> Vec<AuditEvent<PeerId>> {
-        std::mem::take(&mut lock(&self.shared).events)
+        lock(&self.shared).events.drain(..).collect()
+    }
+
+    /// The number of audit events discarded because the queue was full,
+    /// since this handle was created. Draining does not reset it. Hosts
+    /// that drain too slowly for their session rate should check it.
+    pub fn dropped_events(&self) -> u64 {
+        lock(&self.shared).dropped_events
     }
 
     /// Snapshot all pin records for persistence across restarts.
@@ -244,7 +292,9 @@ impl PicrHandle {
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
-        shared.events.extend(outcome.events.iter().cloned());
+        for event in &outcome.events {
+            shared.queue(event.clone());
+        }
         outcome
     }
 
@@ -273,7 +323,9 @@ impl PicrHandle {
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
-        shared.events.extend(outcome.events.iter().cloned());
+        for event in &outcome.events {
+            shared.queue(event.clone());
+        }
         outcome
     }
 
@@ -457,7 +509,7 @@ mod tests {
             assert_eq!(row["kind"], "tls-negotiated-group");
             let id = row["id"].as_str().expect("transport protocol id");
             let expected = match id {
-                "/quic" | "/quic-v1" => "opt-in-unobservable",
+                "/quic" | "/quic-v1" => "unobservable",
                 "/webtransport" => "unguarded",
                 other => panic!("unreviewed Rust support row for {other}"),
             };
@@ -761,6 +813,99 @@ mod tests {
         assert!(handle.pin(&peer).is_none());
     }
 
+    /// A handle whose clock the test moves explicitly, so refresh
+    /// behaviour is observable without sleeping.
+    fn stepped_handle(policy: PinPolicy) -> (PicrHandle, Arc<AtomicU64>) {
+        let now = Arc::new(AtomicU64::new(T0));
+        let clock_now = Arc::clone(&now);
+        let handle = PicrHandle::new(policy)
+            .expect("valid policy")
+            .with_clock(move || clock_now.load(Ordering::Relaxed));
+        (handle, now)
+    }
+
+    /// Learn a level 3 pin on session A, then return the pinned record.
+    fn learned_hybrid_pin(handle: &PicrHandle, peer: &PeerId) -> Pin {
+        let outcome = handle.observe(peer, HYBRID_NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        handle.pin(peer).expect("hybrid session creates a pin")
+    }
+
+    #[test]
+    fn quic_pin_then_same_suite_session_is_accepted() {
+        let (handle, now) = stepped_handle(PinPolicy::default());
+        let peer = PeerId::random();
+        learned_hybrid_pin(&handle, &peer);
+
+        now.store(T0 + 5, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(!outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened { .. },
+                ..
+            }
+        )));
+        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+    }
+
+    #[test]
+    fn quic_pin_then_classical_session_is_refused_and_pin_unchanged() {
+        let (handle, now) = stepped_handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let original = learned_hybrid_pin(&handle, &peer);
+
+        now.store(T0 + 5, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        assert_eq!(
+            handle.pin(&peer),
+            Some(original),
+            "refused weakened session must not refresh or lower the pin"
+        );
+    }
+
+    #[test]
+    fn quic_pin_then_unobservable_session_is_accepted_and_pin_untouched() {
+        let (handle, now) = stepped_handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let original = learned_hybrid_pin(&handle, &peer);
+
+        // Move the clock so a refresh would be visible in last_refreshed.
+        now.store(T0 + 5, Ordering::Relaxed);
+        let outcome = handle.observe_unknown_suite(&peer);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
+        );
+        assert!(!outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened { .. },
+                ..
+            }
+        )));
+        assert_eq!(
+            handle.pin(&peer),
+            Some(original),
+            "unobservable session must neither read-update nor write the pin"
+        );
+    }
+
     #[test]
     fn unknown_suite_action_refuses_session() {
         let policy = PinPolicy {
@@ -781,5 +926,170 @@ mod tests {
             }
         )));
         assert!(handle.pin(&peer).is_none());
+    }
+
+    #[test]
+    fn unreadable_tls_group_after_pin_is_refused_by_default_policy() {
+        // The default policy refuses a weakened session (`on_weakened`) and
+        // only logs unknown suites (`on_unknown_suite`). An unreadable TLS
+        // group is level 0, so the refusal comes from the weakened finding.
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+        assert_eq!(pinned.level, 3);
+
+        let outcome = handle.observe(&peer, "/tls/1.0.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0
+                },
+                action: Action::Refuse
+            }
+        )));
+        assert_eq!(
+            handle.pin(&peer),
+            Some(pinned),
+            "a refused unreadable-group session must not change the pin"
+        );
+    }
+
+    #[test]
+    fn unobservable_session_after_pin_is_accepted_and_leaves_pin_unchanged() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+
+        let outcome = handle.observe_unknown_suite(&peer);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
+        );
+        assert!(
+            !outcome.events.iter().any(|event| matches!(
+                event.kind,
+                EventKind::Finding {
+                    finding: Finding::SuiteWeakened { .. },
+                    ..
+                }
+            )),
+            "unobservable evidence must not mint a weakened finding"
+        );
+        assert_eq!(
+            handle.pin(&peer),
+            Some(pinned),
+            "unobservable session must leave the live pin unchanged"
+        );
+    }
+
+    /// Observe `count` unknown-suite sessions and return every event they
+    /// produced, in observation order.
+    fn unknown_session_events(handle: &PicrHandle, count: usize) -> Vec<AuditEvent<PeerId>> {
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+        (0..count)
+            .flat_map(|_| {
+                handle
+                    .observe(&peer, "/future-security/1.0", &evidence)
+                    .events
+            })
+            .collect()
+    }
+
+    #[test]
+    fn audit_queue_within_capacity_drops_nothing() {
+        let handle = handle(PinPolicy::default());
+        let observed = unknown_session_events(&handle, 2);
+
+        assert_eq!(handle.drain_events(), observed);
+        assert_eq!(handle.dropped_events(), 0);
+    }
+
+    #[test]
+    fn audit_queue_drops_oldest_and_counts_loss() {
+        let handle = handle(PinPolicy::default()).with_audit_capacity(4);
+        let observed = unknown_session_events(&handle, 10);
+        assert!(observed.len() > 4);
+
+        let drained = handle.drain_events();
+        assert_eq!(drained, observed[observed.len() - 4..].to_vec());
+        assert_eq!(handle.dropped_events(), (observed.len() - 4) as u64);
+        assert!(handle.drain_events().is_empty());
+    }
+
+    #[test]
+    fn audit_drain_does_not_reset_dropped_count() {
+        let handle = handle(PinPolicy::default()).with_audit_capacity(1);
+        let first = unknown_session_events(&handle, 3);
+        handle.drain_events();
+        let dropped = handle.dropped_events();
+        assert_eq!(dropped, (first.len() - 1) as u64);
+
+        let second = unknown_session_events(&handle, 2);
+        assert_eq!(handle.drain_events().len(), 1);
+        assert_eq!(handle.dropped_events(), dropped + (second.len() - 1) as u64);
+    }
+
+    #[test]
+    fn zero_audit_capacity_keeps_nothing_and_counts_everything() {
+        let handle = handle(PinPolicy::default()).with_audit_capacity(0);
+        let observed = unknown_session_events(&handle, 3);
+
+        assert!(handle.drain_events().is_empty());
+        assert_eq!(handle.dropped_events(), observed.len() as u64);
+    }
+
+    #[test]
+    fn default_audit_capacity_is_bounded() {
+        assert_eq!(DEFAULT_AUDIT_CAPACITY, 1024);
+        let handle = handle(PinPolicy::default());
+        let observed = unknown_session_events(&handle, DEFAULT_AUDIT_CAPACITY + 100);
+        assert!(observed.len() > DEFAULT_AUDIT_CAPACITY);
+
+        let drained = handle.drain_events();
+        assert_eq!(drained.len(), DEFAULT_AUDIT_CAPACITY);
+        assert_eq!(
+            drained,
+            observed[observed.len() - DEFAULT_AUDIT_CAPACITY..].to_vec()
+        );
+        assert_eq!(
+            handle.dropped_events(),
+            (observed.len() - DEFAULT_AUDIT_CAPACITY) as u64
+        );
+    }
+
+    #[test]
+    fn unguarded_transport_observation_is_on_by_default() {
+        let handle = handle(PinPolicy::default());
+        assert!(handle.observe_unguarded_transports());
+
+        let opted_out = handle.with_observe_unguarded_transports(false);
+        assert!(!opted_out.observe_unguarded_transports());
     }
 }

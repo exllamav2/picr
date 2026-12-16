@@ -54,10 +54,13 @@ is the peer's honest maximum or an attacker's imposed minimum.
 This positioning matters because strict transport controls already exist in
 some stacks. rust-libp2p's `require_post_quantum` mode
 ([libp2p/rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854))
-offers and accepts only X25519MLKEM768 in TLS, so it refuses classical TLS
-sessions outright. Deployments that can require post-quantum cryptography
-should prefer that direct control. PICR is for migration deployments that
-must retain classical fallback and need evidence about regression.
+offers and accepts only X25519MLKEM768 in TLS, so it refuses classical
+TLS sessions outright. The mode is merged to rust-libp2p `main` but
+unreleased (not in libp2p 0.57.1; see
+[012](research/012-rust-libp2p-integration.md) §3). Deployments that can
+require post-quantum cryptography should prefer that direct control. PICR
+is for migration deployments that must retain classical fallback and need
+evidence about regression.
 
 The active loopback proof in `tools/mitm` is also not the first
 multistream-select strip demonstration.
@@ -116,7 +119,8 @@ are in [the enforcement decision](design/learned-pin-default-enforcement.md).
 | A bound offer is altered and the checked result no longer matches what ran | The core verification API rejects the session, and a transport using it must abort. This protection is present in the demo/core, but not in the current libp2p guards because no stock stack carries PICR offers. |
 | First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade. A weak peer and a stripped peer are indistinguishable without prior state; the session is accepted at level 0. |
 | A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; refused by default, or logged and accepted when the host explicitly sets `on_weakened = Log`. The guards demonstrate refusal with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates both the log-only and refusing outcomes when an active loopback proxy forces the multistream-select fallback. |
-| A session uses a suite the registry or transport cannot report | `SuiteUnknown`; logged by default, refused only when that separate action is configured. Unknown suites never create positive evidence. |
+| A session uses a suite the registry does not know, or the transport reports no suite for it | `SuiteUnknown`; logged by default, refused only when that separate action is configured. Unknown suites never create positive evidence. |
+| The runtime or transport class cannot report what ran for this session (for example inbound TLS on Node 26) | `TransportUnobserved` plus `SuiteUnknown`. Global floors, static pins and the unknown-suite action still apply; the learned pin is neither read nor written. Unobservable is not a measured downgrade. |
 | A peer that once bound its offer later stops binding | `BindingLost` in the core model. Not reachable from current guard observations because binding is never verified yet. |
 | A live pin expires and a later unbound session is below the old level | `Expired` plus best-effort `PostExpiryBelowPrior`, always logged rather than refused. |
 | A peer moves between two suites at the same PQ level | Not a downgrade finding. A refreshing session can produce `SuiteChanged` as audit evidence, but it is not a verdict-changing signal. |
@@ -132,8 +136,8 @@ binding.
 |---|---|---|
 | rust-libp2p | TCP-style Noise/TLS through `PicrSecurity`; for TLS the rustls negotiated group is evidence. | QUIC does not use the security wrapper. The optional QUIC hook observes every session as unobservable: global floors, static pins, and the unknown-suite action apply, but there is no positive suite evidence and the learned record is neither read nor written. rust-libp2p WebRTC is unguarded. |
 | go-libp2p | TCP-style Noise/TLS through the wrapped `SecureTransport`; TLS uses the negotiated group from `crypto/tls`. QUIC v1 and WebTransport are covered when the host installs `NewGater`, using the negotiated outer QUIC TLS group. | QUIC and WebTransport are unguarded if the gater is not installed. WebRTC remains uncovered. |
-| js-libp2p | TCP-style Noise/TLS through the wrapped `ConnectionEncrypter`. On Node 26 the outbound TLS side can read X25519MLKEM768; the inbound side generally cannot report the group and is unknown. | WebTransport and WebRTC bypass the wrapper and are unguarded. Node has no js-libp2p QUIC transport here. Setting unknown-suite refusal on Node 26 refuses honest inbound TLS because the runtime does not report the server-side group. |
-| py-libp2p | Security sessions passing through `GuardedUpgrader`. QUIC is covered only by the prototype `add_conn` hook and private aioquic group capture. | Stdlib Python TLS cannot report the negotiated group, so TLS over the upgrader is unknown and never positive evidence. QUIC capture is prototype-grade and can disappear if private aioquic internals change. WebTransport and WebRTC are uncovered. |
+| js-libp2p | TCP-style Noise/TLS through the wrapped `ConnectionEncrypter`. On Node 26 the outbound TLS side reports the negotiated group and can read X25519MLKEM768; a reported finite-field or non-ephemeral group is level 0, not unobservable. The inbound TLS side cannot report the group (Node 26 returns no ephemeral key info on server sockets), so it is unobservable: it emits `SuiteUnknown`/`TransportUnobserved` without reading or writing the learned pin. | WebTransport and WebRTC bypass the wrapper and are unguarded. Node has no js-libp2p QUIC transport here. Setting unknown-suite refusal on Node 26 still refuses honest inbound TLS because unobservable sessions emit `SuiteUnknown`. |
+| py-libp2p | Security sessions passing through `GuardedUpgrader`. QUIC is covered only by the prototype `add_conn` hook and private aioquic group capture. | Stdlib Python TLS cannot report the negotiated group, so TLS over the upgrader is unobservable and never positive evidence. QUIC capture is prototype-grade and can disappear if private aioquic internals change; then QUIC sessions are unobservable. If capture is installed but a connection records no group, the session is unobservable by default (logged); with `require_group_capture=True` it is an unknown suite (level 0), refused under a live pin, and sessions without capture are refused. WebTransport and WebRTC are uncovered. |
 
 A transport that never reaches `observe` is unguarded. Floors, static
 pins, learned pins, and audit findings do not apply there. Enabling a
@@ -192,9 +196,15 @@ current design or deployment state:
   alive too long; backwards movement is treated as no time passing. The
   default process-local clocks cannot prove monotonic time across
   restarts.
-- **Store exhaustion.** Identity creation is cheap. Capacity prevents
-  unbounded memory use, but a full store cannot pin new peers. Existing
-  live pins are not evicted.
+- **Decay.** An attacker who can keep strong evidence from completing
+  for `max_age` lets the pin expire. While the pin is live, the default
+  `on_weakened = Refuse` blocks a weakened unbound session. After expiry,
+  an unbound session below the old level is only logged
+  (`PostExpiryBelowPrior`) and nothing is refused.
+- **Store exhaustion.** Identity creation is cheap. Any authenticated,
+  observable session that is evidence (PQ level 1 or above, or bound)
+  creates a record. Capacity prevents unbounded memory use, but a full
+  store cannot pin new peers. Existing live pins are not evicted.
 - **Availability attacks under strict policy.** With learned-weakening
   refusal enabled, as it is by default, an attacker who can keep a peer
   weak can turn a detection event into a connection failure. That is an

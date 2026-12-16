@@ -520,7 +520,7 @@ func parseAction(t *testing.T, value string) Action {
 		return ActionRefuse
 	default:
 		t.Fatalf("bad action %q", value)
-		return ActionLog
+		return ActionUnset
 	}
 }
 

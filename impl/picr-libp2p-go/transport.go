@@ -123,9 +123,20 @@ func (t *Transport) SecureOutbound(ctx context.Context, insecure net.Conn, p pee
 	return sconn, nil
 }
 
+// bindingReporter is implemented by BP-T sessions (bind.go). It reports
+// whether the picr_offer exchange was verified. Other sessions do not
+// implement it, so they are observed as unbound.
+type bindingReporter interface {
+	bindingVerified() bool
+}
+
 func (t *Transport) observe(sconn sec.SecureConn) error {
 	peerID := sconn.RemotePeer()
-	outcome := t.guard.observe(sconn, t.inner.ID())
+	verified := false
+	if reporter, ok := sconn.(bindingReporter); ok {
+		verified = reporter.bindingVerified()
+	}
+	outcome := t.guard.observeBinding(sconn, t.inner.ID(), verified)
 	if outcome.Verdict != picr.VerdictRefuse {
 		return nil
 	}

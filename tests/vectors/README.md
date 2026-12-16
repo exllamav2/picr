@@ -25,6 +25,17 @@ The standard suite table from spec section 3: `version` (the
 its built in table from this file or check against it. The Rust test
 checks it against `SuiteRegistry::standard()` for every 16 bit id.
 
+`tools/check_registry_parity.py` (stdlib only) reads the standard table
+from each core's source with simple regular expressions and compares
+`STANDARD_REGISTRY_VERSION`, every codepoint, name, `pq_level` and
+`hybrid` with this file. On any disagreement it prints a unified diff and
+exits 1. Run `python3 tools/check_registry_parity.py` from the repository
+root; pass a directory as an argument to check a scratch copy. The
+script is not wired into `tools/check_docs.sh`, which only checks
+documentation links. Its unit test is
+`tools/test_check_registry_parity.py`, run with
+`python3 -m unittest discover -s tools -p 'test_*.py'`.
+
 ## offer.json
 
 Two arrays.
@@ -110,7 +121,8 @@ constructor error object (for example `{"kind":"ZeroMaxAge"}` or
 must compare the constructor error exactly instead of building a
 store.
 
-Each step is one operation:
+Each step is one operation, named by its `op` field (`observe`, `reset`,
+`restore`, `query` or `check_pins`):
 
 - `observe` has `peer`, `session`, and `expect`. A session has `time`,
   `identity_authenticated`, `suite` (a suite id string or `null`), and
@@ -203,7 +215,8 @@ transport ids, and TLS group names map to PICR suite evidence.
 - `transportProtocols` covers transports such as QUIC that bypass the
   security-upgrade interface. Their per-implementation `support` cells
   are honest capability statements (for example Rust's
-  `opt-in-unobservable` and JavaScript's `unguarded` browser rows), not
+  `unobservable` QUIC rows, which record sessions as unobservable
+  evidence by default, and JavaScript's `unguarded` browser rows), not
   permission to guess a suite. An `unguarded` row is inventory of a
   bypassing transport; it does not require a production mapping key in
   that implementation.
@@ -235,6 +248,17 @@ or alias mapping.
   `OfferError`; `expected` and `actual` for `Mismatch`; and a nested
   `error` object for `InitiatorMalformed` and `ResponderMalformed`.
 
+## Checking and editing the files
+
+No tool in the repo writes these JSON files: they are edited by hand.
+The offer and negotiation cases must match the spec text in section 10
+(`tools/gen_iana_snapshot.py` only checks `standard_registry.json`
+against the IANA snapshot; it does not rewrite it). To check
+them against the Rust code, run `cargo test -p picr-core --test
+json_vectors` from `impl/`. The Python, Go and TypeScript ports check
+them with their own tests (`impl/picr-py/tests/test_*_vectors.py`,
+`impl/picr-go/vectors_test.go`, `impl/picr-js/test/vectors.test.ts`).
+
 ## Randomized differential test
 
 `tools/difftest.sh [seeds] [cases] [first-seed]` generates random pin
@@ -243,7 +267,10 @@ store, negotiation, and offer decode cases in the formats above with
 does, and replays them through the Python port
 (`impl/picr-py/tests/test_differential.py`), the Go port
 (`impl/picr-go/cmd/picr-difftest`), and the TypeScript port
-(`impl/picr-js/bin/difftest.ts`). Every generated pin case includes at
+(`impl/picr-js/bin/difftest.ts`). The TypeScript replay runs only with
+Node 26 or newer and is otherwise skipped; CI sets
+`PICR_REQUIRE_ALL_REPLAYS=1` so a missing Go or Node 26 toolchain fails
+the run instead. Every generated pin case includes at
 least one `export_restore` migration; extra migrations are added
 randomly. Pin cases where one purge expires
 several records are kept; the simultaneous `Expired` run is

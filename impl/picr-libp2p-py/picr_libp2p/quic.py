@@ -11,9 +11,16 @@ aioquic 1.9.3 computes the negotiated TLS group but does not retain it
 in public post-handshake state. The capture below is prototype surgery:
 it records the group whose key exchange computation succeeds, on the
 TLS context performing that handshake. It never reads the offered group
-list. If these private methods are absent, capture degrades to an
-unreadable suite (None), which the pin store treats as unknown. Other
-changes to their behavior are unsupported prototype risk.
+list. Other changes to their behavior are unsupported prototype risk.
+
+If the capture is not installed (the private methods are absent), the
+runtime cannot report a group, so the session is unobservable. If the
+capture is installed but a connection records no group, the default is
+the same: the session is unobservable (accepted under a pin, logged as a
+warning). A host that opts in with install(..., require_group_capture=True)
+gets fail-closed handling instead: such a session is a reported but unknown
+suite (level 0), which the default policy refuses under a live pin, and a
+session whose handshake ran without the capture is refused outright.
 """
 
 from __future__ import annotations
@@ -65,8 +72,8 @@ def _install_aioquic_group_capture() -> bool:
     """Install the process-wide aioquic group capture once.
 
     Returns False when this aioquic version lacks the private methods
-    the capture relies on. In that case QUIC sessions still run, but the
-    guard sees an unknown suite rather than an offered group.
+    the capture relies on. In that case QUIC sessions still run, but no
+    group is reported, so the guard treats them as unobservable.
     """
     global _capture_installed
     if _capture_installed:
@@ -78,7 +85,8 @@ def _install_aioquic_group_capture() -> bool:
             from aioquic import tls
         except Exception as exc:
             logger.warning(
-                "aioquic is not importable; QUIC suite unreadable: %s", exc
+                "aioquic is not importable; QUIC sessions unobservable: %s",
+                exc,
             )
             return False
 
@@ -93,7 +101,8 @@ def _install_aioquic_group_capture() -> bool:
             original_respond = raw_respond.__func__
         except (AttributeError, KeyError) as exc:
             logger.warning(
-                "aioquic TLS internals changed; QUIC suite unreadable: %s", exc
+                "aioquic TLS internals changed; QUIC sessions unobservable: %s",
+                exc,
             )
             return False
 
@@ -192,13 +201,22 @@ def remote_peer_id(connection: Any) -> Any:
     return getattr(connection, "peer_id", None)
 
 
-def observe_connection(connection: Any, guard: DowngradeGuard) -> Outcome[str]:
+def observe_connection(
+    connection: Any,
+    guard: DowngradeGuard,
+    *,
+    group_capture: bool = False,
+) -> Outcome[str]:
     """Feed one post-verification QUIC connection into the pin store.
 
     identity_authenticated is true only when py-libp2p's QUIC connection
     reports that certificate peer verification succeeded and a remote
     peer ID exists. QUIC carries no PICR offer binding in py-libp2p, so
-    binding_verified is always false.
+    binding_verified is always false. group_capture is the fail-closed
+    switch: when True, a connection with no recorded group is a reported
+    unknown suite (level 0). The default False judges it unobservable.
+    enforce_connection passes True only with require_group_capture and
+    the capture installed for this handshake.
     """
     authenticated_peer = verified_remote_peer_id(connection)
     peer = authenticated_peer
@@ -213,6 +231,7 @@ def observe_connection(connection: Any, guard: DowngradeGuard) -> Outcome[str]:
         authenticated,
         False,
         tls_group=negotiated_group(connection),
+        group_capture=group_capture,
     )
 
 
@@ -229,37 +248,77 @@ async def enforce_connection(
     connection: Any,
     guard: DowngradeGuard,
     refused_error: type,
+    *,
+    require_group_capture: bool = False,
 ) -> Outcome[str]:
-    """Observe and close a QUIC connection when the verdict is Refuse."""
+    """Observe and close a QUIC connection when the verdict is Refuse.
+
+    With require_group_capture, a connection whose handshake ran without
+    the aioquic group capture installed is also closed, whatever the pin
+    verdict, and a connection that ran with the capture but recorded no
+    group is a reported unknown suite (level 0), refused under a live pin
+    by the default policy. Without it (the default) both are accepted as
+    unobservable (spec rule 8); the second case is logged as a warning.
+    """
     peer = remote_peer_id(connection)
     peer_str = str(peer) if peer is not None else "unknown"
     try:
-        outcomes = _observed_outcomes.get(connection)
+        memo = _observed_outcomes.get(connection)
     except TypeError:
-        outcomes = None
-    outcome = outcomes.get(id(guard)) if outcomes is not None else None
-    new_observation = outcome is None
-    if outcome is None:
+        memo = None
+    # Keyed by the guard object itself, weakly: a dead guard's entry is
+    # dropped, so a recycled id() can never return another guard's outcome.
+    observed = memo.get(guard) if memo is not None else None
+    new_observation = observed is None
+    if observed is None:
+        # The handshake already ran, so record whether capture was in place
+        # for it; a capture installed after this point does not apply to it.
+        capture_at_handshake = _capture_installed
+        if (
+            capture_at_handshake
+            and not require_group_capture
+            and negotiated_group(connection) is None
+        ):
+            logger.warning(
+                "QUIC session with %s recorded no TLS group although the "
+                "capture is installed; judged unobservable (set "
+                "require_group_capture=True to fail closed)",
+                peer_str,
+            )
         try:
-            outcome = observe_connection(connection, guard)
+            outcome = observe_connection(
+                connection,
+                guard,
+                group_capture=capture_at_handshake and require_group_capture,
+            )
         except BaseException:
             await close_connection(connection)
             raise
+        observed = (outcome, capture_at_handshake)
         # Concurrent duplicate add_conn calls for the same object must not
         # turn one handshake into two pin-store observations. If the
         # connection cannot be weakly referenced it is simply not memoized.
-        if outcomes is None:
-            outcomes = {}
+        if memo is None:
+            memo = weakref.WeakKeyDictionary()
             try:
-                _observed_outcomes[connection] = outcomes
+                _observed_outcomes[connection] = memo
             except TypeError:
-                outcomes = None
-        if outcomes is not None:
-            outcomes[id(guard)] = outcome
+                memo = None
+        if memo is not None:
+            memo[guard] = observed
+    outcome, capture_at_handshake = observed
     if new_observation:
         for event in outcome.events:
             logger.info("picr audit %s", event)
     if outcome.verdict is Verdict.Refuse:
+        await close_connection(connection)
+        raise refused_error(peer_str, outcome)
+    if require_group_capture and not capture_at_handshake:
+        logger.warning(
+            "refusing QUIC session with %s: group capture unavailable "
+            "and require_group_capture is set",
+            peer_str,
+        )
         await close_connection(connection)
         raise refused_error(peer_str, outcome)
     return outcome
@@ -294,44 +353,177 @@ def _registered_quic_transports(network: Any) -> int:
     )
 
 
+def _aioquic_importable() -> bool:
+    try:
+        from aioquic import tls  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _install_capture_or_warn() -> bool:
+    if _install_aioquic_group_capture():
+        return True
+    logger.warning("QUIC sessions will be unobservable: no TLS group capture")
+    return False
+
+
+_HOOK_STATE_ATTRIBUTE = "_picr_quic_hook_state"
+_unrecognised_lock = threading.Lock()
+_unrecognised_warned: set = set()
+
+
+class _HookState:
+    """Settings enforced by the single add_conn hook on one network."""
+
+    def __init__(
+        self, guard: DowngradeGuard, require_group_capture: bool
+    ) -> None:
+        self.guard = guard
+        self.require_group_capture = require_group_capture
+
+
+def _existing_hook_state(network: Any) -> Optional[_HookState]:
+    add_conn = getattr(network, "add_conn", None)
+    if not getattr(add_conn, "_picr_quic_wrapped", False):
+        return None
+    return getattr(add_conn, _HOOK_STATE_ATTRIBUTE, None)
+
+
+def check_repeat_install(network: Any, guard: DowngradeGuard) -> None:
+    """Refuse a repeat install() that names a different guard.
+
+    The add_conn hook enforces exactly one guard per network, and the
+    upgrader wrapper from the first install() already feeds that guard. A
+    second guard would be silently ignored for QUIC, so it is an error.
+    Repeating the same guard is accepted; see install_add_conn_hook.
+    """
+    state = _existing_hook_state(network)
+    if state is not None and state.guard is not guard:
+        raise ValueError(
+            "network already has a PICR QUIC hook bound to a different "
+            "DowngradeGuard; a repeat install() must pass the same guard"
+        )
+
+
+def _connection_type_name(connection: Any) -> str:
+    cls = type(connection)
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _looks_like_unrecognised_quic(connection: Any) -> bool:
+    """A connection whose type name says QUIC but has no QUIC shape.
+
+    Such a connection is not observed by the guard: is_quic_connection
+    cannot see the attributes it needs. Warned about once per type.
+    """
+    if is_quic_connection(connection):
+        return False
+    return "quic" in _connection_type_name(connection).lower()
+
+
+async def _handle_unrecognised_quic(
+    connection: Any,
+    require_group_capture: bool,
+    refused_error: type,
+) -> None:
+    type_name = _connection_type_name(connection)
+    with _unrecognised_lock:
+        first_sighting = type_name not in _unrecognised_warned
+        _unrecognised_warned.add(type_name)
+    if first_sighting:
+        logger.warning(
+            "connection type %s looks like QUIC but lacks the expected "
+            "transport attributes; the PICR guard does not observe it",
+            type_name,
+        )
+    if not require_group_capture:
+        return
+    peer = remote_peer_id(connection)
+    peer_str = str(peer) if peer is not None else "unknown"
+    logger.warning(
+        "refusing unrecognised QUIC-shaped session with %s: cannot observe "
+        "it and require_group_capture is set",
+        peer_str,
+    )
+    await close_connection(connection)
+    raise refused_error(peer_str, Outcome(verdict=Verdict.Refuse, events=[]))
+
+
 def install_add_conn_hook(
     network: Any,
     guard: DowngradeGuard,
     refused_error: type,
+    *,
+    require_group_capture: bool = False,
 ) -> int:
     """Wrap Swarm.add_conn as the single QUIC observation point.
 
     py-libp2p verifies the QUIC certificate peer identity before either
     dial returns or the listener invokes the swarm inbound handler. Both
     paths then converge in add_conn, before SwarmConn starts accepting
-    application streams. Returns the number of registered transports that
-    look like QUIC, which is also a signal that group capture had a
-    reason to be installed.
-    """
-    quic_transports = _registered_quic_transports(network)
-    if quic_transports == 0:
-        return 0
+    application streams.
 
-    capture_installed = _install_aioquic_group_capture()
-    if not capture_installed:
-        logger.warning(
-            "QUIC sessions will be observed with an unreadable suite"
-        )
+    add_conn is wrapped whatever is registered at install time, so a QUIC
+    transport registered later is still observed. Only non-QUIC
+    connections pass through unobserved. The aioquic capture is process-wide
+    and acts only on aioquic handshakes, so it is installed now whenever
+    aioquic is importable, regardless of registered transports. Only when
+    aioquic is not importable at install time is it attempted on the first
+    QUIC connection seen. That connection's handshake has already run
+    without the capture, so it is judged as unobservable. Later
+    handshakes report a group.
+
+    A repeat call on the same network with the same guard keeps the
+    strictest setting: require_group_capture becomes the OR of every call.
+    A repeat call with a different guard raises ValueError (see
+    check_repeat_install). Connections whose type name contains "quic" but
+    lack the QUIC shape are warned about once per type; with
+    require_group_capture they are refused, since they cannot be observed.
+
+    Returns the number of registered transports that look like QUIC.
+    """
+    check_repeat_install(network, guard)
+    quic_transports = _registered_quic_transports(network)
+    if quic_transports or _aioquic_importable():
+        _install_capture_or_warn()
 
     original_add_conn = getattr(network, "add_conn", None)
     if not callable(original_add_conn):
         return quic_transports
-    if getattr(original_add_conn, "_picr_quic_wrapped", False):
+    existing = _existing_hook_state(network)
+    if existing is not None:
+        existing.require_group_capture = (
+            existing.require_group_capture or require_group_capture
+        )
         return quic_transports
+
+    state = _HookState(guard, require_group_capture)
 
     @functools.wraps(original_add_conn)
     async def guarded_add_conn(
         muxed_conn: Any, direction: str = "unknown"
     ) -> Any:
         if is_quic_connection(muxed_conn):
-            await enforce_connection(muxed_conn, guard, refused_error)
+            try:
+                await enforce_connection(
+                    muxed_conn,
+                    state.guard,
+                    refused_error,
+                    require_group_capture=state.require_group_capture,
+                )
+            finally:
+                # Late registration: capture for later handshakes. This runs
+                # after enforce_connection, which already judged this one.
+                if not _capture_installed:
+                    _install_capture_or_warn()
+        elif _looks_like_unrecognised_quic(muxed_conn):
+            await _handle_unrecognised_quic(
+                muxed_conn, state.require_group_capture, refused_error
+            )
         return await original_add_conn(muxed_conn, direction)
 
     guarded_add_conn._picr_quic_wrapped = True  # type: ignore[attr-defined]
+    setattr(guarded_add_conn, _HOOK_STATE_ATTRIBUTE, state)
     network.add_conn = guarded_add_conn
     return quic_transports

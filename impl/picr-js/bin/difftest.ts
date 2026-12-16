@@ -135,6 +135,9 @@ function makeSession(value: JsonValue): Session {
     identityAuthenticated: asBoolean(object.identity_authenticated, "session.identity_authenticated"),
     suite: suite === null ? null : parseSuiteHex(asString(suite, "session.suite")),
     bindingVerified: asBoolean(object.binding_verified, "session.binding_verified"),
+    unobservable: object.unobservable === undefined
+      ? false
+      : asBoolean(object.unobservable, "session.unobservable"),
   };
 }
 

@@ -13,7 +13,9 @@ answers two questions before the first application byte:
 1. `verify_binding(initiator_offer, responder_offer, actual_suite,
    &registry)`: did this handshake negotiate what both authenticated
    offers say it should have? On success it returns a `VerifiedBinding`
-   token. This is the recompute-and-compare check from spec §5.
+   token. This is the recompute-and-compare check from spec §5. The
+   caller MUST supply only offers authenticated by the handshake
+   transcript (spec §5, R1); the binding check does not verify this.
 2. `PinStore::observe(&authenticated_peer, &session, &registry)`: given
    the highest PQ level this authenticated peer has actually run with us,
    and whether it has bound its offer before, is this session weaker?
@@ -151,7 +153,7 @@ A prototype js-libp2p `ConnectionEncrypter` wrapper (js-libp2p 3.5.6)
 built on `picr-js`. It wraps the stock Noise and TLS encrypters and
 observes each authenticated session after the handshake and before the
 muxer. Node 26 reports the TLS group only on the dialing side, so
-inbound TLS sessions report no suite; see `picr-libp2p-js/README.md`
+inbound TLS sessions are unobservable; see `picr-libp2p-js/README.md`
 and `docs/research/015-js-libp2p-integration.md`.
 
 ```

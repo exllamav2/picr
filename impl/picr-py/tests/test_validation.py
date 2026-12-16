@@ -91,12 +91,16 @@ class PinPolicyValidationTests(unittest.TestCase):
         for field in ("on_weakened", "on_binding_lost", "on_unknown_suite"):
             for bad in ("Log", "Refuse", 0, 1, None, True, False):
                 with self.subTest(field=field, value=bad):
-                    policy = picr.PinPolicy(**{field: bad})
                     with self.assertRaises(picr.InvalidActionType) as cm:
-                        policy.validate()
+                        picr.PinPolicy(**{field: bad})
                     self.assertIsInstance(cm.exception, picr.ConfigError)
                     self.assertIsInstance(cm.exception, TypeError)
                     self.assertEqual(cm.exception.field, field)
+
+                    policy = picr.PinPolicy()
+                    setattr(policy, field, bad)
+                    with self.assertRaises(picr.InvalidActionType):
+                        policy.validate()
 
     def test_action_fields_accept_action_members(self) -> None:
         picr.PinPolicy(

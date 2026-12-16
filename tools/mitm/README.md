@@ -60,11 +60,11 @@ must be exactly 1216 bytes (an 1184-byte ML-KEM-768 encapsulation key followed
 by a 32-byte X25519 public key); X25519 must be exactly 32 bytes; every
 standardized key-share size known to the parser is boundary-tested likewise.
 Correct-length ML-KEM key bytes are additionally checked through the FIPS 203
-modulus rule for their ByteEncode12 representation, including the hybrid
-segment order used by each TLS group. This is input validation, not endpoint
-key validation: the proxy does not prove ECDH point membership, perform scalar
-multiplication, or reject low-order classical public keys; those checks remain
-with the terminating TLS endpoint. Duplicate `supported_groups` entries
+modulus rule for their ByteEncode12 representation, including the RFC 10024
+hybrid segment order used by each TLS group. This is input validation, not
+endpoint key validation: the proxy does not prove ECDH point membership,
+perform scalar multiplication, or reject low-order classical public keys;
+those checks remain with the terminating TLS endpoint. Duplicate `supported_groups` entries
 and key shares that violate `supported_groups` preference order are malformed
 inputs, while a valid empty `client_shares` HelloRetryRequest signal is
 preserved. Malformed input must raise the typed `ClientHelloError` with an
@@ -97,13 +97,14 @@ The matrix also measures the two boundaries that the cited transcript-binding
 demo does not: first contact under the attacker and a legitimately
 classical-only peer.
 
-[rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854) adds a
-strict rust-libp2p TLS mode, `require_post_quantum`, which offers and accepts
-only X25519MLKEM768. Deployments that can require post-quantum TLS should use
-that direct transport control; it already refuses classical sessions. PICR
-targets the deployments that cannot make that hard cutover and must keep a
-classical fallback for interoperability while still detecting a peer that
-regresses after stronger evidence exists.
+[rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854) is
+merged upstream but unreleased in the rust-libp2p release line used by this
+harness. It adds a strict rust-libp2p TLS mode, `require_post_quantum`, which
+offers and accepts only X25519MLKEM768. Deployments that can require
+post-quantum TLS should use that direct transport control; it already
+refuses classical sessions. PICR targets the deployments that cannot make
+that hard cutover and must keep a classical fallback for interoperability
+while still detecting a peer that regresses after stronger evidence exists.
 
 ## Cases
 

@@ -44,6 +44,26 @@ func (c *fakeTLSConn) ConnectionState() tls.ConnectionState {
 	return tls.ConnectionState{CurveID: c.curve}
 }
 
+// fakeNetConn is a network.Conn that is not a quic-go connection: As reports
+// no target, so quicConn treats it as non-QUIC.
+type fakeNetConn struct {
+	network.Conn
+	remote peer.ID
+}
+
+func (c *fakeNetConn) RemotePeer() peer.ID {
+	return c.remote
+}
+
+func (c *fakeNetConn) As(target any) bool {
+	return false
+}
+
+// A real *quic.Conn is a concrete quic-go struct with no test constructor,
+// so the QUIC CurveID path is tested through tlsStateSuite, which
+// QUICGroupSuite applies to quic.ConnectionState.TLS, and through a guard
+// whose QUIC mapper reports the suite.
+
 func newFakeSecureConn(remote peer.ID) *fakeSecureConn {
 	return &fakeSecureConn{remotePeer: remote}
 }
@@ -115,6 +135,66 @@ func TestTLSGroupSuiteReadsPromotedConnectionState(t *testing.T) {
 	}
 	if _, ok := TLSGroupSuite(newFakeSecureConn(remote)); ok {
 		t.Fatal("non TLS connection reported a TLS group")
+	}
+}
+
+func TestQUICGroupSuiteUnobservableOnlyWithoutQUIC(t *testing.T) {
+	if _, ok := QUICGroupSuite(nil); ok {
+		t.Fatal("nil connection reported a QUIC group")
+	}
+	if _, ok := QUICGroupSuite(&fakeNetConn{remote: randomPeerID(t)}); ok {
+		t.Fatal("non-QUIC connection reported a QUIC group")
+	}
+
+	// CurveID 0 is a reported state with no key exchange group. It is suite 0,
+	// matching TLSGroupSuite, not unobservable.
+	suite, ok := tlsStateSuite(tls.ConnectionState{CurveID: 0})
+	if !ok || suite != 0 {
+		t.Fatalf("reported CurveID 0 mapped to 0x%04x, %t; want 0x0000, true", suite, ok)
+	}
+	suite, ok = tlsStateSuite(tls.ConnectionState{CurveID: tls.X25519MLKEM768})
+	if !ok || suite != 0x11ec {
+		t.Fatalf("reported X25519MLKEM768 mapped to 0x%04x, %t; want 0x11ec, true", suite, ok)
+	}
+}
+
+func TestReportedZeroQUICGroupAfterPinIsRefused(t *testing.T) {
+	var reported picr.SuiteID
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithQUICSuiteMapper(
+		func(network.Conn) (picr.SuiteID, bool) {
+			return reported, true
+		},
+	))
+	peerID := randomPeerID(t)
+	conn := &fakeNetConn{remote: peerID}
+
+	reported = picr.GroupX25519MLKEM768
+	pinned := guard.observeQUIC(conn)
+	if pinned.Verdict != picr.VerdictAccept {
+		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
+	}
+
+	// The QUIC connection reports CurveID 0: no key exchange group ran. It is
+	// suite 0, level 0 against the live level 3 pin, so it is refused.
+	reported = 0
+	outcome := guard.observeQUIC(conn)
+	if outcome.Verdict != picr.VerdictRefuse {
+		t.Fatalf("reported zero QUIC group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
+	}
+	weakened := func(event picr.FindingEvent) bool {
+		finding, ok := event.Finding.(picr.SuiteWeakened)
+		return ok && finding == picr.SuiteWeakened{Pinned: 3, Actual: 0}
+	}
+	if !hasFinding(outcome.Events, peerID, weakened) {
+		t.Fatalf("outcome lacks SuiteWeakened{3,0}: %#v", outcome.Events)
+	}
+	for _, event := range outcome.Events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			t.Fatalf("reported zero QUIC group produced TransportUnobserved: %#v", outcome.Events)
+		}
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 3 {
+		t.Fatalf("required level %d after refused zero QUIC group; want 3", got)
 	}
 }
 

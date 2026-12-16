@@ -97,6 +97,24 @@ export function defaultPinPolicy(): PinPolicy {
   };
 }
 
+/**
+ * The enforcing policy. This is exactly the reference default: a live
+ * pinned-peer weakening refuses, while unknown-suite and binding-loss
+ * findings are logged.
+ */
+export function enforce(): PinPolicy {
+  return defaultPinPolicy();
+}
+
+/**
+ * The report-only policy: a live pinned-peer weakening is logged and
+ * accepted instead of refused. Every other field keeps the reference
+ * default, so global floors and static pins still refuse.
+ */
+export function reportOnly(): PinPolicy {
+  return { ...defaultPinPolicy(), onWeakened: Action.Log };
+}
+
 function requireAction(field: string, action: unknown): asserts action is Action {
   if (action !== Action.Log && action !== Action.Refuse) {
     throw new InvalidActionError(field, action);
@@ -389,7 +407,11 @@ export class PinStore {
     }
     if (!this.#pins.has(peer)) {
       if (this.#pins.size >= this.#policy.capacity) {
-        out.events.push(...this.#purge(now));
+        // Append one at a time: spreading a large purge into push() can
+        // exceed the engine's argument limit after records are deleted.
+        for (const event of this.#purge(now)) {
+          out.events.push(event);
+        }
       }
       if (this.#pins.size >= this.#policy.capacity) {
         out.events.push(sessionEvent(peer, session, { kind: "StoreFull" }));

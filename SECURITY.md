@@ -16,14 +16,17 @@ and which host obligations are security-critical.
 
 ## Reporting
 
-Report suspected vulnerabilities privately through the repository's
-GitHub Security tab. If no private reporting channel is available there,
-open only a minimal public issue asking for a private contact; do not
-include exploit details, traffic captures, private keys, or victim peer
-identifiers in that public issue.
+Report suspected vulnerabilities privately through [GitHub private
+vulnerability reporting](https://github.com/exllamav2/picr/security/advisories/new).
+If that private channel is not enabled, open only a minimal public issue
+asking for a private contact; do not include exploit details, traffic
+captures, private keys, or victim peer identifiers in that public issue.
 
-There is currently no paid bounty program and no promised response or
-remediation deadline. Reports are still useful, especially for concrete
+The volunteer maintainer target is to acknowledge a complete report within
+14 days and to publish a fix, mitigation, or reasoned non-vulnerability
+assessment within 90 days. These are response targets for this research
+project, not a paid service-level commitment. There is currently no paid
+bounty program. Reports are still useful, especially for concrete
 violations of the documented model.
 
 A useful report includes:
@@ -87,12 +90,34 @@ The default pin policy refuses a live pinned-peer suite weakening
 (`on_weakened = Refuse`). Unknown-suite and binding-loss findings still
 log by default, and a measurement or migration deployment can explicitly
 opt back into log-only learned weakening with `on_weakened = Log`. Static
-pins and nonzero global floors always refuse. Before relying on either
-posture, read the trade-offs in `docs/threat-model.md`,
-`docs/design/learned-pin-default-enforcement.md`, and the integration
-guide. Default blocking can deny service to a peer that honestly rolls
-back or whose transports differ; the operator escape is a deliberate
-log-only policy or a peer reset after verification. A host must also
-persist pins, protect that storage, use a monotone clock, drain audit
-events, and ensure every enabled transport is actually observed;
-otherwise the effective protection is weaker than the API shape suggests.
+pins and nonzero global floors always refuse.
+
+The unknown-suite distinction matters. A suite value the transport
+reports, but the registry does not know, is measured level-0 evidence:
+against a live learned pin it can produce `SuiteWeakened` and can be
+refused when learned weakening is enforced. An unreported suite in the
+transport-unobservable sense is not a weakening measurement: the session
+emits `SuiteUnknown` and `TransportUnobserved`, global floors and static
+pins still apply, but the learned record is neither read nor written, so
+it cannot produce `SuiteWeakened`, clear a binding latch, refresh a pin,
+or trigger lazy expiry.
+
+Before relying on either posture, read the trade-offs in
+`docs/threat-model.md`, `docs/design/learned-pin-default-enforcement.md`,
+and the integration guide. Default blocking can deny service to a peer
+that honestly rolls back or whose transports differ; the operator escape
+is a deliberate log-only policy or a peer reset after verification. A
+host must also persist pins, protect that storage, use a monotone clock,
+drain audit events, and ensure every enabled transport is actually
+observed; otherwise the effective protection is weaker than the API
+shape suggests.
+
+## Known dependency disclosure
+
+`RUSTSEC-2024-0381` affects the `pqcrypto-kyber` dependency pulled in by
+`snow` when `picr-demo` enables its round-3 Kyber1024 feature. That
+dependency is confined to the demonstration binary: the demo uses round-3
+Kyber1024 only as an illustrative hybrid primitive, does not claim it is
+FIPS 203 ML-KEM, and the core libraries and libp2p guards do not depend
+on that feature. This is disclosed here rather than hidden; users of the
+core or guard packages do not need the demo-only dependency.

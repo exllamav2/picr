@@ -961,6 +961,45 @@ class PinStoreTests(unittest.TestCase):
         self.assertNotIn(picr.StoreFull(), kinds(second))
         self.assertIsNotNone(store.pin("d", 150))
 
+    def test_restore_overwrites_live_higher_pin_with_lower(self) -> None:
+        # restore() trusts its storage: a lower record replaces a live
+        # higher pin outright, so the watermark drops. Matches the Go
+        # Restore, which assigns the record unconditionally.
+        reg = registry()
+        store = new_store(policy())
+        store.observe("peer", session(0, HYBRID5, True, True), reg)
+        self.assertEqual(store.pin("peer", 1).level, 5)
+
+        lower = Pin(level=3, binding=False, last_refreshed=1, last_suite=HYBRID3)
+        self.assertTrue(store.restore("peer", lower, 1))
+        self.assertEqual(store.pin("peer", 1), lower)
+        self.assertEqual(store.required_pq_level("peer", 1), 3)
+        self.assertFalse(store.binding_expected("peer", 1))
+
+    def test_restore_stale_snapshot_replaces_fresher_live_pin(self) -> None:
+        # A snapshot older than the live record overwrites its
+        # last_refreshed backwards. Here the live pin (refreshed at 8)
+        # would still be live at 12, but the restored snapshot (refreshed
+        # at 0) is stale at 12, so the peer's next session expires it.
+        reg = registry()
+        store = new_store(policy(max_age=10))
+        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        store.observe("peer", session(8, HYBRID3, True, False), reg)
+        self.assertEqual(store.pin("peer", 12).last_refreshed, 8)
+
+        stale = Pin(level=3, binding=False, last_refreshed=0, last_suite=HYBRID3)
+        self.assertTrue(store.restore("peer", stale, 12))
+        self.assertIsNone(store.pin("peer", 12))
+        self.assertEqual(store.required_pq_level("peer", 12), 0)
+
+        outcome = store.observe("peer", session(12, HYBRID3, True, False), reg)
+        self.assertEqual(outcome.verdict, Verdict.Accept)
+        self.assertEqual(
+            kinds(outcome),
+            [picr.Expired(level=3, binding=False), picr.Raised(from_=0, to=3)],
+        )
+        self.assertEqual(store.pin("peer", 12).last_refreshed, 12)
+
 
 class PolicyTests(unittest.TestCase):
     def test_pin_policy_validation_reports_each_config_error(self) -> None:
@@ -1032,6 +1071,62 @@ class UnobservableTests(unittest.TestCase):
                 binding_verified=True,
                 unobservable=True,
             )
+
+
+class NegoPrecedenceTests(unittest.TestCase):
+    """A malformed offer is reported by role, and with both offers
+    malformed the initiator's error comes first (impl/picr-core/src/nego.rs
+    `expected`)."""
+
+    STALE = picr.PICR_VERSION - 1
+    FUTURE = picr.PICR_VERSION + 1
+
+    def offer(self, version: int, suites: List[int]) -> picr.Offer:
+        return picr.Offer(picr_version=version, min_pq_level=0, suites=suites)
+
+    def test_unsupported_initiator_version_is_reported(self) -> None:
+        reg = registry()
+        bad_i = self.offer(self.STALE, [HYBRID3])
+        good_r = picr.Offer.new(0, [HYBRID3])
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.expected(bad_i, good_r, reg)
+        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertEqual(cm.exception.error.version, self.STALE)
+        with self.assertRaises(picr.InitiatorMalformed):
+            picr.verify(bad_i, good_r, HYBRID3, reg)
+
+    def test_unsupported_responder_version_is_reported(self) -> None:
+        reg = registry()
+        good_i = picr.Offer.new(0, [HYBRID3])
+        bad_r = self.offer(self.FUTURE, [HYBRID3])
+        with self.assertRaises(picr.ResponderMalformed) as cm:
+            picr.expected(good_i, bad_r, reg)
+        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertEqual(cm.exception.error.version, self.FUTURE)
+        with self.assertRaises(picr.ResponderMalformed):
+            picr.verify(good_i, bad_r, HYBRID3, reg)
+
+    def test_both_malformed_reports_initiator_first(self) -> None:
+        reg = registry()
+        bad_i = self.offer(self.STALE, [HYBRID3])
+        bad_r = picr.Offer.new(0, [])  # NoSuites on the responder side
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.expected(bad_i, bad_r, reg)
+        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        with self.assertRaises(picr.InitiatorMalformed):
+            picr.verify(bad_i, bad_r, HYBRID3, reg)
+
+    def test_both_malformed_precedence_holds_through_verify_as(self) -> None:
+        reg = registry()
+        bad_i = self.offer(self.STALE, [HYBRID3])
+        bad_r = self.offer(self.FUTURE, [HYBRID3])
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.verify_as(Role.Initiator, bad_i, bad_r, HYBRID3, reg)
+        self.assertEqual(cm.exception.error.version, self.STALE)
+        # Responder is the local side: local is bad_r, remote is bad_i.
+        with self.assertRaises(picr.InitiatorMalformed) as cm:
+            picr.verify_as(Role.Responder, bad_r, bad_i, HYBRID3, reg)
+        self.assertEqual(cm.exception.error.version, self.STALE)
 
 
 if __name__ == "__main__":

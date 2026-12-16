@@ -31,9 +31,10 @@ const (
 	tlsThenNoise
 )
 
-func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securitySetup, extraOptions ...libp2p.Option) host.Host {
-	t.Helper()
-	options := []libp2p.Option{
+// baseHostOptions are the options shared by every guarded test host, with
+// yamux as the only muxer and no security transport.
+func baseHostOptions(key crypto.PrivKey) []libp2p.Option {
+	return []libp2p.Option{
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"),
 		libp2p.Transport(tcp.NewTCPTransport),
@@ -41,6 +42,11 @@ func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securi
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	}
+}
+
+func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securitySetup, extraOptions ...libp2p.Option) host.Host {
+	t.Helper()
+	options := baseHostOptions(key)
 	switch setup {
 	case tlsOnly:
 		options = append(options, libp2p.Security(libp2ptls.ID, TLSConstructor(guard)))

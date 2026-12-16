@@ -21,11 +21,13 @@ The tests live next to the code in `impl/picr-core/tests/` and run with
 - `impl/picr-core/tests/pin_fuzz.rs`: generative pin-store invariant
   testing over randomized observe/restore/reset sequences.
 
-The hex vectors in spec draft v0.2 §10 are checked against the code.
-To check that the tests have teeth, we plant deliberate bugs in the
+The hex vectors in spec draft v0.2 §10.1 and §10.2 are checked against
+the code through `vectors/offer.json` (see `vectors/README.md`).
+To check that the tests have teeth, plant a deliberate bug in the
 library (accept any suite, ignore the responder's floor, let
 unauthenticated input write state, skip expiry, and so on) and confirm
-each one makes at least one test fail.
+at least one test fails. This is a manual check: no script in the repo
+plants bugs, and CI does not run one.
 
 `vectors/` holds language neutral JSON cases for the offer encoding,
 negotiation (`expected` and `verify`), the pin store, and the standard

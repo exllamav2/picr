@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- Standard suite registry gains four assigned TLS groups:
-  0x11e9 SecP256r1MLKEM512 (level 1), 0x11ea MLKEM512X25519 (level 1),
-  0x11ee curveSM2MLKEM768 (level 3), and 0x11ef MLKEM1024X448 (level 5).
-  `STANDARD_REGISTRY_VERSION` and `standard_registry.json` move to 2.
-  A pinned peer that moves to one of these groups is now classified at
-  its real level instead of level 0; pins are still never lowered by
-  default (`on_weakened` stays `Refuse`).
-
 ## 0.2.0-alpha — local pre-release preparation
 
 Status: prepared locally on 2026-12-14. This alpha has **not** been
@@ -20,46 +12,91 @@ Version naming: `0.2.0-alpha` is the single project alpha label. Rust
 and npm package metadata use that exact semver spelling. Go module
 versions require a leading `v`, so their form is `v0.2.0-alpha`. Python
 artifacts use PEP 440's canonical spelling `0.2.0a0`; this is the same
-alpha, not a different or zero-versioned release. Protocol and vector
-format versions are unchanged and are not package release versions.
+alpha, not a different or zero-versioned release. `PICR_VERSION` remains
+2. `STANDARD_REGISTRY_VERSION` and `standard_registry.json` are version
+2 after the assigned-group additions below, while the guard-mapping
+vector schema remains version 1; those are wire/test-data versions, not
+package release versions.
+
+### Breaking changes
+
+- BREAKING for Go callers who build `PinPolicy` literals: the zero
+  `Action` is now `ActionUnset`, not `ActionLog`, and `NewPinStore` and
+  the libp2p `NewGuard` return `ErrInvalidAction` when any action is
+  unset. A literal that left `OnWeakened`, `OnBindingLost` or
+  `OnUnknownSuite` empty used to mean log-only; set each action, or start
+  from `DefaultPinPolicy()`, `EnforcePolicy()` or `ReportOnlyPolicy()`.
 
 ### Security posture
 
-- All four cores default `on_weakened` to `Refuse`: once an authenticated
+- The default `PinPolicy` in each core sets `on_weakened` to `Refuse`
+  (Rust `PinPolicy::default()`, Go `DefaultPinPolicy()`, Python
+  `PinPolicy()`, TypeScript `defaultPinPolicy()`): once an authenticated
   peer has a live learned pin, later measurable evidence below that pin is
   refused by default rather than only reported.
 - `Log` remains an explicit measurement/migration opt-out for learned-pin
-  weakening. Unknown-suite and binding-loss findings remain log-only by
-  default, static pins and nonzero global floors always refuse, and
-  post-expiry findings remain best-effort audit rather than enforcement.
+  weakening. Binding-loss findings are log-only by default. A reported
+  suite the registry does not know counts as level 0 and is refused as
+  weakened against a live pin. An unreported group from an unobservable
+  transport class is not refused as weakened and never creates or raises a
+  pin. All four cores implement this. Static pins
+  and nonzero global floors always refuse, and post-expiry findings remain
+  best-effort audit rather than enforcement.
 - The security documentation now states the boundary explicitly: PICR is
   detect-on-change/TOFU for the deployed guards. First contact with a
   peer that honestly lacks hybrid support is indistinguishable from a
   first-contact strip and is not claimed as detected.
 - The exact decision, rationale, implementation behavior, and opt-out
   settings are in `docs/design/learned-pin-default-enforcement.md`.
+- Rust QUIC sessions are observed as unobservable by default (spec
+  section 7.2 rule 8), so global floors, static pins, and
+  `on_unknown_suite` apply to them. Previously
+  `with_observe_unguarded_transports` defaulted to off, which left a
+  configured floor or static pin silently unenforced on QUIC. This is a
+  default change. `with_observe_unguarded_transports(false)` is the
+  explicit opt-out; it disables rule 8 enforcement on QUIC. Learned-pin
+  behavior is unchanged: unobservable sessions still never read or write
+  a learned pin.
 
 ### Core implementations
 
 - Rust `picr-core` implements the offer record, recompute-and-compare
   negotiation check, suite registry, learned-pin store, persistence,
   expiry, static pins, dialer queries, and exact audit events.
+- The standard suite registry is version 2 and includes four additional
+  assigned TLS groups: 0x11e9 SecP256r1MLKEM512 (level 1), 0x11ea
+  MLKEM512X25519 (level 1), 0x11ee curveSM2MLKEM768 (level 3), and
+  0x11ef MLKEM1024X448 (level 5). Their level records only the ML-KEM
+  parameter set. A pinned peer moving to one of these suites is now
+  classified at its real level instead of level 0; pins are still never
+  lowered by default (`on_weakened` stays `Refuse`).
 - Python, Go, and TypeScript ports implement the same portable core
   semantics and replay the shared vectors and randomized Rust traces.
+- Spec draft v0.2 and the shared pin vectors now distinguish
+  unobservable sessions from measured unknown suites. An unobservable
+  transport session emits `SuiteUnknown` plus `TransportUnobserved`;
+  unknown-suite policy, global floors, and static pins still apply, but
+  learned-pin state is neither read nor written, so absence of
+  measurement cannot fabricate or erase a downgrade finding.
 - Rust additionally uses typed session evidence: `VerifiedBinding`,
   `AuthenticatedPeer`, `Session::bound`, `Session::unbound`, and
   `Session::unobservable` make accidental host evidence misuse
   unrepresentable. This is Rust implementation/API hardening ahead of
-  normative spec language; the other cores still expose the legacy
-  portable session shape.
-- Rust `Session::unobservable` represents transports that cannot report
-  what ran. Global floors, static pins, and unknown-suite policy still
-  apply, but learned-pin state is neither read nor written, so absence
-  of measurement cannot fabricate a downgrade finding.
+  normative spec language. Python, Go, and TypeScript still expose the
+  legacy portable session shape, now with an explicit unobservable
+  marker and shared-vector coverage.
 - Pin records carry `last_suite` and emit `SuiteChanged` for suite-trail
   changes. Restore, expiry, reset, capacity, and export/import behavior
   are pinned down, including the trusted-storage boundary: forged stored
   suite trails can mint or suppress audit, never a verdict.
+- Named pin policies in every core: `enforce` (equal to the default) and
+  `report_only` (the default with `on_weakened` set to `Log`). Rust
+  `PinPolicy::enforce()`/`report_only()`, Go `EnforcePolicy()`/
+  `ReportOnlyPolicy()`, Python `PinPolicy.enforce()`/`report_only()`,
+  TypeScript `enforce()`/`reportOnly()`.
+- picr-js: a capacity purge that expires a very large number of records
+  no longer throws `RangeError` (events were spread into `push()`); the
+  JSON replay canonicalizer had the same pattern and is fixed too.
 
 ### libp2p guard prototypes
 
@@ -73,19 +110,75 @@ format versions are unchanged and are not package release versions.
   directions where a production mapping exists.
 - Only the spec-draft `/noise-mlkem768-hfs/0.1.0` id receives hybrid
   suite credit. The unsettled 0.2.0/0.3.0 implementation draft ids,
-  unknown protocols, unknown TLS groups, and unreported TLS groups
-  receive no PQ credit rather than optimistic hybrid credit.
+  unknown protocols, and unknown TLS groups receive no PQ credit rather
+  than optimistic hybrid credit.
+- The Go, JavaScript, and Python guards distinguish a reported weak or
+  unknown TLS group from a runtime that cannot report the group at all.
+  Reported classical, finite-field, zero-valued, or otherwise unmappable
+  groups remain measured level-0/unknown evidence and can refuse against
+  a live pin. Runtime-unobservable TLS/QUIC sessions instead follow the
+  core unobservable rule: they do not weaken, refresh, create, or expire
+  learned pins. Go also has a real QUIC-learned-pin followed by TCP
+  fallback test covering default refusal, hybrid-TLS acceptance, and the
+  explicit log-only opt-out.
+- The py-libp2p guard always wraps `Swarm.add_conn`, so a QUIC transport
+  registered after `install()` is observed like one registered before it.
+  The aioquic group capture is installed at `install()` whenever aioquic
+  is importable. Only when aioquic is not importable at that point is the
+  capture attempted on the first QUIC connection, and that connection's
+  handshake, which already ran without capture, is judged unobservable.
+- Opt-in `install(..., require_group_capture=True)` on py-libp2p closes any
+  QUIC connection whose handshake ran without the group capture, whatever
+  the pin state, and treats a connection that ran with the capture but
+  recorded no group as a reported unknown suite (level 0). The default
+  (`False`) accepts both as unobservable.
 - TLS group coverage includes the TLS 1.3 brainpool groups, remaining
   draft hybrid ids, exact rustls-style capitalization aliases, and
   negative near-miss spellings. These rows improve audit precision;
   suites outside the standard registry still receive no PQ credit.
-- Transport rows are honest capability inventory. Rust QUIC is opt-in
-  unobservable evidence, JavaScript browser QUIC-family transports are
+- Transport rows are honest capability inventory. Rust QUIC is
+  unobservable evidence by default (opt-out available), JavaScript browser QUIC-family transports are
   marked unguarded where they bypass the hook, and WebTransport coverage
   is represented explicitly rather than silently omitted.
 - The Go/Rust interop harness establishes real cross-implementation TLS
   sessions, records X25519MLKEM768 evidence, and refuses a later
   Noise-only downgrade in both directions.
+- picr-libp2p-js TLS group reading: a numeric `getNegotiatedGroup` value in
+  0..0xffff is the codepoint, other numbers are unknown (`null`, level 0),
+  and a throwing property read on the `getEphemeralKeyInfo` result is a
+  reported-but-unreadable group (`null`, level 0), not unobservable.
+- py-libp2p QUIC: a connection whose TLS group is not recorded while
+  capture is installed stays unobservable by default (accepted, pin
+  unchanged) and is now logged as a warning. With
+  `install(..., require_group_capture=True)` it is a reported unknown
+  suite (level 0), refused under a live pin by the default policy.
+- py-libp2p: a repeated `install()` on the same network with the same
+  guard keeps the strictest settings (`require_group_capture` is the OR
+  of all calls); a repeat with a different guard raises `ValueError`
+  before changing anything. A connection whose type looks like QUIC but
+  lacks the expected shape is warned about once per type, and refused
+  under `require_group_capture=True`.
+- libp2p guard audit queues hold at most 1024 events by default. When
+  full, the oldest event is dropped and a dropped-events counter
+  increases (Rust `dropped_events()`, Go `DroppedEvents()`, JS
+  `droppedEvents()`; Go `WithAuditCapacity` and the JS `auditCapacity`
+  option set the size). The Rust queue was unbounded before; the Go and
+  JS queues used to drop the newest event instead. Verdicts never depend
+  on the queue.
+- picr-libp2p-go: `Guard.Stats()` returns accept, refuse and per-finding
+  counters (`GuardStats`).
+- picr-libp2p-go: bump indirect `pion/dtls/v3` 3.1.2 -> 3.1.14 and
+  `pion/stun/v3` 3.1.1 -> 3.1.5 (pulled in by go-libp2p's WebRTC
+  transport) to clear eight govulncheck findings reachable from
+  `cmd/picr-interop`.
+- EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
+  (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
+  not part of draft-v0.2. The offer rides as protobuf field 100 written as
+  an unknown field (no fork, no proto change). Each side verifies the
+  peer's offer inside the handshake. `NoiseConstructor` is unchanged.
+- Known limit: a peer whose protobuf decoder discards unknown fields reads
+  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
+  aborts) are resolved in `spec/bp-t-noise.md`.
 
 ### Active MITM demonstration
 
@@ -118,7 +211,9 @@ format versions are unchanged and are not package release versions.
   replayed evidence, binding-order-dependent outcomes, equal-time suite
   ownership, truncated evidence, restore trust boundaries, stale
   occupants, capacity, expiry/reset suite-trail erasure, backwards-time
-  edges, and export/import round trips.
+  edges, export/import round trips, and unobservable-session behavior
+  under default, floor, static-pin, unauthenticated, expiry, and
+  unknown-suite-refusal policies.
 - `tools/difftest.sh 20 200` generates Rust reference pin-store,
   negotiation, and decode cases and replays them through Python, Go, and
   TypeScript, including hostile export/restore migrations, clock edges,
@@ -129,6 +224,9 @@ format versions are unchanged and are not package release versions.
 - Go offer decoding has a fuzz target; JavaScript decode tests include
   randomized inputs; documentation links and anchors are checked by
   `tools/check_docs.sh`.
+- Tooling: deterministic source-release script and tag-triggered draft
+  release workflow, CodeQL, Scorecard, a CI supply-chain job (cargo-deny,
+  govulncheck), and Rust MSRV 1.88.
 
 ### Documentation
 
@@ -146,16 +244,23 @@ format versions are unchanged and are not package release versions.
   it a portable wire requirement.
 - `docs/research/` is now a curated public reading guide rather than a
   raw development journal.
+- Spec §7.6 now requires hosts to serialize all calls on one pin store,
+  not only `observe` calls for the same peer, because `observe` can
+  purge other peers' records. This matches all four ports and the
+  integration guide.
 
 ### Known alpha limits
 
 - No independent external security review, formal verification,
   production deployment, or upstream libp2p integration is claimed.
-- No stack currently carries PICR offers in its upstream handshake, so
-  the guards exercise learned-floor evidence but cannot report a real
-  verified PICR binding.
+- Only the experimental Go BP-T Noise profile (`BindNoiseConstructor`)
+  carries PICR offers in the handshake and reports a verified binding
+  after `picr.Verify`. Every other stack and transport still carries no
+  offer, so those guards exercise learned-floor evidence but cannot
+  report a real verified PICR binding.
 - Rust QUIC cannot expose positive suite evidence through quinn's public
-  API; the opt-in path is unobservable evidence only. Browser
+  API; the default QUIC path records sessions as unobservable evidence
+  only. Browser
   QUIC-family transports and other bypassing transports remain honestly
   marked as unguarded.
 - Python QUIC observation depends on prototype aioquic internals, and

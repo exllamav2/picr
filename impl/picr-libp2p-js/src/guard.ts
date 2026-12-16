@@ -59,7 +59,8 @@ function validateAuditCapacity(capacity: number): void {
  * Shared access to the pin store used by every wrapped connection encrypter.
  *
  * Audit events are held in a bounded in-memory queue. When the queue is full,
- * new events are dropped and counted. The handshake never waits for an audit
+ * the oldest queued event is dropped and counted, so the newest events are
+ * kept. The handshake never waits for an audit
  * consumer, so an application that needs a complete trail must drain the
  * queue often enough and size it for bursts.
  */
@@ -161,10 +162,10 @@ export class Guard {
   #enqueue(events: readonly AuditEvent[]): void {
     for (const event of events) {
       if (this.#events.length >= this.#auditCapacity) {
+        this.#events.shift();
         this.#droppedEvents += 1;
-      } else {
-        this.#events.push(event);
       }
+      this.#events.push(event);
     }
   }
 }

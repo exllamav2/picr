@@ -65,6 +65,7 @@ import picr
 from picr import Offer, Outcome, Role, Verdict
 
 from .guard import DowngradeGuard
+from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
 
 logger = logging.getLogger(__name__)
@@ -422,21 +423,46 @@ class GuardedUpgrader:
         return True
 
 
-def install(network: Any, guard: DowngradeGuard) -> GuardedUpgrader:
+def install(
+    network: Any,
+    guard: DowngradeGuard,
+    *,
+    require_group_capture: bool = False,
+) -> GuardedUpgrader:
     """Wrap the upgrader on a libp2p Swarm (host.get_network()).
 
     Returns the GuardedUpgrader now in place so callers can reach the
     guard through it. The libp2p import is lazy: this is the one place
     the adapter touches a libp2p symbol, and only to refuse an object
     that is not a Swarm.
+
+    require_group_capture (default False) is opt-in fail-closed handling.
+    When True, a QUIC connection whose handshake ran without the aioquic
+    group capture is closed with DowngradeRefused, whatever the pin state,
+    and a connection that ran with the capture but recorded no group is a
+    reported unknown suite (level 0), refused under a live pin by the
+    default policy. The default accepts both as unobservable, as spec
+    rule 8 allows; the capture-installed-but-no-group case is logged as a
+    warning.
+
+    A repeat install() on the same network with the same guard keeps the
+    strictest setting: require_group_capture is the OR of all calls. A
+    repeat install() with a different guard raises ValueError before the
+    network is changed, since the QUIC hook can only enforce one guard.
     """
     from libp2p.network.swarm import Swarm
 
     if not isinstance(network, Swarm):
         raise TypeError(f"expected a Swarm, got {type(network)!r}")
+    # Checked before the upgrader is swapped, so a refused repeat install
+    # leaves the network exactly as the first install() left it.
+    check_quic_repeat_install(network, guard)
     wrapped = GuardedUpgrader(network.upgrader, guard)
     network.upgrader = wrapped
     wrapped.quic_transports = install_quic_add_conn_hook(
-        network, guard, DowngradeRefused
+        network,
+        guard,
+        DowngradeRefused,
+        require_group_capture=require_group_capture,
     )
     return wrapped

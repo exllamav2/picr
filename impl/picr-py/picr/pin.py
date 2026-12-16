@@ -3,10 +3,10 @@
 This is HSTS for key exchange. For each authenticated peer the store
 keeps two facts: the highest PQ level that peer has actually run with
 us, and whether it has ever completed a handshake with its offer bound
-and verified. A later session below either is a finding. By default
-findings are logged, not refused (detection); an operator opts into
-prevention per finding with Action.Refuse, or per peer with a static
-pin.
+and verified. A later session below either is a finding. By default a
+live pinned-peer weakening is refused, while unknown-suite and
+binding-loss findings are logged; an operator can tune those actions or
+use a static pin.
 
 What counts as evidence is deliberately narrow:
 
@@ -179,6 +179,25 @@ class PinPolicy:
     # Maximum records held. When full, expired records are purged; live
     # pins are never evicted, new peers are simply not pinned.
     capacity: int = 100_000
+
+    def __post_init__(self) -> None:
+        _require_action("on_weakened", self.on_weakened)
+        _require_action("on_binding_lost", self.on_binding_lost)
+        _require_action("on_unknown_suite", self.on_unknown_suite)
+
+    @classmethod
+    def enforce(cls) -> "PinPolicy":
+        """The enforcing policy, exactly the reference default: a live
+        pinned-peer weakening refuses, while unknown-suite and
+        binding-loss findings are logged."""
+        return cls()
+
+    @classmethod
+    def report_only(cls) -> "PinPolicy":
+        """The report-only policy: a live pinned-peer weakening is logged
+        and accepted instead of refused. Every other field keeps the
+        reference default, so global floors and static pins still refuse."""
+        return cls(on_weakened=Action.Log)
 
     def validate(self) -> None:
         _require_config_uint(

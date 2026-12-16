@@ -655,7 +655,7 @@ fn json_pin_unobservable_marker() {
     assert_events(&out.events, &expected, "unobservable marker");
 }
 
-/// The seven shared unobservable cases are the conformance contract the
+/// The eight shared unobservable cases are the conformance contract the
 /// other ports must replay (spec v0.2 §7.2 "Unobservable sessions"). They
 /// must stay in pin.json, and each must contain an unobservable session.
 #[test]
@@ -668,6 +668,7 @@ fn json_pin_unobservable_shared_cases_present() {
         "unobservable_still_fails_static_pin",
         "unobservable_refused_by_global_floor",
         "unobservable_unauthenticated_stops_early",
+        "unobservable_unauthenticated_refused_by_global_floor",
         "unobservable_does_not_expire_stale_pin",
         "unobservable_unknown_suite_refuse_policy",
     ] {
