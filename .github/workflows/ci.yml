@@ -40,6 +40,8 @@ jobs:
       - run: cargo install --locked cargo-deny --version 0.22.3
       - run: cargo deny check
         working-directory: impl
+      - run: cargo deny check
+        working-directory: impl/picr-libp2p-rs
       # Scan with the latest patch of a supported Go, not picr-go's go 1.22
       # floor: govulncheck v1.11.0 needs Go >= 1.26.0 to build and to load
       # picr-libp2p-go, and Go 1.22's standard library has fixed-upstream

@@ -16,10 +16,9 @@ The crate provides:
 - typed peer-authentication evidence so unauthenticated transport input
   cannot accidentally read or write per-peer pins.
 
-This is research/prototype software prepared as part of the local
-`0.2.0-alpha` line. It has not been tagged or published from this crate
-manifest alone; see the repository changelog and release checklist for
-the current release state.
+This is research/prototype software and is part of the `0.2.0-alpha`
+source release. It is not published to crates.io; see the repository
+changelog for the current release state.
 
 ## Use
 

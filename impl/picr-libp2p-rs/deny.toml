@@ -1,0 +1,31 @@
+# cargo-deny policy for the picr-libp2p-rs workspace (it has its own
+# Cargo.lock, so impl/deny.toml does not cover it).
+# Run with: cd impl/picr-libp2p-rs && cargo deny check
+#
+# Same policy as impl/deny.toml, plus Zlib: foldhash (via fastbloom and
+# quinn-proto, through libp2p-quic) is Zlib-licensed, a permissive,
+# OSI-approved license.
+# No advisory ignores: snow and pqcrypto-kyber are not in this tree.
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

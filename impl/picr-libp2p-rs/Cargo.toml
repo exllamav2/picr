@@ -6,6 +6,7 @@ rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/exllamav2/picr"
 description = "PICR learned-floor wrapper for rust-libp2p security upgrades"
+publish = false
 
 [workspace]
 

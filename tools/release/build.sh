@@ -51,7 +51,16 @@ trap 'rm -f "$TMP" "$TAR"' EXIT INT TERM
 # git archive uses the HEAD commit time for every entry and owner 0/0.
 # Write the tar to a file first so a git failure stops the script; a pipe
 # would report only gzip's exit status without pipefail.
-git -C "$ROOT" archive --format=tar --prefix="$PREFIX/" HEAD > "$TAR"
+ia=$(git -C "$ROOT" rev-parse --git-path info/attributes)
+case "$ia" in
+    /*) ;;
+    *) ia="$ROOT/$ia" ;;
+esac
+if [ -s "$ia" ]; then
+    echo "build.sh: $ia is not empty; it changes git archive output" >&2
+    exit 1
+fi
+git -c core.autocrlf=false -c core.eol=lf -c core.attributesFile=/dev/null -C "$ROOT" archive --format=tar --prefix="$PREFIX/" HEAD > "$TAR"
 gzip -n < "$TAR" > "$TMP"
 rm -f "$TAR"
 mv -f "$TMP" "$DIST/$NAME"

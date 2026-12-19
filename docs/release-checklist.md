@@ -1,10 +1,6 @@
 # 0.2.0-alpha release checklist
 
-Status: local preparation only. No tag, push, pull request, GitHub
-release, package-registry publication, repository visibility change,
-announcement, or upstream submission has been performed. This checklist
-separates what is already prepared in the working tree from decisions and
-actions that still need Reddux.
+Status: owner checklist for the 0.2.0-alpha source release.
 
 ## Local preparation completed
 

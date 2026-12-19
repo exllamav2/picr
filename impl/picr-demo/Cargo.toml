@@ -6,6 +6,7 @@ rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/exllamav2/picr"
 description = "In-process demonstration of PICR catching a suite-stripping downgrade on a real Noise handshake"
+publish = false
 
 [dependencies]
 picr-core = { path = "../picr-core", version = "0.2.0-alpha" }
