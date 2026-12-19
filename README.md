@@ -60,8 +60,11 @@ Each component needs the version its own manifest declares:
 - **Go 1.26.0 or newer** for `impl/picr-libp2p-go` (`go 1.26.0` in its
   `go.mod`), and **Go 1.22 or newer** for `impl/picr-go` (`go 1.22` in its
   `go.mod`).
-- **Node 26 or newer** for `impl/picr-js` and `impl/picr-libp2p-js`
-  (`"node": ">=26"` in each `package.json`).
+- **Node 26 or newer** for `impl/picr-js` (`"node": ">=26"` in its
+  `package.json`), and **Node 26.5.0 or newer** for `impl/picr-libp2p-js`
+  (`"node": ">=26.5.0"`). Node 26.0 to 26.4 do not report the negotiated
+  TLS group even on the dialing side, so TLS dials there are never read
+  as X25519MLKEM768.
 - **Python 3.11 or newer** for `impl/picr-py` and `impl/picr-libp2p-py`
   (`requires-python = ">=3.11"` in each `pyproject.toml`).
 
