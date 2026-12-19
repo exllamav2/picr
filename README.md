@@ -131,6 +131,28 @@ publication exists yet.
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
 | `docs/release-checklist.md` | Local 0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
 
+## Verifying a release
+
+GitHub release assets are built from the tagged source tree. In the
+commands below, `<v>` is the version without the leading `v` (for example,
+`0.2.0-alpha` for tag `v0.2.0-alpha`). Download the tarball, checksum,
+and Sigstore bundle into an empty directory, then verify the checksum,
+provenance, and signature:
+
+```sh
+sha256sum --check picr-<v>.tar.gz.sha256
+gh attestation verify picr-<v>.tar.gz -R exllamav2/picr
+cosign verify-blob \
+  --bundle picr-<v>.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/exllamav2/picr/.github/workflows/release.yml@refs/tags/v<v> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  picr-<v>.tar.gz
+```
+
+For a local rebuild comparison, build from a fresh clone. `git archive`
+output depends on the clone's attributes state, and `tools/release/build.sh`
+refuses to build when `.git/info/attributes` is non-empty.
+
 ## Reproduce the active downgrade proof
 
 From the repository root:
