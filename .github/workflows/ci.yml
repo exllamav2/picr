@@ -40,6 +40,8 @@ jobs:
       - run: cargo install --locked cargo-deny --version 0.22.3
       - run: cargo deny check
         working-directory: impl
+      - run: cargo deny check
+        working-directory: impl/picr-libp2p-rs
       # Scan with the latest patch of a supported Go, not picr-go's go 1.22
       # floor: govulncheck v1.11.0 needs Go >= 1.26.0 to build and to load
       # picr-libp2p-go, and Go 1.22's standard library has fixed-upstream
@@ -180,7 +182,7 @@ jobs:
       - run: python3 -m unittest tools/mitm/test_decode_robustness.py -v
       - run: tools/interop/run.sh
       - run: tools/mitm/run.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: picr-mitm-results

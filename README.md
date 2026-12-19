@@ -60,8 +60,11 @@ Each component needs the version its own manifest declares:
 - **Go 1.26.0 or newer** for `impl/picr-libp2p-go` (`go 1.26.0` in its
   `go.mod`), and **Go 1.22 or newer** for `impl/picr-go` (`go 1.22` in its
   `go.mod`).
-- **Node 26 or newer** for `impl/picr-js` and `impl/picr-libp2p-js`
-  (`"node": ">=26"` in each `package.json`).
+- **Node 26 or newer** for `impl/picr-js` (`"node": ">=26"` in its
+  `package.json`), and **Node 26.5.0 or newer** for `impl/picr-libp2p-js`
+  (`"node": ">=26.5.0"`). Node 26.0 to 26.4 do not report the negotiated
+  TLS group even on the dialing side, so TLS dials there are never read
+  as X25519MLKEM768.
 - **Python 3.11 or newer** for `impl/picr-py` and `impl/picr-libp2p-py`
   (`requires-python = ">=3.11"` in each `pyproject.toml`).
 
@@ -130,6 +133,28 @@ publication exists yet.
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
 | `docs/release-checklist.md` | Local 0.2.0-alpha preparation status and the external release decisions/actions that remain undone. |
+
+## Verifying a release
+
+GitHub release assets are built from the tagged source tree. In the
+commands below, `<v>` is the version without the leading `v` (for example,
+`0.2.0-alpha` for tag `v0.2.0-alpha`). Download the tarball, checksum,
+and Sigstore bundle into an empty directory, then verify the checksum,
+provenance, and signature:
+
+```sh
+sha256sum --check picr-<v>.tar.gz.sha256
+gh attestation verify picr-<v>.tar.gz -R exllamav2/picr
+cosign verify-blob \
+  --bundle picr-<v>.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/exllamav2/picr/.github/workflows/release.yml@refs/tags/v<v> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  picr-<v>.tar.gz
+```
+
+For a local rebuild comparison, build from a fresh clone. `git archive`
+output depends on the clone's attributes state, and `tools/release/build.sh`
+refuses to build when `.git/info/attributes` is non-empty.
 
 ## Reproduce the active downgrade proof
 

@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-## 0.2.0-alpha — local pre-release preparation
+## 0.2.0-alpha
 
-Status: prepared locally on 2026-12-14. This alpha has **not** been
-tagged, pushed, released, or published. It is the first curated release
-line for the PICR v0.2 design and remains research/prototype software.
+Source-only alpha: no crates.io, PyPI or npm uploads. It is the first
+curated release line for the PICR v0.2 design and remains
+research/prototype software.
 
 Version naming: `0.2.0-alpha` is the single project alpha label. Rust
 and npm package metadata use that exact semver spelling. Go module
