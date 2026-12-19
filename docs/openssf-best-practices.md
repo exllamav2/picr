@@ -201,8 +201,8 @@ Status: **Met for the source-only alpha; no registry uploads**.
 Status: **Partial**. The project uses one alpha label, `0.2.0-alpha`, with
 ecosystem spellings documented in the version-naming paragraph of the
 `0.2.0-alpha` entry in [CHANGELOG.md](../CHANGELOG.md) and in
-[docs/release-checklist.md](release-checklist.md). No git tag exists yet,
-so a version in the release sense is not yet assigned.
+[docs/release-checklist.md](release-checklist.md). The release version is
+the git tag `v0.2.0-alpha`.
 
 ## Not answered in this document
 
