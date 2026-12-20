@@ -1,0 +1,353 @@
+package picr
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+func snapshotTestPolicy(capacity int) PinPolicy {
+	policy := DefaultPinPolicy()
+	policy.Capacity = capacity
+	return policy
+}
+
+func seedSnapshotStore(t *testing.T, refreshedA, refreshedB Time) *PinStore[string] {
+	t.Helper()
+	store, err := NewPinStore[string](snapshotTestPolicy(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hybrid := GroupX25519MLKEM768
+	if !store.Restore("peer-a", Pin{
+		Level:         3,
+		Binding:       true,
+		LastRefreshed: refreshedA,
+		LastSuite:     &hybrid,
+	}, 200) {
+		t.Fatal("seed restore peer-a was rejected")
+	}
+	if !store.Restore("peer-b", Pin{
+		Level:         1,
+		Binding:       false,
+		LastRefreshed: refreshedB,
+		LastSuite:     nil,
+	}, 200) {
+		t.Fatal("seed restore peer-b was rejected")
+	}
+	return store
+}
+
+func sameSnapshotPins(a, b map[string]Pin) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for peer, left := range a {
+		right, ok := b[peer]
+		if !ok || left.Level != right.Level || left.Binding != right.Binding || left.LastRefreshed != right.LastRefreshed {
+			return false
+		}
+		if !sameSuiteID(left.LastSuite, right.LastSuite) {
+			return false
+		}
+	}
+	return true
+}
+
+func requireSameSnapshotPins(t *testing.T, got, want map[string]Pin) {
+	t.Helper()
+	if !sameSnapshotPins(got, want) {
+		t.Fatalf("pins = %#v, want %#v", got, want)
+	}
+}
+
+func requireNoSnapshotTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("leftover temporary file %q", entry.Name())
+		}
+	}
+}
+
+func writeSnapshotFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPinSnapshotRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	store := seedSnapshotStore(t, 100, 90)
+
+	if err := SavePinStore(path, store); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requireSameSnapshotPins(t, loaded.Pins(), store.Pins())
+	requireNoSnapshotTempFiles(t, dir)
+}
+
+func TestPinSnapshotMissingFileIsNotFound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.bin")
+	_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if err == nil {
+		t.Fatal("missing snapshot unexpectedly loaded")
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing file error = %v, want fs.ErrNotExist", err)
+	}
+}
+
+func TestPinSnapshotCorruptTruncatedAndMalformedRejected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requireCorrupt := func(name string) {
+		t.Helper()
+		_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+		if !errors.Is(err, ErrPinSnapshotCorrupt) {
+			t.Fatalf("%s error = %v, want ErrPinSnapshotCorrupt", name, err)
+		}
+	}
+
+	writeSnapshotFile(t, path, []byte("not a pin snapshot"))
+	requireCorrupt("garbage")
+
+	for length := 0; length < len(valid); length++ {
+		writeSnapshotFile(t, path, valid[:length])
+		_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+		if !errors.Is(err, ErrPinSnapshotCorrupt) {
+			t.Fatalf("truncated length %d error = %v, want ErrPinSnapshotCorrupt", length, err)
+		}
+	}
+
+	corruptions := []struct {
+		name    string
+		corrupt func([]byte)
+	}{
+		{"bad magic", func(bytes []byte) { bytes[0] ^= 1 }},
+		{"invalid utf8 key", func(bytes []byte) { bytes[28] = 0xff }},
+		{"nonboolean binding", func(bytes []byte) { bytes[35] = 2 }},
+		{"invalid suite tag", func(bytes []byte) { bytes[44] = 9 }},
+		{"pin level above maximum", func(bytes []byte) { bytes[34] = 6 }},
+		{"pin without evidence", func(bytes []byte) { bytes[34], bytes[35] = 0, 0 }},
+		{"future refresh", func(bytes []byte) {
+			for index, value := range []byte{201, 0, 0, 0, 0, 0, 0, 0} {
+				bytes[36+index] = value
+			}
+		}},
+	}
+	for _, test := range corruptions {
+		bytes := append([]byte(nil), valid...)
+		test.corrupt(bytes)
+		writeSnapshotFile(t, path, bytes)
+		requireCorrupt(test.name)
+	}
+
+	trailing := append(append([]byte(nil), valid...), 0)
+	writeSnapshotFile(t, path, trailing)
+	requireCorrupt("trailing bytes")
+
+	writeSnapshotFile(t, path, valid)
+	_, err = LoadPinStore(path, snapshotTestPolicy(1), 200)
+	if !errors.Is(err, ErrPinSnapshotCorrupt) {
+		t.Fatalf("over-capacity error = %v, want ErrPinSnapshotCorrupt", err)
+	}
+}
+
+func TestPinSnapshotWrongVersionRejected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	bytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bytes[8] = 99
+	bytes[9], bytes[10], bytes[11] = 0, 0, 0
+	writeSnapshotFile(t, path, bytes)
+
+	_, err = LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if !errors.Is(err, ErrPinSnapshotUnsupportedVersion) {
+		t.Fatalf("wrong-version error = %v, want ErrPinSnapshotUnsupportedVersion", err)
+	}
+	var versionError *PinSnapshotUnsupportedVersionError
+	if !errors.As(err, &versionError) || versionError.Version != 99 {
+		t.Fatalf("wrong-version payload = %#v, want version 99", versionError)
+	}
+}
+
+func TestPinSnapshotFailedSavePreservesExistingSnapshot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not prevent writes on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write in a read-only directory")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	err = SavePinStore(path, seedSnapshotStore(t, 150, 140))
+	if chmodErr := os.Chmod(dir, 0o755); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if err == nil {
+		t.Fatal("save unexpectedly succeeded in read-only directory")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("failed save changed the existing snapshot")
+	}
+	requireNoSnapshotTempFiles(t, dir)
+}
+
+func TestPinSnapshotFailedRenameCleansTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "occupied"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err == nil {
+		t.Fatal("save unexpectedly replaced a non-empty directory")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("target after failed rename: info=%v err=%v, want directory", info, err)
+	}
+	requireNoSnapshotTempFiles(t, dir)
+}
+
+func TestPinSnapshotSuccessfulOverwriteReplacesSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	newer := seedSnapshotStore(t, 150, 140)
+	if err := SavePinStore(path, newer); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSnapshotPins(t, loaded.Pins(), newer.Pins())
+	requireNoSnapshotTempFiles(t, dir)
+}
+
+func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	first := seedSnapshotStore(t, 100, 90)
+	second := seedSnapshotStore(t, 150, 140)
+	if err := SavePinStore(path, first); err != nil {
+		t.Fatal(err)
+	}
+	firstPins := first.Pins()
+	secondPins := second.Pins()
+
+	errorsCh := make(chan error, 1)
+	report := func(err error) {
+		select {
+		case errorsCh <- err:
+		default:
+		}
+	}
+	var done atomic.Bool
+	var writers sync.WaitGroup
+	for index := 0; index < 4; index++ {
+		writers.Add(1)
+		go func(index int) {
+			defer writers.Done()
+			for round := 0; round < 20; round++ {
+				store := first
+				if (index+round)%2 != 0 {
+					store = second
+				}
+				if err := SavePinStore(path, store); err != nil {
+					report(err)
+					return
+				}
+			}
+		}(index)
+	}
+
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for !done.Load() {
+			loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+			if err != nil {
+				report(err)
+				return
+			}
+			pins := loaded.Pins()
+			if !sameSnapshotPins(pins, firstPins) && !sameSnapshotPins(pins, secondPins) {
+				report(errors.New("reader observed a torn snapshot"))
+				return
+			}
+		}
+	}()
+
+	writers.Wait()
+	done.Store(true)
+	<-readerDone
+	select {
+	case err := <-errorsCh:
+		t.Fatal(err)
+	default:
+	}
+
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pins := loaded.Pins(); !sameSnapshotPins(pins, firstPins) && !sameSnapshotPins(pins, secondPins) {
+		t.Fatalf("final pins = %#v, want either written snapshot", pins)
+	}
+	requireNoSnapshotTempFiles(t, dir)
+}

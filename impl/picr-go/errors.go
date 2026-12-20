@@ -33,6 +33,9 @@ var (
 	ErrZeroCapacity      = errors.New("capacity must be above zero")
 	ErrInvalidAction     = errors.New("invalid action")
 	ErrNonReflexiveKey   = errors.New("pin store key type lacks reflexive equality")
+
+	ErrPinSnapshotCorrupt            = errors.New("pin snapshot corrupt")
+	ErrPinSnapshotUnsupportedVersion = errors.New("unsupported pin snapshot version")
 )
 
 // RegistryDuplicateSuiteError is returned when a registry table lists a
@@ -294,6 +297,36 @@ func (e *InvalidActionError) Error() string {
 
 func (e *InvalidActionError) Is(target error) bool {
 	return target == ErrInvalidAction
+}
+
+// PinSnapshotCorruptError reports a truncated, malformed, or logically
+// impossible pin snapshot record.
+type PinSnapshotCorruptError struct {
+	Path   string
+	Reason string
+}
+
+func (e *PinSnapshotCorruptError) Error() string {
+	return "pin snapshot " + e.Path + " is corrupt: " + e.Reason
+}
+
+func (e *PinSnapshotCorruptError) Is(target error) bool {
+	return target == ErrPinSnapshotCorrupt
+}
+
+// PinSnapshotUnsupportedVersionError reports a pin snapshot format
+// version this implementation does not understand.
+type PinSnapshotUnsupportedVersionError struct {
+	Path    string
+	Version uint32
+}
+
+func (e *PinSnapshotUnsupportedVersionError) Error() string {
+	return fmt.Sprintf("pin snapshot %s uses unsupported format version %d", e.Path, e.Version)
+}
+
+func (e *PinSnapshotUnsupportedVersionError) Is(target error) bool {
+	return target == ErrPinSnapshotUnsupportedVersion
 }
 
 func errorString(err error) string {

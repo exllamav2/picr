@@ -29,6 +29,8 @@ var allSentinels = []error{
 	ErrZeroCapacity,
 	ErrInvalidAction,
 	ErrNonReflexiveKey,
+	ErrPinSnapshotCorrupt,
+	ErrPinSnapshotUnsupportedVersion,
 }
 
 // leafErrors pairs each non-wrapping concrete error type with the single
@@ -63,6 +65,8 @@ func leafErrors() []struct {
 		{"ZeroCapacity", &ZeroCapacityError{}, ErrZeroCapacity},
 		{"NonReflexiveKey", &NonReflexiveKeyError{Type: "float64"}, ErrNonReflexiveKey},
 		{"InvalidAction", &InvalidActionError{Field: "refuse", Action: Action(9)}, ErrInvalidAction},
+		{"PinSnapshotCorrupt", &PinSnapshotCorruptError{Path: "pins.bin", Reason: "truncated"}, ErrPinSnapshotCorrupt},
+		{"PinSnapshotUnsupportedVersion", &PinSnapshotUnsupportedVersionError{Path: "pins.bin", Version: 99}, ErrPinSnapshotUnsupportedVersion},
 	}
 }
 
