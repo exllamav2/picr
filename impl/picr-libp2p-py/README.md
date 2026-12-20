@@ -331,8 +331,13 @@ clock within one process; a host that persists pins must also supply a
 clock that does not go backwards across restarts. Audit events are not
 queued: each `after_handshake` outcome and each `reset` return value
 carries them, and the installed adapter only logs them at INFO, so a
-host that needs a durable audit trail must record them itself. Keying
-by peer ID alone makes a proof on one
+host that needs a durable audit trail must record them itself.
+`guard.stats()` returns a frozen `GuardStats` snapshot with `accepted` and
+`refused` session counts, one counter per finding kind, and
+`transport_unobserved`. Finding counters count finding events, so one
+session can increase several fields. Stats never change verdicts and are
+aggregate observability, not a replacement for the detailed audit events.
+Keying by peer ID alone makes a proof on one
 transport a requirement on all of them, which is the point and also an
 availability risk under the default `Refuse` posture for peers whose
 transports differ.

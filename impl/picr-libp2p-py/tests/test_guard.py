@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
 
 import picr
-from picr_libp2p import DowngradeGuard, DialAdvice
+from picr_libp2p import DialAdvice, DowngradeGuard, GuardStats
 
 HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
@@ -506,6 +506,170 @@ class GuardTest(unittest.TestCase):
             with self.subTest(role=bad_role):
                 with self.assertRaises(picr.NegoError):
                     guard.check_offers(bad_role, offer, offer, HYBRID)
+
+    def test_stats_start_at_zero(self) -> None:
+        guard = self.make_guard()
+        self.assertEqual(guard.stats(), GuardStats())
+
+    def test_stats_count_accepted_classical_and_pq_sessions(self) -> None:
+        guard = self.make_guard()
+
+        classical = guard.after_handshake("peer-classical", NOISE, True, False, now=T0)
+        pq = guard.after_handshake("peer-pq", HYBRID, True, False, now=T0)
+        self.assertEqual(classical.verdict, picr.Verdict.Accept)
+        self.assertEqual(pq.verdict, picr.Verdict.Accept)
+        self.assertEqual(guard.stats(), GuardStats(accepted=2))
+
+    def test_stats_count_refused_downgrade(self) -> None:
+        guard = self.make_guard()
+        peer = "peer-stats-refused"
+
+        self.assertEqual(
+            guard.after_handshake(peer, HYBRID, True, False, now=T0).verdict,
+            picr.Verdict.Accept,
+        )
+        self.assertEqual(
+            guard.after_handshake(peer, NOISE, True, False, now=T0 + 1).verdict,
+            picr.Verdict.Refuse,
+        )
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=1, refused=1, suite_weakened=1),
+        )
+
+    def test_stats_count_report_only_downgrade_as_accepted(self) -> None:
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_weakened=picr.Action.Log)
+        )
+        peer = "peer-stats-report"
+
+        self.assertEqual(
+            guard.after_handshake(peer, HYBRID, True, False, now=T0).verdict,
+            picr.Verdict.Accept,
+        )
+        self.assertEqual(
+            guard.after_handshake(peer, NOISE, True, False, now=T0 + 1).verdict,
+            picr.Verdict.Accept,
+        )
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=2, suite_weakened=1),
+        )
+
+    def test_stats_count_multiple_findings_from_one_session(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
+
+        out = guard.after_handshake(
+            "peer-stats-floor", "/future-sec/1.0", True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(refused=1, below_global_floor=1, suite_unknown=1),
+        )
+
+    def test_stats_count_below_static_pin(self) -> None:
+        guard = self.make_guard()
+        peer = "peer-stats-static"
+        guard.set_static_pin(peer, 1)
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(refused=1, below_static_pin=1),
+        )
+
+    def test_stats_count_binding_lost(self) -> None:
+        guard = self.make_guard()
+        peer = "peer-stats-binding"
+        self.assertTrue(
+            guard.restore_pin(
+                peer,
+                picr.Pin(
+                    level=0,
+                    binding=True,
+                    last_refreshed=T0,
+                    last_suite=X25519,
+                ),
+                now=T0,
+            )
+        )
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=1, binding_lost=1),
+        )
+
+    def test_stats_count_post_expiry_below_prior(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = "peer-stats-expiry-level"
+        self.assertTrue(
+            guard.restore_pin(
+                peer,
+                picr.Pin(
+                    level=3,
+                    binding=False,
+                    last_refreshed=T0,
+                    last_suite=X25519_MLKEM768,
+                ),
+                now=T0,
+            )
+        )
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=1, post_expiry_below_prior=1),
+        )
+
+    def test_stats_count_post_expiry_binding_lost(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = "peer-stats-expiry-binding"
+        self.assertTrue(
+            guard.restore_pin(
+                peer,
+                picr.Pin(
+                    level=0,
+                    binding=True,
+                    last_refreshed=T0,
+                    last_suite=X25519,
+                ),
+                now=T0,
+            )
+        )
+
+        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=1, post_expiry_binding_lost=1),
+        )
+
+    def test_stats_count_unobservable_transport_session(self) -> None:
+        guard = self.make_guard()
+
+        out = guard.after_handshake(
+            "peer-stats-unobservable", TLS, True, False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=1, suite_unknown=1, transport_unobserved=1),
+        )
+
+    def test_stats_snapshot_is_frozen(self) -> None:
+        guard = self.make_guard()
+        guard.after_handshake("peer-stats-frozen", NOISE, True, False, now=T0)
+
+        snapshot = guard.stats()
+        self.assertEqual(snapshot, GuardStats(accepted=1))
+        with self.assertRaises(FrozenInstanceError):
+            snapshot.accepted = 999
+        self.assertEqual(guard.stats(), GuardStats(accepted=1))
 
     def test_pin_round_trip(self) -> None:
         guard = self.make_guard()

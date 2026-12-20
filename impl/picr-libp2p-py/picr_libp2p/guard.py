@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
 import picr
@@ -83,6 +83,27 @@ class DialAdvice:
     binding_expected: bool
 
 
+@dataclass(frozen=True)
+class GuardStats:
+    """Session and finding counters observed by this guard.
+
+    accepted and refused count sessions. Each finding field counts finding
+    events, so one session can increase several fields. transport_unobserved
+    counts TransportUnobserved events. Stats are not audit events and are
+    never dropped; counting never changes a verdict.
+    """
+
+    accepted: int = 0
+    refused: int = 0
+    below_global_floor: int = 0
+    below_static_pin: int = 0
+    suite_weakened: int = 0
+    suite_unknown: int = 0
+    binding_lost: int = 0
+    post_expiry_below_prior: int = 0
+    post_expiry_binding_lost: int = 0
+    transport_unobserved: int = 0
+
 
 def _monotonic_wall_clock() -> Callable[[], int]:
     """Whole seconds of wall time that never go backwards within this
@@ -129,6 +150,8 @@ class DowngradeGuard:
         # It cannot keep time monotonic across restarts; a host that
         # persists pins must supply a clock that does (spec section 7.6).
         self._clock: Callable[[], int] = clock or _monotonic_wall_clock()
+        self._stats_lock = threading.Lock()
+        self._stats = GuardStats()
 
     def suite_for(
         self, protocol_id: str, tls_group: Optional[int] = None
@@ -275,7 +298,46 @@ class DowngradeGuard:
             binding_verified=binding_verified and not unobservable,
             unobservable=unobservable,
         )
-        return self.store.observe(peer_id, session, self.registry)
+        with self._stats_lock:
+            outcome = self.store.observe(peer_id, session, self.registry)
+            self._record_stats(outcome)
+        return outcome
+
+    def stats(self) -> GuardStats:
+        """Return an immutable snapshot of the session and finding counters."""
+        with self._stats_lock:
+            return self._stats
+
+    def _record_stats(self, outcome: Outcome[str]) -> None:
+        session_field = (
+            "accepted" if outcome.verdict is picr.Verdict.Accept else "refused"
+        )
+        increments = {session_field: 1}
+        finding_fields = {
+            picr.BelowGlobalFloor: "below_global_floor",
+            picr.BelowStaticPin: "below_static_pin",
+            picr.SuiteWeakened: "suite_weakened",
+            picr.SuiteUnknown: "suite_unknown",
+            picr.BindingLost: "binding_lost",
+            picr.PostExpiryBelowPrior: "post_expiry_below_prior",
+            picr.PostExpiryBindingLost: "post_expiry_binding_lost",
+        }
+        for event in outcome.events:
+            if isinstance(event.kind, picr.FindingEvent):
+                field = finding_fields.get(type(event.kind.finding))
+                if field is not None:
+                    increments[field] = increments.get(field, 0) + 1
+            elif isinstance(event.kind, picr.TransportUnobserved):
+                increments["transport_unobserved"] = (
+                    increments.get("transport_unobserved", 0) + 1
+                )
+        self._stats = replace(
+            self._stats,
+            **{
+                field: getattr(self._stats, field) + count
+                for field, count in increments.items()
+            },
+        )
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
