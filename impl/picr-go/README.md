@@ -3,10 +3,11 @@
 Go port of the PICR v0.2 reference core in `impl/picr-core`. The Rust
 crate remains the reference implementation.
 
-The package is pure logic: no cryptography, no network I/O, and no
-dependencies outside the Go standard library. It provides the suite
-registry, the canonical offer encoding, the negotiation check, and the
-per peer pin store. It is intended for Go hosts such as go-libp2p,
+The protocol state machines are pure logic: no cryptography, no network
+I/O, and no dependencies outside the Go standard library. The package
+provides the suite registry, the canonical offer encoding, the
+negotiation check, the per-peer pin store, and crash-safe file snapshots
+for string-keyed stores. It is intended for Go hosts such as go-libp2p,
 where `crypto/tls` can already negotiate X25519MLKEM768 by default.
 
 Requires Go 1.22 or newer.
@@ -22,6 +23,43 @@ outright (`NaN != NaN`), but reflection cannot cheaply rule out structs
 containing float or complex fields, or interface types that could hold
 such a value, so those remain the caller's responsibility. A
 string-like key such as `peer.ID` is recommended.
+
+## File-backed persistence
+
+`SavePinStore` and `LoadPinStore` persist the learned records of a
+`PinStore[string]`. The file format is versioned, deterministic, and
+shared with the Rust core. Saving writes a unique temporary file in the
+target directory, flushes and fsyncs it, then atomically renames it over
+the target. Loading validates the complete file before constructing a
+fresh store. A missing path matches `errors.Is(err, fs.ErrNotExist)`;
+corrupt, truncated, malformed, wrong-version, over-capacity, or impossible
+records are rejected with typed snapshot errors.
+
+```go
+policy := picr.DefaultPinPolicy()
+path := "picr-pins.bin"
+now := uint64(1_764_000_000)
+
+store, err := picr.LoadPinStore(path, policy, now)
+if errors.Is(err, fs.ErrNotExist) {
+	store, err = picr.NewPinStore[string](policy)
+}
+if err != nil {
+	return err
+}
+
+// Observe authenticated sessions under the store mutex, then persist:
+if err := picr.SavePinStore(path, store); err != nil {
+	return err
+}
+```
+
+Static pins are operator configuration rather than learned evidence and
+are deliberately not stored in the snapshot. `PinStore` remains unsafe
+for concurrent use: when other goroutines can mutate it, hold the same
+mutex used for all store calls while saving. Restoring trusts the storage,
+so keep the snapshot in host-protected state and use a clock that does not
+move backwards.
 
 ## Test
 

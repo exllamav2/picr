@@ -156,6 +156,48 @@ A conservative adoption sequence is:
    persistence, and an uncovered transport. [`tools/mitm`](../tools/mitm/README.md) shows
    the active-downgrade proof shape used by this repository.
 
+## File-backed pin persistence
+
+The Rust and Go cores use the same versioned binary snapshot format for
+stores keyed by identity strings. Saving is crash-safe: the snapshot is
+written to a unique temporary file in the target directory, flushed and
+fsynced, then atomically renamed over the old snapshot. Loading validates
+the whole file before constructing a fresh store, so corrupt or truncated
+input cannot produce a half-restored pin set. Missing files are distinct:
+Rust returns `PinStoreLoadError::NotFound`, while Go matches
+`errors.Is(err, fs.ErrNotExist)`.
+
+Rust shape:
+
+```rust
+let policy = PinPolicy::default();
+let mut pins = match PinStore::<String>::load_from_file(path, policy.clone(), now) {
+    Ok(pins) => pins,
+    Err(PinStoreLoadError::NotFound { .. }) => PinStore::new(policy)?,
+    Err(err) => return Err(err.into()),
+};
+// After observing sessions:
+pins.save_to_file(path)?;
+```
+
+Go shape:
+
+```go
+store, err := picr.LoadPinStore(path, policy, now)
+if errors.Is(err, fs.ErrNotExist) {
+	store, err = picr.NewPinStore[string](policy)
+}
+if err != nil {
+	return err
+}
+// After observing sessions, while holding the store mutex:
+err = picr.SavePinStore(path, store)
+```
+
+Static pins are configuration and are not included. Treat a valid snapshot
+as trusted input, keep it in host-protected state, and use a clock that
+does not move backwards across restarts.
+
 ## Rolling back a fleet change
 
 A fleet-wide change to the reported group can look like a downgrade to the

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Core implementations
+
+- Rust `picr-core` and Go `picr-go` now provide matching atomic
+  file-backed persistence helpers for string-keyed learned-pin stores.
+  The versioned binary snapshot is written through a unique same-directory
+  temporary file, flushed and fsynced, atomically renamed into place, and
+  strictly validated on load. Corrupt, truncated, malformed,
+  wrong-version, over-capacity, and impossible records are rejected
+  without producing a partially restored store; missing files have
+  distinct documented errors. Static pins remain operator configuration
+  and are not serialized.
+
 ## 0.2.0-alpha
 
 Source-only alpha: no crates.io, PyPI or npm uploads. It is the first
