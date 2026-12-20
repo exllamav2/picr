@@ -1,9 +1,10 @@
 //! PICR reference core, v0.2.
 //!
-//! Pure logic, no cryptography and no I/O. The host transport carries
-//! the offers inside its authenticated handshake (a binding profile,
-//! spec §6) and runs the actual key exchange. This crate answers two
-//! questions:
+//! The state machines are pure logic, with no cryptography and no network
+//! I/O. The host transport carries the offers inside its authenticated
+//! handshake (a binding profile, spec §6) and runs the actual key exchange.
+//! Optional std-only helpers persist a string-keyed pin store atomically to
+//! a local file. This crate answers two questions:
 //!
 //! 1. [`verify_binding`]: did this handshake negotiate what both
 //!    authenticated offers say it should have? (per handshake, spec §5)
@@ -46,6 +47,7 @@
 
 pub mod nego;
 pub mod offer;
+pub mod persist;
 pub mod pin;
 pub mod suite;
 
@@ -54,6 +56,7 @@ pub use nego::{
     verify_binding_as,
 };
 pub use offer::{MAX_SUITES, Offer, OfferError, PICR_VERSION};
+pub use persist::{PIN_SNAPSHOT_VERSION, PinStoreLoadError};
 pub use pin::{
     Action, AuditEvent, AuthenticatedPeer, ConfigError, DAY, EventKind, Finding, Outcome, Pin,
     PinPolicy, PinStore, Session, SessionEvidence, Time, Verdict,
