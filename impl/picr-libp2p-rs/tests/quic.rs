@@ -4,7 +4,7 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity};
 use picr_core::{Action, EventKind, Finding, PinPolicy};
-use picr_libp2p::{PicrHandle, quic_transport};
+use picr_libp2p::{GuardStats, PicrHandle, quic_transport};
 
 type TestSwarm = Swarm<dummy::Behaviour>;
 
@@ -172,6 +172,16 @@ async fn default_static_pin_refuses_quic_before_registration() {
         "expected a refused BelowStaticPin event, got {events:?}"
     );
     assert_suite_unknown(&events, &listener_peer);
+    assert_eq!(
+        dialer_handle.stats(),
+        GuardStats {
+            refused: 1,
+            below_static_pin: 1,
+            suite_unknown: 1,
+            transport_unobserved: 1,
+            ..GuardStats::default()
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -237,6 +247,14 @@ async fn default_floor_zero_accepts_and_logs_unknown() {
     assert_suite_unknown(&dialer_events, &listener_peer);
     assert_transport_unobserved(&listener_events, &dialer_peer);
     assert_transport_unobserved(&dialer_events, &listener_peer);
+    let expected = GuardStats {
+        accepted: 1,
+        suite_unknown: 1,
+        transport_unobserved: 1,
+        ..GuardStats::default()
+    };
+    assert_eq!(listener_handle.stats(), expected);
+    assert_eq!(dialer_handle.stats(), expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -264,4 +282,6 @@ async fn opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store() {
         dialer_handle.drain_events().is_empty(),
         "dialer pin store was called while observation was opted out"
     );
+    assert_eq!(listener_handle.stats(), GuardStats::default());
+    assert_eq!(dialer_handle.stats(), GuardStats::default());
 }

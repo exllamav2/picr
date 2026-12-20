@@ -45,6 +45,7 @@ The shared `PicrHandle` exposes:
 - `pin(peer)`, `set_static_pin(peer, level)` and `reset(peer)`;
 - `drain_events()` for the audit trail, and `dropped_events()` for the
   number of events lost to overflow;
+- `stats()` for a `GuardStats` copy of session and finding counters; and
 - `export_pins()` and `restore_pin()` so a host can persist pins.
 
 The default protocol mapping is:
@@ -270,8 +271,14 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
   is dropped, and `dropped_events()` counts every loss since the handle was
   created, so a host that never drains cannot grow memory without bound and
   can detect the loss. Drain at least as often as your session rate
-  requires. This crate does not choose a serialization format or storage
-  medium.
+  requires. `PicrHandle::stats()` is independent of that queue: its
+  `GuardStats` copy counts accepted and refused sessions plus each finding
+  kind and `transport_unobserved`, is never dropped with audit events, and
+  never changes verdicts. Finding fields count events, so one session can
+  increase several fields. The copy is taken under the guard lock, so all
+  fields describe the same observed sessions. Stats are aggregate
+  observability, not a replacement for the detailed audit trail. This crate
+  does not choose a serialization format or storage medium.
 - The default clock clamps backward movement within this process, but no
   in-process clock can prove monotonic time across restarts. A host that
   persists pins must provide a clock meeting spec section 7.6.
