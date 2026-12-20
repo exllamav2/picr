@@ -231,6 +231,14 @@ event must continuously drain the queue and choose a capacity that
 absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
+`guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
+`refused` session counts, one counter per finding kind, and
+`transportUnobserved`. Mutating the copy does not mutate the guard. Finding
+counters count finding events, so one session can increase several fields.
+Stats are independent of the bounded audit queue: they are never dropped
+with audit events and never change verdicts. They are aggregate
+observability, not a replacement for the detailed audit trail.
+
 ## What it cannot see or do
 
 These are protocol and upstream API limits, not implementation choices

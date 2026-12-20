@@ -16,6 +16,7 @@ import {
   defaultPinPolicy,
 } from "picr-js";
 
+import type { GuardStats } from "../src/index.ts";
 import {
   Guard,
   PicrRefusedError,
@@ -491,6 +492,206 @@ test("pin persistence boundaries copy records", () => {
   assert.equal(exported.length, 1);
   corrupt(exported[0][1]);
   assert.deepStrictEqual(guard.pin(peer), original);
+});
+
+function zeroStats(overrides: Partial<GuardStats> = {}): GuardStats {
+  return {
+    accepted: 0,
+    refused: 0,
+    belowGlobalFloor: 0,
+    belowStaticPin: 0,
+    suiteWeakened: 0,
+    suiteUnknown: 0,
+    bindingLost: 0,
+    postExpiryBelowPrior: 0,
+    postExpiryBindingLost: 0,
+    transportUnobserved: 0,
+    ...overrides,
+  };
+}
+
+test("guard stats start at zero", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  assert.deepStrictEqual(guard.stats(), zeroStats());
+});
+
+test("guard stats count accepted classical and PQ sessions", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+
+  const classical = guard.observeSecuredConnection("/noise", fakeSecured(fakePeer("classical")));
+  const pq = guard.observeSecuredConnection(
+    "/noise-mlkem768-hfs/0.1.0",
+    fakeSecured(fakePeer("pq")),
+  );
+  assert.equal(classical.verdict, Verdict.Accept);
+  assert.equal(pq.verdict, Verdict.Accept);
+  assert.deepStrictEqual(guard.stats(), zeroStats({ accepted: 2 }));
+});
+
+test("guard stats count a refused downgrade", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("refused-downgrade");
+
+  assert.equal(
+    guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer)).verdict,
+    Verdict.Accept,
+  );
+  assert.equal(
+    guard.observeSecuredConnection("/noise", fakeSecured(peer)).verdict,
+    Verdict.Refuse,
+  );
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ accepted: 1, refused: 1, suiteWeakened: 1 }),
+  );
+});
+
+test("guard stats count a report-only downgrade as accepted", () => {
+  const policy = { ...defaultPinPolicy(), onWeakened: Action.Log };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const peer = fakePeer("report-downgrade");
+
+  assert.equal(
+    guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer)).verdict,
+    Verdict.Accept,
+  );
+  assert.equal(
+    guard.observeSecuredConnection("/noise", fakeSecured(peer)).verdict,
+    Verdict.Accept,
+  );
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ accepted: 2, suiteWeakened: 1 }),
+  );
+});
+
+test("guard stats count multiple findings from one session", () => {
+  const policy = { ...defaultPinPolicy(), globalMinPqLevel: 1 };
+  const guard = new Guard(policy, { clock: () => 1_000n });
+  const outcome = guard.observeSecuredConnection(
+    "/future-security/1.0",
+    fakeSecured(fakePeer("floor-unknown")),
+  );
+
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ refused: 1, belowGlobalFloor: 1, suiteUnknown: 1 }),
+  );
+});
+
+test("guard stats count below static pin", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("stats-static");
+  guard.setStaticPin(peer, 1);
+
+  const outcome = guard.observeSecuredConnection("/noise", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Refuse);
+  assert.deepStrictEqual(guard.stats(), zeroStats({ refused: 1, belowStaticPin: 1 }));
+});
+
+test("guard stats count binding lost", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("stats-binding");
+  assert.equal(guard.restorePin(peer, {
+    level: 0,
+    binding: true,
+    lastRefreshed: 1_000n,
+    lastSuite: GROUP.X25519,
+  }), true);
+
+  const outcome = guard.observeSecuredConnection("/noise", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(guard.stats(), zeroStats({ accepted: 1, bindingLost: 1 }));
+});
+
+test("guard stats count post-expiry below prior", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("stats-expiry-level");
+  assert.equal(guard.restorePin(peer, {
+    level: 3,
+    binding: false,
+    lastRefreshed: 1_000n,
+    lastSuite: GROUP.X25519_MLKEM768,
+  }), true);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/noise", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ accepted: 1, postExpiryBelowPrior: 1 }),
+  );
+});
+
+test("guard stats count post-expiry binding lost", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now });
+  const peer = fakePeer("stats-expiry-binding");
+  assert.equal(guard.restorePin(peer, {
+    level: 0,
+    binding: true,
+    lastRefreshed: 1_000n,
+    lastSuite: GROUP.X25519,
+  }), true);
+
+  now += 10n;
+  const outcome = guard.observeSecuredConnection("/noise", fakeSecured(peer));
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ accepted: 1, postExpiryBindingLost: 1 }),
+  );
+});
+
+test("guard stats count unobservable transport sessions", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("stats-unobservable");
+  const serverSideTls = fakeSecured(peer, { getEphemeralKeyInfo: () => null });
+
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", serverSideTls);
+  assert.equal(outcome.verdict, Verdict.Accept);
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ accepted: 1, suiteUnknown: 1, transportUnobserved: 1 }),
+  );
+});
+
+test("guard stats are not dropped with audit events", () => {
+  const guard = new Guard(defaultPinPolicy(), {
+    clock: () => 1_000n,
+    auditCapacity: 1,
+  });
+  for (let index = 0; index < 3; index += 1) {
+    assert.equal(
+      guard.observeSecuredConnection(
+        "/future-security/1.0",
+        fakeSecured(fakePeer(`stats-overflow-${index}`)),
+      ).verdict,
+      Verdict.Accept,
+    );
+  }
+
+  assert.equal(guard.drainEvents().length, 1);
+  assert.ok(guard.droppedEvents() > 0);
+  assert.deepStrictEqual(
+    guard.stats(),
+    zeroStats({ accepted: 3, suiteUnknown: 3 }),
+  );
+});
+
+test("guard stats snapshots are fresh copies", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  guard.observeSecuredConnection("/noise", fakeSecured(fakePeer("stats-copy")));
+
+  const snapshot = guard.stats();
+  snapshot.accepted = Number.MAX_SAFE_INTEGER;
+  snapshot.suiteWeakened = Number.MAX_SAFE_INTEGER;
+
+  assert.deepStrictEqual(guard.stats(), zeroStats({ accepted: 1 }));
 });
 
 test("wrapper aborts the secured stream when session observation fails", async () => {
