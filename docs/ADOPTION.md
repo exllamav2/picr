@@ -71,6 +71,9 @@ Important details:
   has one connection-gater slot;
 - drain `guard.Events()` or `DrainEvents()` continuously if the audit
   trail matters—the queue is bounded and drops are counted, not hidden;
+- read `guard.Stats()` for aggregate accepted/refused and per-finding
+  counters; unlike audit events, those counters are not dropped, but they
+  carry no peer or time detail;
 - export and restore pins if protection must survive restart.
 
 ### rust-libp2p host
@@ -228,8 +231,10 @@ With the integration wired correctly:
 - unknown or unreported suites emit `SuiteUnknown` and never create
   positive learned evidence;
 - static pins and global floors refuse below their configured level;
-- audit events and exported pins expose the evidence needed for operations
-  and incident response.
+- guard statistics expose aggregate accepted/refused and per-finding
+  counters that audit-queue overflow cannot drop; audit events and exported
+  pins expose the detailed evidence needed for operations and incident
+  response.
 
 ## What PICR does not claim
 
