@@ -1,0 +1,760 @@
+{
+  "version": 1,
+  "registry": "standard",
+  "decode": [
+    {
+      "name": "t1_message2_responder",
+      "payload_hex": "220ba206080002030211ec001d",
+      "comment": "spec bp-t-noise.md section 7 transcript T1 message 2",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 3,
+          "suites": [
+            "0x11ec",
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "220ba206080002030211ec001d"
+      }
+    },
+    {
+      "name": "t1_message3_initiator",
+      "payload_hex": "2209a2060600020001001d",
+      "comment": "spec bp-t-noise.md section 7 transcript T1 message 3",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 0,
+          "suites": [
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "2209a2060600020001001d"
+      }
+    },
+    {
+      "name": "single_unknown_suite",
+      "payload_hex": "2209a20606000201019999",
+      "comment": "minimum-size carrier; unknown suite ids are structurally valid",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 1,
+          "suites": [
+            "0x9999"
+          ]
+        },
+        "canonical_hex": "2209a20606000201019999"
+      }
+    },
+    {
+      "name": "multiple_suites_unknown_allowed",
+      "payload_hex": "220da2060a0002010399990301001d",
+      "comment": "preference order and unknown suite ids are preserved",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 1,
+          "suites": [
+            "0x9999",
+            "0x0301",
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "220da2060a0002010399990301001d"
+      }
+    },
+    {
+      "name": "sixty_two_suites_offer_length_128",
+      "payload_hex": "228401a20680010002003e1000100110021003100410051006100710081009100a100b100c100d100e100f1010101110121013101410151016101710181019101a101b101c101d101e101f1020102110221023102410251026102710281029102a102b102c102d102e102f1030103110321033103410351036103710381039103a103b103c103d",
+      "comment": "first offer length that needs a two-byte protobuf length varint",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 0,
+          "suites": [
+            "0x1000",
+            "0x1001",
+            "0x1002",
+            "0x1003",
+            "0x1004",
+            "0x1005",
+            "0x1006",
+            "0x1007",
+            "0x1008",
+            "0x1009",
+            "0x100a",
+            "0x100b",
+            "0x100c",
+            "0x100d",
+            "0x100e",
+            "0x100f",
+            "0x1010",
+            "0x1011",
+            "0x1012",
+            "0x1013",
+            "0x1014",
+            "0x1015",
+            "0x1016",
+            "0x1017",
+            "0x1018",
+            "0x1019",
+            "0x101a",
+            "0x101b",
+            "0x101c",
+            "0x101d",
+            "0x101e",
+            "0x101f",
+            "0x1020",
+            "0x1021",
+            "0x1022",
+            "0x1023",
+            "0x1024",
+            "0x1025",
+            "0x1026",
+            "0x1027",
+            "0x1028",
+            "0x1029",
+            "0x102a",
+            "0x102b",
+            "0x102c",
+            "0x102d",
+            "0x102e",
+            "0x102f",
+            "0x1030",
+            "0x1031",
+            "0x1032",
+            "0x1033",
+            "0x1034",
+            "0x1035",
+            "0x1036",
+            "0x1037",
+            "0x1038",
+            "0x1039",
+            "0x103a",
+            "0x103b",
+            "0x103c",
+            "0x103d"
+          ]
+        },
+        "canonical_hex": "228401a20680010002003e1000100110021003100410051006100710081009100a100b100c100d100e100f1010101110121013101410151016101710181019101a101b101c101d101e101f1020102110221023102410251026102710281029102a102b102c102d102e102f1030103110321033103410351036103710381039103a103b103c103d"
+      }
+    },
+    {
+      "name": "sixty_four_suites_maximum",
+      "payload_hex": "228801a2068401000205401000100110021003100410051006100710081009100a100b100c100d100e100f1010101110121013101410151016101710181019101a101b101c101d101e101f1020102110221023102410251026102710281029102a102b102c102d102e102f1030103110321033103410351036103710381039103a103b103c103d103e103f",
+      "comment": "maximum suite count and maximum-size valid carrier",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 5,
+          "suites": [
+            "0x1000",
+            "0x1001",
+            "0x1002",
+            "0x1003",
+            "0x1004",
+            "0x1005",
+            "0x1006",
+            "0x1007",
+            "0x1008",
+            "0x1009",
+            "0x100a",
+            "0x100b",
+            "0x100c",
+            "0x100d",
+            "0x100e",
+            "0x100f",
+            "0x1010",
+            "0x1011",
+            "0x1012",
+            "0x1013",
+            "0x1014",
+            "0x1015",
+            "0x1016",
+            "0x1017",
+            "0x1018",
+            "0x1019",
+            "0x101a",
+            "0x101b",
+            "0x101c",
+            "0x101d",
+            "0x101e",
+            "0x101f",
+            "0x1020",
+            "0x1021",
+            "0x1022",
+            "0x1023",
+            "0x1024",
+            "0x1025",
+            "0x1026",
+            "0x1027",
+            "0x1028",
+            "0x1029",
+            "0x102a",
+            "0x102b",
+            "0x102c",
+            "0x102d",
+            "0x102e",
+            "0x102f",
+            "0x1030",
+            "0x1031",
+            "0x1032",
+            "0x1033",
+            "0x1034",
+            "0x1035",
+            "0x1036",
+            "0x1037",
+            "0x1038",
+            "0x1039",
+            "0x103a",
+            "0x103b",
+            "0x103c",
+            "0x103d",
+            "0x103e",
+            "0x103f"
+          ]
+        },
+        "canonical_hex": "228801a2068401000205401000100110021003100410051006100710081009100a100b100c100d100e100f1010101110121013101410151016101710181019101a101b101c101d101e101f1020102110221023102410251026102710281029102a102b102c102d102e102f1030103110321033103410351036103710381039103a103b103c103d103e103f"
+      }
+    },
+    {
+      "name": "unknown_top_level_sibling_fields",
+      "payload_hex": "a8068001b1060102030405060708bd0601020304c2060178220ba206080002030211ec001d",
+      "comment": "unknown NoiseHandshakePayload sibling fields of every skippable wire type are ignored",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 3,
+          "suites": [
+            "0x11ec",
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "220ba206080002030211ec001d"
+      }
+    },
+    {
+      "name": "unknown_extension_sibling_fields",
+      "payload_hex": "22170a00a80601a2060600020001001d120179b50605060708",
+      "comment": "known and unknown NoiseExtensions sibling fields around picr_offer are ignored",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 0,
+          "suites": [
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "2209a2060600020001001d"
+      }
+    },
+    {
+      "name": "split_extensions_single_offer",
+      "payload_hex": "22040a0012002209a2060600020001001d",
+      "comment": "multiple extensions entries are accepted when exactly one carries picr_offer",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 0,
+          "suites": [
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "2209a2060600020001001d"
+      }
+    },
+    {
+      "name": "absent_empty_payload",
+      "payload_hex": "",
+      "comment": "empty payload is BindingAbsent, not malformed",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_no_extensions_identity_key",
+      "payload_hex": "0a026162",
+      "comment": "identity_key without an extensions field",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_empty_extensions",
+      "payload_hex": "2200",
+      "comment": "empty NoiseExtensions body",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_stock_extensions_only",
+      "payload_hex": "22040a001200",
+      "comment": "stock extension fields without picr_offer",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_unknown_extension_field",
+      "payload_hex": "2203a80601",
+      "comment": "unknown field 101 inside NoiseExtensions",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_canonical_multibyte_unknown_varint",
+      "payload_hex": "2204a8068001",
+      "comment": "canonical multi-byte unknown varint value is skipped",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_multiple_extensions",
+      "payload_hex": "220022040a001200",
+      "comment": "multiple extensions entries with no picr_offer",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "malformed_no_suites",
+      "payload_hex": "2207a2060400020000",
+      "comment": "spec section 7 malformed example: n_suites is zero",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "NoSuites"
+        }
+      }
+    },
+    {
+      "name": "malformed_trailing_byte_in_offer",
+      "payload_hex": "220ca206090002030211ec001d00",
+      "comment": "offer decoder rejects a trailing byte",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "TrailingBytes"
+        }
+      }
+    },
+    {
+      "name": "malformed_truncated_offer",
+      "payload_hex": "2206a20603000203",
+      "comment": "offer ends before n_suites",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "Truncated"
+        }
+      }
+    },
+    {
+      "name": "malformed_empty_picr_offer",
+      "payload_hex": "2203a20600",
+      "comment": "empty picr_offer value",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "Truncated"
+        }
+      }
+    },
+    {
+      "name": "malformed_bad_picr_version",
+      "payload_hex": "2209a2060600010001001d",
+      "comment": "picr_version 1 is unsupported",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "UnsupportedVersion",
+          "version": 1
+        }
+      }
+    },
+    {
+      "name": "malformed_min_pq_level_out_of_range",
+      "payload_hex": "2209a2060600020601001d",
+      "comment": "min_pq_level 6 is above the maximum",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "MinPqLevelOutOfRange",
+          "level": 6
+        }
+      }
+    },
+    {
+      "name": "malformed_duplicate_suite",
+      "payload_hex": "220ba206080002000211ec11ec",
+      "comment": "one suite id appears twice",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "DuplicateSuite",
+          "suite": "0x11ec"
+        }
+      }
+    },
+    {
+      "name": "malformed_too_many_suites",
+      "payload_hex": "228a01a2068601000200412000200120022003200420052006200720082009200a200b200c200d200e200f2010201120122013201420152016201720182019201a201b201c201d201e201f2020202120222023202420252026202720282029202a202b202c202d202e202f2030203120322033203420352036203720382039203a203b203c203d203e203f2040",
+      "comment": "n_suites 65 exceeds the maximum before allocation",
+      "expect": {
+        "outcome": "malformed",
+        "offer_error": {
+          "kind": "TooManySuites",
+          "count": 65
+        }
+      }
+    },
+    {
+      "name": "malformed_duplicate_picr_offer_in_one_extensions",
+      "payload_hex": "2212a2060600020001001da2060600020001001d",
+      "comment": "duplicate picr_offer in one NoiseExtensions body",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_duplicate_picr_offer_across_extensions",
+      "payload_hex": "2209a2060600020001001d2209a2060600020001001d",
+      "comment": "duplicate picr_offer across separate extensions entries",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_picr_offer_wrong_wire_type",
+      "payload_hex": "2203a00601",
+      "comment": "picr_offer is required to be length-delimited",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_extensions_wrong_wire_type",
+      "payload_hex": "2001",
+      "comment": "extensions is required to be length-delimited",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_truncated_inner_length",
+      "payload_hex": "2205a206080002",
+      "comment": "inner picr_offer length exceeds its enclosing extensions body",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_outer_length_exceeds_input",
+      "payload_hex": "220500",
+      "comment": "outer extensions length exceeds the remaining payload",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_truncated_tag",
+      "payload_hex": "a2",
+      "comment": "field tag varint ends before a terminal byte",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_unterminated_varint",
+      "payload_hex": "80",
+      "comment": "top-level tag is an unterminated varint",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_zero_field_number",
+      "payload_hex": "0200",
+      "comment": "protobuf field number zero is invalid",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_group_wire_type",
+      "payload_hex": "23",
+      "comment": "groups fail closed rather than being skipped",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_unsupported_wire_type_6",
+      "payload_hex": "2600",
+      "comment": "wire type 6 is unsupported",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_overlong_picr_offer_tag",
+      "payload_hex": "220ca28600080002030211ec001d",
+      "comment": "field 100 tag uses a redundant final zero varint byte",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_overlong_extensions_tag",
+      "payload_hex": "a2000ba206080002030211ec001d",
+      "comment": "extensions tag uses a redundant final zero varint byte",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_overlong_extensions_length",
+      "payload_hex": "228b00a206080002030211ec001d",
+      "comment": "extensions length uses a redundant final zero varint byte",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_overlong_unknown_field_tag",
+      "payload_hex": "a8860001",
+      "comment": "unknown field tag uses a redundant final zero varint byte",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_overlong_unknown_varint_value",
+      "payload_hex": "a8068100",
+      "comment": "unknown varint value uses a redundant final zero varint byte",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_truncated_fixed64",
+      "payload_hex": "a90600000000000000",
+      "comment": "fixed64 unknown field ends before eight bytes",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_truncated_fixed32",
+      "payload_hex": "ad06000000",
+      "comment": "fixed32 unknown field ends before four bytes",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_varint_overflow",
+      "payload_hex": "ffffffffffffffffff02",
+      "comment": "tag varint overflows uint64",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_oversized_length_varint",
+      "payload_hex": "22ffffffffffffffffff01",
+      "comment": "largest canonical uint64 length is rejected by bounds checking before allocation",
+      "expect": {
+        "outcome": "malformed"
+      }
+    },
+    {
+      "name": "malformed_field_number_above_maximum",
+      "payload_hex": "828080801000",
+      "comment": "protobuf field number 2^29 is above the maximum",
+      "expect": {
+        "outcome": "malformed"
+      }
+    }
+  ],
+  "verify": [
+    {
+      "name": "initiator_honest_x25519",
+      "role": "initiator",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "ok": "0x001d"
+      }
+    },
+    {
+      "name": "responder_honest_x25519_role_order",
+      "role": "responder",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x11ec",
+          "0x001d"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "ok": "0x001d"
+      }
+    },
+    {
+      "name": "mismatched_responder_offer",
+      "role": "initiator",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d",
+          "0x11ec"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x11ec"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "0x11ec",
+          "actual": "0x001d"
+        }
+      }
+    },
+    {
+      "name": "noise_floor_excludes_x25519",
+      "role": "initiator",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 1,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "error": {
+          "kind": "NoMutualSuite"
+        }
+      }
+    },
+    {
+      "name": "unknown_mutual_suite_is_skipped",
+      "role": "initiator",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0xfe01",
+          "0x001d"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 0,
+        "suites": [
+          "0xfe01",
+          "0x001d"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "ok": "0x001d"
+      }
+    },
+    {
+      "name": "remote_responder_offer_malformed",
+      "role": "initiator",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d",
+          "0x001d"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "error": {
+          "kind": "ResponderMalformed",
+          "error": {
+            "kind": "DuplicateSuite",
+            "suite": "0x001d"
+          }
+        }
+      }
+    },
+    {
+      "name": "remote_initiator_offer_malformed_from_responder_view",
+      "role": "responder",
+      "local": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "remote": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d",
+          "0x001d"
+        ]
+      },
+      "actual": "0x001d",
+      "result": {
+        "error": {
+          "kind": "InitiatorMalformed",
+          "error": {
+            "kind": "DuplicateSuite",
+            "suite": "0x001d"
+          }
+        }
+      }
+    }
+  ]
+}
