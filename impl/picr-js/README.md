@@ -53,3 +53,37 @@ store.observe("12D3KooWPeer", {
   bindingVerified: true,
 }, registry);
 ```
+
+## File-backed persistence
+
+`savePinStore` and `loadPinStore` persist the learned records of a string-keyed `PinStore`. The format is the versioned deterministic binary snapshot shared with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. A failed save removes its temporary file and does not clobber a prior valid snapshot.
+
+Loading validates the complete file before constructing a fresh store. Truncated, corrupt, malformed, wrong-version, over-capacity, or impossible records are rejected with typed `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`. A missing path raises `PinSnapshotNotFoundError` with `code` equal to `ENOENT`.
+
+```ts
+import {
+  PinSnapshotNotFoundError,
+  PinStore,
+  defaultPinPolicy,
+  loadPinStore,
+  savePinStore,
+} from "picr-js";
+
+const path = "picr-pins.bin";
+const now = 1_700_000_000n;
+let store: PinStore;
+try {
+  store = loadPinStore(path, defaultPinPolicy(), now);
+} catch (error) {
+  if (!(error instanceof PinSnapshotNotFoundError)) {
+    throw error;
+  }
+  store = new PinStore(defaultPinPolicy());
+}
+
+// Observe authenticated sessions, then persist while holding the same
+// lock used for every other store operation:
+savePinStore(path, store);
+```
+
+Static pins are operator configuration rather than learned evidence and are deliberately not stored in the snapshot. `PinStore` remains unsynchronized. Restoring trusts the storage, so keep the snapshot in host-protected state and use a clock that does not move backwards.

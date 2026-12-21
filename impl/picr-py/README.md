@@ -40,6 +40,43 @@ builtin type. `PinStore` copies its policy on construction, and
 `policy()` returns a copy, so later mutation of a caller owned policy
 object cannot change store behavior.
 
+## File-backed persistence
+
+`save_pin_store` and `load_pin_store` persist the learned records of a
+`PinStore[str]`. The format is the versioned deterministic binary snapshot
+shared with the Rust, Go, and TypeScript cores. Saving writes a unique
+mode-0600 temporary file in the target directory, flushes and fsyncs it,
+then atomically renames it over the target with `os.replace`; the directory
+is fsynced best-effort where the platform supports it. A failed save removes
+its temporary file and does not clobber a prior valid snapshot.
+
+Loading validates the complete file before constructing a fresh store.
+Truncated, corrupt, malformed, wrong-version, over-capacity, or impossible
+records are rejected with typed `PinSnapshotCorruptError` or
+`PinSnapshotUnsupportedVersionError`. A missing path raises the usual
+`FileNotFoundError`.
+
+```python
+import picr
+
+path = "picr-pins.bin"
+now = 1_700_000_000
+policy = picr.PinPolicy()
+try:
+    store = picr.load_pin_store(path, policy, now)
+except FileNotFoundError:
+    store = picr.PinStore(policy)
+
+# Observe authenticated sessions, then persist while holding the same
+# lock used for every other store operation:
+picr.save_pin_store(path, store)
+```
+
+Static pins are operator configuration rather than learned evidence and are
+deliberately not stored in the snapshot. `PinStore` remains unsynchronized.
+Restoring trusts the storage, so keep the snapshot in host-protected state
+and use a clock that does not move backwards.
+
 ## Layout
 
 Module by module, mirroring `impl/picr-core/src`:
@@ -59,6 +96,10 @@ Module by module, mirroring `impl/picr-core/src`:
   `PinStore` (`observe`, `reset`, `restore`, `pin`,
   `required_pq_level`, `binding_expected`, `set_static_pin`,
   `clear_static_pin`, `iter`), `Action`, `Verdict`, `ConfigError`.
+- `picr/persist.py` vs the Rust core's file persistence helpers:
+  `save_pin_store`, `load_pin_store`, `PIN_SNAPSHOT_VERSION`,
+  `PinSnapshotError`, `PinSnapshotEncodeError`,
+  `PinSnapshotCorruptError`, and `PinSnapshotUnsupportedVersionError`.
 
 ## Mapping notes
 
