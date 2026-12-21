@@ -113,13 +113,13 @@ Automated tests exist for every port:
 | Area | Command | Evidence |
 |---|---|---|
 | Rust core | `cargo test --workspace` | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) line 73 |
-| Go core | `go test ./...` | ci.yml line 118 |
-| JavaScript core | `node --test` | ci.yml line 131 |
-| Python core and libp2p guard | `python -m unittest discover -s tests -v` | ci.yml lines 102-103 |
-| Go libp2p guard | `go test -race ./...` | ci.yml line 146 |
-| JavaScript libp2p guard | `node --test` | ci.yml line 160 |
+| Go core | `go test ./...` | ci.yml line 119 |
+| JavaScript core | `node --test` | ci.yml line 132 |
+| Python core and libp2p guard | `python -m unittest discover -s tests -v` | ci.yml lines 103-104 |
+| Go libp2p guard | `go test -race ./...` | ci.yml line 147 |
+| JavaScript libp2p guard | `node --test` | ci.yml line 161 |
 | Differential traces | `../tools/difftest.sh 20 200` | ci.yml line 84 |
-| MITM and interop | `tools/interop/run.sh`, `tools/mitm/run.sh` | ci.yml lines 183-184 |
+| MITM and interop | `tools/interop/run.sh`, `tools/mitm/run.sh` | ci.yml lines 187-188 |
 
 Test layers and the invariants they check are described in
 [docs/testing.md](testing.md).
@@ -155,10 +155,10 @@ Status: **Partial**.
 
 - Rust core and Rust libp2p guard: clippy warnings are errors
   (`-D warnings`) in CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-  lines 72 and 207).
-- Go core and Go libp2p guard: `go vet` runs in CI (lines 117 and 145).
+  lines 72 and 211).
+- Go core and Go libp2p guard: `go vet` runs in CI (lines 118 and 146).
 - Python and JavaScript: no linter runs in CI. The libp2p JavaScript job
-  runs `npx tsc -p tsconfig.json --noEmit` (ci.yml line 159), which is a
+  runs `npx tsc -p tsconfig.json --noEmit` (ci.yml line 160), which is a
   type check of that guard only.
 
 ## dynamic_analysis
@@ -166,9 +166,9 @@ Status: **Partial**.
 Status: **Partial**.
 
 - Go native fuzzing of `FuzzDecodeOffer` runs in CI for 30 seconds
-  (ci.yml line 119). The target is in
+  (ci.yml line 120). The target is in
   [`impl/picr-go/fuzz_test.go`](../impl/picr-go/fuzz_test.go) line 10.
-- The Go libp2p guard runs under the race detector (ci.yml line 146).
+- The Go libp2p guard runs under the race detector (ci.yml line 147).
 - Rust: [`impl/picr-core/tests/pin_fuzz.rs`](../impl/picr-core/tests/pin_fuzz.rs)
   drives randomized operation sequences. These are generated property
   tests, not coverage-guided fuzzing, and this document does not count

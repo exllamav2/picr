@@ -41,7 +41,11 @@
   X25519MLKEM768 and pins level 3; inbound TLS on Node 26 is honestly
   recorded as unobservable. Learned-pin Noise downgrade refusal is checked
   for all six pair directions, with additional static-pin refusal checks
-  across Go/JavaScript and JavaScript/Rust.
+  across Go/JavaScript, JavaScript/Rust and Rust/Go, and one check where the
+  listening side refuses the downgrade.
+- The Python guard now holds one lock for every pin store access. Before,
+  exporting pins while another thread observed a new peer could raise
+  "dictionary changed size during iteration".
 
 ### Experimental BP-T Noise
 
