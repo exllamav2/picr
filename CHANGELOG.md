@@ -30,6 +30,18 @@
   returns a fresh copy from `guard.stats()`, and Python returns a frozen
   dataclass from `guard.stats()`. Counting never changes verdicts and is
   independent of bounded audit-queue loss.
+- picr-libp2p-rs now has explicit real-transport fallback coverage for the
+  parts of the Go QUIC-to-TCP test that public rust-libp2p APIs can
+  honestly express: negative controls showing QUIC is unobservable, creates
+  no learned pin, and leaves an existing pin untouched; TCP/Noise refusal
+  after a real hybrid TLS pin; acceptance when the later TLS session meets
+  the floor; and report-only logging without pin loss.
+- The loopback interop harness now covers Go, Rust, and JavaScript in both
+  directions of each pair. JavaScript outbound TLS observes
+  X25519MLKEM768 and pins level 3; inbound TLS on Node 26 is honestly
+  recorded as unobservable. Learned-pin Noise downgrade refusal is checked
+  for all six pair directions, with additional static-pin refusal checks
+  across Go/JavaScript and JavaScript/Rust.
 
 ### Experimental BP-T Noise
 

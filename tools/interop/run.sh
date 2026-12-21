@@ -88,7 +88,14 @@ fi
 test -x "$GO_BIN"
 test -x "$RUST_BIN"
 
+echo "installing js interop dependencies"
+(
+    cd "$ROOT/impl/picr-libp2p-js"
+    npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+)
+
 echo "running interop scenarios"
 python3 "$ROOT/tools/interop/interop_runner.py" \
     --go-bin "$GO_BIN" \
-    --rust-bin "$RUST_BIN"
+    --rust-bin "$RUST_BIN" \
+    --js-helper "$ROOT/impl/picr-libp2p-js/test-support/interop.ts"

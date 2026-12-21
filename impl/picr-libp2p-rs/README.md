@@ -189,8 +189,10 @@ TCP builder stage when a host enables both. Wrap only the QUIC transport;
 do not wrap a combined transport containing TCP, or TCP sessions would be
 observed twice.
 
-quinn 0.11 has no stable public accessor for the negotiated key-exchange
-group, and libp2p-quic does not expose the inner quinn connection. This
+libp2p-quic 0.14 does not expose the inner quinn connection after
+authentication. quinn 0.11's handshake-data type can carry the negotiated
+key-exchange group only behind its private `__rustls-post-quantum-test`
+feature, so there is no supported public accessor for it here. This
 observer therefore never infers a suite from configuration or from the
 offered group list. With the setting on it reports every QUIC session as
 `Session::unobservable`, exactly once per endpoint. That is a policy
@@ -353,12 +355,28 @@ Test coverage:
 | `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default handles connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
 | `opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts with the opt-out connect despite a static pin, and both audit queues stay empty | Rule 8 is disabled on QUIC by the explicit opt-out |
+| `quic_session_is_unobservable_and_later_tcp_noise_is_not_a_downgrade` | Real QUIC followed by real TCP/Noise for the same peer identity; QUIC emits `SuiteUnknown` plus `TransportUnobserved`, creates no pin, and therefore cannot make the later Noise session a learned-pin downgrade | Nothing |
+| `quic_fallback_after_hybrid_tls_pin_is_unobservable_and_preserves_pin` | Real TCP/TLS creates a level 3 pin, then real QUIC connects as unobservable evidence without reading, refreshing, weakening, or erasing that pin | Nothing |
+| `tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin, a later real TCP/Noise session is refused before registration, and the pin stays at level 3 | Nothing |
+| `tcp_tls_fallback_after_hybrid_pin_is_accepted_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin and a later real TCP/TLS session meeting that floor is accepted without `SuiteWeakened` | Nothing |
+| `report_only_tcp_noise_fallback_is_accepted_logged_and_preserves_pin` | Real TCP/TLS evidence followed by real TCP/Noise under `PinPolicy::report_only`; the weakened session is accepted, the finding is logged, and the pin stays at level 3 | Nothing |
 
 The Noise test with simulated mapping exists because the requested
 Noise-only strong-to-weak sequence cannot be real in this release: there
 is no hybrid Noise implementation for the strong first session. The TLS
 test is included precisely because it exercises the same floor without
 simulated evidence.
+
+The Go guard can test the exact QUIC-learned-pin to TCP fallback sequence
+because go-libp2p exposes the QUIC TLS key-exchange group. Rust cannot
+reproduce that first half through supported upstream APIs: libp2p-quic 0.14
+hides the inner quinn connection, and quinn 0.11 exposes the group only
+behind a private test-only feature. The fallback tests therefore split the
+result honestly. One test proves that Rust QUIC remains unobservable and
+creates no pin; another proves that QUIC after a learned pin neither reads
+nor writes that pin. The remaining tests exercise the same pin-store
+fallback transitions using real TCP/TLS X25519MLKEM768 evidence. They are
+real-transport analogues, not a claim that Rust observed a QUIC suite.
 
 ## Exact versions
 

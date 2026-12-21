@@ -28,6 +28,7 @@ struct Args {
     dial: Option<String>,
     registered_file: Option<String>,
     on_weakened: String,
+    static_pin_level: u8,
     timeout_secs: u64,
 }
 
@@ -229,6 +230,20 @@ async fn run() -> Result<(), RunFailure> {
     };
     let handle = PicrHandle::new(policy).map_err(|error| format!("new guard: {error}"))?;
     restore_pins(args.pins_file.as_deref(), &handle)?;
+    if args.static_pin_level != 0 {
+        let dial = args
+            .dial
+            .as_deref()
+            .ok_or_else(|| "static pin level is supported for dialers".to_owned())?;
+        let address: Multiaddr = dial
+            .parse()
+            .map_err(|error| format!("parse dial multiaddr for static pin: {error}"))?;
+        let target = peer_from_addr(&address)
+            .ok_or_else(|| "dial multiaddr does not end in a /p2p peer id".to_owned())?;
+        handle
+            .set_static_pin(target, args.static_pin_level)
+            .map_err(|error| format!("set static pin: {error}"))?;
+    }
 
     let security_protocols = SecurityProtocols::new();
     let mut swarm = build_swarm(
@@ -286,6 +301,7 @@ fn parse_args() -> Result<Args, String> {
     let mut dial = None;
     let mut registered_file = None;
     let mut on_weakened = "refuse".to_owned();
+    let mut static_pin_level = 0_u8;
     let mut timeout_secs = 12_u64;
 
     let mut arguments = env::args().skip(1);
@@ -300,6 +316,12 @@ fn parse_args() -> Result<Args, String> {
                 registered_file = Some(next_value("--registered-file", &mut arguments)?)
             }
             "--on-weakened" => on_weakened = next_value("--on-weakened", &mut arguments)?,
+            "--static-pin-level" => {
+                let value = next_value("--static-pin-level", &mut arguments)?;
+                static_pin_level = value
+                    .parse()
+                    .map_err(|_| format!("--static-pin-level must be a level, got {value:?}"))?;
+            }
             "--timeout" => {
                 let value = next_value("--timeout", &mut arguments)?;
                 timeout_secs = value
@@ -308,7 +330,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--timeout seconds]"
+                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--static-pin-level level] [--timeout seconds]"
                         .to_owned(),
                 );
             }
@@ -333,6 +355,15 @@ fn parse_args() -> Result<Args, String> {
     if role == "dialer" && dial.is_none() {
         return Err("dialer requires --dial".to_owned());
     }
+    if static_pin_level > picr_libp2p::picr_core::MAX_PQ_LEVEL {
+        return Err(format!(
+            "static pin level must be at most {}, got {static_pin_level}",
+            picr_libp2p::picr_core::MAX_PQ_LEVEL
+        ));
+    }
+    if static_pin_level != 0 && role != "dialer" {
+        return Err("static pin level is supported for dialers".to_owned());
+    }
     if timeout_secs == 0 {
         return Err("--timeout must be above zero".to_owned());
     }
@@ -344,6 +375,7 @@ fn parse_args() -> Result<Args, String> {
         dial,
         registered_file,
         on_weakened,
+        static_pin_level,
         timeout_secs,
     })
 }
