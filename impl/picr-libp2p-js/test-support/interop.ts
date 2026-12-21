@@ -90,6 +90,9 @@ function parseConfig(): Config {
   if (values.role === "dialer" && (typeof values.dial !== "string" || values.dial === "")) {
     fail("dialer requires --dial");
   }
+  if (values.role !== "dialer" && values["static-pin-level"] !== undefined) {
+    fail("static pin level is supported for dialers");
+  }
 
   return {
     role: values.role,
