@@ -247,7 +247,7 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as file:
     vectors = json.load(file)
 case = next(
-    entry for entry in vectors["positive"] if entry["name"] == "sonnet-seven-record"
+    entry for entry in vectors["positive"] if entry["name"] == "seven-record-mixed"
 )
 print(hashlib.sha256(bytes.fromhex(case["hex"])).hexdigest())
 PY
@@ -277,4 +277,4 @@ if [[ $failures -ne 0 ]]; then
 fi
 
 echo "pin snapshot parity: 20/20 outputs identical"
-echo "sha256: $reference (matches sonnet-seven-record vector)"
+echo "sha256: $reference (matches seven-record-mixed vector)"

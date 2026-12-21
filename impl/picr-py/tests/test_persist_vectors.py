@@ -118,7 +118,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
             sorted(case["name"] for case in VECTORS["positive"]),
             sorted(
                 [
-                    "sonnet-seven-record",
+                    "seven-record-mixed",
                     "old-72-byte-reference",
                     "empty-store",
                     "maximum-length-key",

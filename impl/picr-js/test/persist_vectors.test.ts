@@ -154,7 +154,7 @@ test("every shared vector case is consumed by this test file", () => {
       "maximum-length-key",
       "byte-order-mark-key",
       "old-72-byte-reference",
-      "sonnet-seven-record",
+      "seven-record-mixed",
     ].sort(),
   );
   assert.deepEqual(
