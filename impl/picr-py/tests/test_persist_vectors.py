@@ -1,0 +1,151 @@
+"""Shared PICRPINS v1 snapshot conformance-vector tests."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import picr
+
+VECTOR_FILE = Path(__file__).resolve().parents[3] / "tests" / "vectors" / "pin_snapshot.json"
+VECTORS = json.loads(VECTOR_FILE.read_text(encoding="utf-8"))
+
+
+def vector_u64(value: str) -> int:
+    return int(value, 10)
+
+
+def vector_suite(value: str | None) -> int | None:
+    return None if value is None else int(value, 16)
+
+
+def expected_pin(record: dict) -> picr.Pin:
+    return picr.Pin(
+        level=record["level"],
+        binding=record["binding"],
+        last_refreshed=vector_u64(record["last_refreshed"]),
+        last_suite=vector_suite(record["last_suite"]),
+    )
+
+
+def exported(store: picr.PinStore[str]) -> list[tuple[str, picr.Pin]]:
+    return sorted(store.iter(), key=lambda item: item[0].encode("utf-8"))
+
+
+class PinSnapshotVectorTests(unittest.TestCase):
+    def load_vector(self, directory: str, case: dict, now: int, capacity: int):
+        path = Path(directory) / "vector.bin"
+        path.write_bytes(bytes.fromhex(case["hex"]))
+        return picr.load_pin_store_with_report(
+            path, picr.PinPolicy(capacity=capacity), now
+        ), path
+
+    def test_vector_file_shape_is_complete(self) -> None:
+        self.assertEqual(VECTORS["format"], "PICRPINS")
+        self.assertEqual(VECTORS["version"], picr.PIN_SNAPSHOT_VERSION)
+        self.assertEqual(VECTORS["checksum"], "crc32-ieee-le")
+        self.assertEqual(len(VECTORS["positive"]), 4)
+        self.assertEqual(len(VECTORS["negative"]), 12)
+        self.assertIn("unsorted", VECTORS["canonical_error_kinds"])
+        self.assertIn("checksum_mismatch", VECTORS["canonical_error_kinds"])
+
+    def test_positive_vectors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for case in VECTORS["positive"]:
+                with self.subTest(case=case["name"]):
+                    report, path = self.load_vector(
+                        directory,
+                        case,
+                        vector_u64(case["now"]),
+                        case["capacity"],
+                    )
+                    self.assertEqual(report.clamped_records, 0)
+                    actual = exported(report.store)
+                    expected = [
+                        (record["peer"], expected_pin(record))
+                        for record in case["records"]
+                    ]
+                    self.assertEqual(actual, expected)
+
+                    # Loading and saving the valid vector is canonicalizing:
+                    # the byte stream must reproduce exactly.
+                    rewritten = Path(directory) / "rewritten.bin"
+                    picr.save_pin_store(rewritten, report.store)
+                    self.assertEqual(rewritten.read_bytes(), path.read_bytes())
+
+    def test_negative_vectors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "vector.bin"
+            for case in VECTORS["negative"]:
+                with self.subTest(case=case["name"]):
+                    path.write_bytes(bytes.fromhex(case["hex"]))
+                    if case["error"] == "unsupported_version":
+                        with self.assertRaises(
+                            picr.PinSnapshotUnsupportedVersionError
+                        ) as caught:
+                            picr.load_pin_store(path, picr.PinPolicy(capacity=16), 200)
+                        self.assertEqual(caught.exception.reason, case["error"])
+                    else:
+                        with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
+                            picr.load_pin_store(path, picr.PinPolicy(capacity=16), 200)
+                        self.assertEqual(caught.exception.reason, case["error"])
+
+    def test_clamp_vector(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            case = VECTORS["clamp"]
+            report, _ = self.load_vector(
+                directory,
+                case,
+                vector_u64(case["now"]),
+                case["capacity"],
+            )
+            self.assertEqual(report.clamped_records, case["clamped_records"])
+            actual = exported(report.store)
+            expected = [
+                (record["peer"], expected_pin(record))
+                for record in case["records"]
+            ]
+            self.assertEqual(actual, expected)
+
+    def test_every_vector_case_is_consumed_by_this_file(self) -> None:
+        # The explicit length assertions above pin fixture coverage. This
+        # assertion guards against accidentally adding cases without adding
+        # the corresponding execution path here.
+        self.assertEqual(
+            sorted(case["name"] for case in VECTORS["positive"]),
+            sorted(
+                [
+                    "sonnet-seven-record",
+                    "old-72-byte-reference",
+                    "empty-store",
+                    "maximum-length-key",
+                ]
+            ),
+        )
+        self.assertEqual(
+            sorted(case["name"] for case in VECTORS["negative"]),
+            sorted(
+                [
+                    "bad-magic",
+                    "unknown-version",
+                    "crc-flip-in-level-byte",
+                    "crc-flip-in-timestamp",
+                    "truncated-trailer",
+                    "trailing-byte",
+                    "unsorted",
+                    "duplicate",
+                    "duplicate-empty-key",
+                    "invalid-utf8",
+                    "oversize-key",
+                    "count-over-remaining-bytes",
+                ]
+            ),
+        )
+        self.assertEqual(VECTORS["clamp"]["name"], "future-timestamps-clamped")
+
+
+if __name__ == "__main__":
+    unittest.main()

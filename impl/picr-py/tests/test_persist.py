@@ -1,6 +1,7 @@
 """Atomic file-backed pin snapshot tests."""
 
 import os
+import json
 import shutil
 import stat
 import struct
@@ -8,17 +9,34 @@ import sys
 import tempfile
 import threading
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import picr
 
-REFERENCE_SNAPSHOT_HEX = (
-    "5049435250494e530100000002000000000000000600000000000000706565722d61"
-    "0301640000000000000001ec11"
-    "0600000000000000706565722d6201005a0000000000000000"
+VECTOR_FILE = Path(__file__).resolve().parents[3] / "tests" / "vectors" / "pin_snapshot.json"
+VECTORS = json.loads(VECTOR_FILE.read_text(encoding="utf-8"))
+REFERENCE_SNAPSHOT = bytes.fromhex(
+    next(
+        entry["hex"]
+        for entry in VECTORS["positive"]
+        if entry["name"] == "old-72-byte-reference"
+    )
 )
+
+
+def with_checksum(body: bytes) -> bytes:
+    return body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+
+
+def body_without_checksum(snapshot: bytes) -> bytes:
+    return snapshot[:-4]
+
+
+def rewrite_checksum(snapshot: bytes) -> bytes:
+    return with_checksum(body_without_checksum(snapshot))
 
 
 def snapshot_policy(capacity: int) -> picr.PinPolicy:
@@ -80,7 +98,7 @@ def record_bytes(
 
 
 def snapshot_bytes(records: list[bytes], count: int | None = None) -> bytes:
-    return (
+    return with_checksum(
         b"PICRPINS"
         + struct.pack("<I", picr.PIN_SNAPSHOT_VERSION)
         + struct.pack("<Q", len(records) if count is None else count)
@@ -131,18 +149,71 @@ class PinSnapshotTests(unittest.TestCase):
         store = seed_store(100, 90)
 
         picr.save_pin_store(path, store)
-        self.assertEqual(path.read_bytes().hex(), REFERENCE_SNAPSHOT_HEX)
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
 
         loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
         self.assertEqual(exported(loaded), exported(store))
         require_no_temp_files(self, directory)
 
-    def test_snapshot_file_is_restrictive_mode_0600(self) -> None:
+    def test_snapshot_file_is_restrictive_mode_0600_and_overwrite_replaces_mode(self) -> None:
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"
         picr.save_pin_store(path, seed_store(100, 90))
-        mode = stat.S_IMODE(path.stat().st_mode)
-        self.assertEqual(mode, 0o600)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+        os.chmod(path, 0o644)
+        picr.save_pin_store(path, seed_store(150, 140))
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_save_replaces_symlink_target_itself(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("symlinks are unavailable")
+        directory = self.tempdir()
+        elsewhere = Path(directory) / "elsewhere.bin"
+        path = Path(directory) / "pins.bin"
+        elsewhere.write_bytes(b"keep")
+        os.symlink(elsewhere, path)
+
+        picr.save_pin_store(path, seed_store(100, 90))
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(elsewhere.read_bytes(), b"keep")
+
+    def test_non_regular_snapshot_is_rejected_before_reading(self) -> None:
+        directory = self.tempdir()
+        path = Path(directory) / "pins.bin"
+        path.mkdir()
+        with self.assertRaises(picr.PinSnapshotNotRegularFileError) as caught:
+            picr.load_pin_store(path, snapshot_policy(10), 200)
+        self.assertEqual(caught.exception.reason, "not_regular_file")
+        self.assertEqual(caught.exception.path, str(path))
+
+    def test_oversize_snapshot_is_rejected_from_open_handle_metadata(self) -> None:
+        directory = self.tempdir()
+        path = Path(directory) / "pins.bin"
+        with path.open("wb") as file:
+            file.truncate(picr.MAX_SNAPSHOT_BYTES + 1)
+        with self.assertRaises(picr.PinSnapshotTooLargeError) as caught:
+            picr.load_pin_store(path, snapshot_policy(10), 200)
+        self.assertEqual(caught.exception.reason, "too_large")
+        self.assertEqual(caught.exception.path, str(path))
+
+    def test_overlong_peer_key_is_rejected_on_encode_without_creating_file(self) -> None:
+        directory = self.tempdir()
+        path = Path(directory) / "pins.bin"
+        store = picr.PinStore(snapshot_policy(10))
+        self.assertTrue(
+            store.restore(
+                "x" * (picr.MAX_KEY_BYTES + 1),
+                picr.Pin(level=1, binding=False, last_refreshed=100),
+                200,
+            )
+        )
+        with self.assertRaises(picr.PinSnapshotEncodeError) as caught:
+            picr.save_pin_store(path, store)
+        self.assertEqual(caught.exception.reason, "key_too_long")
+        self.assertEqual(caught.exception.path, str(path))
+        self.assertFalse(path.exists())
 
     def test_missing_snapshot_is_file_not_found(self) -> None:
         path = Path(self.tempdir()) / "missing.bin"
@@ -152,7 +223,7 @@ class PinSnapshotTests(unittest.TestCase):
     def test_corrupt_truncated_malformed_and_adversarial_rejected(self) -> None:
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"
-        valid = bytes.fromhex(REFERENCE_SNAPSHOT_HEX)
+        valid = bytes(REFERENCE_SNAPSHOT)
 
         write_snapshot(path, b"not a pin snapshot")
         self.corrupt_error(path)
@@ -164,10 +235,10 @@ class PinSnapshotTests(unittest.TestCase):
 
         bad_magic = bytearray(valid)
         bad_magic[0] ^= 1
-        write_snapshot(path, bytes(bad_magic))
-        self.assertIn("magic", self.corrupt_error(path).reason)
+        write_snapshot(path, rewrite_checksum(bytes(bad_magic)))
+        self.assertIn("bad_magic", self.corrupt_error(path).reason)
 
-        write_snapshot(path, valid + b"\0")
+        write_snapshot(path, with_checksum(body_without_checksum(valid) + b"\0"))
         self.assertIn("trailing", self.corrupt_error(path).reason)
 
         write_snapshot(path, valid)
@@ -177,39 +248,34 @@ class PinSnapshotTests(unittest.TestCase):
             (
                 "invalid utf8 key",
                 snapshot_bytes([record_bytes(b"\xff", 1, 0, 90)]),
-                "UTF-8",
+                "invalid_utf8",
             ),
             (
                 "nonboolean binding",
                 snapshot_bytes([record_bytes(b"peer-a", 1, 2, 90)]),
-                "boolean",
+                "binding_not_boolean",
             ),
             (
                 "invalid suite tag",
                 snapshot_bytes(
                     [record_bytes(b"peer-a", 1, 0, 90, suite_tag=9)]
                 ),
-                "suite tag",
+                "invalid_suite_tag",
             ),
             (
                 "level above maximum",
                 snapshot_bytes([record_bytes(b"peer-a", 6, 0, 90)]),
-                "maximum",
+                "level_above_maximum",
             ),
             (
                 "pin without evidence",
                 snapshot_bytes([record_bytes(b"peer-a", 0, 0, 90)]),
-                "no evidence",
-            ),
-            (
-                "future refresh",
-                snapshot_bytes([record_bytes(b"peer-a", 1, 0, 201)]),
-                "future",
+                "no_evidence",
             ),
             (
                 "duplicate peer key",
                 snapshot_bytes([valid_record_a(), valid_record_a()]),
-                "duplicated",
+                "unsorted",
             ),
             (
                 "count above input size",
@@ -224,15 +290,15 @@ class PinSnapshotTests(unittest.TestCase):
 
         long_key = bytearray(valid)
         long_key[20:28] = struct.pack("<Q", 999)
-        write_snapshot(path, bytes(long_key))
-        self.assertIn("peer key truncated", self.corrupt_error(path).reason)
+        write_snapshot(path, rewrite_checksum(bytes(long_key)))
+        self.assertIn("truncated", self.corrupt_error(path).reason)
 
     def test_wrong_snapshot_version_is_distinct(self) -> None:
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"
-        invalid = bytearray(bytes.fromhex(REFERENCE_SNAPSHOT_HEX))
+        invalid = bytearray(REFERENCE_SNAPSHOT)
         invalid[8:12] = struct.pack("<I", 99)
-        write_snapshot(path, bytes(invalid))
+        write_snapshot(path, rewrite_checksum(bytes(invalid)))
 
         with self.assertRaises(picr.PinSnapshotUnsupportedVersionError) as caught:
             picr.load_pin_store(path, snapshot_policy(10), 200)

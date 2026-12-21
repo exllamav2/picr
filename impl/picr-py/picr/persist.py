@@ -1,30 +1,35 @@
 """Crash-safe file-backed pin-store snapshots.
 
 The snapshot format is the small deterministic binary encoding shared
-with the Rust and Go cores::
+with the Rust, Go, and TypeScript cores::
 
     magic             8 bytes: b"PICRPINS"
     format version    u32le, currently 1
     record count      u64le
     repeated records:
       peer key length u64le
-      peer key bytes  UTF-8
+      peer key bytes  UTF-8, at most 1024 bytes
       level           u8
       binding         u8 (0 or 1)
       last_refreshed  u64le
       suite tag       u8 (0 absent, 1 present)
       suite           u16le, only when the tag is 1
+    checksum          u32le IEEE CRC-32 over every preceding byte
 
-Keys are written in lexicographic order of their UTF-8 bytes. Loading
-validates the whole snapshot before constructing the returned store, so
-a rejected file cannot leave a half-restored store behind.
+Keys are written in strictly ascending order of their UTF-8 bytes. Loading
+verifies the checksum and validates the whole snapshot before constructing
+the returned store, so a rejected file cannot leave a half-restored store
+behind.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 import struct
 import tempfile
+import zlib
+from dataclasses import dataclass
 from typing import List, Tuple, Union
 
 from ._validation import require_u64
@@ -37,9 +42,17 @@ MAGIC = b"PICRPINS"
 TAG_NO_SUITE = 0
 TAG_SUITE = 1
 MIN_RECORD_LEN = 8 + 1 + 1 + 8 + 1
+CRC_LEN = 4
+MIN_SNAPSHOT_LEN = len(MAGIC) + 4 + 8 + CRC_LEN
 
 # Version of the binary pin-store snapshot format written by this package.
 PIN_SNAPSHOT_VERSION = 1
+
+# Maximum complete snapshot size accepted by all four implementations.
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
+# Maximum peer-key byte length in the interoperable snapshot format.
+MAX_KEY_BYTES = 1024
 
 
 class PinSnapshotError(Exception):
@@ -77,6 +90,33 @@ class PinSnapshotUnsupportedVersionError(PinSnapshotError, ValueError):
             path,
         )
         self.version = version
+        self.reason = "unsupported_version"
+
+
+class PinSnapshotNotRegularFileError(PinSnapshotError, ValueError):
+    """The snapshot path is not a regular file."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"pin snapshot {path} is not a regular file", path)
+        self.reason = "not_regular_file"
+
+
+class PinSnapshotTooLargeError(PinSnapshotError, ValueError):
+    """The snapshot is larger than the shared 64 MiB input cap."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            f"pin snapshot {path} exceeds {MAX_SNAPSHOT_BYTES} bytes", path
+        )
+        self.reason = "too_large"
+
+
+@dataclass(frozen=True)
+class PinStoreLoadReport:
+    """Result of loading a snapshot, including repair metadata."""
+
+    store: PinStore[str]
+    clamped_records: int
 
 
 def _path_string(path: Pathish) -> str:
@@ -84,6 +124,10 @@ def _path_string(path: Pathish) -> str:
     if not isinstance(target, str):
         raise TypeError("path must be str or os.PathLike[str]")
     return target
+
+
+def _crc32(data: bytes) -> int:
+    return zlib.crc32(data) & 0xFFFFFFFF
 
 
 def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
@@ -97,6 +141,8 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             raise PinSnapshotEncodeError(
                 path, "peer key is not valid UTF-8"
             ) from exc
+        if len(key) > MAX_KEY_BYTES:
+            raise PinSnapshotEncodeError(path, "key_too_long")
         entries.append((key, pin))
     entries.sort(key=lambda entry: entry[0])
 
@@ -114,6 +160,9 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             out += struct.pack("<B", TAG_NO_SUITE)
         else:
             out += struct.pack("<BH", TAG_SUITE, pin.last_suite)
+    if len(out) + CRC_LEN > MAX_SNAPSHOT_BYTES:
+        raise PinSnapshotEncodeError(path, "too_large")
+    out += struct.pack("<I", _crc32(bytes(out)))
     return bytes(out)
 
 
@@ -128,7 +177,7 @@ class _Reader:
 
     def take(self, length: int) -> bytes:
         if self.remaining() < length:
-            raise PinSnapshotCorruptError(self.path, "snapshot truncated")
+            raise PinSnapshotCorruptError(self.path, "truncated")
         out = self.data[self.offset : self.offset + length]
         self.offset += length
         return out
@@ -148,37 +197,43 @@ class _Reader:
 
 def _decode_snapshot(
     path: str, data: bytes, now: Time, capacity: int
-) -> List[Tuple[str, Pin]]:
-    reader = _Reader(path, data)
+) -> Tuple[List[Tuple[str, Pin]], int]:
+    if len(data) < MIN_SNAPSHOT_LEN:
+        raise PinSnapshotCorruptError(path, "truncated")
+    body = data[:-CRC_LEN]
+    checksum = struct.unpack("<I", data[-CRC_LEN:])[0]
+    if _crc32(body) != checksum:
+        raise PinSnapshotCorruptError(path, "checksum_mismatch")
+
+    reader = _Reader(path, body)
     if reader.take(len(MAGIC)) != MAGIC:
-        raise PinSnapshotCorruptError(path, "bad snapshot magic")
+        raise PinSnapshotCorruptError(path, "bad_magic")
     version = reader.u32()
     if version != PIN_SNAPSHOT_VERSION:
         raise PinSnapshotUnsupportedVersionError(path, version)
     count = reader.u64()
+    if count > len(body) // MIN_RECORD_LEN:
+        raise PinSnapshotCorruptError(path, "count_over_remaining")
     if count > capacity:
-        raise PinSnapshotCorruptError(
-            path, "record count exceeds pin-store capacity"
-        )
-    # Every record carries at least its key length, level, binding,
-    # timestamp, and suite tag. This bound keeps a corrupt count from
-    # driving work disproportionate to the input itself.
-    if count > len(data) // MIN_RECORD_LEN:
-        raise PinSnapshotCorruptError(path, "record count exceeds snapshot size")
+        raise PinSnapshotCorruptError(path, "count_over_capacity")
 
     records: List[Tuple[str, Pin]] = []
-    seen = set()
+    clamped_records = 0
+    previous_key: bytes | None = None
     for _ in range(count):
         key_length = reader.u64()
+        if key_length > MAX_KEY_BYTES:
+            raise PinSnapshotCorruptError(path, "key_too_long")
         if key_length > reader.remaining():
-            raise PinSnapshotCorruptError(path, "peer key truncated")
+            raise PinSnapshotCorruptError(path, "truncated")
         key_bytes = reader.take(key_length)
+        if previous_key is not None and key_bytes <= previous_key:
+            raise PinSnapshotCorruptError(path, "unsorted")
+        previous_key = key_bytes
         try:
             peer = key_bytes.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise PinSnapshotCorruptError(
-                path, "peer key is not valid UTF-8"
-            ) from exc
+            raise PinSnapshotCorruptError(path, "invalid_utf8") from exc
 
         level = reader.u8()
         binding_byte = reader.u8()
@@ -187,7 +242,7 @@ def _decode_snapshot(
         elif binding_byte == 1:
             binding = True
         else:
-            raise PinSnapshotCorruptError(path, "binding flag is not boolean")
+            raise PinSnapshotCorruptError(path, "binding_not_boolean")
         last_refreshed = reader.u64()
         suite_tag = reader.u8()
         if suite_tag == TAG_NO_SUITE:
@@ -195,17 +250,15 @@ def _decode_snapshot(
         elif suite_tag == TAG_SUITE:
             last_suite = reader.u16()
         else:
-            raise PinSnapshotCorruptError(path, "suite tag is invalid")
+            raise PinSnapshotCorruptError(path, "invalid_suite_tag")
 
         if level > MAX_PQ_LEVEL:
-            raise PinSnapshotCorruptError(path, "pin level is above the maximum")
+            raise PinSnapshotCorruptError(path, "level_above_maximum")
         if level == 0 and not binding:
-            raise PinSnapshotCorruptError(path, "pin carries no evidence")
+            raise PinSnapshotCorruptError(path, "no_evidence")
         if last_refreshed > now:
-            raise PinSnapshotCorruptError(path, "pin is refreshed in the future")
-        if peer in seen:
-            raise PinSnapshotCorruptError(path, "peer key is duplicated")
-        seen.add(peer)
+            last_refreshed = now
+            clamped_records += 1
         records.append(
             (
                 peer,
@@ -218,8 +271,8 @@ def _decode_snapshot(
             )
         )
     if reader.remaining() != 0:
-        raise PinSnapshotCorruptError(path, "trailing bytes after snapshot")
-    return records
+        raise PinSnapshotCorruptError(path, "trailing_bytes")
+    return records, clamped_records
 
 
 def _fsync_directory(directory: str) -> None:
@@ -275,9 +328,10 @@ def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
     Static pins are operator configuration and are not part of the learned
     pin snapshot. The write first goes to a unique mode-0600 temporary file
     in the target directory, is flushed and fsynced, and is then renamed
-    over the target with ``os.replace``. A failure before or during the
-    rename removes the temporary file and leaves any prior snapshot
-    untouched.
+    over the target with ``os.replace``. The replacement path is always a
+    regular file with mode 0600, replacing any prior mode or symlink. A
+    failure before or during the rename removes the temporary file and
+    leaves any prior snapshot untouched.
 
     ``PinStore`` itself is not synchronized. If the store can be mutated
     concurrently, the caller must hold the same lock it uses for every
@@ -289,18 +343,43 @@ def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
     _write_atomic(target, _encode_snapshot(target, store))
 
 
-def load_pin_store(
-    path: Pathish, policy: PinPolicy, now: Time
-) -> PinStore[str]:
-    """Load a learned-pin snapshot from ``path`` into a fresh store.
+def _read_capped_regular_file(target: str) -> bytes:
+    fd = os.open(target, os.O_RDONLY)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise PinSnapshotNotRegularFileError(target)
+        if metadata.st_size > MAX_SNAPSHOT_BYTES:
+            raise PinSnapshotTooLargeError(target)
+        remaining = MAX_SNAPSHOT_BYTES + 1
+        chunks = []
+        while remaining:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) > MAX_SNAPSHOT_BYTES:
+            raise PinSnapshotTooLargeError(target)
+        return data
+    finally:
+        os.close(fd)
 
-    The complete file is validated before the store is constructed, so
-    corrupt, truncated, malformed, wrong-version, over-capacity, or
-    impossible records reject the load without producing a partially
-    restored store. A missing file raises the usual ``FileNotFoundError``.
-    ``now`` is the host clock value used by ``PinStore.restore`` validation:
-    records refreshed after ``now`` are rejected. Static pins are
-    configuration and are not restored.
+
+def load_pin_store_with_report(
+    path: Pathish, policy: PinPolicy, now: Time
+) -> PinStoreLoadReport:
+    """Load a snapshot and return the store plus clamping metadata.
+
+    The checksum is verified before structural parsing. The complete file
+    is then validated before the store is constructed, so corrupt,
+    truncated, malformed, wrong-version, unsorted, duplicate-key,
+    over-capacity, or impossible records reject the load without producing
+    a partially restored store. A missing file raises the usual
+    ``FileNotFoundError``. Records refreshed after ``now`` are clamped to
+    ``now`` and counted in ``PinStoreLoadReport.clamped_records``. Static
+    pins are configuration and are not restored.
     """
     target = _path_string(path)
     if not isinstance(policy, PinPolicy):
@@ -309,13 +388,23 @@ def load_pin_store(
         )
     policy.validate()
     require_u64("now", now)
-    with open(target, "rb") as file:
-        data = file.read()
-    records = _decode_snapshot(target, data, now, policy.capacity)
+    data = _read_capped_regular_file(target)
+    records, clamped_records = _decode_snapshot(target, data, now, policy.capacity)
     store: PinStore[str] = PinStore(policy)
     for peer, pin in records:
         if not store.restore(peer, pin, now):
             raise PinSnapshotCorruptError(
                 target, "validated snapshot record was rejected"
             )
-    return store
+    return PinStoreLoadReport(store=store, clamped_records=clamped_records)
+
+
+def load_pin_store(
+    path: Pathish, policy: PinPolicy, now: Time
+) -> PinStore[str]:
+    """Load a learned-pin snapshot from ``path`` into a fresh store.
+
+    Use ``load_pin_store_with_report`` when the count of records clamped
+    because their refresh timestamp was in the future is needed.
+    """
+    return load_pin_store_with_report(path, policy, now).store
