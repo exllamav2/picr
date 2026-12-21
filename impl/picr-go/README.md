@@ -26,14 +26,20 @@ string-like key such as `peer.ID` is recommended.
 
 ## File-backed persistence
 
-`SavePinStore` and `LoadPinStore` persist the learned records of a
-`PinStore[string]`. The file format is versioned, deterministic, and
-shared with the Rust core. Saving writes a unique temporary file in the
-target directory, flushes and fsyncs it, then atomically renames it over
-the target. Loading validates the complete file before constructing a
-fresh store. A missing path matches `errors.Is(err, fs.ErrNotExist)`;
-corrupt, truncated, malformed, wrong-version, over-capacity, or impossible
-records are rejected with typed snapshot errors.
+`SavePinStore`, `LoadPinStore`, and `LoadPinStoreWithReport` persist the
+learned records of a `PinStore[string]`. The PICRPINS v1 format is
+versioned, deterministic, checksummed with a little-endian IEEE CRC-32
+trailer, and shared with the Rust core. Saving writes a unique mode-0600
+temporary file in the target directory, flushes and fsyncs it, then
+atomically renames it over the target; the rename replaces a symlink itself
+and the new 0600 mode replaces the old file mode. Loading checks the open
+file handle is a regular file within the 64 MiB cap, verifies the checksum
+before parsing, requires strictly sorted keys of at most 1024 bytes, and
+validates the complete file before constructing a fresh store. A missing
+path matches `errors.Is(err, fs.ErrNotExist)`; corrupt, truncated,
+malformed, wrong-version, over-capacity, or impossible records are rejected
+with typed snapshot errors. Future `LastRefreshed` timestamps are clamped
+to `now`; the report form returns the clamped record count.
 
 ```go
 policy := picr.DefaultPinPolicy()

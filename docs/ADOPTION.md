@@ -158,23 +158,67 @@ A conservative adoption sequence is:
 
 ## File-backed pin persistence
 
-The Rust and Go cores use the same versioned binary snapshot format for
+The Rust and Go cores use the same PICRPINS v1 binary snapshot format for
 stores keyed by identity strings. Saving is crash-safe: the snapshot is
-written to a unique temporary file in the target directory, flushed and
-fsynced, then atomically renamed over the old snapshot. Loading validates
-the whole file before constructing a fresh store, so corrupt or truncated
-input cannot produce a half-restored pin set. Missing files are distinct:
-Rust returns `PinStoreLoadError::NotFound`, while Go matches
+written to a unique temporary file in the target directory with mode 0600,
+flushed and fsynced, then atomically renamed over the old snapshot. The
+rename replaces the target itself: if the target path is a symlink, the
+symlink is replaced rather than the file it points to. Because the new
+temporary file is mode 0600, that owner-only mode also replaces any wider
+mode on the old snapshot.
+
+Loading opens the path, inspects the open file handle rather than a
+symlink-following path stat, rejects non-regular files and files over the
+64 MiB cap, and verifies the little-endian IEEE CRC-32 trailer before any
+structural parsing. Keys are limited to 1024 bytes and must be in strictly
+ascending UTF-8 byte order. The whole file is validated before constructing
+a fresh store, so corrupt or truncated input cannot produce a half-restored
+pin set. Missing files are distinct: Rust returns
+`PinStoreLoadError::NotFound`, while Go matches
 `errors.Is(err, fs.ErrNotExist)`.
 
-Rust shape:
+A record whose `last_refreshed` timestamp is ahead of the host clock is
+clamped to the supplied `now` instead of rejecting the snapshot. Rust
+`load_from_file_with_report` and Go `LoadPinStoreWithReport` return the
+number of clamped records. A nonzero count means the host clock or the
+snapshot source deserves investigation; the clamp preserves pin protection
+while avoiding a startup failure.
+
+Corrupt snapshots must not be silently propagated as an ordinary startup
+failure. Quarantine the bad file beside the original as
+`*.corrupt-<unix_ts>`, emit the host's operator alert, and start with an
+empty learned-pin store. Rust shape:
 
 ```rust
 let policy = PinPolicy::default();
-let mut pins = match PinStore::<String>::load_from_file(path, policy.clone(), now) {
-    Ok(pins) => pins,
+let mut pins = match PinStore::<String>::load_from_file_with_report(path, policy.clone(), now) {
+    Ok(report) => {
+        if report.clamped_records != 0 {
+            alert_operator(&format!(
+                "clamped {} future pin timestamps",
+                report.clamped_records
+            ));
+        }
+        report.store
+    }
     Err(PinStoreLoadError::NotFound { .. }) => PinStore::new(policy)?,
-    Err(err) => return Err(err.into()),
+    Err(err) => {
+        if matches!(
+            &err,
+            PinStoreLoadError::Io { .. }
+                | PinStoreLoadError::NotRegularFile { .. }
+                | PinStoreLoadError::InvalidPolicy(_)
+        ) {
+            return Err(err.into());
+        }
+        let quarantine = PathBuf::from(format!("{}.corrupt-{now}", path.display()));
+        let _ = fs::rename(path, &quarantine);
+        alert_operator(&format!(
+            "pin snapshot failed validation ({err}); quarantined as {} and starting empty",
+            quarantine.display()
+        ));
+        PinStore::new(policy)?
+    }
 };
 // After observing sessions:
 pins.save_to_file(path)?;
@@ -183,9 +227,25 @@ pins.save_to_file(path)?;
 Go shape:
 
 ```go
-store, err := picr.LoadPinStore(path, policy, now)
+var store *picr.PinStore[string]
+report, err := picr.LoadPinStoreWithReport(path, policy, now)
 if errors.Is(err, fs.ErrNotExist) {
 	store, err = picr.NewPinStore[string](policy)
+} else if errors.Is(err, picr.ErrPinSnapshotCorrupt) ||
+	errors.Is(err, picr.ErrPinSnapshotUnsupportedVersion) ||
+	errors.Is(err, picr.ErrPinSnapshotTooLarge) {
+	quarantine := path + ".corrupt-" + strconv.FormatUint(now, 10)
+	_ = os.Rename(path, quarantine)
+	alertOperator(fmt.Sprintf(
+		"pin snapshot failed validation (%v); quarantined as %s and starting empty",
+		err, quarantine,
+	))
+	store, err = picr.NewPinStore[string](policy)
+} else if err == nil {
+	if report.ClampedRecords != 0 {
+		alertOperator(fmt.Sprintf("clamped %d future pin timestamps", report.ClampedRecords))
+	}
+	store = report.Store
 }
 if err != nil {
 	return err
@@ -193,6 +253,12 @@ if err != nil {
 // After observing sessions, while holding the store mutex:
 err = picr.SavePinStore(path, store)
 ```
+
+Starting empty opens a downgrade window: until the first fresh observation
+is written, a peer that had a stronger learned pin can be accepted at a
+weaker level under learned-pin policy. Treat the quarantine alert as a
+security-relevant incident and prefer operator review before reconnecting
+high-value peers.
 
 Static pins are configuration and are not included. Treat a valid snapshot
 as trusted input, keep it in host-protected state, and use a clock that

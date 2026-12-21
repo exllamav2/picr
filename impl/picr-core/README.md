@@ -42,13 +42,20 @@ repository `docs/integration-guide.md` for transport integration rules.
 ## File-backed persistence
 
 `PinStore<String>` can save and load the learned-pin snapshot with
-`save_to_file` and `PinStore::<String>::load_from_file`. The file format
-is versioned, deterministic, and shared with the Go port. Saving writes a
-unique temporary file in the target directory, flushes and fsyncs it, then
-atomically renames it over the target. Loading validates the complete file
-before constructing a fresh store; a missing path returns
-`PinStoreLoadError::NotFound`, while corrupt, truncated, malformed,
-wrong-version, over-capacity, or impossible records are rejected.
+`save_to_file`, `PinStore::<String>::load_from_file`, and
+`PinStore::<String>::load_from_file_with_report`. The PICRPINS v1 format is
+versioned, deterministic, checksummed with a little-endian IEEE CRC-32
+trailer, and shared with the Go port. Saving writes a unique temporary file
+in the target directory with mode 0600 on Unix, flushes and fsyncs it, then
+atomically renames it over the target; the rename replaces a symlink itself
+and the new 0600 mode replaces the old file mode. Loading checks the open
+file handle is a regular file within the 64 MiB cap, verifies the checksum
+before parsing, requires strictly sorted keys of at most 1024 bytes, and
+validates the complete file before constructing a fresh store. A missing
+path returns `PinStoreLoadError::NotFound`, while corrupt, truncated,
+malformed, wrong-version, over-capacity, or impossible records are
+rejected. Future `last_refreshed` timestamps are clamped to `now`; the
+report form returns the clamped record count.
 
 ```rust
 use picr_core::{PinPolicy, PinStore, PinStoreLoadError};
