@@ -130,6 +130,10 @@ class DowngradeGuard:
     handshake per call to after_handshake(), before any application
     data, and close the connection when the returned outcome's verdict
     is picr.Verdict.Refuse.
+
+    The methods of this class can be called from several threads. The
+    store attribute is the unsynchronized picr PinStore: do not use it
+    directly while other threads use the guard.
     """
 
     def __init__(
@@ -150,7 +154,9 @@ class DowngradeGuard:
         # It cannot keep time monotonic across restarts; a host that
         # persists pins must supply a clock that does (spec section 7.6).
         self._clock: Callable[[], int] = clock or _monotonic_wall_clock()
-        self._stats_lock = threading.Lock()
+        # Guards the pin store and the counters. PinStore itself is not
+        # synchronized, so every store call made by this class holds it.
+        self._lock = threading.Lock()
         self._stats = GuardStats()
 
     def suite_for(
@@ -175,10 +181,11 @@ class DowngradeGuard:
     ) -> DialAdvice:
         """Query the store before dialling (spec section 7.4)."""
         t = self._clock() if now is None else now
-        return DialAdvice(
-            required_pq_level=self.store.required_pq_level(peer_id, t),
-            binding_expected=self.store.binding_expected(peer_id, t),
-        )
+        with self._lock:
+            return DialAdvice(
+                required_pq_level=self.store.required_pq_level(peer_id, t),
+                binding_expected=self.store.binding_expected(peer_id, t),
+            )
 
     def has_binding_profile(self, protocol_id: Optional[str]) -> bool:
         """Whether a PICR binding profile exists for this transport.
@@ -298,14 +305,14 @@ class DowngradeGuard:
             binding_verified=binding_verified and not unobservable,
             unobservable=unobservable,
         )
-        with self._stats_lock:
+        with self._lock:
             outcome = self.store.observe(peer_id, session, self.registry)
             self._record_stats(outcome)
         return outcome
 
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""
-        with self._stats_lock:
+        with self._lock:
             return self._stats
 
     def _record_stats(self, outcome: Outcome[str]) -> None:
@@ -342,12 +349,14 @@ class DowngradeGuard:
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
         t = self._clock() if now is None else now
-        return self.store.pin(peer_id, t)
+        with self._lock:
+            return self.store.pin(peer_id, t)
 
     def set_static_pin(self, peer_id: str, level: int) -> None:
         """Operator configuration: this peer must always run at least
         `level`. A violation always refuses."""
-        self.store.set_static_pin(peer_id, level)
+        with self._lock:
+            self.store.set_static_pin(peer_id, level)
 
     def reset(
         self, peer_id: str, now: Optional[int] = None
@@ -357,13 +366,16 @@ class DowngradeGuard:
         Reset audit event, or None when there was no record; the host
         should persist it like the events in an observe outcome."""
         t = self._clock() if now is None else now
-        return self.store.reset(peer_id, t)
+        with self._lock:
+            return self.store.reset(peer_id, t)
 
     def export_pins(self) -> Tuple[Tuple[str, Pin], ...]:
         """All pin records, for persistence across restarts."""
-        return tuple(self.store.iter())
+        with self._lock:
+            return tuple(self.store.iter())
 
     def restore_pin(self, peer_id: str, pin: Pin, now: Optional[int] = None) -> bool:
         """Load a persisted pin (spec section 7.5)."""
         t = self._clock() if now is None else now
-        return self.store.restore(peer_id, pin, t)
+        with self._lock:
+            return self.store.restore(peer_id, pin, t)

@@ -6,6 +6,7 @@ picr_libp2p from this package's root.
 """
 
 import sys
+import threading
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -659,6 +660,57 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(
             guard.stats(),
             GuardStats(accepted=1, suite_unknown=1, transport_unobserved=1),
+        )
+
+    def test_concurrent_observation_and_export_stay_consistent(self) -> None:
+        workers = 8
+        peers_per_worker = 200
+        guard = self.make_guard()
+        done = threading.Event()
+        errors = []
+        previous = sys.getswitchinterval()
+        # Switch threads as often as possible so an unlocked read of the
+        # store while another thread adds a peer is likely to be caught.
+        sys.setswitchinterval(1e-6)
+        self.addCleanup(sys.setswitchinterval, previous)
+
+        def observe(worker: int) -> None:
+            try:
+                for index in range(peers_per_worker):
+                    peer = f"peer-{worker}-{index}"
+                    guard.after_handshake(peer, HYBRID, True, False, now=T0)
+                    guard.after_handshake(peer, NOISE, True, False, now=T0)
+            except Exception as exc:  # noqa: BLE001 - reported below
+                errors.append(exc)
+
+        def export() -> None:
+            try:
+                while not done.is_set():
+                    guard.export_pins()
+            except Exception as exc:  # noqa: BLE001 - reported below
+                errors.append(exc)
+
+        exporter = threading.Thread(target=export)
+        observers = [
+            threading.Thread(target=observe, args=(worker,))
+            for worker in range(workers)
+        ]
+        exporter.start()
+        for thread in observers:
+            thread.start()
+        for thread in observers:
+            thread.join()
+        done.set()
+        exporter.join()
+
+        sessions = workers * peers_per_worker
+        self.assertEqual(errors, [])
+        self.assertEqual(len(guard.export_pins()), sessions)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(
+                accepted=sessions, refused=sessions, suite_weakened=sessions
+            ),
         )
 
     def test_stats_snapshot_is_frozen(self) -> None:
