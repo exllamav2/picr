@@ -11,6 +11,7 @@
 //! per-handshake PICR check needs upstream libp2p-noise changes and is
 //! deliberately not emulated here.
 
+pub mod bp_t_noise;
 mod evidence;
 mod handle;
 mod quic;
