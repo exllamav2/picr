@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### libp2p guard prototypes
+
+- The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
+  observability parity with Go: accepted/refused session counters, one
+  counter per finding kind, and a transport-unobserved counter, none of
+  them dropped with audit events. Rust exposes a locked snapshot copy as
+  `PicrHandle::stats()` on both TCP and QUIC observation paths, JavaScript
+  returns a fresh copy from `guard.stats()`, and Python returns a frozen
+  dataclass from `guard.stats()`. Counting never changes verdicts and is
+  independent of bounded audit-queue loss.
+
 ## 0.2.0-alpha
 
 Source-only alpha: no crates.io, PyPI or npm uploads. It is the first

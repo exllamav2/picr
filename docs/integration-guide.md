@@ -163,6 +163,19 @@ moved to a weaker group therefore stays refused until its pin expires after
 
 Static pins are configuration and survive a reset.
 
+**Guard statistics.** All four libp2p guards expose a `GuardStats`
+snapshot: Go `Guard.Stats()`, Rust `PicrHandle::stats()`, js-libp2p
+`guard.stats()`, and py-libp2p `guard.stats()`. Accepted and refused fields
+count sessions; finding fields count finding events, so one session can
+increase several fields; the transport-unobserved field counts those
+events. Field spelling follows the language (`TransportUnobserved` in Go,
+`transportUnobserved` in TypeScript, and `transport_unobserved` in Rust and
+Python). Rust and Go return copies,
+TypeScript returns a fresh object, and Python returns a frozen dataclass.
+Stats are aggregate observability, not audit events: they are kept when a
+bounded audit queue overflows, never change verdicts, and do not carry the
+peer, time, suite, or evidence detail needed for incident response.
+
 The equivalent Go (`impl/picr-go`; `PinStore` is generic over the peer
 identity type `K` and is not internally synchronized, so `Observe`
 calls are serialized behind a mutex):

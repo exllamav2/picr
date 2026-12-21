@@ -4,7 +4,9 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, tcp, yamux};
 use picr_core::{Action, EventKind, Finding, PinPolicy, group};
-use picr_libp2p::{PicrHandle, ProtocolSuite, default_protocol_suite, noise_config, tls_config};
+use picr_libp2p::{
+    GuardStats, PicrHandle, ProtocolSuite, default_protocol_suite, noise_config, tls_config,
+};
 
 type TestSwarm = Swarm<dummy::Behaviour>;
 
@@ -174,6 +176,20 @@ async fn real_plain_noise_connects_but_cannot_pin() {
         listener_handle.before_dial(&dialer_peer).required_pq_level,
         0
     );
+    assert_eq!(
+        listener_handle.stats(),
+        GuardStats {
+            accepted: 1,
+            ..GuardStats::default()
+        }
+    );
+    assert_eq!(
+        dialer_handle.stats(),
+        GuardStats {
+            accepted: 1,
+            ..GuardStats::default()
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -326,4 +342,13 @@ async fn real_tls_hybrid_pin_makes_later_plain_noise_refuse() {
         3
     );
     assert_weakened_refusal(&dialer_handle, &listener_peer);
+    assert_eq!(
+        dialer_handle.stats(),
+        GuardStats {
+            accepted: 1,
+            refused: 1,
+            suite_weakened: 1,
+            ..GuardStats::default()
+        }
+    );
 }
