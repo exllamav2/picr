@@ -81,6 +81,38 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
+/// Error returned when a pin store cannot be encoded as a loadable snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinStoreEncodeError {
+    /// A peer key exceeds [`MAX_KEY_BYTES`].
+    KeyTooLong {
+        /// UTF-8 byte length of the offending key.
+        len: usize,
+    },
+    /// The encoded snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    TooLarge {
+        /// Encoded snapshot size in bytes.
+        size: usize,
+    },
+}
+
+impl std::fmt::Display for PinStoreEncodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KeyTooLong { len } => write!(
+                f,
+                "key_too_long: peer key is {len} bytes, above the {MAX_KEY_BYTES} byte cap"
+            ),
+            Self::TooLarge { size } => write!(
+                f,
+                "too_large: encoded pin snapshot is {size} bytes, above the {MAX_SNAPSHOT_BYTES} byte cap"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PinStoreEncodeError {}
+
 /// Error returned when a pin-store snapshot cannot be loaded.
 #[derive(Debug)]
 pub enum PinStoreLoadError {
@@ -226,7 +258,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, io::Error> {
+fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
     let mut entries: Vec<_> = store.iter().collect();
     entries.sort_by_key(|(left, _)| *left);
 
@@ -236,13 +268,7 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, io::Error> {
     out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
     for (peer, pin) in entries {
         if peer.len() as u64 > MAX_KEY_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "key_too_long: peer key is {} bytes, above the {MAX_KEY_BYTES} byte cap",
-                    peer.len()
-                ),
-            ));
+            return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
         }
         out.extend_from_slice(&(peer.len() as u64).to_le_bytes());
         out.extend_from_slice(peer.as_bytes());
@@ -260,13 +286,7 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, io::Error> {
     let checksum = crc32(&out);
     out.extend_from_slice(&checksum.to_le_bytes());
     if out.len() as u64 > MAX_SNAPSHOT_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "too_large: encoded pin snapshot is {} bytes, above the {MAX_SNAPSHOT_BYTES} byte cap",
-                out.len()
-            ),
-        ));
+        return Err(PinStoreEncodeError::TooLarge { size: out.len() });
     }
     Ok(out)
 }
@@ -513,7 +533,9 @@ impl PinStore<String> {
     /// not load when a peer key exceeds [`MAX_KEY_BYTES`] or the encoded
     /// snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        write_atomic(path.as_ref(), &encode_snapshot(self)?)
+        let encoded = encode_snapshot(self)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        write_atomic(path.as_ref(), &encoded)
     }
 
     /// Load a learned-pin snapshot from `path` into a fresh store.

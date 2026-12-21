@@ -354,7 +354,11 @@ fn overlong_key_is_rejected_on_encode() {
 
     let err = store.save_to_file(&path).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(err.to_string().contains("key_too_long"));
+    assert!(matches!(
+        err.get_ref()
+            .and_then(|source| source.downcast_ref::<picr_core::PinStoreEncodeError>()),
+        Some(picr_core::PinStoreEncodeError::KeyTooLong { .. })
+    ));
     assert!(!path.exists());
 }
 
