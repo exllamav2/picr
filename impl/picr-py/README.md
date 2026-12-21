@@ -43,18 +43,26 @@ object cannot change store behavior.
 ## File-backed persistence
 
 `save_pin_store` and `load_pin_store` persist the learned records of a
-`PinStore[str]`. The format is the versioned deterministic binary snapshot
-shared with the Rust, Go, and TypeScript cores. Saving writes a unique
-mode-0600 temporary file in the target directory, flushes and fsyncs it,
-then atomically renames it over the target with `os.replace`; the directory
-is fsynced best-effort where the platform supports it. A failed save removes
-its temporary file and does not clobber a prior valid snapshot.
+`PinStore[str]`. The format is the PICRPINS v1 deterministic binary snapshot
+shared byte-for-byte with the Rust, Go, and TypeScript cores. Saving writes a
+unique mode-0600 temporary file in the target directory, flushes and fsyncs
+it, then atomically renames it over the target with `os.replace`; the
+directory is fsynced best-effort where the platform supports it. The rename
+replaces a symlink target itself, and the new 0600 mode replaces any wider
+old mode. A failed save removes its temporary file and does not clobber a
+prior valid snapshot.
 
-Loading validates the complete file before constructing a fresh store.
-Truncated, corrupt, malformed, wrong-version, over-capacity, or impossible
-records are rejected with typed `PinSnapshotCorruptError` or
-`PinSnapshotUnsupportedVersionError`. A missing path raises the usual
-`FileNotFoundError`.
+Loading inspects the open file handle, rejects non-regular files and inputs
+over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before
+structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly
+ascending in byte order. Loading validates the complete file before
+constructing a fresh store. Truncated, corrupt, malformed, wrong-version,
+unsorted, over-capacity, or impossible records are rejected with typed
+`PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption
+errors expose the shared canonical lowercase `reason` strings such as
+`checksum_mismatch` and `unsorted`. A missing path raises the usual
+`FileNotFoundError`. Records refreshed in the future are clamped to `now`;
+use `load_pin_store_with_report` when the `clamped_records` count is needed.
 
 ```python
 import picr
@@ -63,7 +71,10 @@ path = "picr-pins.bin"
 now = 1_700_000_000
 policy = picr.PinPolicy()
 try:
-    store = picr.load_pin_store(path, policy, now)
+    report = picr.load_pin_store_with_report(path, policy, now)
+    if report.clamped_records:
+        print(f"clamped {report.clamped_records} future pin timestamps")
+    store = report.store
 except FileNotFoundError:
     store = picr.PinStore(policy)
 
@@ -97,9 +108,11 @@ Module by module, mirroring `impl/picr-core/src`:
   `required_pq_level`, `binding_expected`, `set_static_pin`,
   `clear_static_pin`, `iter`), `Action`, `Verdict`, `ConfigError`.
 - `picr/persist.py` vs the Rust core's file persistence helpers:
-  `save_pin_store`, `load_pin_store`, `PIN_SNAPSHOT_VERSION`,
+  `save_pin_store`, `load_pin_store`, `load_pin_store_with_report`,
+  `PIN_SNAPSHOT_VERSION`, `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`,
   `PinSnapshotError`, `PinSnapshotEncodeError`,
-  `PinSnapshotCorruptError`, and `PinSnapshotUnsupportedVersionError`.
+  `PinSnapshotCorruptError`, `PinSnapshotNotRegularFileError`,
+  `PinSnapshotTooLargeError`, and `PinSnapshotUnsupportedVersionError`.
 
 ## Mapping notes
 

@@ -158,14 +158,14 @@ A conservative adoption sequence is:
 
 ## File-backed pin persistence
 
-The Rust and Go cores use the same PICRPINS v1 binary snapshot format for
-stores keyed by identity strings. Saving is crash-safe: the snapshot is
-written to a unique temporary file in the target directory with mode 0600,
-flushed and fsynced, then atomically renamed over the old snapshot. The
-rename replaces the target itself: if the target path is a symlink, the
-symlink is replaced rather than the file it points to. Because the new
-temporary file is mode 0600, that owner-only mode also replaces any wider
-mode on the old snapshot.
+The Rust, Go, TypeScript, and Python cores use the same PICRPINS v1 binary
+snapshot format for stores keyed by identity strings. Saving is crash-safe:
+the snapshot is written to a unique temporary file in the target directory
+with mode 0600, flushed and fsynced, then atomically renamed over the old
+snapshot. The rename replaces the target itself: if the target path is a
+symlink, the symlink is replaced rather than the file it points to. Because
+the new temporary file is mode 0600, that owner-only mode also replaces any
+wider mode on the old snapshot.
 
 Loading opens the path, inspects the open file handle rather than a
 symlink-following path stat, rejects non-regular files and files over the
@@ -174,20 +174,68 @@ structural parsing. Keys are limited to 1024 bytes and must be in strictly
 ascending UTF-8 byte order. The whole file is validated before constructing
 a fresh store, so corrupt or truncated input cannot produce a half-restored
 pin set. Missing files are distinct: Rust returns
-`PinStoreLoadError::NotFound`, while Go matches
-`errors.Is(err, fs.ErrNotExist)`.
+`PinStoreLoadError::NotFound`, Go matches `errors.Is(err, fs.ErrNotExist)`,
+TypeScript raises `PinSnapshotNotFoundError` with `code === "ENOENT"`, and
+Python raises the usual `FileNotFoundError`.
 
 A record whose `last_refreshed` timestamp is ahead of the host clock is
 clamped to the supplied `now` instead of rejecting the snapshot. Rust
-`load_from_file_with_report` and Go `LoadPinStoreWithReport` return the
-number of clamped records. A nonzero count means the host clock or the
-snapshot source deserves investigation; the clamp preserves pin protection
-while avoiding a startup failure.
+`load_from_file_with_report`, Go `LoadPinStoreWithReport`, TypeScript
+`loadPinStoreWithReport`, and Python `load_pin_store_with_report` return the
+number of clamped records (`clamped_records` in Rust and Python,
+`ClampedRecords` in Go, and `clampedRecords` in TypeScript). A nonzero
+count means the host clock or the snapshot source deserves investigation;
+the clamp preserves pin protection while avoiding a startup failure.
+
+The canonical validation kinds are shared by all four implementations;
+`tests/vectors/pin_snapshot.json` exercises its negative-case kinds
+byte-for-byte:
+
+| Kind | Meaning |
+| --- | --- |
+| `checksum_mismatch` | the CRC-32 trailer does not match the preceding bytes; checked before parsing |
+| `bad_magic` | the `PICRPINS` magic is wrong |
+| `unsupported_version` | the format version is not supported |
+| `truncated` | the file ends before the minimum header/trailer or a declared field |
+| `trailing_bytes` | bytes remain after the declared records |
+| `unsorted` | keys are not in strictly ascending UTF-8 byte order; duplicates are the same kind |
+| `key_too_long` | a peer key exceeds 1024 UTF-8 bytes |
+| `count_over_remaining` | the declared record count cannot fit in the remaining input |
+| `count_over_capacity` | the declared record count exceeds the configured pin-store capacity |
+| `invalid_utf8` | a peer key is not valid UTF-8 |
+| `binding_not_boolean` | a binding flag is neither 0 nor 1 |
+| `invalid_suite_tag` | a suite tag is neither 0 nor 1 |
+| `level_above_maximum` | a pin level exceeds the maximum PQ level |
+| `no_evidence` | a record has level 0 without verified binding evidence |
+| `not_regular_file` | the opened path is not a regular file |
+| `too_large` | the input or encoded output exceeds the 64 MiB cap |
+
+The language-specific load surface is:
+
+| Condition | Rust | Go | TypeScript | Python |
+| --- | --- | --- | --- | --- |
+| missing file | `PinStoreLoadError::NotFound` | `errors.Is(err, fs.ErrNotExist)` | `PinSnapshotNotFoundError`, `code === "ENOENT"` | `FileNotFoundError` |
+| non-regular file | `PinStoreLoadError::NotRegularFile` | `ErrPinSnapshotNotRegularFile` | `PinSnapshotNotRegularFileError` | `PinSnapshotNotRegularFileError` |
+| oversize input | `PinStoreLoadError::TooLarge` | `ErrPinSnapshotTooLarge` | `PinSnapshotTooLargeError` | `PinSnapshotTooLargeError` |
+| unsupported version | `PinStoreLoadError::UnsupportedVersion` | `ErrPinSnapshotUnsupportedVersion` | `PinSnapshotUnsupportedVersionError` | `PinSnapshotUnsupportedVersionError` |
+| corrupt structural input | `PinStoreLoadError::Corrupt { reason }` | `PinSnapshotCorruptError.Reason` | `PinSnapshotCorruptError.reason` | `PinSnapshotCorruptError.reason` |
+
+Rust exposes encode-cap failures as typed `PinStoreEncodeError` values inside
+its `io::Result` save API. TypeScript and Python use `PinSnapshotEncodeError`
+with `reason` equal to `key_too_long` or `too_large`. Go deliberately keeps
+its smaller save-error surface: an overlong key is a `PinSnapshotCorruptError`
+with reason `key_too_long`, while encoded output over the cap is
+`ErrPinSnapshotTooLarge`.
 
 Corrupt snapshots must not be silently propagated as an ordinary startup
-failure. Quarantine the bad file beside the original as
+failure. In every language, quarantine the bad file beside the original as
 `*.corrupt-<unix_ts>`, emit the host's operator alert, and start with an
-empty learned-pin store. Rust shape:
+empty learned-pin store. In TypeScript the validation cases to quarantine are
+`PinSnapshotCorruptError`, `PinSnapshotUnsupportedVersionError`, and
+`PinSnapshotTooLargeError`; in Python they are the same class names. Ordinary
+I/O errors, invalid policy, and non-regular-file configuration errors should
+remain startup/configuration failures rather than being mistaken for a
+corrupt snapshot. Rust shape:
 
 ```rust
 let policy = PinPolicy::default();

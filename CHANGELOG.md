@@ -14,8 +14,11 @@
   Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
   and impossible records are rejected without producing a partially
   restored store; future refresh timestamps are clamped and counted in
-  load reports. Static pins remain operator configuration and are not
-  serialized.
+  load reports. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
+  across all writer/reader pairs. Static pins remain operator configuration
+  and are not serialized.
 
 ## 0.2.0-alpha
 
