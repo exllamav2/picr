@@ -1,7 +1,8 @@
 """PICR reference core, v0.2, Python port of impl/picr-core (Rust).
 
-Pure logic, no cryptography and no I/O. The host transport carries the
-offers inside its authenticated handshake (a binding profile, spec
+The protocol state machines are pure logic, with optional standard-library
+file snapshot helpers. The host transport carries the offers inside its
+authenticated handshake (a binding profile, spec
 section 6) and runs the actual key exchange. This package answers two
 questions:
 
@@ -15,7 +16,7 @@ Rust is the reference implementation. This port mirrors it; where the
 two disagree the Rust code is correct.
 """
 
-from . import nego, offer, pin, suite
+from . import nego, offer, persist, pin, suite
 from .nego import (
     InitiatorMalformed,
     Mismatch,
@@ -38,6 +39,15 @@ from .offer import (
     TrailingBytes,
     Truncated,
     UnsupportedVersion,
+)
+from .persist import (
+    PIN_SNAPSHOT_VERSION,
+    PinSnapshotCorruptError,
+    PinSnapshotEncodeError,
+    PinSnapshotError,
+    PinSnapshotUnsupportedVersionError,
+    load_pin_store,
+    save_pin_store,
 )
 from .pin import (
     DAY,
@@ -92,6 +102,7 @@ from .suite import (
 __all__ = [
     "nego",
     "offer",
+    "persist",
     "pin",
     "suite",
     "expected",
@@ -113,6 +124,13 @@ __all__ = [
     "MinPqLevelOutOfRange",
     "PICR_VERSION",
     "MAX_SUITES",
+    "PIN_SNAPSHOT_VERSION",
+    "PinSnapshotError",
+    "PinSnapshotEncodeError",
+    "PinSnapshotCorruptError",
+    "PinSnapshotUnsupportedVersionError",
+    "save_pin_store",
+    "load_pin_store",
     "PinPolicy",
     "PinStore",
     "Pin",
