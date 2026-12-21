@@ -4,13 +4,18 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
+import { crc32 } from "node:zlib";
 
 import {
   GROUP,
+  MAX_KEY_BYTES,
+  MAX_SNAPSHOT_BYTES,
   PIN_SNAPSHOT_VERSION,
   PinSnapshotCorruptError,
   PinSnapshotEncodeError,
   PinSnapshotNotFoundError,
+  PinSnapshotNotRegularFileError,
+  PinSnapshotTooLargeError,
   PinSnapshotUnsupportedVersionError,
   PinStore,
   defaultPinPolicy,
@@ -19,9 +24,31 @@ import {
 } from "../src/index.ts";
 import type { Pin, PinPolicy } from "../src/index.ts";
 
-const REFERENCE_SNAPSHOT_HEX =
-  "5049435250494e530100000002000000000000000600000000000000706565722d610301640000000000000001ec11" +
-  "0600000000000000706565722d6201005a0000000000000000";
+const vectors = JSON.parse(fs.readFileSync(
+  new URL("../../../tests/vectors/pin_snapshot.json", import.meta.url),
+  "utf8",
+)) as {
+  positive: Array<{ name: string; hex: string }>;
+};
+const referenceVector = vectors.positive.find((entry) => entry.name === "old-72-byte-reference");
+if (referenceVector === undefined) {
+  throw new Error("old-72-byte-reference vector is missing");
+}
+const REFERENCE_SNAPSHOT = Buffer.from(referenceVector.hex, "hex");
+
+function withChecksum(body: Buffer): Buffer {
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32LE(crc32(body), 0);
+  return Buffer.concat([body, checksum]);
+}
+
+function bodyWithoutChecksum(snapshot: Buffer): Buffer {
+  return snapshot.subarray(0, snapshot.length - 4);
+}
+
+function rewriteChecksum(snapshot: Buffer): Buffer {
+  return withChecksum(bodyWithoutChecksum(snapshot));
+}
 
 function snapshotPolicy(capacity: number): PinPolicy {
   return { ...defaultPinPolicy(), capacity };
@@ -103,12 +130,12 @@ function recordBytes(
 function snapshotBytes(records: Buffer[], count?: bigint): Buffer {
   const version = Buffer.alloc(4);
   version.writeUInt32LE(PIN_SNAPSHOT_VERSION, 0);
-  return Buffer.concat([
+  return withChecksum(Buffer.concat([
     Buffer.from("PICRPINS", "ascii"),
     version,
     u64(count ?? BigInt(records.length)),
     ...records,
-  ]);
+  ]));
 }
 
 function validRecordA(): Buffer {
@@ -125,19 +152,84 @@ test("pin snapshot round trip matches the shared binary schema", (t) => {
   const store = seedStore(100n, 90n);
 
   savePinStore(pathName, store);
-  assert.equal(fs.readFileSync(pathName).toString("hex"), REFERENCE_SNAPSHOT_HEX);
+  assert.deepEqual(fs.readFileSync(pathName), REFERENCE_SNAPSHOT);
 
   const loaded = loadPinStore(pathName, snapshotPolicy(10), 200n);
   assert.deepEqual(loaded.export(), store.export());
   requireNoTempFiles(dir);
 });
 
-test("pin snapshot file is restrictive mode 0600", (t) => {
+test("pin snapshot file is restrictive mode 0600 and overwrite replaces mode", (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
   savePinStore(pathName, seedStore(100n, 90n));
-  const mode = fs.statSync(pathName).mode & 0o777;
-  assert.equal(mode, 0o600);
+  assert.equal(fs.statSync(pathName).mode & 0o777, 0o600);
+
+  fs.chmodSync(pathName, 0o644);
+  savePinStore(pathName, seedStore(150n, 140n));
+  assert.equal(fs.statSync(pathName).mode & 0o777, 0o600);
+});
+
+test("pin snapshot save replaces a symlink target itself", (t) => {
+  if (process.platform === "win32") {
+    t.skip("Unix symlink semantics are required");
+    return;
+  }
+  const dir = tempDir(t);
+  const elsewhere = path.join(dir, "elsewhere.bin");
+  const pathName = path.join(dir, "pins.bin");
+  fs.writeFileSync(elsewhere, "keep", { mode: 0o600 });
+  fs.symlinkSync(elsewhere, pathName);
+
+  savePinStore(pathName, seedStore(100n, 90n));
+  assert.equal(fs.lstatSync(pathName).isSymbolicLink(), false);
+  assert.equal(fs.statSync(pathName).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(elsewhere, "utf8"), "keep");
+});
+
+test("non-regular pin snapshot is rejected before reading", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  fs.mkdirSync(pathName);
+  assert.throws(
+    () => loadPinStore(pathName, snapshotPolicy(10), 200n),
+    (error: unknown) => error instanceof PinSnapshotNotRegularFileError &&
+      error.reason === "not_regular_file" &&
+      error.path === pathName,
+  );
+});
+
+test("oversize pin snapshot is rejected from open-handle metadata", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  fs.closeSync(fs.openSync(pathName, "w"));
+  fs.truncateSync(pathName, MAX_SNAPSHOT_BYTES + 1);
+  assert.throws(
+    () => loadPinStore(pathName, snapshotPolicy(10), 200n),
+    (error: unknown) => error instanceof PinSnapshotTooLargeError &&
+      error.reason === "too_large" &&
+      error.path === pathName,
+  );
+});
+
+test("overlong peer key is rejected on encode without creating a file", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  const store = new PinStore(snapshotPolicy(10));
+  assert.equal(store.restore("x".repeat(MAX_KEY_BYTES + 1), {
+    level: 1,
+    binding: false,
+    lastRefreshed: 100n,
+    lastSuite: null,
+  }, 200n), true);
+
+  assert.throws(
+    () => savePinStore(pathName, store),
+    (error: unknown) => error instanceof PinSnapshotEncodeError &&
+      error.reason === "key_too_long" &&
+      error.path === pathName,
+  );
+  assert.equal(fs.existsSync(pathName), false);
 });
 
 test("missing pin snapshot is a distinct not-found error", (t) => {
@@ -153,7 +245,7 @@ test("missing pin snapshot is a distinct not-found error", (t) => {
 test("corrupt truncated malformed and adversarial snapshots are rejected", (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
-  const valid = Buffer.from(REFERENCE_SNAPSHOT_HEX, "hex");
+  const valid = Buffer.from(REFERENCE_SNAPSHOT);
 
   writeSnapshot(pathName, Buffer.from("not a pin snapshot", "utf8"));
   corruptError(pathName);
@@ -165,10 +257,10 @@ test("corrupt truncated malformed and adversarial snapshots are rejected", (t) =
 
   const badMagic = Buffer.from(valid);
   badMagic[0] ^= 1;
-  writeSnapshot(pathName, badMagic);
-  assert.match(corruptError(pathName).reason, /magic/);
+  writeSnapshot(pathName, rewriteChecksum(badMagic));
+  assert.match(corruptError(pathName).reason, /bad_magic/);
 
-  writeSnapshot(pathName, Buffer.concat([valid, Buffer.from([0])]));
+  writeSnapshot(pathName, withChecksum(Buffer.concat([bodyWithoutChecksum(valid), Buffer.from([0])])));
   assert.match(corruptError(pathName).reason, /trailing/);
 
   writeSnapshot(pathName, valid);
@@ -178,37 +270,32 @@ test("corrupt truncated malformed and adversarial snapshots are rejected", (t) =
     {
       name: "invalid utf8 key",
       data: snapshotBytes([recordBytes(Buffer.from([0xff]), { level: 1, binding: 0, refreshed: 90n, suite: null })]),
-      reason: /UTF-8/,
+      reason: /invalid_utf8/,
     },
     {
       name: "nonboolean binding",
       data: snapshotBytes([recordBytes("peer-a", { level: 1, binding: 2, refreshed: 90n, suite: null })]),
-      reason: /boolean/,
+      reason: /binding_not_boolean/,
     },
     {
       name: "invalid suite tag",
       data: snapshotBytes([recordBytes("peer-a", { level: 1, binding: 0, refreshed: 90n, suite: null, suiteTag: 9 })]),
-      reason: /suite tag/,
+      reason: /invalid_suite_tag/,
     },
     {
       name: "level above maximum",
       data: snapshotBytes([recordBytes("peer-a", { level: 6, binding: 0, refreshed: 90n, suite: null })]),
-      reason: /maximum/,
+      reason: /level_above_maximum/,
     },
     {
       name: "pin without evidence",
       data: snapshotBytes([recordBytes("peer-a", { level: 0, binding: 0, refreshed: 90n, suite: null })]),
-      reason: /no evidence/,
-    },
-    {
-      name: "future refresh",
-      data: snapshotBytes([recordBytes("peer-a", { level: 1, binding: 0, refreshed: 201n, suite: null })]),
-      reason: /future/,
+      reason: /no_evidence/,
     },
     {
       name: "duplicate peer key",
       data: snapshotBytes([validRecordA(), validRecordA()]),
-      reason: /duplicated/,
+      reason: /unsorted/,
     },
     {
       name: "count above input size",
@@ -225,19 +312,19 @@ test("corrupt truncated malformed and adversarial snapshots are rejected", (t) =
 
   const longKey = Buffer.from(valid);
   longKey.writeBigUInt64LE(999n, 20);
-  writeSnapshot(pathName, longKey);
-  assert.match(corruptError(pathName).reason, /peer key truncated/);
+  writeSnapshot(pathName, rewriteChecksum(longKey));
+  assert.match(corruptError(pathName).reason, /truncated/);
 });
 
 test("wrong pin snapshot version is distinct", (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
-  const invalid = Buffer.from(REFERENCE_SNAPSHOT_HEX, "hex");
+  const invalid = Buffer.from(REFERENCE_SNAPSHOT);
   invalid[8] = 99;
   invalid[9] = 0;
   invalid[10] = 0;
   invalid[11] = 0;
-  writeSnapshot(pathName, invalid);
+  writeSnapshot(pathName, rewriteChecksum(invalid));
 
   assert.throws(
     () => loadPinStore(pathName, snapshotPolicy(10), 200n),
