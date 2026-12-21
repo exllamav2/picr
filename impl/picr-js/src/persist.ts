@@ -411,6 +411,13 @@ function writeAtomic(target: string, data: Buffer): void {
 }
 
 function readCappedRegularFile(target: string): Buffer {
+  // Opening a FIFO for reading blocks until a writer appears, so the
+  // handle check below would never run. Reject what is already known not to
+  // be a regular file first. The check on the open handle stays
+  // authoritative.
+  if (!fs.statSync(target).isFile()) {
+    throw new PinSnapshotNotRegularFileError(target);
+  }
   const file = fs.openSync(target, "r");
   try {
     const metadata = fs.fstatSync(file);

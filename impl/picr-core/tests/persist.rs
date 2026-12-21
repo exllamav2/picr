@@ -320,6 +320,29 @@ fn non_regular_snapshot_file_is_rejected_before_reading() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn fifo_snapshot_path_is_rejected_without_blocking() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success());
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let target = path.clone();
+    thread::spawn(move || sender.send(load_error(&target, 10)));
+    match receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("loading a FIFO must not block")
+    {
+        PinStoreLoadError::NotRegularFile { path: got } => assert_eq!(got, path),
+        other => panic!("FIFO error = {other:?}"),
+    }
+}
+
 #[test]
 fn oversize_snapshot_file_is_rejected_from_open_handle_metadata() {
     let dir = TestDir::new();

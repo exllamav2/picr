@@ -471,6 +471,15 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn read_regular_file(path: &Path) -> Result<Vec<u8>, PinStoreLoadError> {
+    // Opening a FIFO for reading blocks until a writer appears, so the
+    // handle check below would never run. Reject what is already known not
+    // to be a regular file first. The check on the open handle stays
+    // authoritative, and a stat failure is left for the open to report.
+    if fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(PinStoreLoadError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
+    }
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {

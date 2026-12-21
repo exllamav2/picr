@@ -319,6 +319,13 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 }
 
 func readPinSnapshotFile(path string) ([]byte, error) {
+	// Opening a FIFO for reading blocks until a writer appears, so the
+	// handle check below would never run. Reject what is already known not
+	// to be a regular file first. The check on the open handle stays
+	// authoritative, and a stat failure is left for the open to report.
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, &PinSnapshotNotRegularFileError{Path: path}
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err

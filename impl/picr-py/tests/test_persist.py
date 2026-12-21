@@ -188,6 +188,27 @@ class PinSnapshotTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "not_regular_file")
         self.assertEqual(caught.exception.path, str(path))
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_fifo_snapshot_path_is_rejected_without_blocking(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        os.mkfifo(path)
+        errors = []
+
+        def load() -> None:
+            try:
+                picr.load_pin_store(path, snapshot_policy(10), 200)
+            except Exception as exc:  # noqa: BLE001 - reported below
+                errors.append(exc)
+
+        thread = threading.Thread(target=load, daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "loading a FIFO blocked")
+        self.assertEqual(
+            [type(error) for error in errors],
+            [picr.PinSnapshotNotRegularFileError],
+        )
+
     def test_oversize_snapshot_is_rejected_from_open_handle_metadata(self) -> None:
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"

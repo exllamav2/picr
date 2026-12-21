@@ -298,7 +298,10 @@ def _write_atomic(target: str, data: bytes) -> None:
 
     fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{base}.tmp-")
     try:
-        os.fchmod(fd, 0o600)
+        # mkstemp already creates the file owner-only. os.fchmod is missing
+        # on Windows before Python 3.13.
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
         fileobj = os.fdopen(fd, "wb")
         fd = -1
         with fileobj as file:
@@ -344,7 +347,15 @@ def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
 
 
 def _read_capped_regular_file(target: str) -> bytes:
-    fd = os.open(target, os.O_RDONLY)
+    # Opening a FIFO for reading blocks until a writer appears, so the
+    # handle check below would never run. Reject what is already known not to
+    # be a regular file first. The check on the open handle stays
+    # authoritative.
+    if not stat.S_ISREG(os.stat(target).st_mode):
+        raise PinSnapshotNotRegularFileError(target)
+    # O_BINARY exists only on Windows, where a descriptor is otherwise opened
+    # in text mode and would alter the snapshot bytes.
+    fd = os.open(target, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     try:
         metadata = os.fstat(fd)
         if not stat.S_ISREG(metadata.st_mode):

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -197,6 +198,26 @@ test("non-regular pin snapshot is rejected before reading", (t) => {
       error.reason === "not_regular_file" &&
       error.path === pathName,
   );
+});
+
+test("FIFO pin snapshot path is rejected without blocking", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const pathName = path.join(tempDir(t), "pins.bin");
+  execFileSync("mkfifo", [pathName]);
+  // A blocked synchronous open cannot be interrupted in this process, so
+  // the load runs in a child that can be killed.
+  const entry = new URL("../src/index.ts", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { defaultPinPolicy, loadPinStore } from ${JSON.stringify(entry)};
+    try {
+      loadPinStore(${JSON.stringify(pathName)}, defaultPinPolicy(), 200n);
+    } catch (error) {
+      console.log(error.name);
+    }
+  `], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  assert.equal(child.error, undefined, "loading a FIFO blocked");
+  assert.equal(child.stdout.trim(), "PinSnapshotNotRegularFileError", child.stderr);
 });
 
 test("oversize pin snapshot is rejected from open-handle metadata", (t) => {
