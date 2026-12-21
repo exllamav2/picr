@@ -90,10 +90,12 @@ pub struct DialAdvice {
 ///
 /// `accepted` and `refused` count sessions. Each finding field counts
 /// finding events, so one session can increase several fields.
-/// `transport_unobserved` counts unobservable sessions that were accepted
-/// without touching the learned record. Stats are not audit events and are
-/// never dropped; counting never changes a verdict.
+/// `transport_unobserved` counts sessions whose transport could not report a
+/// suite, whether they were accepted or refused; such a session never touches
+/// the learned record. Stats are not audit events and are never dropped;
+/// counting never changes a verdict.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GuardStats {
     pub accepted: u64,
     pub refused: u64,

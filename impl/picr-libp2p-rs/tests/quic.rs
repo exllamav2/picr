@@ -6,6 +6,13 @@ use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity};
 use picr_core::{Action, EventKind, Finding, PinPolicy};
 use picr_libp2p::{GuardStats, PicrHandle, quic_transport};
 
+/// `GuardStats` is non-exhaustive, so tests set fields on a default value.
+fn guard_stats(set: impl FnOnce(&mut GuardStats)) -> GuardStats {
+    let mut stats = GuardStats::default();
+    set(&mut stats);
+    stats
+}
+
 type TestSwarm = Swarm<dummy::Behaviour>;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -174,13 +181,12 @@ async fn default_static_pin_refuses_quic_before_registration() {
     assert_suite_unknown(&events, &listener_peer);
     assert_eq!(
         dialer_handle.stats(),
-        GuardStats {
-            refused: 1,
-            below_static_pin: 1,
-            suite_unknown: 1,
-            transport_unobserved: 1,
-            ..GuardStats::default()
-        }
+        guard_stats(|stats| {
+            stats.refused = 1;
+            stats.below_static_pin = 1;
+            stats.suite_unknown = 1;
+            stats.transport_unobserved = 1;
+        })
     );
 }
 
@@ -247,12 +253,11 @@ async fn default_floor_zero_accepts_and_logs_unknown() {
     assert_suite_unknown(&dialer_events, &listener_peer);
     assert_transport_unobserved(&listener_events, &dialer_peer);
     assert_transport_unobserved(&dialer_events, &listener_peer);
-    let expected = GuardStats {
-        accepted: 1,
-        suite_unknown: 1,
-        transport_unobserved: 1,
-        ..GuardStats::default()
-    };
+    let expected = guard_stats(|stats| {
+        stats.accepted = 1;
+        stats.suite_unknown = 1;
+        stats.transport_unobserved = 1;
+    });
     assert_eq!(listener_handle.stats(), expected);
     assert_eq!(dialer_handle.stats(), expected);
 }

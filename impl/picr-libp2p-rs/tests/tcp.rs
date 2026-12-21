@@ -8,6 +8,13 @@ use picr_libp2p::{
     GuardStats, PicrHandle, ProtocolSuite, default_protocol_suite, noise_config, tls_config,
 };
 
+/// `GuardStats` is non-exhaustive, so tests set fields on a default value.
+fn guard_stats(set: impl FnOnce(&mut GuardStats)) -> GuardStats {
+    let mut stats = GuardStats::default();
+    set(&mut stats);
+    stats
+}
+
 type TestSwarm = Swarm<dummy::Behaviour>;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -178,17 +185,15 @@ async fn real_plain_noise_connects_but_cannot_pin() {
     );
     assert_eq!(
         listener_handle.stats(),
-        GuardStats {
-            accepted: 1,
-            ..GuardStats::default()
-        }
+        guard_stats(|stats| {
+            stats.accepted = 1;
+        })
     );
     assert_eq!(
         dialer_handle.stats(),
-        GuardStats {
-            accepted: 1,
-            ..GuardStats::default()
-        }
+        guard_stats(|stats| {
+            stats.accepted = 1;
+        })
     );
 }
 
@@ -344,11 +349,10 @@ async fn real_tls_hybrid_pin_makes_later_plain_noise_refuse() {
     assert_weakened_refusal(&dialer_handle, &listener_peer);
     assert_eq!(
         dialer_handle.stats(),
-        GuardStats {
-            accepted: 1,
-            refused: 1,
-            suite_weakened: 1,
-            ..GuardStats::default()
-        }
+        guard_stats(|stats| {
+            stats.accepted = 1;
+            stats.refused = 1;
+            stats.suite_weakened = 1;
+        })
     );
 }

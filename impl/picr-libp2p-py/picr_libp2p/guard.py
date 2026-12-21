@@ -89,8 +89,10 @@ class GuardStats:
 
     accepted and refused count sessions. Each finding field counts finding
     events, so one session can increase several fields. transport_unobserved
-    counts TransportUnobserved events. Stats are not audit events and are
-    never dropped; counting never changes a verdict.
+    counts authenticated sessions whose transport could not report a suite,
+    whether they were accepted or refused; such a session never touches the
+    learned record. Stats are not audit events and are never dropped;
+    counting never changes a verdict.
     """
 
     accepted: int = 0

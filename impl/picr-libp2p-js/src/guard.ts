@@ -30,8 +30,10 @@ export interface DialAdvice {
  *
  * `accepted` and `refused` count sessions. Each finding field counts
  * finding events, so one session can increase several fields.
- * `transportUnobserved` counts `TransportUnobserved` events. Stats are not
- * audit events and are never dropped; counting never changes a verdict.
+ * `transportUnobserved` counts sessions whose transport could not report a
+ * suite, whether they were accepted or refused; such a session never touches
+ * the learned record. Stats are not audit events and are never dropped;
+ * counting never changes a verdict.
  */
 export interface GuardStats {
   accepted: number;

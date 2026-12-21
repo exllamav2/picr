@@ -43,8 +43,9 @@ type DialAdvice struct {
 // GuardStats counts session verdicts and findings seen by a guard. Accepted
 // and Refused count sessions. Each finding field counts finding events, so
 // one session can increase several fields. TransportUnobserved counts
-// unobservable sessions that were accepted without touching the learned
-// record. Stats are not audit events and are never dropped.
+// sessions whose transport could not report a suite, whether they were
+// accepted or refused; such a session never touches the learned record.
+// Stats are not audit events and are never dropped.
 type GuardStats struct {
 	Accepted              uint64
 	Refused               uint64
