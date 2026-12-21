@@ -1,0 +1,418 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use picr_core::{Pin, PinPolicy, PinStore, PinStoreLoadError, group};
+
+static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        for attempt in 0..100 {
+            let counter = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "picr-core-persist-test-{}-{nanos}-{counter}-{attempt}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return TestDir(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("create test directory: {err}"),
+            }
+        }
+        panic!("could not allocate test directory")
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn policy(capacity: usize) -> PinPolicy {
+    PinPolicy {
+        capacity,
+        ..PinPolicy::default()
+    }
+}
+
+fn seed_store(refreshed_a: u64, refreshed_b: u64) -> PinStore<String> {
+    let mut store = PinStore::new(policy(10)).unwrap();
+    assert!(store.restore(
+        "peer-a".to_string(),
+        Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: refreshed_a,
+            last_suite: Some(group::X25519_MLKEM768),
+        },
+        200,
+    ));
+    assert!(store.restore(
+        "peer-b".to_string(),
+        Pin {
+            level: 1,
+            binding: false,
+            last_refreshed: refreshed_b,
+            last_suite: None,
+        },
+        200,
+    ));
+    store
+}
+
+fn pin_map(store: &PinStore<String>) -> BTreeMap<String, Pin> {
+    store
+        .iter()
+        .map(|(peer, pin)| (peer.clone(), *pin))
+        .collect()
+}
+
+fn assert_no_temp_files(dir: &Path) {
+    let names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.contains(".tmp-")),
+        "leftover temporary files in {names:?}"
+    );
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 0 {
+                crc >> 1
+            } else {
+                (crc >> 1) ^ 0xedb8_8320
+            };
+        }
+    }
+    !crc
+}
+
+fn replace_crc(bytes: &mut [u8]) {
+    let body_len = bytes.len() - 4;
+    let checksum = crc32(&bytes[..body_len]);
+    bytes[body_len..].copy_from_slice(&checksum.to_le_bytes());
+}
+
+type CorruptionCase = (&'static str, Box<dyn Fn(&mut [u8])>);
+
+fn load_error(path: &Path, capacity: usize) -> PinStoreLoadError {
+    match PinStore::<String>::load_from_file(path, policy(capacity), 200) {
+        Ok(_) => panic!("snapshot unexpectedly loaded"),
+        Err(err) => err,
+    }
+}
+
+#[test]
+fn file_snapshot_round_trip() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let store = seed_store(100, 90);
+
+    store.save_to_file(&path).unwrap();
+    let loaded = PinStore::<String>::load_from_file(&path, policy(10), 200).unwrap();
+
+    assert_eq!(pin_map(&loaded), pin_map(&store));
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn missing_file_is_distinct() {
+    let dir = TestDir::new();
+    let path = dir.path().join("missing.bin");
+
+    match load_error(&path, 10) {
+        PinStoreLoadError::NotFound { path: got, .. } => assert_eq!(got, path),
+        other => panic!("missing file error = {other:?}"),
+    }
+}
+
+#[test]
+fn corrupt_truncated_and_malformed_snapshots_are_rejected() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    let valid = fs::read(&path).unwrap();
+
+    fs::write(&path, b"not a pin snapshot").unwrap();
+    assert!(matches!(
+        load_error(&path, 10),
+        PinStoreLoadError::Corrupt { .. }
+    ));
+
+    for len in 0..valid.len() {
+        fs::write(&path, &valid[..len]).unwrap();
+        assert!(
+            matches!(load_error(&path, 10), PinStoreLoadError::Corrupt { .. }),
+            "truncated length {len} was accepted"
+        );
+    }
+
+    let cases: Vec<CorruptionCase> = vec![
+        ("bad magic", Box::new(|bytes| bytes[0] ^= 1)),
+        (
+            "invalid utf8 key",
+            Box::new(|bytes| {
+                bytes[28] = 0xff;
+            }),
+        ),
+        (
+            "nonboolean binding",
+            Box::new(|bytes| {
+                bytes[35] = 2;
+            }),
+        ),
+        (
+            "invalid suite tag",
+            Box::new(|bytes| {
+                bytes[44] = 9;
+            }),
+        ),
+        (
+            "pin level above maximum",
+            Box::new(|bytes| {
+                bytes[34] = 6;
+            }),
+        ),
+    ];
+    for (name, corrupt) in cases {
+        let mut bytes = valid.clone();
+        corrupt(&mut bytes);
+        fs::write(&path, bytes).unwrap();
+        assert!(
+            matches!(load_error(&path, 10), PinStoreLoadError::Corrupt { .. }),
+            "{name} was accepted"
+        );
+    }
+
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    fs::write(&path, trailing).unwrap();
+    assert!(matches!(
+        load_error(&path, 10),
+        PinStoreLoadError::Corrupt { .. }
+    ));
+
+    fs::write(&path, &valid).unwrap();
+    assert!(matches!(
+        load_error(&path, 1),
+        PinStoreLoadError::Corrupt { .. }
+    ));
+}
+
+#[test]
+fn wrong_snapshot_version_is_rejected() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[8..12].copy_from_slice(&99u32.to_le_bytes());
+    replace_crc(&mut bytes);
+    fs::write(&path, bytes).unwrap();
+
+    match load_error(&path, 10) {
+        PinStoreLoadError::UnsupportedVersion { version, .. } => assert_eq!(version, 99),
+        other => panic!("wrong-version error = {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_save_preserves_existing_snapshot_and_cleans_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    let mut permissions = fs::metadata(dir.path()).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(dir.path(), permissions).unwrap();
+    let result = seed_store(150, 140).save_to_file(&path);
+    let mut permissions = fs::metadata(dir.path()).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(dir.path(), permissions).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn failed_rename_cleans_temp_file() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("occupied"), b"keep").unwrap();
+
+    assert!(seed_store(100, 90).save_to_file(&path).is_err());
+    assert!(path.is_dir());
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn successful_overwrite_replaces_snapshot() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    let newer = seed_store(150, 140);
+    newer.save_to_file(&path).unwrap();
+
+    let loaded = PinStore::<String>::load_from_file(&path, policy(10), 200).unwrap();
+    assert_eq!(pin_map(&loaded), pin_map(&newer));
+    assert_no_temp_files(dir.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_file_is_created_owner_only_and_overwrite_replaces_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&path, permissions).unwrap();
+    seed_store(150, 140).save_to_file(&path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn non_regular_snapshot_file_is_rejected_before_reading() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    fs::create_dir(&path).unwrap();
+
+    match load_error(&path, 10) {
+        PinStoreLoadError::NotRegularFile { path: got } => assert_eq!(got, path),
+        other => panic!("non-regular-file error = {other:?}"),
+    }
+}
+
+#[test]
+fn oversize_snapshot_file_is_rejected_from_open_handle_metadata() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(picr_core::MAX_SNAPSHOT_BYTES + 1).unwrap();
+    drop(file);
+
+    match load_error(&path, 10) {
+        PinStoreLoadError::TooLarge { size, .. } => {
+            assert_eq!(size, picr_core::MAX_SNAPSHOT_BYTES + 1)
+        }
+        other => panic!("too-large error = {other:?}"),
+    }
+}
+
+#[test]
+fn overlong_key_is_rejected_on_encode() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let mut store = PinStore::new(policy(10)).unwrap();
+    assert!(store.restore(
+        "x".repeat(picr_core::MAX_KEY_BYTES as usize + 1),
+        Pin {
+            level: 1,
+            binding: false,
+            last_refreshed: 100,
+            last_suite: None,
+        },
+        200,
+    ));
+
+    let err = store.save_to_file(&path).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(matches!(
+        err.get_ref()
+            .and_then(|source| source.downcast_ref::<picr_core::PinStoreEncodeError>()),
+        Some(picr_core::PinStoreEncodeError::KeyTooLong { .. })
+    ));
+    assert!(!path.exists());
+}
+
+#[test]
+fn concurrent_save_and_load_reads_complete_snapshots() {
+    let dir = TestDir::new();
+    let path = Arc::new(dir.path().join("pins.bin"));
+    let first = Arc::new(seed_store(100, 90));
+    let second = Arc::new(seed_store(150, 140));
+    first.save_to_file(path.as_ref()).unwrap();
+    let first_pins = pin_map(&first);
+    let second_pins = pin_map(&second);
+    let done = Arc::new(AtomicBool::new(false));
+
+    let mut writers = Vec::new();
+    for index in 0..4 {
+        let path = Arc::clone(&path);
+        let first = Arc::clone(&first);
+        let second = Arc::clone(&second);
+        writers.push(thread::spawn(move || {
+            for round in 0..20 {
+                let store = if (index + round) % 2 == 0 {
+                    &first
+                } else {
+                    &second
+                };
+                store.save_to_file(path.as_ref()).unwrap();
+            }
+        }));
+    }
+
+    let reader = {
+        let path = Arc::clone(&path);
+        let done = Arc::clone(&done);
+        thread::spawn(move || {
+            while !done.load(Ordering::Acquire) {
+                let loaded =
+                    PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
+                let pins = pin_map(&loaded);
+                assert!(
+                    pins == first_pins || pins == second_pins,
+                    "reader observed a torn snapshot"
+                );
+            }
+        })
+    };
+
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    done.store(true, Ordering::Release);
+    reader.join().unwrap();
+
+    let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
+    assert!(pin_map(&loaded) == pin_map(&first) || pin_map(&loaded) == pin_map(&second));
+    assert_no_temp_files(dir.path());
+}
