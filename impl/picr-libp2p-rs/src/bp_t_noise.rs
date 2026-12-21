@@ -312,6 +312,33 @@ mod tests {
         }
     }
 
+    fn carrier_error(value: &Value) -> OfferCarrierError {
+        let carrier = &value["carrier_error"];
+        match carrier["kind"].as_str().expect("carrier error kind") {
+            "InvalidFieldNumber" => OfferCarrierError::InvalidFieldNumber(
+                carrier["number"].as_u64().expect("field number"),
+            ),
+            "UnsupportedWireType" => {
+                OfferCarrierError::UnsupportedWireType(carrier["wire"].as_u64().expect("wire"))
+            }
+            "WrongExtensionsWireType" => {
+                OfferCarrierError::WrongExtensionsWireType(carrier["wire"].as_u64().expect("wire"))
+            }
+            "WrongOfferWireType" => {
+                OfferCarrierError::WrongOfferWireType(carrier["wire"].as_u64().expect("wire"))
+            }
+            "DuplicateOffer" => OfferCarrierError::DuplicateOffer,
+            "TruncatedVarint" => OfferCarrierError::TruncatedVarint,
+            "NonMinimalVarint" => OfferCarrierError::NonMinimalVarint,
+            "VarintOverflow" => OfferCarrierError::VarintOverflow,
+            "TruncatedFixed64" => OfferCarrierError::TruncatedFixed64,
+            "TruncatedFixed32" => OfferCarrierError::TruncatedFixed32,
+            "LengthExceedsInput" => OfferCarrierError::LengthExceedsInput,
+            "InvalidOffer" => OfferCarrierError::InvalidOffer(offer_error(&value["offer_error"])),
+            other => panic!("unknown carrier error kind {other}"),
+        }
+    }
+
     fn nego_error(value: &Value) -> NegoError {
         match value["kind"].as_str().expect("negotiation error kind") {
             "NoMutualSuite" => NegoError::NoMutualSuite,
@@ -359,12 +386,14 @@ mod tests {
                 "absent" => assert_eq!(got, Ok(None), "{name}"),
                 "malformed" => {
                     let error = got.unwrap_err();
-                    if let Some(expected) = case["expect"].get("offer_error") {
-                        assert_eq!(
-                            error,
-                            OfferCarrierError::InvalidOffer(offer_error(expected)),
-                            "{name}"
-                        );
+                    if case["expect"].get("carrier_error").is_none() {
+                        panic!("{name}: malformed case lacks carrier_error");
+                    }
+                    assert_eq!(error, carrier_error(&case["expect"]), "{name}");
+                    let is_invalid_offer =
+                        case["expect"]["carrier_error"]["kind"] == "InvalidOffer";
+                    if !is_invalid_offer && case["expect"].get("offer_error").is_some() {
+                        panic!("{name}: non-InvalidOffer case carries offer_error");
                     }
                 }
                 other => panic!("{name}: unknown decode outcome {other}"),

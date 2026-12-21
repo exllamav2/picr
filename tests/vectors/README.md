@@ -107,9 +107,16 @@ lowercase hex, with no `0x` prefix. `expect.outcome` is one of:
 - `absent`: no `picr_offer` is present. This is the `BindingAbsent`
   state, not an error.
 - `malformed`: the carrier or offer is present but invalid and must be
-  rejected. When rejection comes from the offer itself,
-  `expect.offer_error` uses the same exact `OfferError` object schema as
-  `offer.json`; framing failures carry no `offer_error`.
+  rejected. `expect.carrier_error` is required and names the exact outer
+  carrier error kind. Its `kind` is one of `InvalidFieldNumber`,
+  `UnsupportedWireType`, `WrongExtensionsWireType`, `WrongOfferWireType`,
+  `DuplicateOffer`, `TruncatedVarint`, `NonMinimalVarint`,
+  `VarintOverflow`, `TruncatedFixed64`, `TruncatedFixed32`,
+  `LengthExceedsInput`, or `InvalidOffer`. `InvalidFieldNumber` also
+  carries `number`; the three wire-type errors also carry `wire`. When
+  the kind is `InvalidOffer`, `expect.offer_error` is required and uses
+  the same exact `OfferError` object schema as `offer.json`; pure framing
+  failures carry no `offer_error`.
 
 Each `verify` case checks the role-aware binding verification helper
 against the standard registry. It has `name`, `role` (`"initiator"` or

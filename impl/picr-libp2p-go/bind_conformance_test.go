@@ -30,10 +30,17 @@ type bpTNoiseDecodeCase struct {
 }
 
 type bpTNoiseDecodeWant struct {
-	Outcome      string                  `json:"outcome"`
-	Offer        *bpTNoiseOffer          `json:"offer"`
-	CanonicalHex string                  `json:"canonical_hex"`
-	OfferError   *bpTNoiseOfferErrorWant `json:"offer_error"`
+	Outcome      string                    `json:"outcome"`
+	Offer        *bpTNoiseOffer            `json:"offer"`
+	CanonicalHex string                    `json:"canonical_hex"`
+	CarrierError *bpTNoiseCarrierErrorWant `json:"carrier_error"`
+	OfferError   *bpTNoiseOfferErrorWant   `json:"offer_error"`
+}
+
+type bpTNoiseCarrierErrorWant struct {
+	Kind   string  `json:"kind"`
+	Number *uint64 `json:"number"`
+	Wire   *uint64 `json:"wire"`
 }
 
 type bpTNoiseOffer struct {
@@ -137,10 +144,99 @@ func bpTNegoOffer(t *testing.T, value bpTNoiseNegoOffer) picr.Offer {
 	return picr.NewOffer(value.MinPQLevel, bpTSuites(t, value.Suites))
 }
 
+func assertBPNoiseCarrierError(t *testing.T, err error, want *bpTNoiseCarrierErrorWant) {
+	t.Helper()
+	if want == nil {
+		t.Fatal("malformed case lacks expected carrier error")
+	}
+	requireNumber := func() uint64 {
+		t.Helper()
+		if want.Number == nil {
+			t.Fatalf("carrier error kind %s lacks number", want.Kind)
+		}
+		return *want.Number
+	}
+	requireWire := func() uint64 {
+		t.Helper()
+		if want.Wire == nil {
+			t.Fatalf("carrier error kind %s lacks wire", want.Kind)
+		}
+		return *want.Wire
+	}
+	switch want.Kind {
+	case "InvalidFieldNumber":
+		number := requireNumber()
+		var target *OfferCarrierInvalidFieldNumberError
+		if !errors.As(err, &target) || target.Number != number {
+			t.Fatalf("error %v does not carry InvalidFieldNumber(%d)", err, number)
+		}
+	case "UnsupportedWireType":
+		wire := requireWire()
+		var target *OfferCarrierUnsupportedWireTypeError
+		if !errors.As(err, &target) || target.Wire != wire {
+			t.Fatalf("error %v does not carry UnsupportedWireType(%d)", err, wire)
+		}
+	case "WrongExtensionsWireType":
+		wire := requireWire()
+		var target *OfferCarrierWrongExtensionsWireTypeError
+		if !errors.As(err, &target) || target.Wire != wire {
+			t.Fatalf("error %v does not carry WrongExtensionsWireType(%d)", err, wire)
+		}
+	case "WrongOfferWireType":
+		wire := requireWire()
+		var target *OfferCarrierWrongOfferWireTypeError
+		if !errors.As(err, &target) || target.Wire != wire {
+			t.Fatalf("error %v does not carry WrongOfferWireType(%d)", err, wire)
+		}
+	case "DuplicateOffer":
+		var target *OfferCarrierDuplicateOfferError
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry DuplicateOffer", err)
+		}
+	case "TruncatedVarint":
+		var target *OfferCarrierTruncatedVarintError
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry TruncatedVarint", err)
+		}
+	case "NonMinimalVarint":
+		var target *OfferCarrierNonMinimalVarintError
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry NonMinimalVarint", err)
+		}
+	case "VarintOverflow":
+		var target *OfferCarrierVarintOverflowError
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry VarintOverflow", err)
+		}
+	case "TruncatedFixed64":
+		var target *OfferCarrierTruncatedFixed64Error
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry TruncatedFixed64", err)
+		}
+	case "TruncatedFixed32":
+		var target *OfferCarrierTruncatedFixed32Error
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry TruncatedFixed32", err)
+		}
+	case "LengthExceedsInput":
+		var target *OfferCarrierLengthExceedsInputError
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry LengthExceedsInput", err)
+		}
+	case "InvalidOffer":
+		var target *OfferCarrierInvalidOfferError
+		if !errors.As(err, &target) {
+			t.Fatalf("error %v does not carry InvalidOffer", err)
+		}
+	default:
+		t.Fatalf("unknown carrier error kind %q", want.Kind)
+	}
+}
+
 func assertBPNoiseOfferError(t *testing.T, err error, want *bpTNoiseOfferErrorWant) {
 	t.Helper()
 	if want == nil {
-		return
+		t.Fatal("InvalidOffer malformed case lacks expected offer error")
 	}
 	switch want.Kind {
 	case "Truncated":
@@ -279,7 +375,12 @@ func TestSharedBPNoiseCarrierConformance(t *testing.T) {
 				if !errors.Is(err, ErrOfferCarrierMalformed) {
 					t.Fatalf("decode error %v does not wrap ErrOfferCarrierMalformed", err)
 				}
-				assertBPNoiseOfferError(t, err, tc.Expect.OfferError)
+				assertBPNoiseCarrierError(t, err, tc.Expect.CarrierError)
+				if tc.Expect.CarrierError != nil && tc.Expect.CarrierError.Kind == "InvalidOffer" {
+					assertBPNoiseOfferError(t, err, tc.Expect.OfferError)
+				} else if tc.Expect.OfferError != nil {
+					t.Fatalf("carrier error kind %s must not carry offer_error", tc.Expect.CarrierError.Kind)
+				}
 			default:
 				t.Fatalf("unknown decode outcome %q", tc.Expect.Outcome)
 			}

@@ -266,7 +266,8 @@ boundaries, malformed framing and offer cases, and role-aware verify
 cases are now machine-readable in `tests/vectors/bp_t_noise.json`. The
 Go codec/verifier and the experimental Rust codec/verifier both load
 that file and must agree byte-for-byte on valid carriers and exactly on
-the recorded absent, malformed and verify outcomes.
+every recorded absent outcome, carrier error, offer error and verify
+outcome.
 
 The transcripts show only the extension bytes. A real
 `NoiseHandshakePayload` also contains `identity_key` (field 1) and
