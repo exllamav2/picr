@@ -36,6 +36,8 @@ var (
 
 	ErrPinSnapshotCorrupt            = errors.New("pin snapshot corrupt")
 	ErrPinSnapshotUnsupportedVersion = errors.New("unsupported pin snapshot version")
+	ErrPinSnapshotNotRegularFile     = errors.New("pin snapshot is not a regular file")
+	ErrPinSnapshotTooLarge           = errors.New("pin snapshot is too large")
 )
 
 // RegistryDuplicateSuiteError is returned when a registry table lists a
@@ -327,6 +329,35 @@ func (e *PinSnapshotUnsupportedVersionError) Error() string {
 
 func (e *PinSnapshotUnsupportedVersionError) Is(target error) bool {
 	return target == ErrPinSnapshotUnsupportedVersion
+}
+
+// PinSnapshotNotRegularFileError reports a snapshot path that resolves to
+// something other than a regular file when inspected through its open handle.
+type PinSnapshotNotRegularFileError struct {
+	Path string
+}
+
+func (e *PinSnapshotNotRegularFileError) Error() string {
+	return "pin snapshot " + e.Path + " is not a regular file"
+}
+
+func (e *PinSnapshotNotRegularFileError) Is(target error) bool {
+	return target == ErrPinSnapshotNotRegularFile
+}
+
+// PinSnapshotTooLargeError reports a snapshot or encoded snapshot above the
+// 64 MiB format cap.
+type PinSnapshotTooLargeError struct {
+	Path string
+	Size int64
+}
+
+func (e *PinSnapshotTooLargeError) Error() string {
+	return fmt.Sprintf("pin snapshot %s is %d bytes, above the %d byte cap", e.Path, e.Size, MaxPinSnapshotBytes)
+}
+
+func (e *PinSnapshotTooLargeError) Is(target error) bool {
+	return target == ErrPinSnapshotTooLarge
 }
 
 func errorString(err error) string {

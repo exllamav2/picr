@@ -1,7 +1,9 @@
 package picr
 
 import (
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -155,11 +157,6 @@ func TestPinSnapshotCorruptTruncatedAndMalformedRejected(t *testing.T) {
 		{"invalid suite tag", func(bytes []byte) { bytes[44] = 9 }},
 		{"pin level above maximum", func(bytes []byte) { bytes[34] = 6 }},
 		{"pin without evidence", func(bytes []byte) { bytes[34], bytes[35] = 0, 0 }},
-		{"future refresh", func(bytes []byte) {
-			for index, value := range []byte{201, 0, 0, 0, 0, 0, 0, 0} {
-				bytes[36+index] = value
-			}
-		}},
 	}
 	for _, test := range corruptions {
 		bytes := append([]byte(nil), valid...)
@@ -191,6 +188,8 @@ func TestPinSnapshotWrongVersionRejected(t *testing.T) {
 	}
 	bytes[8] = 99
 	bytes[9], bytes[10], bytes[11] = 0, 0, 0
+	bodyLen := len(bytes) - 4
+	binary.LittleEndian.PutUint32(bytes[bodyLen:], crc32.ChecksumIEEE(bytes[:bodyLen]))
 	writeSnapshotFile(t, path, bytes)
 
 	_, err = LoadPinStore(path, snapshotTestPolicy(10), 200)
@@ -277,6 +276,97 @@ func TestPinSnapshotSuccessfulOverwriteReplacesSnapshot(t *testing.T) {
 	}
 	requireSameSnapshotPins(t, loaded.Pins(), newer.Pins())
 	requireNoSnapshotTempFiles(t, dir)
+}
+
+func TestPinSnapshotFileIsOwnerOnlyAndOverwriteReplacesMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits are not meaningful on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("snapshot mode = %o, want 600", got)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePinStore(path, seedSnapshotStore(t, 150, 140)); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("overwritten snapshot mode = %o, want 600", got)
+	}
+}
+
+func TestPinSnapshotNonRegularFileRejectedBeforeReading(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins.bin")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if !errors.Is(err, ErrPinSnapshotNotRegularFile) {
+		t.Fatalf("non-regular-file error = %v, want ErrPinSnapshotNotRegularFile", err)
+	}
+}
+
+func TestPinSnapshotOversizeFileRejectedFromOpenHandleMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins.bin")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(MaxPinSnapshotBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if !errors.Is(err, ErrPinSnapshotTooLarge) {
+		t.Fatalf("too-large error = %v, want ErrPinSnapshotTooLarge", err)
+	}
+	var tooLarge *PinSnapshotTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != MaxPinSnapshotBytes+1 {
+		t.Fatalf("too-large payload = %#v, want size %d", tooLarge, MaxPinSnapshotBytes+1)
+	}
+}
+
+func TestPinSnapshotOverlongKeyRejectedOnEncode(t *testing.T) {
+	store, err := NewPinStore[string](snapshotTestPolicy(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.Restore(strings.Repeat("x", int(MaxPinSnapshotKeyBytes)+1), Pin{
+		Level:         1,
+		Binding:       false,
+		LastRefreshed: 100,
+	}, 200) {
+		t.Fatal("seed restore was rejected")
+	}
+	path := filepath.Join(t.TempDir(), "pins.bin")
+	err = SavePinStore(path, store)
+	if !errors.Is(err, ErrPinSnapshotCorrupt) {
+		t.Fatalf("overlong-key encode error = %v, want ErrPinSnapshotCorrupt", err)
+	}
+	var corrupt *PinSnapshotCorruptError
+	if !errors.As(err, &corrupt) || corrupt.Reason != "key_too_long" {
+		t.Fatalf("overlong-key encode payload = %#v, want key_too_long", corrupt)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("snapshot exists after rejected encode: stat err=%v", statErr)
+	}
 }
 
 func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {

@@ -2,9 +2,12 @@ package picr
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,20 +22,28 @@ import (
 //	record count      uint64le
 //	repeated records:
 //	  peer key length uint64le
-//	  peer key bytes  UTF-8
+//	  peer key bytes  UTF-8, at most 1024 bytes
 //	  level           uint8
 //	  binding         uint8 (0 or 1)
 //	  last_refreshed  uint64le
 //	  suite tag       uint8 (0 absent, 1 present)
 //	  suite           uint16le, only when the tag is 1
+//	crc32             uint32le, IEEE CRC-32 over every preceding byte
 //
-// Keys are written in lexicographic order.
+// Keys are written in strictly ascending UTF-8 byte order.
 const PinSnapshotVersion uint32 = 1
 
 const (
+	// MaxPinSnapshotBytes is the maximum accepted snapshot file size: 64 MiB.
+	MaxPinSnapshotBytes int64 = 64 * 1024 * 1024
+	// MaxPinSnapshotKeyBytes is the maximum accepted UTF-8 peer-key length.
+	MaxPinSnapshotKeyBytes uint64 = 1024
+
 	pinSnapshotMagic      = "PICRPINS"
 	pinSnapshotTagNoSuite = byte(0)
 	pinSnapshotTagSuite   = byte(1)
+	pinSnapshotHeaderLen  = 8 + 4 + 8
+	pinSnapshotCRCLen     = 4
 	pinSnapshotMinRecord  = 8 + 1 + 1 + 8 + 1
 )
 
@@ -46,11 +57,14 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 		if !utf8.ValidString(peer) {
 			return nil, fmt.Errorf("pin snapshot %s cannot encode peer key that is not valid UTF-8", path)
 		}
+		if uint64(len(peer)) > MaxPinSnapshotKeyBytes {
+			return nil, pinSnapshotCorrupt(path, "key_too_long")
+		}
 		peers = append(peers, peer)
 	}
 	sort.Strings(peers)
 
-	out := make([]byte, 0, 20+len(peers)*pinSnapshotMinRecord)
+	out := make([]byte, 0, pinSnapshotHeaderLen+pinSnapshotCRCLen+len(peers)*pinSnapshotMinRecord)
 	out = append(out, pinSnapshotMagic...)
 	out = binary.LittleEndian.AppendUint32(out, PinSnapshotVersion)
 	out = binary.LittleEndian.AppendUint64(out, uint64(len(peers)))
@@ -71,6 +85,10 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 			out = append(out, pinSnapshotTagSuite)
 			out = binary.LittleEndian.AppendUint16(out, *pin.LastSuite)
 		}
+	}
+	out = binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(out))
+	if int64(len(out)) > MaxPinSnapshotBytes {
+		return nil, &PinSnapshotTooLargeError{Path: path, Size: int64(len(out))}
 	}
 	return out, nil
 }
@@ -125,61 +143,76 @@ func (r *pinSnapshotReader) uint64() (uint64, bool) {
 	return binary.LittleEndian.Uint64(bytes), true
 }
 
-func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[string]Pin, error) {
+func snapshotTruncated(path string) error {
+	return pinSnapshotCorrupt(path, "truncated")
+}
+
+func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (map[string]Pin, int, error) {
 	reader := &pinSnapshotReader{input: input}
 	magic, ok := reader.take(len(pinSnapshotMagic))
 	if !ok {
-		return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+		return nil, 0, snapshotTruncated(path)
 	}
 	if string(magic) != pinSnapshotMagic {
-		return nil, pinSnapshotCorrupt(path, "bad snapshot magic")
+		return nil, 0, pinSnapshotCorrupt(path, "bad_magic")
 	}
 	version, ok := reader.uint32()
 	if !ok {
-		return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+		return nil, 0, snapshotTruncated(path)
 	}
 	if version != PinSnapshotVersion {
-		return nil, &PinSnapshotUnsupportedVersionError{Path: path, Version: version}
+		return nil, 0, &PinSnapshotUnsupportedVersionError{Path: path, Version: version}
 	}
 	count, ok := reader.uint64()
 	if !ok {
-		return nil, pinSnapshotCorrupt(path, "snapshot truncated")
-	}
-	if count > uint64(capacity) {
-		return nil, pinSnapshotCorrupt(path, "record count exceeds pin-store capacity")
+		return nil, 0, snapshotTruncated(path)
 	}
 	// Every record carries at least its key length, level, binding,
 	// timestamp, and suite tag. This bound keeps a corrupt count from
 	// sizing a large allocation before the input itself is checked.
 	if count > uint64(len(input)/pinSnapshotMinRecord) {
-		return nil, pinSnapshotCorrupt(path, "record count exceeds snapshot size")
+		return nil, 0, pinSnapshotCorrupt(path, "count_over_remaining")
+	}
+	if count > uint64(capacity) {
+		return nil, 0, pinSnapshotCorrupt(path, "count_over_capacity")
 	}
 
 	pins := make(map[string]Pin, int(count))
+	var previousKey []byte
+	hasPreviousKey := false
+	clampedRecords := 0
 	for index := uint64(0); index < count; index++ {
 		keyLength, ok := reader.uint64()
 		if !ok {
-			return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+			return nil, 0, snapshotTruncated(path)
+		}
+		if keyLength > MaxPinSnapshotKeyBytes {
+			return nil, 0, pinSnapshotCorrupt(path, "key_too_long")
 		}
 		if keyLength > uint64(reader.remaining()) {
-			return nil, pinSnapshotCorrupt(path, "peer key truncated")
+			return nil, 0, pinSnapshotCorrupt(path, "truncated")
 		}
 		keyBytes, ok := reader.take(int(keyLength))
 		if !ok {
-			return nil, pinSnapshotCorrupt(path, "peer key truncated")
+			return nil, 0, pinSnapshotCorrupt(path, "truncated")
 		}
+		if hasPreviousKey && bytes.Compare(keyBytes, previousKey) <= 0 {
+			return nil, 0, pinSnapshotCorrupt(path, "unsorted")
+		}
+		previousKey = append(previousKey[:0], keyBytes...)
+		hasPreviousKey = true
 		if !utf8.Valid(keyBytes) {
-			return nil, pinSnapshotCorrupt(path, "peer key is not valid UTF-8")
+			return nil, 0, pinSnapshotCorrupt(path, "invalid_utf8")
 		}
 		peer := string(keyBytes)
 
 		level, ok := reader.uint8()
 		if !ok {
-			return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+			return nil, 0, snapshotTruncated(path)
 		}
 		bindingByte, ok := reader.uint8()
 		if !ok {
-			return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+			return nil, 0, snapshotTruncated(path)
 		}
 		var binding bool
 		switch bindingByte {
@@ -188,15 +221,15 @@ func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[s
 		case 1:
 			binding = true
 		default:
-			return nil, pinSnapshotCorrupt(path, "binding flag is not boolean")
+			return nil, 0, pinSnapshotCorrupt(path, "binding_not_boolean")
 		}
 		lastRefreshed, ok := reader.uint64()
 		if !ok {
-			return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+			return nil, 0, snapshotTruncated(path)
 		}
 		suiteTag, ok := reader.uint8()
 		if !ok {
-			return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+			return nil, 0, snapshotTruncated(path)
 		}
 		var lastSuite *SuiteID
 		switch suiteTag {
@@ -204,24 +237,22 @@ func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[s
 		case pinSnapshotTagSuite:
 			suite, ok := reader.uint16()
 			if !ok {
-				return nil, pinSnapshotCorrupt(path, "snapshot truncated")
+				return nil, 0, snapshotTruncated(path)
 			}
 			lastSuite = cloneSuiteID(&suite)
 		default:
-			return nil, pinSnapshotCorrupt(path, "suite tag is invalid")
+			return nil, 0, pinSnapshotCorrupt(path, "invalid_suite_tag")
 		}
 
 		if level > MaxPQLevel {
-			return nil, pinSnapshotCorrupt(path, "pin level is above the maximum")
+			return nil, 0, pinSnapshotCorrupt(path, "level_above_maximum")
 		}
 		if level == 0 && !binding {
-			return nil, pinSnapshotCorrupt(path, "pin carries no evidence")
+			return nil, 0, pinSnapshotCorrupt(path, "no_evidence")
 		}
 		if lastRefreshed > now {
-			return nil, pinSnapshotCorrupt(path, "pin is refreshed in the future")
-		}
-		if _, duplicate := pins[peer]; duplicate {
-			return nil, pinSnapshotCorrupt(path, "peer key is duplicated")
+			lastRefreshed = now
+			clampedRecords++
 		}
 		pins[peer] = Pin{
 			Level:         level,
@@ -231,9 +262,21 @@ func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[s
 		}
 	}
 	if reader.remaining() != 0 {
-		return nil, pinSnapshotCorrupt(path, "trailing bytes after snapshot")
+		return nil, 0, pinSnapshotCorrupt(path, "trailing_bytes")
 	}
-	return pins, nil
+	return pins, clampedRecords, nil
+}
+
+func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[string]Pin, int, error) {
+	if len(input) < pinSnapshotHeaderLen+pinSnapshotCRCLen {
+		return nil, 0, snapshotTruncated(path)
+	}
+	bodyLen := len(input) - pinSnapshotCRCLen
+	wantCRC := binary.LittleEndian.Uint32(input[bodyLen:])
+	if crc32.ChecksumIEEE(input[:bodyLen]) != wantCRC {
+		return nil, 0, pinSnapshotCorrupt(path, "checksum_mismatch")
+	}
+	return decodePinSnapshotBody(path, input[:bodyLen], now, capacity)
 }
 
 func writePinSnapshotAtomic(path string, data []byte) error {
@@ -275,12 +318,40 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 	return nil
 }
 
+func readPinSnapshotFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &PinSnapshotNotRegularFileError{Path: path}
+	}
+	if info.Size() > MaxPinSnapshotBytes {
+		return nil, &PinSnapshotTooLargeError{Path: path, Size: info.Size()}
+	}
+	input, err := io.ReadAll(io.LimitReader(file, MaxPinSnapshotBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(input)) > MaxPinSnapshotBytes {
+		return nil, &PinSnapshotTooLargeError{Path: path, Size: int64(len(input))}
+	}
+	return input, nil
+}
+
 // SavePinStore atomically saves all learned records in store to path.
 // Static pins are operator configuration and are not part of the learned
-// pin snapshot. The write first goes to a unique temporary file in the
-// target directory, is flushed and fsynced, and is then renamed over
-// path. A failure before or during the rename removes the temporary file
-// and leaves any prior snapshot untouched.
+// pin snapshot. The write first goes to a unique mode-0600 temporary file
+// in the target directory, is flushed and fsynced, and is then renamed
+// over path. The rename replaces the target itself, including a symlink,
+// and the new file's 0600 mode replaces the old file's mode. A failure
+// before or during the rename removes the temporary file and leaves any
+// prior snapshot untouched.
 //
 // PinStore itself is not synchronized. If the store can be mutated
 // concurrently, the caller must hold the same lock it uses for every
@@ -296,24 +367,43 @@ func SavePinStore(path string, store *PinStore[string]) error {
 	return writePinSnapshotAtomic(path, data)
 }
 
+// PinStoreLoadReport is the result metadata for a pin snapshot load.
+type PinStoreLoadReport struct {
+	Store *PinStore[string]
+	// ClampedRecords counts records whose future LastRefreshed timestamps
+	// were clamped to the caller-supplied now value.
+	ClampedRecords int
+}
+
 // LoadPinStore loads a learned-pin snapshot from path into a fresh store.
-// The complete file is validated before the store is constructed, so
-// corrupt, truncated, malformed, wrong-version, over-capacity, or
-// impossible records reject the load without producing a partially
-// restored store. A missing file is reported by the underlying
-// filesystem error and matches errors.Is(err, fs.ErrNotExist). now is
-// the host clock value used by Restore validation: records refreshed
-// after now are rejected. Static pins are configuration and are not
-// restored.
+// It is the convenience form of LoadPinStoreWithReport that discards load
+// metadata.
 func LoadPinStore(path string, policy PinPolicy, now Time) (*PinStore[string], error) {
-	if err := policy.Validate(); err != nil {
-		return nil, err
-	}
-	input, err := os.ReadFile(path)
+	report, err := LoadPinStoreWithReport(path, policy, now)
 	if err != nil {
 		return nil, err
 	}
-	pins, err := decodePinSnapshot(path, input, now, policy.Capacity)
+	return report.Store, nil
+}
+
+// LoadPinStoreWithReport loads a learned-pin snapshot from path into a
+// fresh store and returns validation metadata. The checksum is verified
+// before the complete file is parsed and validated, so corrupt, truncated,
+// malformed, wrong-version, over-capacity, unsorted, or impossible records
+// reject the load without producing a partially restored store. Records
+// with LastRefreshed after now are clamped to now and counted in the
+// report. A missing file is reported by the underlying filesystem error
+// and matches errors.Is(err, fs.ErrNotExist). Static pins are configuration
+// and are not restored.
+func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreLoadReport, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+	input, err := readPinSnapshotFile(path)
+	if err != nil {
+		return nil, err
+	}
+	pins, clampedRecords, err := decodePinSnapshot(path, input, now, policy.Capacity)
 	if err != nil {
 		return nil, err
 	}
@@ -323,8 +413,8 @@ func LoadPinStore(path string, policy PinPolicy, now Time) (*PinStore[string], e
 	}
 	for peer, pin := range pins {
 		if !store.Restore(peer, pin, now) {
-			return nil, pinSnapshotCorrupt(path, "validated snapshot record was rejected")
+			return nil, pinSnapshotCorrupt(path, "validated_rejected")
 		}
 	}
-	return store, nil
+	return &PinStoreLoadReport{Store: store, ClampedRecords: clampedRecords}, nil
 }
