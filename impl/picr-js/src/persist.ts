@@ -270,7 +270,10 @@ function decodeSnapshot(
   }
   const count = Number(countWide);
   const records: Array<[string, Pin]> = [];
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  // ignoreBOM keeps a leading U+FEFF as part of the key. Without it the
+  // decoder strips the mark, so the key would change on load and could
+  // overwrite the record of a different peer.
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let previousKey: Buffer | null = null;
   let clampedRecords = 0;
 

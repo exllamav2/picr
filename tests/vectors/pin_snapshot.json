@@ -114,6 +114,28 @@
           "last_suite": null
         }
       ]
+    },
+    {
+      "name": "byte-order-mark-key",
+      "hex": "5049435250494e5301000000020000000000000001000000000000006103000100000000000000000400000000000000efbbbf610100010000000000000000477c4778",
+      "now": "5",
+      "capacity": 16,
+      "records": [
+        {
+          "peer": "a",
+          "level": 3,
+          "binding": false,
+          "last_refreshed": "1",
+          "last_suite": null
+        },
+        {
+          "peer": "\ufeffa",
+          "level": 1,
+          "binding": false,
+          "last_refreshed": "1",
+          "last_suite": null
+        }
+      ]
     }
   ],
   "negative": [

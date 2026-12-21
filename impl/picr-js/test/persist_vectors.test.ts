@@ -89,7 +89,7 @@ test("pin snapshot vector file shape is complete", () => {
   assert.equal(vectors.format, "PICRPINS");
   assert.equal(vectors.version, PIN_SNAPSHOT_VERSION);
   assert.equal(vectors.checksum, "crc32-ieee-le");
-  assert.equal(vectors.positive.length, 4);
+  assert.equal(vectors.positive.length, 5);
   assert.equal(vectors.negative.length, 12);
   assert.equal(vectors.canonical_error_kinds.includes("checksum_mismatch"), true);
   assert.equal(vectors.canonical_error_kinds.includes("unsorted"), true);
@@ -152,6 +152,7 @@ test("every shared vector case is consumed by this test file", () => {
     [
       "empty-store",
       "maximum-length-key",
+      "byte-order-mark-key",
       "old-72-byte-reference",
       "sonnet-seven-record",
     ].sort(),
