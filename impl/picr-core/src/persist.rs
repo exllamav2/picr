@@ -9,25 +9,29 @@
 //! record count      u64le
 //! repeated records:
 //!   peer key length u64le
-//!   peer key bytes  UTF-8
+//!   peer key bytes  UTF-8, at most 1024 bytes
 //!   level           u8
 //!   binding         u8 (0 or 1)
 //!   last_refreshed  u64le
 //!   suite tag       u8 (0 absent, 1 present)
 //!   suite           u16le, only when the tag is 1
+//! crc32             u32le, IEEE CRC-32 over every preceding byte
 //! ```
 //!
-//! Keys are written in lexicographic order. Loading validates the whole
-//! snapshot before constructing the returned store, so a rejected file
-//! cannot leave a half-restored store behind.
+//! Keys are written in strictly ascending UTF-8 byte order. Loading checks
+//! the checksum before parsing, then validates the whole snapshot before
+//! constructing the returned store, so a rejected file cannot leave a
+//! half-restored store behind.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 use crate::pin::{ConfigError, Pin, PinPolicy, PinStore, Time};
 use crate::suite::MAX_PQ_LEVEL;
@@ -35,11 +39,47 @@ use crate::suite::MAX_PQ_LEVEL;
 const MAGIC: &[u8; 8] = b"PICRPINS";
 const TAG_NO_SUITE: u8 = 0;
 const TAG_SUITE: u8 = 1;
+const HEADER_LEN: usize = 8 + 4 + 8;
+const CRC_LEN: usize = 4;
 const MIN_RECORD_LEN: usize = 8 + 1 + 1 + 8 + 1;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Version of the binary pin-store snapshot format written by this crate.
 pub const PIN_SNAPSHOT_VERSION: u32 = 1;
+/// Maximum accepted snapshot file size: 64 MiB.
+pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum accepted UTF-8 peer-key length.
+pub const MAX_KEY_BYTES: u64 = 1024;
+
+const fn crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut crc = index as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 == 0 {
+                crc >> 1
+            } else {
+                (crc >> 1) ^ 0xedb8_8320
+            };
+            bit += 1;
+        }
+        table[index] = crc;
+        index += 1;
+    }
+    table
+}
+
+const CRC32_TABLE: [u32; 256] = crc32_table();
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc = CRC32_TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
 
 /// Error returned when a pin-store snapshot cannot be loaded.
 #[derive(Debug)]
@@ -58,12 +98,24 @@ pub enum PinStoreLoadError {
         /// Underlying filesystem error.
         source: io::Error,
     },
-    /// The snapshot is truncated, malformed, or contains a record the
-    /// pin store itself could never have produced.
+    /// The snapshot path resolves to something other than a regular file.
+    NotRegularFile {
+        /// Path that was loaded.
+        path: PathBuf,
+    },
+    /// The snapshot file exceeds [`MAX_SNAPSHOT_BYTES`].
+    TooLarge {
+        /// Path that was loaded.
+        path: PathBuf,
+        /// Size observed through the open file handle.
+        size: u64,
+    },
+    /// The snapshot is truncated, malformed, fails its checksum, or
+    /// contains a record the pin store itself could never have produced.
     Corrupt {
         /// Path that was loaded.
         path: PathBuf,
-        /// Validation failure.
+        /// Stable validation failure kind.
         reason: &'static str,
     },
     /// The snapshot uses a format version this implementation does not
@@ -83,6 +135,15 @@ impl std::fmt::Display for PinStoreLoadError {
         match self {
             Self::NotFound { path, .. } => write!(f, "pin snapshot {} not found", path.display()),
             Self::Io { path, .. } => write!(f, "could not read pin snapshot {}", path.display()),
+            Self::NotRegularFile { path } => {
+                write!(f, "pin snapshot {} is not a regular file", path.display())
+            }
+            Self::TooLarge { path, size } => write!(
+                f,
+                "pin snapshot {} is {size} bytes, above the {} byte cap",
+                path.display(),
+                MAX_SNAPSHOT_BYTES
+            ),
             Self::Corrupt { path, reason } => {
                 write!(f, "pin snapshot {} is corrupt: {reason}", path.display())
             }
@@ -101,9 +162,21 @@ impl std::error::Error for PinStoreLoadError {
         match self {
             Self::NotFound { source, .. } | Self::Io { source, .. } => Some(source),
             Self::InvalidPolicy(err) => Some(err),
-            Self::Corrupt { .. } | Self::UnsupportedVersion { .. } => None,
+            Self::NotRegularFile { .. }
+            | Self::TooLarge { .. }
+            | Self::Corrupt { .. }
+            | Self::UnsupportedVersion { .. } => None,
         }
     }
+}
+
+/// Result metadata for a pin-store snapshot load.
+pub struct PinStoreLoadReport {
+    /// The freshly constructed pin store.
+    pub store: PinStore<String>,
+    /// Number of records whose future `last_refreshed` timestamps were
+    /// clamped to the supplied `now` value.
+    pub clamped_records: usize,
 }
 
 enum ValidationError {
@@ -123,7 +196,7 @@ impl<'a> Reader<'a> {
 
     fn take(&mut self, len: usize) -> Result<&'a [u8], ValidationError> {
         if self.remaining() < len {
-            return Err(ValidationError::Corrupt("snapshot truncated"));
+            return Err(ValidationError::Corrupt("truncated"));
         }
         let out = &self.input[self.offset..self.offset + len];
         self.offset += len;
@@ -153,7 +226,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_snapshot(store: &PinStore<String>) -> Vec<u8> {
+fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, io::Error> {
     let mut entries: Vec<_> = store.iter().collect();
     entries.sort_by_key(|(left, _)| *left);
 
@@ -162,6 +235,15 @@ fn encode_snapshot(store: &PinStore<String>) -> Vec<u8> {
     out.extend_from_slice(&PIN_SNAPSHOT_VERSION.to_le_bytes());
     out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
     for (peer, pin) in entries {
+        if peer.len() as u64 > MAX_KEY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "key_too_long: peer key is {} bytes, above the {MAX_KEY_BYTES} byte cap",
+                    peer.len()
+                ),
+            ));
+        }
         out.extend_from_slice(&(peer.len() as u64).to_le_bytes());
         out.extend_from_slice(peer.as_bytes());
         out.push(pin.level);
@@ -175,86 +257,126 @@ fn encode_snapshot(store: &PinStore<String>) -> Vec<u8> {
             None => out.push(TAG_NO_SUITE),
         }
     }
-    out
+    let checksum = crc32(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    if out.len() as u64 > MAX_SNAPSHOT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "too_large: encoded pin snapshot is {} bytes, above the {MAX_SNAPSHOT_BYTES} byte cap",
+                out.len()
+            ),
+        ));
+    }
+    Ok(out)
 }
 
-fn decode_snapshot(
+fn decode_snapshot_body(
     input: &[u8],
     now: Time,
     capacity: usize,
-) -> Result<Vec<(String, Pin)>, ValidationError> {
+) -> Result<(Vec<(String, Pin)>, usize), ValidationError> {
     let mut reader = Reader { input, offset: 0 };
     let magic = reader.take(MAGIC.len())?;
     if magic != MAGIC {
-        return Err(ValidationError::Corrupt("bad snapshot magic"));
+        return Err(ValidationError::Corrupt("bad_magic"));
     }
     let version = reader.u32()?;
     if version != PIN_SNAPSHOT_VERSION {
         return Err(ValidationError::UnsupportedVersion(version));
     }
     let count = reader.u64()?;
-    if count > capacity as u64 {
-        return Err(ValidationError::Corrupt(
-            "record count exceeds pin-store capacity",
-        ));
-    }
     // Every record carries at least its key length, level, binding,
     // timestamp, and suite tag. This bound keeps a corrupt count from
     // sizing a large allocation before the input itself is checked.
     if count > (input.len() / MIN_RECORD_LEN) as u64 {
-        return Err(ValidationError::Corrupt(
-            "record count exceeds snapshot size",
-        ));
+        return Err(ValidationError::Corrupt("count_over_remaining"));
+    }
+    if count > capacity as u64 {
+        return Err(ValidationError::Corrupt("count_over_capacity"));
     }
 
-    let mut records = BTreeMap::new();
+    let mut records = Vec::new();
+    let mut previous_key: Option<Vec<u8>> = None;
+    let mut clamped_records = 0usize;
     for _ in 0..count {
         let key_len = reader.u64()?;
-        if key_len > reader.remaining() as u64 {
-            return Err(ValidationError::Corrupt("peer key truncated"));
+        if key_len > MAX_KEY_BYTES {
+            return Err(ValidationError::Corrupt("key_too_long"));
         }
-        let key_len = usize::try_from(key_len)
-            .map_err(|_| ValidationError::Corrupt("peer key length is too large"))?;
+        if key_len > reader.remaining() as u64 {
+            return Err(ValidationError::Corrupt("truncated"));
+        }
+        let key_len =
+            usize::try_from(key_len).map_err(|_| ValidationError::Corrupt("key_too_long"))?;
         let key_bytes = reader.take(key_len)?;
+        if previous_key
+            .as_deref()
+            .is_some_and(|previous| key_bytes <= previous)
+        {
+            return Err(ValidationError::Corrupt("unsorted"));
+        }
+        previous_key = Some(key_bytes.to_vec());
         let peer = String::from_utf8(key_bytes.to_vec())
-            .map_err(|_| ValidationError::Corrupt("peer key is not valid UTF-8"))?;
+            .map_err(|_| ValidationError::Corrupt("invalid_utf8"))?;
 
         let level = reader.u8()?;
         let binding = match reader.u8()? {
             0 => false,
             1 => true,
-            _ => return Err(ValidationError::Corrupt("binding flag is not boolean")),
+            _ => return Err(ValidationError::Corrupt("binding_not_boolean")),
         };
-        let last_refreshed = reader.u64()?;
+        let mut last_refreshed = reader.u64()?;
         let last_suite = match reader.u8()? {
             TAG_NO_SUITE => None,
             TAG_SUITE => Some(reader.u16()?),
-            _ => return Err(ValidationError::Corrupt("suite tag is invalid")),
+            _ => return Err(ValidationError::Corrupt("invalid_suite_tag")),
         };
         if level > MAX_PQ_LEVEL {
-            return Err(ValidationError::Corrupt("pin level is above the maximum"));
+            return Err(ValidationError::Corrupt("level_above_maximum"));
         }
         if level == 0 && !binding {
-            return Err(ValidationError::Corrupt("pin carries no evidence"));
+            return Err(ValidationError::Corrupt("no_evidence"));
         }
         if last_refreshed > now {
-            return Err(ValidationError::Corrupt("pin is refreshed in the future"));
+            last_refreshed = now;
+            clamped_records += 1;
         }
 
-        let pin = Pin {
-            level,
-            binding,
-            last_refreshed,
-            last_suite,
-        };
-        if records.insert(peer, pin).is_some() {
-            return Err(ValidationError::Corrupt("peer key is duplicated"));
-        }
+        records.push((
+            peer,
+            Pin {
+                level,
+                binding,
+                last_refreshed,
+                last_suite,
+            },
+        ));
     }
     if reader.remaining() != 0 {
-        return Err(ValidationError::Corrupt("trailing bytes after snapshot"));
+        return Err(ValidationError::Corrupt("trailing_bytes"));
     }
-    Ok(records.into_iter().collect())
+    Ok((records, clamped_records))
+}
+
+fn decode_snapshot(
+    input: &[u8],
+    now: Time,
+    capacity: usize,
+) -> Result<(Vec<(String, Pin)>, usize), ValidationError> {
+    if input.len() < HEADER_LEN + CRC_LEN {
+        return Err(ValidationError::Corrupt("truncated"));
+    }
+    let body_len = input.len() - CRC_LEN;
+    let expected = u32::from_le_bytes(
+        input[body_len..]
+            .try_into()
+            .expect("checksum trailer is four bytes"),
+    );
+    if crc32(&input[..body_len]) != expected {
+        return Err(ValidationError::Corrupt("checksum_mismatch"));
+    }
+    decode_snapshot_body(&input[..body_len], now, capacity)
 }
 
 fn temp_path(target: &Path) -> io::Result<PathBuf> {
@@ -284,7 +406,11 @@ fn parent_dir(target: &Path) -> &Path {
 fn create_temp_file(target: &Path) -> io::Result<(File, PathBuf)> {
     for _ in 0..1024 {
         let path = temp_path(target)?;
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&path) {
             Ok(file) => return Ok((file, path)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
@@ -324,66 +450,126 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+fn read_regular_file(path: &Path) -> Result<Vec<u8>, PinStoreLoadError> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(PinStoreLoadError::NotFound {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+        Err(source) => {
+            return Err(PinStoreLoadError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let metadata = file.metadata().map_err(|source| PinStoreLoadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(PinStoreLoadError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
+    }
+    if metadata.len() > MAX_SNAPSHOT_BYTES {
+        return Err(PinStoreLoadError::TooLarge {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+        });
+    }
+    let mut input = Vec::new();
+    std::io::Read::by_ref(&mut file)
+        .take(MAX_SNAPSHOT_BYTES + 1)
+        .read_to_end(&mut input)
+        .map_err(|source| PinStoreLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if input.len() as u64 > MAX_SNAPSHOT_BYTES {
+        return Err(PinStoreLoadError::TooLarge {
+            path: path.to_path_buf(),
+            size: input.len() as u64,
+        });
+    }
+    Ok(input)
+}
+
 impl PinStore<String> {
     /// Atomically save all learned records to `path`.
     ///
     /// Static pins are operator configuration and are not part of the
     /// learned-pin snapshot. The write first goes to a unique temporary
     /// file in the target directory, is flushed and fsynced, and is then
-    /// renamed over `path`. A failure before or during the rename removes
-    /// the temporary file and leaves any prior snapshot untouched.
+    /// renamed over `path`. On Unix the temporary file is created mode
+    /// 0600, so the renamed snapshot is owner-only even if it replaces an
+    /// older file with a wider mode. A failure before or during the rename
+    /// removes the temporary file and leaves any prior snapshot untouched.
+    ///
+    /// Encoding fails instead of writing a file this implementation could
+    /// not load when a peer key exceeds [`MAX_KEY_BYTES`] or the encoded
+    /// snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        write_atomic(path.as_ref(), &encode_snapshot(self))
+        write_atomic(path.as_ref(), &encode_snapshot(self)?)
     }
 
     /// Load a learned-pin snapshot from `path` into a fresh store.
     ///
-    /// The complete file is validated before the store is constructed, so
-    /// corrupt, truncated, malformed, wrong-version, over-capacity, or
-    /// impossible records reject the load without producing a partially
-    /// restored store. A missing file returns
-    /// [`PinStoreLoadError::NotFound`]. `now` is the host clock value used
-    /// by [`PinStore::restore`] validation: records refreshed after `now`
-    /// are rejected. Static pins are configuration and are not restored.
+    /// This is the convenience form of [`PinStore::load_from_file_with_report`]
+    /// that discards load metadata.
     pub fn load_from_file(
         path: impl AsRef<Path>,
         policy: PinPolicy,
         now: Time,
     ) -> Result<Self, PinStoreLoadError> {
+        Ok(Self::load_from_file_with_report(path, policy, now)?.store)
+    }
+
+    /// Load a learned-pin snapshot from `path` into a fresh store and
+    /// return validation metadata.
+    ///
+    /// The checksum is verified before the complete file is parsed and
+    /// validated, so corrupt, truncated, malformed, wrong-version,
+    /// over-capacity, unsorted, or impossible records reject the load
+    /// without producing a partially restored store. Records with
+    /// `last_refreshed` after `now` are clamped to `now`; the number of
+    /// clamped records is returned in [`PinStoreLoadReport::clamped_records`].
+    /// A missing file returns [`PinStoreLoadError::NotFound`]. Static pins
+    /// are configuration and are not restored.
+    pub fn load_from_file_with_report(
+        path: impl AsRef<Path>,
+        policy: PinPolicy,
+        now: Time,
+    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
         policy
             .validate()
             .map_err(PinStoreLoadError::InvalidPolicy)?;
         let path = path.as_ref();
-        let input = match fs::read(path) {
-            Ok(input) => input,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                return Err(PinStoreLoadError::NotFound {
+        let input = read_regular_file(path)?;
+        let (records, clamped_records) =
+            decode_snapshot(&input, now, policy.capacity).map_err(|err| match err {
+                ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
                     path: path.to_path_buf(),
-                    source,
-                });
-            }
-            Err(source) => {
-                return Err(PinStoreLoadError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
-        };
-        let records = decode_snapshot(&input, now, policy.capacity).map_err(|err| match err {
-            ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
-                path: path.to_path_buf(),
-                reason,
-            },
-            ValidationError::UnsupportedVersion(version) => PinStoreLoadError::UnsupportedVersion {
-                path: path.to_path_buf(),
-                version,
-            },
-        })?;
+                    reason,
+                },
+                ValidationError::UnsupportedVersion(version) => {
+                    PinStoreLoadError::UnsupportedVersion {
+                        path: path.to_path_buf(),
+                        version,
+                    }
+                }
+            })?;
         let mut store = PinStore::new(policy).map_err(PinStoreLoadError::InvalidPolicy)?;
         for (peer, pin) in records {
             let restored = store.restore(peer, pin, now);
             debug_assert!(restored, "validated snapshot record was rejected");
         }
-        Ok(store)
+        Ok(PinStoreLoadReport {
+            store,
+            clamped_records,
+        })
     }
 }

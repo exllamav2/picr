@@ -94,6 +94,27 @@ fn assert_no_temp_files(dir: &Path) {
     );
 }
 
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 0 {
+                crc >> 1
+            } else {
+                (crc >> 1) ^ 0xedb8_8320
+            };
+        }
+    }
+    !crc
+}
+
+fn replace_crc(bytes: &mut [u8]) {
+    let body_len = bytes.len() - 4;
+    let checksum = crc32(&bytes[..body_len]);
+    bytes[body_len..].copy_from_slice(&checksum.to_le_bytes());
+}
+
 type CorruptionCase = (&'static str, Box<dyn Fn(&mut [u8])>);
 
 fn load_error(path: &Path, capacity: usize) -> PinStoreLoadError {
@@ -174,12 +195,6 @@ fn corrupt_truncated_and_malformed_snapshots_are_rejected() {
                 bytes[34] = 6;
             }),
         ),
-        (
-            "future refresh",
-            Box::new(|bytes| {
-                bytes[36..44].copy_from_slice(&201u64.to_le_bytes());
-            }),
-        ),
     ];
     for (name, corrupt) in cases {
         let mut bytes = valid.clone();
@@ -213,6 +228,7 @@ fn wrong_snapshot_version_is_rejected() {
     seed_store(100, 90).save_to_file(&path).unwrap();
     let mut bytes = fs::read(&path).unwrap();
     bytes[8..12].copy_from_slice(&99u32.to_le_bytes());
+    replace_crc(&mut bytes);
     fs::write(&path, bytes).unwrap();
 
     match load_error(&path, 10) {
@@ -267,6 +283,79 @@ fn successful_overwrite_replaces_snapshot() {
     let loaded = PinStore::<String>::load_from_file(&path, policy(10), 200).unwrap();
     assert_eq!(pin_map(&loaded), pin_map(&newer));
     assert_no_temp_files(dir.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_file_is_created_owner_only_and_overwrite_replaces_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&path, permissions).unwrap();
+    seed_store(150, 140).save_to_file(&path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn non_regular_snapshot_file_is_rejected_before_reading() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    fs::create_dir(&path).unwrap();
+
+    match load_error(&path, 10) {
+        PinStoreLoadError::NotRegularFile { path: got } => assert_eq!(got, path),
+        other => panic!("non-regular-file error = {other:?}"),
+    }
+}
+
+#[test]
+fn oversize_snapshot_file_is_rejected_from_open_handle_metadata() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(picr_core::MAX_SNAPSHOT_BYTES + 1).unwrap();
+    drop(file);
+
+    match load_error(&path, 10) {
+        PinStoreLoadError::TooLarge { size, .. } => {
+            assert_eq!(size, picr_core::MAX_SNAPSHOT_BYTES + 1)
+        }
+        other => panic!("too-large error = {other:?}"),
+    }
+}
+
+#[test]
+fn overlong_key_is_rejected_on_encode() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let mut store = PinStore::new(policy(10)).unwrap();
+    assert!(store.restore(
+        "x".repeat(picr_core::MAX_KEY_BYTES as usize + 1),
+        Pin {
+            level: 1,
+            binding: false,
+            last_refreshed: 100,
+            last_suite: None,
+        },
+        200,
+    ));
+
+    let err = store.save_to_file(&path).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(err.to_string().contains("key_too_long"));
+    assert!(!path.exists());
 }
 
 #[test]

@@ -56,7 +56,9 @@ pub use nego::{
     verify_binding_as,
 };
 pub use offer::{MAX_SUITES, Offer, OfferError, PICR_VERSION};
-pub use persist::{PIN_SNAPSHOT_VERSION, PinStoreLoadError};
+pub use persist::{
+    MAX_KEY_BYTES, MAX_SNAPSHOT_BYTES, PIN_SNAPSHOT_VERSION, PinStoreLoadError, PinStoreLoadReport,
+};
 pub use pin::{
     Action, AuditEvent, AuthenticatedPeer, ConfigError, DAY, EventKind, Finding, Outcome, Pin,
     PinPolicy, PinStore, Session, SessionEvidence, Time, Verdict,
