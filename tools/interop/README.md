@@ -14,7 +14,7 @@ is test harness code, not an additional public API of the prototype.
 
 ## What it shows
 
-The script runs fourteen checks.
+The script runs seventeen checks.
 
 Six first-use TLS checks cover both directions of every cross-implementation
 pair:
@@ -38,13 +38,21 @@ identity with its exported pin restored:
 12. JavaScript Noise listener, Rust dialer restores its pin.
 
 In each case the dialer must refuse the classical Noise downgrade. The
-final two checks exercise static-pin refusal without relying on learned
+next three checks exercise static-pin refusal without relying on learned
 history:
 
 13. A JavaScript dialer with a static level 3 pin refuses classical Noise
     from a Go listener.
 14. A Rust dialer with a static level 3 pin refuses classical Noise from a
     JavaScript listener.
+15. A Go dialer with a static level 3 pin refuses classical Noise from a
+    Rust listener.
+
+The last two checks cover enforcement by the listening side:
+
+16. A Go listener accepts a Rust TLS dialer and exports its learned pin.
+17. The Go listener restarts with that pin and refuses the same Rust dialer
+    when it returns with Noise only.
 
 The static-pin scenarios are representative cross-stack enforcement checks;
 they are not a full pairwise matrix because static-pin behavior is local
@@ -78,6 +86,12 @@ asserts instead that:
 - the audit contains `transport_unobserved`; and
 - the audit contains `suite_unknown` at the configured unknown-suite action.
 
+The helper states this limit itself: its summary carries
+`inbound_suite_observable`, which is false when the runtime's TLS socket has
+no `getNegotiatedGroup()`. The script excuses missing evidence only for a
+listener that reports false there. Once a Node release adds the method, the
+JavaScript listener has to meet the same assertions as Go and Rust.
+
 This is a Node 26 observability limit, not evidence that the server ran a
 weaker group. It also means a JavaScript listener does not enforce learned
 pins on inbound TLS, although global floors and static pins still apply.
@@ -100,6 +114,11 @@ For each static-pin scenario the script asserts that the dialer:
 - emitted a `below_static_pin` finding with pinned level 3, actual level 0,
   and action `refuse`; and
 - exited with the helper's PICR refusal exit code 2.
+
+For the listener-side scenario the script asserts the same `suite_weakened`
+refusal, `/noise` protocol, intact level 3 pin and exit code 2 on the Go
+listener, and that the dialer did not refuse. The dialer finishes the Noise
+handshake first, so whether it briefly sees a connection is not asserted.
 
 The reported security protocol is connection evidence, not the configured
 mode. On a successful TLS connection Go reads `ConnState().Security`, and
@@ -151,7 +170,7 @@ From the repository root:
 The script can also be run from another working directory because it finds
 the repository root relative to itself. It builds the Go and Rust interop
 programs, installs the locked JavaScript dependencies with
-`npm ci --ignore-scripts`, runs all fourteen scenarios, prints every JSON
+`npm ci --ignore-scripts`, runs all seventeen scenarios, prints every JSON
 line produced by the programs, and exits nonzero on the first failed
 assertion or process error.
 
@@ -162,7 +181,7 @@ writes build artifacts:
 CARGO_TARGET_DIR=/tmp/my-picr-target ./tools/interop/run.sh
 ```
 
-The default is `/tmp/picr-interop-target`. The script sets Cargo's dev
+The default is `impl/picr-libp2p-rs/target/interop` in the repository. The script sets Cargo's dev
 profile debug level to zero by default so the large Rust dependency tree
 uses less temporary disk. Runtime keys and pins are written to a fresh
 temporary directory that is removed when the run ends. The Go binary is

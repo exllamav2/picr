@@ -114,10 +114,16 @@ type observedSession struct {
 type sessionRecorder struct {
 	mu       sync.Mutex
 	sessions map[peer.ID]observedSession
+	// inboundRefusals carries guard refusals of inbound sessions. The
+	// swarm does not report those to the application.
+	inboundRefusals chan *picrlibp2p.RefusedError
 }
 
 func newSessionRecorder() *sessionRecorder {
-	return &sessionRecorder{sessions: make(map[peer.ID]observedSession)}
+	return &sessionRecorder{
+		sessions:        make(map[peer.ID]observedSession),
+		inboundRefusals: make(chan *picrlibp2p.RefusedError, 4),
+	}
 }
 
 func (r *sessionRecorder) record(peerID peer.ID, security protocol.ID, conn sec.SecureConn) {
@@ -150,6 +156,13 @@ func (t *recordingTransport) ID() protocol.ID {
 func (t *recordingTransport) SecureInbound(ctx context.Context, insecure net.Conn, remote peer.ID) (sec.SecureConn, error) {
 	conn, err := t.inner.SecureInbound(ctx, insecure, remote)
 	if err != nil {
+		var refusal *picrlibp2p.RefusedError
+		if errors.As(err, &refusal) {
+			select {
+			case t.recorder.inboundRefusals <- refusal:
+			default:
+			}
+		}
 		return nil, err
 	}
 	t.recorder.record(conn.RemotePeer(), t.inner.ID(), conn)
@@ -268,7 +281,7 @@ func run() error {
 	defer cancel()
 	var outcome sessionOutcome
 	if cfg.role == "listener" {
-		outcome, err = waitForListenerOutcome(ctx, connected)
+		outcome, err = waitForListenerOutcome(ctx, connected, recorder.inboundRefusals)
 		if err == nil && outcome.connected && cfg.registeredFile != "" {
 			err = writeFileAtomic(cfg.registeredFile, []byte(outcome.remote.String()+"\n"), 0o600)
 			if err != nil {
@@ -508,13 +521,20 @@ func printReady(h host.Host, cfg config) error {
 	return json.NewEncoder(os.Stdout).Encode(line)
 }
 
-func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice) (sessionOutcome, error) {
+func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, refusals <-chan *picrlibp2p.RefusedError) (sessionOutcome, error) {
 	select {
 	case notice := <-connected:
 		return sessionOutcome{
 			remote:    notice.peer,
 			security:  observedSecurity(notice.security),
 			connected: true,
+		}, nil
+	case refusal := <-refusals:
+		return sessionOutcome{
+			remote:   refusal.Peer,
+			security: observedSecurity(refusal.Protocol),
+			refused:  true,
+			errText:  refusal.Error(),
 		}, nil
 	case <-ctx.Done():
 		return sessionOutcome{}, fmt.Errorf("listener timed out waiting for a connection: %w", ctx.Err())

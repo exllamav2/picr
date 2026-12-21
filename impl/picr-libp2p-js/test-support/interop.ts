@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { TLSSocket } from "node:tls";
 import { parseArgs } from "node:util";
 
 import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from "@libp2p/crypto/keys";
@@ -345,6 +346,16 @@ function observedSuite(events: AuditEvent[], remotePeer: string, security: strin
   return null;
 }
 
+/**
+ * Whether this runtime can report the key-exchange group of an inbound TLS
+ * session. Node 26 cannot: `getNegotiatedGroup` does not exist and
+ * `getEphemeralKeyInfo` returns null on a server-side socket. The interop
+ * runner excuses missing inbound evidence only while this is false.
+ */
+function inboundSuiteObservable(): boolean {
+  return "getNegotiatedGroup" in TLSSocket.prototype;
+}
+
 function printOutcome(
   node: Libp2p,
   guard: Guard,
@@ -369,6 +380,7 @@ function printOutcome(
     security: outcome.security,
     observed_suite: suite,
     observed_suite_hex: suite === null ? "" : `0x${suite.toString(16).padStart(4, "0")}`,
+    inbound_suite_observable: inboundSuiteObservable(),
     pin: pin === null ? null : {
       level: pin.level,
       binding: pin.binding,
