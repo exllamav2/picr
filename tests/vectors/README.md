@@ -202,6 +202,26 @@ requirements. Each core port has a thin runner for this file. The
 invariants these cases protect are summarized in
 [../../docs/testing.md](../../docs/testing.md).
 
+## pin_snapshot.json
+
+PICRPINS v1 file-snapshot vectors. `positive` cases contain exact complete
+snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
+`now`, `capacity`, and exact expected decoded `records`. Runners must also
+re-encode those records and compare the exact bytes. `negative` cases
+contain exact complete snapshot hex and a canonical snake-case error kind
+in `error`. Structural negative cases carry a correct CRC so they exercise
+validation beyond the checksum; the two bit-flip cases deliberately retain
+the original CRC and must fail as `checksum_mismatch`. `clamp` is a valid
+snapshot containing future timestamps, with the exact post-clamp records
+and expected `clamped_records` count.
+
+Snapshot `now` and `last_refreshed` values are decimal strings because the
+format covers the full unsigned 64-bit range. Record `last_suite` is either
+`null` or a suite id string. Error kinds are stable lowercase snake-case
+strings such as `bad_magic`, `checksum_mismatch`, `unsorted`,
+`key_too_long`, and `invalid_utf8`; duplicate keys are a form of
+`unsorted` because valid files must be strictly ascending.
+
 ## guard_mapping.json
 
 Shared conformance oracle for the libp2p guard prototypes. It is not a
