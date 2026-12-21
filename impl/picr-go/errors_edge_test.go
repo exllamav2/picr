@@ -31,6 +31,8 @@ var allSentinels = []error{
 	ErrNonReflexiveKey,
 	ErrPinSnapshotCorrupt,
 	ErrPinSnapshotUnsupportedVersion,
+	ErrPinSnapshotNotRegularFile,
+	ErrPinSnapshotTooLarge,
 }
 
 // leafErrors pairs each non-wrapping concrete error type with the single
@@ -67,6 +69,8 @@ func leafErrors() []struct {
 		{"InvalidAction", &InvalidActionError{Field: "refuse", Action: Action(9)}, ErrInvalidAction},
 		{"PinSnapshotCorrupt", &PinSnapshotCorruptError{Path: "pins.bin", Reason: "truncated"}, ErrPinSnapshotCorrupt},
 		{"PinSnapshotUnsupportedVersion", &PinSnapshotUnsupportedVersionError{Path: "pins.bin", Version: 99}, ErrPinSnapshotUnsupportedVersion},
+		{"PinSnapshotNotRegularFile", &PinSnapshotNotRegularFileError{Path: "pins.bin"}, ErrPinSnapshotNotRegularFile},
+		{"PinSnapshotTooLarge", &PinSnapshotTooLargeError{Path: "pins.bin", Size: MaxPinSnapshotBytes + 1}, ErrPinSnapshotTooLarge},
 	}
 }
 
