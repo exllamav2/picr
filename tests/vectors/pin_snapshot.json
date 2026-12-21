@@ -151,6 +151,12 @@
       "comment": "correct CRC; canonical byte order violation"
     },
     {
+      "name": "duplicate-empty-key",
+      "hex": "5049435250494e5301000000020000000000000000000000000000000101050000000000000000000000000000000001010500000000000000008843a163",
+      "error": "unsorted",
+      "comment": "correct CRC; duplicate zero-length keys still violate strictly ascending order"
+    },
+    {
       "name": "invalid-utf8",
       "hex": "5049435250494e530100000001000000000000000100000000000000ff010105000000000000000027a0ebe9",
       "error": "invalid_utf8",
