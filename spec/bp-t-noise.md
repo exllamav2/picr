@@ -8,9 +8,13 @@ rust-libp2p, go-libp2p, js-libp2p and py-libp2p). Nothing here is
 proposed upstream. Field numbers, placement and encodings may change
 or be dropped without a version bump.
 
-The only implementation is Go: `impl/picr-libp2p-go`, through
-`BindNoiseConstructor`. No other stack implements this profile. It stays
-EXPERIMENTAL and Go-only until Q4 is closed.
+The only end-to-end transport implementation is Go:
+`impl/picr-libp2p-go`, through `BindNoiseConstructor`.
+`impl/picr-libp2p-rs` has an experimental byte codec and role-aware
+verifier for the same carrier, checked against shared conformance
+vectors, but rust-libp2p exposes no hook that can place or verify those
+bytes at the required point in XX. No other end-to-end stack implements
+this profile, and transport carriage remains Go-only.
 
 Scope: the Noise XX pattern, as used by the `/noise` transport
 (id 0x001d, draft-v0.2 §3). It does not cover TLS, QUIC, WebTransport
@@ -40,6 +44,12 @@ from the notes, not checked against libp2p code.
   decode), `bind_transport.go` (early-data handler and placement),
   `bind.go` (verify) and `bind_verify_test.go` (strip, tamper and
   mismatch cases).
+- Shared conformance vectors: `tests/vectors/bp_t_noise.json`, with the
+  schema in `tests/vectors/README.md`. The Go conformance runner is
+  `impl/picr-libp2p-go/bind_conformance_test.go`.
+- Rust codec and verifier: `impl/picr-libp2p-rs/src/bp_t_noise.rs`.
+  This is byte compatibility only, not a rust-libp2p transport
+  integration.
 
 Message numbering: in Noise XX, message 2 is the responder's and
 message 3 is the initiator's (012, "Where the offer can ride").
@@ -250,11 +260,13 @@ The handshake aborts. The offer is not taken as last-value-wins
 
 ## 7. Hex transcripts
 
-Both transcripts were written by hand from the encoding in §5. The Go
-tests check the exact T1 bytes against the codec (`bind_codec_test.go`,
-`specT1Message2` and `specT1Message3`), and check the absent and
-malformed cases. They are not yet in the shared vectors under
-`tests/vectors/` (Q4).
+Both transcripts were written by hand from the encoding in §5. The
+exact T1 bytes, the T2 absent states, sibling-field handling, size
+boundaries, malformed framing and offer cases, and role-aware verify
+cases are now machine-readable in `tests/vectors/bp_t_noise.json`. The
+Go codec/verifier and the experimental Rust codec/verifier both load
+that file and must agree byte-for-byte on valid carriers and exactly on
+the recorded absent, malformed and verify outcomes.
 
 The transcripts show only the extension bytes. A real
 `NoiseHandshakePayload` also contains `identity_key` (field 1) and
@@ -329,9 +341,12 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   only by the absent-state rules of §6.
 - No TLS or QUIC binding. draft-v0.2 §6 requires a TLS BP-T profile
   to define `expected` separately; this draft does not.
-- EXPERIMENTAL and Go only. Only `impl/picr-libp2p-go` implements the
-  profile, and it stays EXPERIMENTAL and Go-only. The upstream stacks
-  carry no PICR field (`docs/integration-guide.md`, Noise rows).
+- EXPERIMENTAL. End-to-end carriage is Go only: only
+  `impl/picr-libp2p-go` places and verifies the field inside a real
+  Noise handshake. `impl/picr-libp2p-rs` has a byte-compatible codec
+  and verifier, but no upstream hook with which to use them. The
+  upstream stacks carry no PICR field (`docs/integration-guide.md`,
+  Noise rows).
 - Unknown-field interop. The carrier (§2) needs the receiver to keep
   field 100. Research `picr-research-bpt-rust-js` reads the upstream
   sources; none is vendored here, so these citations are not checked
@@ -351,9 +366,13 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
     is lost on decode. The crate exposes no accessor for remote
     extensions and no send hook for them (`src/io/handshake.rs:239-269`,
     `src/lib.rs:113-127`). It has no early muxer negotiation in Noise.
-    BP-T on Rust therefore needs a fork or an upstream change: raw
-    unknown-field retention on decode, a `Config` setter for the offer,
-    and an `Output` getter. Rust stays out of scope until one exists.
+    BP-T transport integration on Rust therefore needs a fork or an
+    upstream change: raw unknown-field retention on decode, a `Config`
+    setter for the offer, and an `Output` getter. The experimental
+    `bp_t_noise` module can encode, decode and verify bytes supplied by
+    a caller, but it cannot obtain those bytes at the right time from
+    the stock crate. Rust transport integration stays out of scope
+    until one exists.
   - Go (`impl/picr-libp2p-go/bind_transport.go:79`, `:100`) is the
     implementation in this repository that carries field 100.
 - No test here runs a BP-T peer against a stock Noise peer. The Go
@@ -372,10 +391,9 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
 - **Q3. Resolved.** A duplicate `picr_offer` is malformed and aborts
   (§6). It is not last-value-wins. The Go codec does this in
   `DecodeOfferCarrier` (`bind_codec.go`).
-- **Q4.** Add a test vector for T1 and T2 to `tests/vectors/` before
-  this profile leaves EXPERIMENTAL. The Go tests check the T1 bytes,
-  but no shared vector exists yet, so another implementation cannot
-  check them.
+- **Q4. Resolved.** `tests/vectors/bp_t_noise.json` covers T1, T2
+  and the surrounding valid, absent, malformed and verify cases. The Go
+  and experimental Rust implementations run the same vectors.
 - **Q5.** Is 100 the right number? Check whether protobuf reserves any
   field-number range for private or implementation use before an
   implementation picks one. No such range is cited in this repository,
@@ -385,10 +403,12 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   implementation relies on it. None are vendored here.
 - **Q7.** Should `BindingAbsent` ever refuse on its own, or only
   through the §7.2 findings? This draft says only through the findings.
-- **Q8.** Rust: fork `libp2p-noise` or ask upstream for a hook (raw
-  unknown-field retention, a `Config` setter, an `Output` getter)?
-  Until one exists, §8 keeps Rust out of scope. Source: research
-  `picr-research-bpt-rust-js`, not vendored here.
+- **Q8.** Rust transport integration: fork `libp2p-noise` or ask
+  upstream for a hook (raw unknown-field retention, a `Config` setter,
+  an `Output` getter)? The codec/verifier half now exists in
+  `impl/picr-libp2p-rs`; until a hook exists, §8 keeps end-to-end Rust
+  carriage out of scope. Source: research `picr-research-bpt-rust-js`,
+  not vendored here.
 - **Q9.** JS: is a field-100 codec patch to `@libp2p/noise` worth
   making, and does the upgrader keep `remoteExtensions`? The upgrader
   level is unverified (§8). Timing also matters. With the stock
