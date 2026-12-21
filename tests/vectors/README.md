@@ -87,6 +87,43 @@ exact `MultistreamDecodeError.kind` values. The cases cover the valid
 varints, zero-length frames, the first oversized length, very large varints,
 and truncated frame bodies.
 
+## bp_t_noise.json
+
+Experimental BP-T Noise offer-carrier oracle for `spec/bp-t-noise.md`.
+It is not part of normative draft v0.2. The top level has `version`, the
+registry selector `registry` (currently `"standard"`), and two arrays,
+`decode` and `verify`.
+
+Each `decode` case has `name`, `payload_hex`, `comment`, and `expect`.
+`payload_hex` is the serialized Noise handshake payload fragment as
+lowercase hex, with no `0x` prefix. `expect.outcome` is one of:
+
+- `present`: exactly one valid `picr_offer` is present. `expect.offer`
+  is the exact offer object (`version`, `min_pq_level`, and preference
+  ordered `suites`), and `expect.canonical_hex` is the exact output of
+  encoding that offer as one standalone carrier field. Unknown sibling
+  protobuf fields in the input are ignored, so `canonical_hex` can be a
+  suffix of, rather than identical to, `payload_hex`.
+- `absent`: no `picr_offer` is present. This is the `BindingAbsent`
+  state, not an error.
+- `malformed`: the carrier or offer is present but invalid and must be
+  rejected. `expect.carrier_error` is required and names the exact outer
+  carrier error kind. Its `kind` is one of `InvalidFieldNumber`,
+  `UnsupportedWireType`, `WrongExtensionsWireType`, `WrongOfferWireType`,
+  `DuplicateOffer`, `TruncatedVarint`, `NonMinimalVarint`,
+  `VarintOverflow`, `TruncatedFixed64`, `TruncatedFixed32`,
+  `LengthExceedsInput`, or `InvalidOffer`. `InvalidFieldNumber` also
+  carries `number`; the three wire-type errors also carry `wire`. When
+  the kind is `InvalidOffer`, `expect.offer_error` is required and uses
+  the same exact `OfferError` object schema as `offer.json`; pure framing
+  failures carry no `offer_error`.
+
+Each `verify` case checks the role-aware binding verification helper
+against the standard registry. It has `name`, `role` (`"initiator"` or
+`"responder"`), `local` and `remote` offers in the same shape as
+`nego.json`, `actual`, and `result`. `result` uses the same exact
+negotiation error schema as `nego.json`.
+
 ## nego.json
 
 Two arrays, `expected` (for `expected`) and `verify` (for `verify`).

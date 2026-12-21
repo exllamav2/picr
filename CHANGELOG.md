@@ -31,6 +31,23 @@
   dataclass from `guard.stats()`. Counting never changes verdicts and is
   independent of bounded audit-queue loss.
 
+### Experimental BP-T Noise
+
+- Added `tests/vectors/bp_t_noise.json`, a shared machine-readable oracle
+  for the experimental Noise offer carrier. It covers the section 7 T1/T2
+  transcripts, valid single- and multi-suite carriers, maximum and
+  protobuf-length boundary sizes, ignored sibling fields, absent carriers,
+  malformed/truncated/duplicate/oversized/bad-wire-type inputs, invalid
+  offers, and role-aware verification outcomes.
+- `impl/picr-libp2p-go` now runs every shared BP-T Noise vector against
+  the existing codec and verifier, including byte-for-byte canonical
+  carrier encodings.
+- `impl/picr-libp2p-rs` adds the experimental `bp_t_noise` module:
+  byte-compatible carrier encode/decode without new dependencies, plus a
+  role-aware verifier returning picr-core's `VerifiedBinding`. This is
+  codec support only; stock rust-libp2p still lacks the unknown-field and timing hooks
+  needed for end-to-end Noise BP-T carriage.
+
 ## 0.2.0-alpha
 
 Source-only alpha: no crates.io, PyPI or npm uploads. It is the first

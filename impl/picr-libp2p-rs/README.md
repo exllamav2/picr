@@ -67,6 +67,35 @@ protocols and TLS group names must remain unknown. The vector also records
 whether a row is per-session observed evidence or an identifier/assertion
 mapping.
 
+## Experimental BP-T Noise codec
+
+The public `bp_t_noise` module implements the experimental offer-carrier
+byte format from `spec/bp-t-noise.md` without protobuf codegen or any new
+dependency:
+
+- `encode_offer_field` produces the exact standalone field-4 fragment
+  carrying one valid offer;
+- `decode_offer_carrier` parses serialized Noise handshake payload bytes,
+  ignores unrelated protobuf sibling fields, returns `Ok(None)` for the
+  spec's absent-carrier state, and rejects wrong wire types, duplicates,
+  non-canonical varints, truncation, groups, invalid field numbers and
+  invalid offers;
+- `verify_offer_as` runs the role-aware draft-v0.2 section 5 check and
+  returns picr-core's `VerifiedBinding` evidence token on success.
+
+The module is byte compatibility only. It does not decrypt Noise payloads,
+extract extension bytes from rust-libp2p, install a send hook, or enforce
+the message-2/message-3 timing. Those steps need the upstream libp2p-noise
+changes described in the specification. Until then the stock transport
+integration below still observes every Noise session as unbound; callers
+must not treat manual use of this codec as a completed BP-T transport.
+
+The shared oracle is `../../tests/vectors/bp_t_noise.json`. The unit tests
+run every valid, absent, malformed and verify case in that file, including
+the specification's T1/T2 transcripts, maximum-size offers, unknown
+sibling protobuf fields, duplicate fields, bad wire types and oversized or
+non-canonical lengths.
+
 ## Use
 
 The wrapped upgrades can be installed per security arm. The two clones
@@ -197,7 +226,11 @@ Current rust-libp2p Noise does not carry a PICR offer in
 `NoiseHandshakePayload`, does not run `verify_binding_as` inside the XX
 message sequence, and does not surface a verification result or the
 remote Noise extensions. TLS has no PICR BP-T or BP-C profile either.
-Therefore this wrapper always uses `Session::unbound`.
+Therefore this wrapper always uses `Session::unbound`. The
+`bp_t_noise` module described above implements the experimental byte codec
+and verifier, but the stock rust-libp2p API never supplies the
+authenticated bytes at the required point, so the wrapper cannot use them
+safely.
 
 Consequences:
 
@@ -311,6 +344,7 @@ Test coverage:
 | Test | What is real | What is simulated |
 |---|---|---|
 | `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
+| `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
