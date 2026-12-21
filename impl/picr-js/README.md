@@ -53,3 +53,41 @@ store.observe("12D3KooWPeer", {
   bindingVerified: true,
 }, registry);
 ```
+
+## File-backed persistence
+
+`savePinStore` and `loadPinStore` persist the learned records of a string-keyed `PinStore`. The format is the PICRPINS v1 deterministic binary snapshot shared byte-for-byte with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. The rename replaces a symlink target itself, and the new 0600 mode replaces any wider old mode. A failed save removes its temporary file and does not clobber a prior valid snapshot.
+
+Loading inspects the open file handle, rejects non-regular files and inputs over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly ascending in byte order. Loading validates the complete file before constructing a fresh store. Truncated, corrupt, malformed, wrong-version, unsorted, over-capacity, or impossible records are rejected with typed `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption errors expose the shared canonical lowercase `reason` strings such as `checksum_mismatch` and `unsorted`. A missing path raises `PinSnapshotNotFoundError` with `code` equal to `ENOENT`. Records refreshed in the future are clamped to `now`; use `loadPinStoreWithReport` when the `clampedRecords` count is needed.
+
+```ts
+import {
+  PinSnapshotNotFoundError,
+  PinStore,
+  defaultPinPolicy,
+  loadPinStoreWithReport,
+  savePinStore,
+} from "picr-js";
+
+const path = "picr-pins.bin";
+const now = 1_700_000_000n;
+let store: PinStore;
+try {
+  const report = loadPinStoreWithReport(path, defaultPinPolicy(), now);
+  if (report.clampedRecords !== 0) {
+    console.warn(`clamped ${report.clampedRecords} future pin timestamps`);
+  }
+  store = report.store;
+} catch (error) {
+  if (!(error instanceof PinSnapshotNotFoundError)) {
+    throw error;
+  }
+  store = new PinStore(defaultPinPolicy());
+}
+
+// Observe authenticated sessions, then persist while holding the same
+// lock used for every other store operation:
+savePinStore(path, store);
+```
+
+Static pins are operator configuration rather than learned evidence and are deliberately not stored in the snapshot. `PinStore` remains unsynchronized. Restoring trusts the storage, so keep the snapshot in host-protected state and use a clock that does not move backwards.

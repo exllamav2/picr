@@ -4,18 +4,21 @@
 
 ### Core implementations
 
-- Rust `picr-core` and Go `picr-go` now provide matching atomic
-  file-backed persistence helpers for string-keyed learned-pin stores.
-  The PICRPINS v1 binary snapshot is written through a unique
-  same-directory mode-0600 temporary file, flushed and fsynced, and
-  atomically renamed into place. It carries a little-endian IEEE CRC-32
-  trailer verified before parsing, a 64 MiB file cap, a 1024-byte key cap,
-  and canonical strictly sorted keys. Corrupt, truncated, malformed,
-  wrong-version, unsorted, over-capacity, and impossible records are
-  rejected without producing a partially restored store; future refresh
-  timestamps are clamped and counted in load reports. Rust and Go tests
-  share `tests/vectors/pin_snapshot.json`. Static pins remain operator
-  configuration and are not serialized.
+- Rust `picr-core`, Go `picr-go`, TypeScript `picr-js`, and Python
+  `picr-py` now provide matching atomic file-backed persistence helpers
+  for string-keyed learned-pin stores. The shared PICRPINS v1 binary
+  snapshot is written through a unique same-directory mode-0600 temporary
+  file, flushed and fsynced, and atomically renamed into place. It carries
+  a little-endian IEEE CRC-32 trailer verified before parsing, a 64 MiB
+  file cap, a 1024-byte key cap, and canonical strictly sorted keys.
+  Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
+  and impossible records are rejected without producing a partially
+  restored store; future refresh timestamps are clamped and counted in
+  load reports. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
+  across all writer/reader pairs. Static pins remain operator configuration
+  and are not serialized.
 
 ### libp2p guard prototypes
 
