@@ -84,6 +84,7 @@ jobs:
       - run: ../tools/difftest.sh 20 200
         env:
           PICR_REQUIRE_ALL_REPLAYS: "1"
+      - run: ../tools/check_pin_snapshot_parity.sh
       - run: cargo test -p picr-core -- --ignored --list
 
   python:
