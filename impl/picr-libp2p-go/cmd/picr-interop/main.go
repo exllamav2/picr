@@ -43,6 +43,7 @@ type config struct {
 	dial           string
 	registeredFile string
 	onWeakened     string
+	staticPinLevel int
 	timeout        time.Duration
 }
 
@@ -221,6 +222,19 @@ func run() error {
 	if err := restorePins(cfg.pinsFile, guard); err != nil {
 		return err
 	}
+	if cfg.staticPinLevel != 0 {
+		address, err := ma.NewMultiaddr(cfg.dial)
+		if err != nil {
+			return fmt.Errorf("parse dial multiaddr for static pin: %w", err)
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil {
+			return fmt.Errorf("dial multiaddr lacks a peer id for static pin: %w", err)
+		}
+		if err := guard.SetStaticPin(info.ID, uint8(cfg.staticPinLevel)); err != nil {
+			return fmt.Errorf("set static pin: %w", err)
+		}
+	}
 
 	recorder := newSessionRecorder()
 	h, err := newHost(key, guard, cfg.mode, recorder)
@@ -285,6 +299,7 @@ func parseFlags() (config, error) {
 	flag.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
 	flag.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
 	flag.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
+	flag.IntVar(&cfg.staticPinLevel, "static-pin-level", 0, "required static pin level for the dialed peer")
 	flag.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flag.Parse()
 
@@ -299,6 +314,12 @@ func parseFlags() (config, error) {
 	}
 	if cfg.role == "dialer" && cfg.dial == "" {
 		return cfg, errors.New("dialer requires -dial")
+	}
+	if cfg.staticPinLevel < 0 || cfg.staticPinLevel > int(picr.MaxPQLevel) {
+		return cfg, fmt.Errorf("static pin level must be between 0 and %d, got %d", picr.MaxPQLevel, cfg.staticPinLevel)
+	}
+	if cfg.staticPinLevel != 0 && cfg.role != "dialer" {
+		return cfg, errors.New("static pin level is supported for dialers")
 	}
 	if cfg.timeout <= 0 {
 		return cfg, fmt.Errorf("timeout must be positive, got %s", cfg.timeout)
