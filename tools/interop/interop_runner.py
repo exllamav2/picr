@@ -283,12 +283,12 @@ def run_pair(
         dialer = Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(15.0)
 
-        if mode == "tls":
-            listener_rc = listener.wait_exit(8.0)
-        else:
-            time.sleep(0.2)
-            listener.stop()
-            listener_rc = listener.proc.returncode
+        # In both modes the listener exits on its own: a TLS listener prints
+        # its summary after the session, and a Noise listener whose dialer
+        # refused never sees a completed session, so it exits through its own
+        # --timeout. Wait for the natural exit with headroom above that
+        # timeout instead of racing a fixed sleep plus SIGTERM.
+        listener_rc = listener.wait_exit(15.0)
 
         listener_result = listener.finish()
         dialer_result = dialer.finish()
