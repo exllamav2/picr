@@ -170,9 +170,10 @@ symlink, the symlink is replaced rather than the file it points to. Because
 the new temporary file is mode 0600, that owner-only mode also replaces any
 wider mode on the old snapshot.
 
-Loading opens the path, inspects the open file handle rather than a
-symlink-following path stat, rejects non-regular files and files over the
-64 MiB cap, and verifies the little-endian IEEE CRC-32 trailer before any
+Loading first rejects a path that is already known not to be a regular
+file, because opening a FIFO would block. It then opens the path, repeats
+that check on the open file handle, which is the authoritative one, rejects
+files over the 64 MiB cap, and verifies the little-endian IEEE CRC-32 trailer before any
 structural parsing. Keys are limited to 1024 bytes and must be in strictly
 ascending UTF-8 byte order. The whole file is validated before constructing
 a fresh store, so corrupt or truncated input cannot produce a half-restored
@@ -238,7 +239,10 @@ empty learned-pin store. In TypeScript the validation cases to quarantine are
 `PinSnapshotTooLargeError`; in Python they are the same class names. Ordinary
 I/O errors, invalid policy, and non-regular-file configuration errors should
 remain startup/configuration failures rather than being mistaken for a
-corrupt snapshot. Rust shape:
+corrupt snapshot. The same applies to the reason `count_over_capacity`: the
+file is intact but holds more records than the configured capacity, for
+example after an operator lowered it. Quarantining it would discard every
+learned pin, so stop and raise the capacity instead. Rust shape:
 
 ```rust
 let policy = PinPolicy::default();
@@ -259,6 +263,10 @@ let mut pins = match PinStore::<String>::load_from_file_with_report(path, policy
             PinStoreLoadError::Io { .. }
                 | PinStoreLoadError::NotRegularFile { .. }
                 | PinStoreLoadError::InvalidPolicy(_)
+                | PinStoreLoadError::Corrupt {
+                    reason: "count_over_capacity",
+                    ..
+                }
         ) {
             return Err(err.into());
         }
@@ -280,6 +288,10 @@ Go shape:
 ```go
 var store *picr.PinStore[string]
 report, err := picr.LoadPinStoreWithReport(path, policy, now)
+var corrupt *picr.PinSnapshotCorruptError
+if errors.As(err, &corrupt) && corrupt.Reason == "count_over_capacity" {
+	return err // intact file, capacity set too low
+}
 if errors.Is(err, fs.ErrNotExist) {
 	store, err = picr.NewPinStore[string](policy)
 } else if errors.Is(err, picr.ErrPinSnapshotCorrupt) ||
