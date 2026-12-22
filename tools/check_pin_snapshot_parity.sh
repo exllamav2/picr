@@ -135,12 +135,8 @@ func main() {
 GO
 
 cat > "$WORK/js.mjs" <<EOF
-import {
-  PinStore,
-  defaultPinPolicy,
-  loadPinStore,
-  savePinStore,
-} from '$ROOT/impl/picr-js/src/index.ts';
+import { PinStore, defaultPinPolicy } from '$ROOT/impl/picr-js/src/index.ts';
+import { loadPinStore, savePinStore } from '$ROOT/impl/picr-js/src/persist.ts';
 
 function policy() {
   return { ...defaultPinPolicy(), capacity: 1000 };

@@ -4,16 +4,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
+import { defaultPinPolicy } from "../src/index.ts";
+import type { Pin, PinStore } from "../src/index.ts";
 import {
   PIN_SNAPSHOT_VERSION,
   PinSnapshotCorruptError,
   PinSnapshotUnsupportedVersionError,
-  defaultPinPolicy,
   loadPinStore,
   loadPinStoreWithReport,
   savePinStore,
-} from "../src/index.ts";
-import type { Pin, PinStore } from "../src/index.ts";
+} from "../src/persist.ts";
 
 interface VectorRecord {
   peer: string;

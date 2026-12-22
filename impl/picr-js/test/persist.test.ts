@@ -7,8 +7,9 @@ import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { crc32 } from "node:zlib";
 
+import { GROUP, PinStore, defaultPinPolicy } from "../src/index.ts";
+import type { Pin, PinPolicy } from "../src/index.ts";
 import {
-  GROUP,
   MAX_KEY_BYTES,
   MAX_SNAPSHOT_BYTES,
   PIN_SNAPSHOT_VERSION,
@@ -18,12 +19,9 @@ import {
   PinSnapshotNotRegularFileError,
   PinSnapshotTooLargeError,
   PinSnapshotUnsupportedVersionError,
-  PinStore,
-  defaultPinPolicy,
   loadPinStore,
   savePinStore,
-} from "../src/index.ts";
-import type { Pin, PinPolicy } from "../src/index.ts";
+} from "../src/persist.ts";
 
 const vectors = JSON.parse(fs.readFileSync(
   new URL("../../../tests/vectors/pin_snapshot.json", import.meta.url),
@@ -207,9 +205,11 @@ test("FIFO pin snapshot path is rejected without blocking", {
   execFileSync("mkfifo", [pathName]);
   // A blocked synchronous open cannot be interrupted in this process, so
   // the load runs in a child that can be killed.
-  const entry = new URL("../src/index.ts", import.meta.url).href;
+  const mainUrl = new URL("../src/index.ts", import.meta.url).href;
+  const persistUrl = new URL("../src/persist.ts", import.meta.url).href;
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
-    import { defaultPinPolicy, loadPinStore } from ${JSON.stringify(entry)};
+    import { defaultPinPolicy } from ${JSON.stringify(mainUrl)};
+    import { loadPinStore } from ${JSON.stringify(persistUrl)};
     try {
       loadPinStore(${JSON.stringify(pathName)}, defaultPinPolicy(), 200n);
     } catch (error) {
@@ -437,14 +437,16 @@ test("concurrent save and load never observes a torn snapshot", async (t) => {
   savePinStore(secondPath, second);
   fs.copyFileSync(firstPath, target);
 
-  const moduleUrl = new URL("../src/index.ts", import.meta.url).href;
+  const mainUrl = new URL("../src/index.ts", import.meta.url).href;
+  const persistUrl = new URL("../src/persist.ts", import.meta.url).href;
   const source = `
     const { parentPort, workerData } = require("node:worker_threads");
     (async () => {
-      const mod = await import(workerData.moduleUrl);
-      const store = mod.loadPinStore(workerData.seedPath, mod.defaultPinPolicy(), 200n);
+      const { defaultPinPolicy } = await import(workerData.mainUrl);
+      const { loadPinStore, savePinStore } = await import(workerData.persistUrl);
+      const store = loadPinStore(workerData.seedPath, defaultPinPolicy(), 200n);
       for (let round = 0; round < 80; round++) {
-        mod.savePinStore(workerData.targetPath, store);
+        savePinStore(workerData.targetPath, store);
       }
       parentPort.postMessage({ done: true });
     })().catch((error) => {
@@ -453,7 +455,7 @@ test("concurrent save and load never observes a torn snapshot", async (t) => {
   `;
   const workers = [firstPath, secondPath, firstPath, secondPath].map((seedPath) => new Worker(source, {
     eval: true,
-    workerData: { moduleUrl, seedPath, targetPath: target },
+    workerData: { mainUrl, persistUrl, seedPath, targetPath: target },
   }));
   let settled = false;
   let failure: unknown = null;

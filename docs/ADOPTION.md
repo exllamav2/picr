@@ -170,6 +170,10 @@ symlink, the symlink is replaced rather than the file it points to. Because
 the new temporary file is mode 0600, that owner-only mode also replaces any
 wider mode on the old snapshot.
 
+In TypeScript, import the snapshot helpers and their error classes from
+`picr-js/persist`. They need Node's file system modules; the main `picr-js`
+entry imports no Node modules.
+
 Loading first rejects a path that is already known not to be a regular
 file, because opening a FIFO would block. It then opens the path, repeats
 that check on the open file handle, which is the authoritative one, rejects

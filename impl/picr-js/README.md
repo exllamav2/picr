@@ -4,6 +4,11 @@ TypeScript port of the PICR v0.2 core for js-libp2p hosts. It mirrors the Rust r
 
 The package has no runtime dependencies. It uses erasable TypeScript syntax only, so Node 26 runs the `.ts` files directly with its built in type stripping. Node 26 or newer is required. No build step and no npm install are needed.
 
+The package has two entry points:
+
+- `picr-js` is the core: offers, negotiation, suites, and the in-memory pin store. The main entry imports no Node modules; `test/entry_points.test.ts` checks this.
+- `picr-js/persist` adds the file-backed snapshot helpers. It needs Node, because it imports `node:crypto`, `node:fs`, `node:path`, and `node:zlib` and uses the `Buffer` and `process` globals.
+
 Run the tests:
 
 ```sh
@@ -56,18 +61,17 @@ store.observe("12D3KooWPeer", {
 
 ## File-backed persistence
 
-`savePinStore` and `loadPinStore` persist the learned records of a string-keyed `PinStore`. The format is the PICRPINS v1 deterministic binary snapshot shared byte-for-byte with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. The rename replaces a symlink target itself, and the new 0600 mode replaces any wider old mode. A failed save removes its temporary file and does not clobber a prior valid snapshot.
+`savePinStore` and `loadPinStore`, exported from `picr-js/persist`, persist the learned records of a string-keyed `PinStore`. The format is the PICRPINS v1 deterministic binary snapshot shared byte-for-byte with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. The rename replaces a symlink target itself, and the new 0600 mode replaces any wider old mode. A failed save removes its temporary file and does not clobber a prior valid snapshot.
 
 Loading inspects the open file handle, rejects non-regular files and inputs over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly ascending in byte order. Loading validates the complete file before constructing a fresh store. Truncated, corrupt, malformed, wrong-version, unsorted, over-capacity, or impossible records are rejected with typed `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption errors expose the shared canonical lowercase `reason` strings such as `checksum_mismatch` and `unsorted`. A missing path raises `PinSnapshotNotFoundError` with `code` equal to `ENOENT`. Records refreshed in the future are clamped to `now`; use `loadPinStoreWithReport` when the `clampedRecords` count is needed.
 
 ```ts
+import { PinStore, defaultPinPolicy } from "picr-js";
 import {
   PinSnapshotNotFoundError,
-  PinStore,
-  defaultPinPolicy,
   loadPinStoreWithReport,
   savePinStore,
-} from "picr-js";
+} from "picr-js/persist";
 
 const path = "picr-pins.bin";
 const now = 1_700_000_000n;

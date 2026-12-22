@@ -18,7 +18,8 @@
   `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
   and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
   across all writer/reader pairs. Static pins remain operator configuration
-  and are not serialized.
+  and are not serialized. The TypeScript helpers are exported from
+  `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
 
 ### libp2p guard prototypes
 

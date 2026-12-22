@@ -5,7 +5,8 @@
   "description": "TypeScript port of the PICR v0.2 core",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./persist": "./src/persist.ts"
   },
   "sideEffects": false,
   "scripts": {
