@@ -13,7 +13,7 @@ import type {
   SecuredConnection,
   SecureConnectionOptions,
 } from "@libp2p/interface";
-import { Verdict } from "picr-js";
+import { Action, Verdict } from "picr-js";
 import type { Finding, Outcome } from "picr-js";
 
 import { Guard, peerKey } from "./guard.ts";
@@ -62,7 +62,8 @@ export class PicrRefusedError extends Error {
   readonly outcome: Outcome;
 
   constructor(peer: PeerId, protocol: string, outcome: Outcome) {
-    const key = peerKey(peer);
+    const refusal = outcome.events.find(({ kind }) => kind.kind === "Finding" && kind.action === Action.Refuse);
+    const key = refusal?.peer ?? peerKey(peer);
     super(refusalMessage(key, protocol, outcome));
     this.name = new.target.name;
     this.peer = peer;
@@ -79,10 +80,11 @@ function stringList(value: unknown, fallback: readonly string[]): string[] {
   return [...fallback];
 }
 
-function abortQuietly(connection: MessageStream, error: unknown): void {
-  const abortError = error instanceof Error ? error : new Error(String(error));
+function abortQuietly(secured: SecuredConnection<unknown>, error: unknown): void {
   try {
-    connection.abort(abortError);
+    const abortError = error instanceof Error ? error : new Error("PICR observation failed", { cause: error });
+    // Custom streams may return a promise despite the void interface. Don't wait for cleanup.
+    void Promise.resolve(secured.connection.abort(abortError)).catch(() => {});
   } catch {
     // The handshake failure or policy refusal remains the primary error.
   }
@@ -135,20 +137,16 @@ export class PicrConnectionEncrypter<Extension = unknown> implements ConnectionE
 
   async #finish(promise: Promise<SecuredConnection<Extension>>): Promise<SecuredConnection<Extension>> {
     const secured = await promise;
-    let outcome: Outcome;
     try {
-      outcome = this.#guard.observeSecuredConnection(this.protocol, secured);
+      const outcome = this.#guard.observeSecuredConnection(this.protocol, secured);
+      if (outcome.verdict === Verdict.Refuse) {
+        throw new PicrRefusedError(secured.remotePeer, this.protocol, outcome);
+      }
+      return secured;
     } catch (error) {
-      abortQuietly(secured.connection, error);
+      abortQuietly(secured, error);
       throw error;
     }
-    if (outcome.verdict !== Verdict.Refuse) {
-      return secured;
-    }
-
-    const error = new PicrRefusedError(secured.remotePeer, this.protocol, outcome);
-    abortQuietly(secured.connection, error);
-    throw error;
   }
 }
 

@@ -812,3 +812,58 @@ test("wrapper throws PicrRefusedError and aborts the secured stream on Refuse", 
   thrown.outcome.events[0].peer = "redacted";
   assert.equal(guard.drainEvents().at(-1)?.peer, "peer");
 });
+
+test("a non-stringifiable mapper failure still aborts and propagates unchanged", async () => {
+  const failure = Object.create(null);
+  const guard = new Guard(defaultPinPolicy(), {
+    suiteMapper() { throw failure; },
+  });
+  const aborts: Error[] = [];
+  const stream = { abort(error: Error) { aborts.push(error); } } as unknown as MessageStream;
+  const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", fakePeer("peer"), stream), guard);
+
+  await assert.rejects(wrapped.secureOutbound({} as MessageStream), (error) => error === failure);
+  assert.equal(aborts.length, 1);
+  assert.ok(aborts[0] instanceof Error);
+  assert.equal(aborts[0].cause, failure);
+});
+
+test("refusal uses the observed peer key even if peer conversion only works once", async () => {
+  let reads = 0;
+  const peer = {
+    toString() {
+      if (++reads > 1) throw new Error("peer no longer available");
+      return "peer";
+    },
+  } as PeerId;
+  const guard = new Guard(defaultPinPolicy());
+  guard.setStaticPin("peer", 2);
+  const aborts: Error[] = [];
+  const stream = { abort(error: Error) { aborts.push(error); } } as unknown as MessageStream;
+  const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", peer, stream), guard);
+
+  await assert.rejects(wrapped.secureInbound({} as MessageStream), (error) => {
+    assert.ok(error instanceof PicrRefusedError);
+    assert.equal(error.peerKey, "peer");
+    assert.deepEqual(aborts, [error]);
+    return true;
+  });
+  assert.equal(reads, 1);
+});
+
+test("a custom async abort rejection does not escape a handled refusal", async () => {
+  const guard = new Guard(defaultPinPolicy());
+  guard.setStaticPin("peer", 2);
+  let aborts = 0;
+  const stream = {
+    async abort() {
+      aborts++;
+      throw new Error("already closed");
+    },
+  } as unknown as MessageStream;
+  const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", fakePeer("peer"), stream), guard);
+  await assert.rejects(wrapped.secureInbound({} as MessageStream), PicrRefusedError);
+  assert.equal(aborts, 1);
+  // Allow an unhandled rejection from abort to reach the test runner.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+});
