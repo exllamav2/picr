@@ -72,25 +72,40 @@ class CoverageMonitor:
         self.monitoring = sys.monitoring
         self.tool = self.monitoring.COVERAGE_ID
         self.codes = []
+        self.instrumented_lines = set()
         for module in modules:
             self.codes.extend(module_code_objects(module))
+        for code in self.codes:
+            for _, _, line_number in code.co_lines():
+                if line_number is not None:
+                    self.instrumented_lines.add((code.co_filename, line_number))
+        self.events = self.monitoring.events.LINE
+        if hasattr(self.monitoring.events, "BRANCH"):
+            self.events |= self.monitoring.events.BRANCH
         self.monitoring.use_tool_id(self.tool, "picr-coverage-fuzz")
         self.monitoring.register_callback(
             self.tool, self.monitoring.events.LINE, self.line
         )
-        for code in self.codes:
-            self.monitoring.set_local_events(
-                self.tool, code, self.monitoring.events.LINE
+        if hasattr(self.monitoring.events, "BRANCH"):
+            self.monitoring.register_callback(
+                self.tool, self.monitoring.events.BRANCH, self.branch
             )
+        for code in self.codes:
+            self.monitoring.set_local_events(self.tool, code, self.events)
 
-    def line(self, code, line_number):
+    def count_event(self, key):
         self.steps += 1
         if self.steps > self.step_limit:
             raise FuzzStepLimit(
-                f"input exceeded {self.step_limit} monitored Python lines"
+                f"input exceeded {self.step_limit} monitored Python coverage events"
             )
-        key = (code.co_filename, line_number)
         self.counts[key] = self.counts.get(key, 0) + 1
+
+    def line(self, code, line_number):
+        self.count_event(("L", code.co_filename, line_number))
+
+    def branch(self, code, instruction_offset, destination_offset):
+        self.count_event(("B", code.co_filename, instruction_offset, destination_offset))
 
     def begin(self):
         self.counts.clear()
@@ -103,6 +118,7 @@ class CoverageMonitor:
         for code in self.codes:
             self.monitoring.set_local_events(self.tool, code, 0)
         self.monitoring.clear_tool_id(self.tool)
+        self.monitoring.free_tool_id(self.tool)
 
 
 def count_bucket(count):
@@ -394,7 +410,13 @@ class CoverageFuzzer:
             "total_executions": self.seed_executions + self.fuzz_executions,
             "corpus": len(self.corpus),
             "coverage_features": len(self.global_features),
-            "coverage_lines": len({key for key, _ in self.global_features}),
+            "coverage_lines": len(
+                {key for key, _ in self.global_features if key[0] == "L"}
+            ),
+            "coverage_branches": len(
+                {key for key, _ in self.global_features if key[0] == "B"}
+            ),
+            "instrumented_lines": len(self.monitor.instrumented_lines),
             "crashed": self.crashed,
             "artifact": self.artifact,
         }
