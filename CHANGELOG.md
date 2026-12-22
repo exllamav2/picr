@@ -20,6 +20,21 @@
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- Snapshot saves keep owner access under a restrictive umask, resolve a
+  symlinked parent directory once, and keep the previous file when a sync
+  or the close of the temporary file fails. On Unix, Rust now reports that
+  close error. Rust and Go stop on a failed file type check before opening
+  a path that could block.
+- Snapshot loads report `count_over_remaining` for a record count the file
+  cannot hold and `count_over_capacity` for a valid count above the policy
+  capacity. Go saves reject an uninitialized store and classify invalid
+  UTF-8 keys.
+- TypeScript and Python copy the policies, pins, suite metadata and offers
+  they validate, so later changes by the caller cannot alter them.
+  TypeScript also decodes a `Uint8Array` from another realm, exports pins
+  in UTF-8 key order and rejects ill-formed snapshot paths.
+- Copies of a Go or Python pin store share their expiry bound, so a due
+  capacity purge is no longer skipped. All copies still need one lock.
 
 ### libp2p guard prototypes
 
@@ -47,6 +62,21 @@
 - The Python guard now holds one lock for every pin store access. Before,
   exporting pins while another thread observed a new peer could raise
   "dictionary changed size during iteration".
+- The Rust and Python guards apply clock readings in the order they reach
+  the store, so a delayed thread cannot record a pin with an older time.
+- The Go gater observes a QUIC, QUIC v1 or WebTransport connection that
+  does not expose its quic-go connection as unobservable. Before, it was
+  skipped, and a global floor or static pin did not apply to it. The stock
+  Go constructors reject a protocol id that does not match the transport.
+- Queued audit events are independent copies in Go and JavaScript, and
+  wrapping a transport twice with one guard counts a handshake once.
+- Refusing a connection in the Python and JavaScript guards keeps the
+  original refusal when closing fails. Python limits the close to one
+  second and completes it when the task is cancelled.
+- The Python guard rejects flags that are not booleans and peer ids that
+  are not strings. With `require_group_capture`, a QUIC handshake that ran
+  before the capture was installed is refused and counted as refused.
+- Shrinking the Rust audit queue drops and counts the oldest events.
 
 ### Experimental BP-T Noise
 
@@ -64,6 +94,25 @@
   role-aware verifier returning picr-core's `VerifiedBinding`. This is
   codec support only; stock rust-libp2p still lacks the unknown-field and timing hooks
   needed for end-to-end Noise BP-T carriage.
+- The Go binding records a `TransportAuditBindingAbsent` event when the
+  peer sent no offer, available through `Guard.TransportEvents`,
+  `Guard.DrainTransportEvents` and `Guard.DroppedTransportEvents`. The
+  session is still accepted or refused as before. It also rejects a local
+  offer that contains a suite its registry does not know.
+
+### Tests and documentation
+
+- Seeded checks compare offers, snapshots and every pin-store transition
+  across the four cores and against an independent model. New
+  coverage-guided fuzz targets cover the decoders. The shared snapshot
+  file now has 6 valid and 29 invalid cases.
+- CI runs the Python guard against real py-libp2p and aioquic, and runs
+  the tests of the repository tools.
+- Each port has a runnable integration example. The documentation now
+  separates measured from unobservable evidence and states the limits of
+  learned pins and of the experimental Noise offer.
+- Research notes 017 to 020 cover suite retirement, version rollback, pin
+  policy and Noise integration. They change no runtime behavior.
 
 ## 0.2.0-alpha
 
