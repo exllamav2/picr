@@ -350,3 +350,12 @@ test("verify applies each offer's validated floor and suite order", () => {
   assert.equal(verify(newOffer(0, [HYBRID3, CLASSICAL]), { ...offered, suites }, HYBRID3, registry), HYBRID3);
   assert.equal(reads, 1);
 });
+
+test("pin exports use Unicode scalar order across the UTF-16 boundary", () => {
+  const store = new PinStore(defaultPinPolicy());
+  const peers = ["10", "2", "\ue000", "\u{10000}", "\u{10001}"];
+  for (const peer of [...peers].reverse()) {
+    assert.ok(store.restore(peer, { level: 1, binding: false, lastRefreshed: 1n }, 1n));
+  }
+  assert.deepEqual(store.export().map(([peer]) => peer), peers);
+});

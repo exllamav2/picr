@@ -271,14 +271,16 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
       actual = { pins: exportPinsJson(store) };
     } else if (op === "export_restore") {
       const now = asU64(step.time, `${context} time`);
-      const exported = exportPinsJson(store);
+      const exported: { [key: string]: JsonValue } = Object.create(null);
       const migrated = new PinStore(makePolicy(pinCase.policy));
       for (const [peer, level] of Object.entries(staticPins)) {
         migrated.setStaticPin(peer, asNumber(level, `static pin for ${peer}`));
       }
 
       const restore: JsonValue[] = [];
-      for (const peer of Object.keys(exported).sort()) {
+      // Preserve the export order, including numeric and non-BMP peer names.
+      for (const [peer, pin] of store.export()) {
+        exported[peer] = pinToJson(pin);
         restore.push({
           peer,
           ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`), now),

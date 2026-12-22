@@ -275,6 +275,17 @@ function flag(out: Outcome, peer: string, session: Session, finding: Finding, ac
   out.events.push(sessionEvent(peer, session, { kind: "Finding", finding, action }));
 }
 
+// Valid UTF-8 keys sort by Unicode scalar value. Native string comparison
+// instead puts supplementary characters before U+E000 through U+FFFF.
+function comparePeers(left: string, right: string): number {
+  const limit = Math.min(left.length, right.length);
+  for (let i = 0; i < limit; i++) {
+    const difference = left.codePointAt(i)! - right.codePointAt(i)!;
+    if (difference !== 0) return difference;
+  }
+  return left.length - right.length;
+}
+
 function requirePeer(peer: string): void {
   requireString("peer", peer);
 }
@@ -537,7 +548,7 @@ export class PinStore {
   export(): Array<[string, Pin]> {
     return [...this.#pins.entries()]
       .map(([peer, pin]): [string, Pin] => [peer, copyPin(pin)])
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      .sort(([left], [right]) => comparePeers(left, right));
   }
 
   pins(): Map<string, Pin> {
