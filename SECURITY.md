@@ -119,7 +119,7 @@ or rollback protection. Use a trusted directory and one writer per path.
 [Snapshot handling](docs/ADOPTION.md#file-backed-pin-persistence) covers
 links, load failures and recovery.
 
-## Known dependency maintenance risks
+## Known dependency disclosure
 
 The December 2026 lockfiles contain four crates that RustSec lists as
 unmaintained. The advisories name no patched versions.

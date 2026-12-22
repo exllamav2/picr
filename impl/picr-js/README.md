@@ -27,12 +27,15 @@ file in the repository; from the repository root, generate one and
 replay it with:
 
 ```sh
-cd impl
-trace=$(mktemp)
-cargo run -p picr-core --example gen_traces -- --seed 0 --cases 2 >"$trace"
-cd picr-js
-node bin/difftest.ts "$trace"
-rm "$trace"
+(
+  set -e
+  cd impl
+  trace=$(mktemp)
+  trap 'rm -f "$trace"' EXIT
+  cargo run -p picr-core --example gen_traces -- --seed 0 --cases 2 >"$trace"
+  cd picr-js
+  node bin/difftest.ts "$trace"
+)
 ```
 
 The replay prints `ok: 2 pin cases, 30 pin steps, 2 nego expected, 2

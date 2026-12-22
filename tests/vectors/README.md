@@ -32,8 +32,7 @@ from each core's source with simple regular expressions and compares
 `hybrid` with this file. On any disagreement it prints a unified diff and
 exits 1. Run `python3 tools/check_registry_parity.py` from the repository
 root; pass a directory as an argument to check a scratch copy. The
-script is not wired into `tools/check_docs.sh`, which only checks
-documentation links. Its unit test is
+script runs separately from `tools/check_docs.sh`. Its unit test is
 `tools/test_check_registry_parity.py`, run with
 `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
