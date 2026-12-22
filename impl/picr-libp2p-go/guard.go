@@ -328,6 +328,10 @@ func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcom
 // verified with picr.Verify (bind.go). The plain transports pass false.
 func (g *Guard) observeBinding(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
+	return g.observeBindingSuite(conn, protocolID, bindingVerified, suite, known)
+}
+
+func (g *Guard) observeBindingSuite(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool, suite picr.SuiteID, known bool) picr.Outcome[peer.ID] {
 	unobservable := !known && groupUnobservable(protocolID)
 	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable, bindingVerified)
 }

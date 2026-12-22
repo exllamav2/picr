@@ -172,6 +172,7 @@ func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer,
 	if err != nil {
 		return nil, err
 	}
+	offer.Suites = append([]picr.SuiteID(nil), offer.Suites...)
 	offerExtension, err := encodeOfferExtension(offer)
 	if err != nil {
 		return nil, err
@@ -258,6 +259,9 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 		offer:      edh.offer,
 		verified:   edh.verified,
 	}
+	if edh.suiteKnown {
+		session.observedSuite, session.observedSuiteKnown = edh.suite, true
+	}
 	if b.onSecured != nil {
 		b.onSecured(session)
 	}
@@ -270,17 +274,24 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 // verify (bind.go), and Transport passes it to the guard.
 type bindSession struct {
 	sec.SecureConn
-	muxer    protocol.ID
-	binding  bindingEvidence
-	offer    picr.Offer
-	verified bool
+	muxer              protocol.ID
+	binding            bindingEvidence
+	offer              picr.Offer
+	verified           bool
+	observedSuite      picr.SuiteID
+	observedSuiteKnown bool
 }
 
 var _ bindingReporter = (*bindSession)(nil)
+var _ validatedSuiteReporter = (*bindSession)(nil)
 
 // bindingVerified reports whether the peer's offer passed verify.
 func (s *bindSession) bindingVerified() bool {
 	return s.verified
+}
+
+func (s *bindSession) validatedSuite() (picr.SuiteID, bool) {
+	return s.observedSuite, s.observedSuiteKnown
 }
 
 // ConnState returns the stock state with the early-negotiated muxer. The

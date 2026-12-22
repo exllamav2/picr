@@ -130,13 +130,26 @@ type bindingReporter interface {
 	bindingVerified() bool
 }
 
+type validatedSuiteReporter interface {
+	validatedSuite() (picr.SuiteID, bool)
+}
+
 func (t *Transport) observe(sconn sec.SecureConn) error {
 	peerID := sconn.RemotePeer()
 	verified := false
 	if reporter, ok := sconn.(bindingReporter); ok {
 		verified = reporter.bindingVerified()
 	}
-	outcome := t.guard.observeBinding(sconn, t.inner.ID(), verified)
+	var outcome picr.Outcome[peer.ID]
+	if reporter, ok := sconn.(validatedSuiteReporter); ok {
+		if suite, known := reporter.validatedSuite(); known {
+			outcome = t.guard.observeBindingSuite(sconn, t.inner.ID(), verified, suite, known)
+		} else {
+			outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
+		}
+	} else {
+		outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
+	}
 	if outcome.Verdict != picr.VerdictRefuse {
 		return nil
 	}
