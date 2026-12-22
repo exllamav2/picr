@@ -50,7 +50,7 @@ fn suite_field(value: &Value) -> Option<u16> {
 
 fn vector_pin(value: &Value) -> Pin {
     Pin {
-        level: value["level"].as_u64().unwrap() as u8,
+        level: u8::try_from(value["level"].as_u64().unwrap()).expect("vector integer exceeds u8"),
         binding: value["binding"].as_bool().unwrap(),
         last_refreshed: u64_field(value, "last_refreshed"),
         last_suite: suite_field(&value["last_suite"]),
@@ -105,7 +105,8 @@ fn pin_snapshot_positive_vectors_round_trip_exactly() {
     for case in vectors["positive"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let now = u64_field(case, "now");
-        let capacity = case["capacity"].as_u64().unwrap() as usize;
+        let capacity = usize::try_from(case["capacity"].as_u64().unwrap())
+            .expect("vector integer exceeds usize");
         let expected_hex = case["hex"].as_str().unwrap();
         let expected_bytes = hex_bytes(expected_hex);
         let records = case["records"].as_array().unwrap();
@@ -145,7 +146,8 @@ fn pin_snapshot_negative_vectors_have_canonical_error_kinds() {
         let name = case["name"].as_str().unwrap();
         let path = temp_file(&format!("negative-{name}"));
         fs::write(&path, hex_bytes(case["hex"].as_str().unwrap())).unwrap();
-        let capacity = case["capacity"].as_u64().unwrap_or(100_000) as usize;
+        let capacity = usize::try_from(case["capacity"].as_u64().unwrap_or(100_000))
+            .expect("vector integer exceeds usize");
         let err = match PinStore::<String>::load_from_file(&path, policy(capacity), 200) {
             Ok(_) => panic!("{name}: negative vector unexpectedly loaded"),
             Err(err) => err,
@@ -164,7 +166,8 @@ fn pin_snapshot_clamp_vector_clamps_and_reports_future_timestamps() {
     let vectors = vectors();
     let case = &vectors["clamp"];
     let now = u64_field(case, "now");
-    let capacity = case["capacity"].as_u64().unwrap() as usize;
+    let capacity =
+        usize::try_from(case["capacity"].as_u64().unwrap()).expect("vector integer exceeds usize");
     let path = temp_file("clamp");
     fs::write(&path, hex_bytes(case["hex"].as_str().unwrap())).unwrap();
 
@@ -172,7 +175,8 @@ fn pin_snapshot_clamp_vector_clamps_and_reports_future_timestamps() {
         .unwrap_or_else(|err| panic!("clamp vector load failed: {err}"));
     assert_eq!(
         report.clamped_records,
-        case["clamped_records"].as_u64().unwrap() as usize
+        usize::try_from(case["clamped_records"].as_u64().unwrap())
+            .expect("vector integer exceeds usize")
     );
     assert_eq!(
         pin_map(&report.store),
