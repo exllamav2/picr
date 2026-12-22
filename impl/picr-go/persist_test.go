@@ -537,3 +537,41 @@ func TestReloadEnforcesClampedPinUnderCurrentPolicy(t *testing.T) {
 		t.Fatal("pin should expire at the current policy boundary")
 	}
 }
+
+func TestInvalidStoreAndPeerPreserveSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	policy := snapshotTestPolicy(10)
+	original := seedSnapshotStore(t, 100, 90)
+	if err := SavePinStore(path, original); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("uninitialized", func(t *testing.T) {
+		var empty PinStore[string]
+		if err := SavePinStore(path, &empty); err == nil {
+			t.Error("zero-value store overwrote the snapshot")
+		}
+	})
+	t.Run("invalid key", func(t *testing.T) {
+		bad := seedSnapshotStore(t, 1, 1)
+		if !bad.Restore("\xff", Pin{Level: 3}, 1) {
+			t.Fatal("restore")
+		}
+		err := SavePinStore(path, bad)
+		var corrupt *PinSnapshotCorruptError
+		if !errors.As(err, &corrupt) || corrupt.Reason != "invalid_utf8" || corrupt.Path != path {
+			t.Fatalf("expected typed invalid_utf8 error for %s, got %T %v", path, err, err)
+		}
+	})
+	loaded, err := LoadPinStore(path, policy, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSnapshotPins(t, loaded.Pins(), original.Pins())
+	empty, err := NewPinStore[string](policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePinStore(path, empty); err != nil {
+		t.Fatalf("saving initialized empty store: %v", err)
+	}
+}

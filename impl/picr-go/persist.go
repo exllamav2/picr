@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -55,7 +54,7 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 	size := int64(pinSnapshotHeaderLen + pinSnapshotCRCLen)
 	for peer, pin := range pins {
 		if !utf8.ValidString(peer) {
-			return nil, fmt.Errorf("pin snapshot %s cannot encode peer key that is not valid UTF-8", path)
+			return nil, pinSnapshotCorrupt(path, "invalid_utf8")
 		}
 		if uint64(len(peer)) > MaxPinSnapshotKeyBytes {
 			return nil, pinSnapshotCorrupt(path, "key_too_long")
@@ -392,6 +391,9 @@ func readPinSnapshotFile(path string, stat func(string) (os.FileInfo, error)) ([
 func SavePinStore(path string, store *PinStore[string]) error {
 	if store == nil {
 		return errors.New("cannot save a nil pin store")
+	}
+	if store.pins == nil {
+		return errors.New("cannot save an uninitialized pin store: use NewPinStore")
 	}
 	data, err := marshalPinSnapshot(path, store.pins)
 	if err != nil {
