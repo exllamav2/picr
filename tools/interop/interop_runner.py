@@ -85,12 +85,7 @@ class Process:
             while seen < len(lines):
                 line = lines[seen]
                 seen += 1
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError as error:
-                    raise CheckFailure(
-                        f"{self.name} printed a non JSON stdout line: {line!r}"
-                    ) from error
+                record = parse_record(self.name, line)
                 if record.get("type") == "ready":
                     return record
             if self.proc.poll() is not None:
@@ -170,15 +165,24 @@ def require(condition: bool, message: str) -> None:
         raise CheckFailure(message)
 
 
+def parse_record(name: str, line: str) -> dict:
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise CheckFailure(
+            f"{name} printed a non JSON stdout line: {line!r}"
+        ) from error
+    if not isinstance(record, dict):
+        raise CheckFailure(
+            f"{name} printed a stdout line that is not a JSON object: {line!r}"
+        )
+    return record
+
+
 def parse_records(result: ProcessResult) -> list[dict]:
     records = []
     for line in result.stdout_lines:
-        try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError as error:
-            raise CheckFailure(
-                f"{result.name} printed a non JSON stdout line: {line!r}"
-            ) from error
+        records.append(parse_record(result.name, line))
     return records
 
 
@@ -648,9 +652,15 @@ def assert_listener_refusal(pair: PairResult, pins_file: Path) -> None:
     assert_pin_file(pins_file, dialer_peer, label)
     # The dialer has no pin, so its own guard accepts the session. It finishes
     # the handshake first and may or may not see the connection before the
-    # listener closes it, so only the absence of a refusal is asserted.
+    # listener closes it, so "connected" is not asserted. It must still have
+    # completed and reported that it did not refuse.
     require(
-        pair.dialer.summary is None or pair.dialer.summary.get("refused") is False,
+        pair.dialer.process.returncode == 0,
+        f"scenario {label} dialer exited with {pair.dialer.process.returncode}, want 0",
+    )
+    dialer_summary = require_summary(pair.dialer, label, "dialer")
+    require(
+        dialer_summary.get("refused") is False,
         f"scenario {label} dialer refused, so the listener was not what stopped it",
     )
     print(

@@ -810,7 +810,7 @@ async def handle_connection(
     emit("connection_complete", protocol=upstream_protocol)
 
 
-async def run_proxy(args: argparse.Namespace) -> int:
+async def run_proxy(args: argparse.Namespace) -> None:
     done = asyncio.Event()
 
     async def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

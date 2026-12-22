@@ -148,6 +148,11 @@ class QuicObservationTest(unittest.TestCase):
         unreadable = FakeQuicConnection(group=None)
         self.assertIsNone(negotiated_group(unreadable))
 
+    def test_group_value_rejects_fractional_and_infinite_numbers(self) -> None:
+        for value in (4588.5, float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value):
+                self.assertIsNone(quic_module._group_value(value))
+
     def test_connection_shape_detection(self) -> None:
         self.assertTrue(is_quic_connection(FakeQuicConnection()))
         self.assertFalse(is_quic_connection(object()))
@@ -587,6 +592,36 @@ class QuicObservationTest(unittest.TestCase):
                 adapter_module.install(network, other_guard)
         self.assertIs(network.upgrader, first_upgrader)
         self.assertIs(network.add_conn, hook)
+
+    def test_repeat_install_same_guard_observes_one_noise_session_once(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        class Secure:
+            negotiated_security_protocol = "/noise"
+
+            def __init__(self):
+                self.closed = False
+
+            def get_remote_peer(self):
+                return "peer-repeat"
+
+            async def close(self):
+                self.closed = True
+
+        conn = Secure()
+
+        class Upgrader:
+            async def upgrade_security(self, raw_conn, is_initiator, peer_id=None):
+                return conn
+
+        network.upgrader = Upgrader()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            adapter_module.install(network, guard)
+            adapter_module.install(network, guard)
+        run(network.upgrader.upgrade_security(object(), True, "peer-repeat"))
+        self.assertEqual(guard.stats().accepted, 1)
+        self.assertEqual(guard.stats().refused, 0)
 
     def test_install_repeat_same_guard_combines_settings(self) -> None:
         modules, Swarm = fake_libp2p_swarm_modules()

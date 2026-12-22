@@ -204,13 +204,14 @@ class GuardedUpgrader:
             binding_verified = False
 
         tls_group = getattr(secure_conn, "picr_tls_group", None)
+        group_reported = tls_group is not None
         if tls_group is not None and not (
             isinstance(tls_group, int)
             and not isinstance(tls_group, bool)
             and 0 <= tls_group <= 0xFFFF
         ):
             logger.warning(
-                "ignoring malformed picr_tls_group %r from %s",
+                "malformed picr_tls_group %r from %s is a reported unknown suite",
                 tls_group,
                 peer_str,
             )
@@ -238,6 +239,7 @@ class GuardedUpgrader:
             authenticated,
             binding_verified,
             tls_group=tls_group,
+            group_reported=group_reported,
         )
         for event in outcome.events:
             logger.info("picr audit %s", event)
@@ -402,6 +404,14 @@ class GuardedUpgrader:
                 peer_str,
                 picr.NegoError("picr_offers entries are not picr.Offer"),
             )
+        for label, offer in (("local", local_offer), ("remote", remote_offer)):
+            try:
+                offer.validate()
+            except (picr.OfferError, TypeError, ValueError) as error:
+                raise OfferVerificationFailed(
+                    peer_str,
+                    picr.NegoError(f"malformed {label} offer in picr_offers: {error}"),
+                ) from error
         if not self.guard.has_binding_profile(protocol_id):
             # Well formed, but no binding profile defines verify() for
             # this transport (today: /tls/1.0.0, where group selection
@@ -457,8 +467,17 @@ def install(
     # Checked before the upgrader is swapped, so a refused repeat install
     # leaves the network exactly as the first install() left it.
     check_quic_repeat_install(network, guard)
-    wrapped = GuardedUpgrader(network.upgrader, guard)
-    network.upgrader = wrapped
+    existing_upgrader = getattr(network, "upgrader", None)
+    if isinstance(existing_upgrader, GuardedUpgrader):
+        if existing_upgrader.guard is not guard:
+            raise ValueError(
+                "network already has a PICR upgrader bound to a different "
+                "DowngradeGuard; a repeat install() must pass the same guard"
+            )
+        wrapped = existing_upgrader
+    else:
+        wrapped = GuardedUpgrader(network.upgrader, guard)
+        network.upgrader = wrapped
     wrapped.quic_transports = install_quic_add_conn_hook(
         network,
         guard,

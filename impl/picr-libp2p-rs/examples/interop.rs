@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libp2p::core::UpgradeInfo;
 use libp2p::core::transport::TransportError;
@@ -13,7 +13,7 @@ use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade}
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
-use libp2p::swarm::{DialError, SwarmEvent, dummy};
+use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
 use picr_libp2p::{PicrError, PicrHandle, SessionEvidence, noise_config, tls_config};
@@ -409,27 +409,61 @@ fn load_or_create_key(path: Option<&str>) -> Result<identity::Keypair, String> {
     Ok(keypair)
 }
 
-#[cfg(unix)]
 fn write_file_atomic(path: &str, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let temporary = format!("{path}.tmp");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(bytes)?;
-    drop(file);
-    fs::rename(temporary, path)
-}
-
-#[cfg(not(unix))]
-fn write_file_atomic(path: &str, bytes: &[u8]) -> io::Result<()> {
-    let temporary = format!("{path}.tmp");
-    fs::write(&temporary, bytes)?;
-    fs::rename(temporary, path)
+    let target = FsPath::new(path);
+    let directory = target.parent().unwrap_or_else(|| FsPath::new("."));
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_owned());
+    for attempt in 0..100_u32 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let temporary = directory.join(format!(
+            ".{name}.tmp-{}-{stamp}-{attempt}",
+            std::process::id()
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+                drop(file);
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+        }
+        if let Err(error) = file.write_all(bytes).and_then(|_| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        drop(file);
+        return match fs::rename(&temporary, target) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                Err(error)
+            }
+        };
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary file",
+    ))
 }
 
 fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
@@ -441,16 +475,18 @@ fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("read pins {path}: {error}")),
     };
+    let mut saw_header = false;
     for (index, line) in text.lines().enumerate() {
         let line_number = index + 1;
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        if index == 0 {
+        if !saw_header {
             if line != "picr-pins-v1" {
                 return Err(format!("pins {path} has unsupported header {line:?}"));
             }
+            saw_header = true;
             continue;
         }
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -489,6 +525,9 @@ fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
                 "pins {path} line {line_number} was refused by the pin store"
             ));
         }
+    }
+    if !saw_header {
+        return Err(format!("pins {path} has no picr-pins-v1 header"));
     }
     Ok(())
 }
@@ -641,8 +680,35 @@ async fn listener_outcome(
                         error: None,
                     };
                 }
-                SwarmEvent::IncomingConnectionError { error, .. } => {
+                SwarmEvent::IncomingConnectionError { error, peer_id, .. } => {
                     last_error = format!("{error} {error:?}");
+                    let typed_refusal = picr_refusal_in_listen_error(&error);
+                    let Some(peer) = peer_id.or_else(|| {
+                        typed_refusal
+                            .as_ref()
+                            .map(|(refused_peer, _)| *refused_peer)
+                    }) else {
+                        continue;
+                    };
+                    let typed_protocol = typed_refusal
+                        .as_ref()
+                        .filter(|(refused_peer, _)| *refused_peer == peer)
+                        .map(|(_, protocol)| protocol.clone());
+                    let recorded = protocols.get(&peer);
+                    let refused = typed_protocol.is_some()
+                        || recorded.as_ref().is_some_and(|session| session.refused);
+                    if refused {
+                        return SessionOutcome {
+                            remote: Some(peer),
+                            security: typed_protocol.or_else(|| {
+                                recorded.as_ref().map(|session| session.protocol.clone())
+                            }),
+                            recorded_suite: recorded.and_then(|session| session.suite),
+                            connected: false,
+                            refused: true,
+                            error: Some(last_error.clone()),
+                        };
+                    }
                 }
                 _ => {}
             }
@@ -661,15 +727,12 @@ async fn listener_outcome(
 }
 
 fn write_registered_file(path: &str, outcome: &SessionOutcome) -> Result<(), String> {
-    let temporary = format!("{path}.tmp");
     let peer = outcome
         .remote
         .map(|peer| peer.to_string())
         .unwrap_or_default();
-    fs::write(&temporary, format!("{peer}\n"))
-        .map_err(|error| format!("write listener registration marker {temporary}: {error}"))?;
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("install listener registration marker {path}: {error}"))
+    write_file_atomic(path, format!("{peer}\n").as_bytes())
+        .map_err(|error| format!("write listener registration marker {path}: {error}"))
 }
 
 async fn wait_for_registered_file(path: &str) {
@@ -782,6 +845,13 @@ fn peer_from_addr(address: &Multiaddr) -> Option<PeerId> {
             None
         }
     })
+}
+
+fn picr_refusal_in_listen_error(error: &ListenError) -> Option<(PeerId, String)> {
+    let ListenError::Transport(TransportError::Other(error)) = error else {
+        return None;
+    };
+    find_picr_refusal(error)
 }
 
 fn picr_refusal_in_dial_error(error: &DialError) -> Option<(PeerId, String)> {
@@ -989,4 +1059,151 @@ fn quote(text: &str) -> String {
 fn print_json_line(line: String) {
     println!("{line}");
     let _ = io::stdout().flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = env::temp_dir().join(format!(
+            "picr-interop-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create test directory");
+        path
+    }
+
+    #[test]
+    fn restore_pins_requires_header() {
+        let handle = PicrHandle::new(PinPolicy::default()).expect("new handle");
+        let peer = PeerId::random();
+        for (index, body) in ["".to_owned(), "\n".to_owned(), format!("\n{peer} 3 0 1\n")]
+            .into_iter()
+            .enumerate()
+        {
+            let directory = test_dir(&format!("header{index}"));
+            let path = directory.join("pins");
+            fs::write(&path, body).expect("write pins fixture");
+            let path = path.to_string_lossy().into_owned();
+            assert!(
+                restore_pins(Some(&path), &handle).is_err(),
+                "accepted a pins file without a header: {path}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn listener_outcome_reports_picr_refusal() {
+        let listener_key = identity::Keypair::generate_ed25519();
+        let dialer_key = identity::Keypair::generate_ed25519();
+        let dialer_peer = dialer_key.public().to_peer_id();
+        let listener_handle = PicrHandle::new(PinPolicy::default()).expect("listener handle");
+        listener_handle
+            .set_static_pin(dialer_peer, 3)
+            .expect("static pin");
+        let listener_protocols = SecurityProtocols::new();
+        let mut listener = noise_swarm(listener_key, listener_handle, listener_protocols.clone())
+            .expect("listener swarm");
+        let listen = listen_addr(&mut listener, Duration::from_secs(2))
+            .await
+            .expect("listen address");
+        let listener_peer = *listener.local_peer_id();
+        let dial = listen.with(Protocol::P2p(listener_peer)).to_string();
+
+        let dialer_handle = PicrHandle::new(PinPolicy::default()).expect("dialer handle");
+        let dialer_protocols = SecurityProtocols::new();
+        let mut dialer =
+            noise_swarm(dialer_key, dialer_handle, dialer_protocols.clone()).expect("dialer swarm");
+        let listener_result_future = listener_outcome(
+            &mut listener,
+            Duration::from_millis(300),
+            &listener_protocols,
+        );
+        let dialer_result_future = dial_outcome(
+            &mut dialer,
+            Duration::from_secs(2),
+            &dial,
+            &dialer_protocols,
+            None,
+        );
+        let (listener_result, dialer_result) =
+            tokio::join!(listener_result_future, dialer_result_future);
+        let outcome = listener_result.expect("listener outcome");
+        assert!(outcome.refused, "listener outcome was not a refusal");
+        assert_eq!(outcome.remote, Some(dialer_peer));
+        assert!(!outcome.connected);
+        assert_eq!(outcome.security.as_deref(), Some("/noise"));
+        let _ = dialer_result;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_uses_private_unique_temp() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = test_dir("atomic");
+        let path = directory.join("marker");
+        let fixed_temporary = directory.join("marker.tmp");
+        fs::write(&fixed_temporary, b"leftover").expect("write fixed temporary");
+        let mut permissions = fixed_temporary
+            .metadata()
+            .expect("temporary metadata")
+            .permissions();
+        permissions.set_mode(0o644);
+        fs::set_permissions(&fixed_temporary, permissions).expect("loosen temporary mode");
+
+        let path_string = path.to_string_lossy().into_owned();
+        write_file_atomic(&path_string, b"sample").expect("atomic write");
+        assert_eq!(
+            fs::metadata(&path)
+                .expect("marker metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::read(&fixed_temporary).expect("fixed temporary contents"),
+            b"leftover",
+            "atomic write reused the fixed temporary sibling"
+        );
+
+        let registered = directory.join("registered");
+        let registered_temporary = directory.join("registered.tmp");
+        fs::write(&registered_temporary, b"leftover").expect("write registration temporary");
+        let mut permissions = registered_temporary
+            .metadata()
+            .expect("registration temporary metadata")
+            .permissions();
+        permissions.set_mode(0o644);
+        fs::set_permissions(&registered_temporary, permissions)
+            .expect("loosen registration temporary mode");
+        let outcome = SessionOutcome {
+            remote: Some(PeerId::random()),
+            security: None,
+            recorded_suite: None,
+            connected: true,
+            refused: false,
+            error: None,
+        };
+        let registered_string = registered.to_string_lossy().into_owned();
+        write_registered_file(&registered_string, &outcome).expect("write registration marker");
+        assert_eq!(
+            fs::metadata(&registered)
+                .expect("registration metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::read(&registered_temporary).expect("registration temporary contents"),
+            b"leftover",
+            "registration write reused the fixed temporary sibling"
+        );
+    }
 }

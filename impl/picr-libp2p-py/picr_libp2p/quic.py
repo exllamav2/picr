@@ -28,6 +28,8 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import math
+import operator
 import threading
 import weakref
 from typing import Any, Optional
@@ -53,9 +55,16 @@ _observed_outcomes: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 def _group_value(value: Any) -> Optional[int]:
     """Coerce an IANA TLS group codepoint, or return None."""
+    if isinstance(value, bool):
+        return None
     try:
-        group_value = int(value)
-    except (TypeError, ValueError):
+        if isinstance(value, float):
+            if not math.isfinite(value) or not value.is_integer():
+                return None
+            group_value = int(value)
+        else:
+            group_value = operator.index(value)
+    except (TypeError, ValueError, OverflowError):
         return None
     if 0 <= group_value <= 0xFFFF:
         return group_value

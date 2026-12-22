@@ -40,6 +40,39 @@ type DialAdvice struct {
 	BindingExpected bool
 }
 
+// TransportAuditKind is a transport-level state the pin store does not
+// infer itself.
+type TransportAuditKind uint8
+
+const (
+	// TransportAuditBindingAbsent means a BP-T handshake completed without
+	// a remote picr_offer. This is the named BindingAbsent policy state of
+	// spec/bp-t-noise.md section 6: visible, unbound, and distinct from a
+	// learned-pin BindingLost finding.
+	TransportAuditBindingAbsent TransportAuditKind = iota + 1
+)
+
+func (k TransportAuditKind) String() string {
+	switch k {
+	case TransportAuditBindingAbsent:
+		return "BindingAbsent"
+	default:
+		return fmt.Sprintf("TransportAuditKind(%d)", uint8(k))
+	}
+}
+
+// TransportAuditEvent is transport evidence outside the pin store's audit
+// vocabulary. Suite is owned by the event; mutating it does not rewrite the
+// guard or any other delivered event.
+type TransportAuditEvent struct {
+	Peer            peer.ID
+	Protocol        protocol.ID
+	Time            picr.Time
+	Suite           *picr.SuiteID
+	BindingVerified bool
+	Kind            TransportAuditKind
+}
+
 // GuardStats counts session verdicts and findings seen by a guard. Accepted
 // and Refused count sessions. Each finding field counts finding events, so
 // one session can increase several fields. TransportUnobserved counts
@@ -63,8 +96,8 @@ type GuardStats struct {
 // transport. It is safe for concurrent use. The pin store key is peer.ID,
 // which is itself a string type in go-libp2p.
 //
-// Audit events are exposed on a bounded channel. When the channel is full,
-// the oldest queued event is dropped and DroppedEvents increases, so the
+// Audit events are exposed on bounded channels. When a channel is full, the
+// oldest queued event is dropped and its drop counter increases, so the
 // newest events are kept. The refusal decision does not wait for a consumer.
 type Guard struct {
 	mu         sync.Mutex
@@ -76,20 +109,26 @@ type Guard struct {
 
 	events        chan picr.AuditEvent[peer.ID]
 	droppedEvents atomic.Uint64
-	stats         GuardStats
+
+	transportEvents        chan TransportAuditEvent
+	droppedTransportEvents atomic.Uint64
+
+	stats GuardStats
 }
 
 // GuardOption configures a Guard at construction time.
 type GuardOption func(*Guard) error
 
-// WithRegistry uses a non-standard suite registry. Configure private use
-// entries in the registry rather than relabeling standard suites.
+// WithRegistry uses a copy of a non-standard suite registry. Configure
+// private use entries before constructing the guard rather than relabeling
+// standard suites.
 func WithRegistry(registry *picr.SuiteRegistry) GuardOption {
 	return func(guard *Guard) error {
 		if registry == nil {
 			return errors.New("picr suite registry must not be nil")
 		}
-		guard.registry = registry
+		copied := *registry
+		guard.registry = &copied
 		return nil
 	}
 }
@@ -136,14 +175,16 @@ func WithClock(clock func() picr.Time) GuardOption {
 	}
 }
 
-// WithAuditCapacity sets the bounded audit channel capacity. When it is
-// full, the oldest queued event is dropped and counted by DroppedEvents.
+// WithAuditCapacity sets the bounded pin-store and transport audit channel
+// capacity. When either is full, its oldest queued event is dropped and
+// counted by that stream's drop counter.
 func WithAuditCapacity(capacity int) GuardOption {
 	return func(guard *Guard) error {
 		if capacity <= 0 {
 			return fmt.Errorf("picr audit capacity must be above zero, got %d", capacity)
 		}
 		guard.events = make(chan picr.AuditEvent[peer.ID], capacity)
+		guard.transportEvents = make(chan TransportAuditEvent, capacity)
 		return nil
 	}
 }
@@ -157,12 +198,13 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		return nil, err
 	}
 	guard := &Guard{
-		store:      store,
-		registry:   picr.StandardRegistry(),
-		mapper:     DefaultSuiteMapper,
-		quicMapper: DefaultQUICSuiteMapper,
-		clock:      monotonicSystemClock(),
-		events:     make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
+		store:           store,
+		registry:        picr.StandardRegistry(),
+		mapper:          DefaultSuiteMapper,
+		quicMapper:      DefaultQUICSuiteMapper,
+		clock:           monotonicSystemClock(),
+		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
+		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
 	}
 	for _, option := range options {
 		if option == nil {
@@ -279,6 +321,35 @@ func (g *Guard) DroppedEvents() uint64 {
 	return g.droppedEvents.Load()
 }
 
+// TransportEvents returns the bounded transport-level audit channel.
+// BP-T Noise uses it for the named BindingAbsent state, which is not a
+// learned-pin BindingLost finding and therefore cannot be represented by
+// the pin store event vocabulary.
+func (g *Guard) TransportEvents() <-chan TransportAuditEvent {
+	return g.transportEvents
+}
+
+// DrainTransportEvents removes and returns every queued transport-level
+// audit event. It never blocks, so events produced concurrently may remain
+// queued.
+func (g *Guard) DrainTransportEvents() []TransportAuditEvent {
+	var out []TransportAuditEvent
+	for {
+		select {
+		case event := <-g.transportEvents:
+			out = append(out, event)
+		default:
+			return out
+		}
+	}
+}
+
+// DroppedTransportEvents returns how many transport-level audit events were
+// dropped because their bounded channel was full.
+func (g *Guard) DroppedTransportEvents() uint64 {
+	return g.droppedTransportEvents.Load()
+}
+
 // Stats returns a copy of the session and finding counters. The copy is
 // taken under the guard mutex, so all fields describe the same set of
 // observed sessions. Counting never changes a verdict.
@@ -328,18 +399,26 @@ func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcom
 // verified with picr.Verify (bind.go). The plain transports pass false.
 func (g *Guard) observeBinding(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool) picr.Outcome[peer.ID] {
 	suite, known := g.mapper(protocolID, conn)
+	return g.observeBindingSuite(conn, protocolID, bindingVerified, suite, known)
+}
+
+func (g *Guard) observeBindingSuite(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool, suite picr.SuiteID, known bool) picr.Outcome[peer.ID] {
 	unobservable := !known && groupUnobservable(protocolID)
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), unobservable, bindingVerified)
+	absent := false
+	if reporter, ok := conn.(bindingAbsentReporter); ok {
+		absent = reporter.bindingOfferAbsent()
+	}
+	return g.observeSession(conn.RemotePeer(), protocolID, suitePointer(suite, known), unobservable, bindingVerified, absent)
 }
 
 func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
 	suite, known := g.quicMapper(conn)
 	// QUIC-family connections always negotiate a TLS group, so a mapper that
 	// reports none cannot tell which group ran.
-	return g.observeSession(conn.RemotePeer(), suitePointer(suite, known), !known, false)
+	return g.observeSession(conn.RemotePeer(), "", suitePointer(suite, known), !known, false, false)
 }
 
-func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable, bindingVerified bool) picr.Outcome[peer.ID] {
+func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
@@ -352,6 +431,16 @@ func (g *Guard) observeSession(peerID peer.ID, suite *picr.SuiteID, unobservable
 		BindingVerified: bindingVerified,
 	}
 	outcome := g.store.Observe(peerID, session, g.registry)
+	if bindingAbsent {
+		g.enqueueTransportAuditLocked(TransportAuditEvent{
+			Peer:            peerID,
+			Protocol:        protocolID,
+			Time:            session.Time,
+			Suite:           cloneSuiteID(session.Suite),
+			BindingVerified: session.BindingVerified,
+			Kind:            TransportAuditBindingAbsent,
+		})
+	}
 	g.stats.record(outcome)
 	g.enqueueLocked(outcome.Events)
 	return outcome
@@ -370,6 +459,7 @@ func suitePointer(suite picr.SuiteID, known bool) *picr.SuiteID {
 // terminates once the consumer has made room.
 func (g *Guard) enqueueLocked(events []picr.AuditEvent[peer.ID]) {
 	for _, event := range events {
+		event = cloneAuditEvent(event)
 		for {
 			select {
 			case g.events <- event:
@@ -384,6 +474,34 @@ func (g *Guard) enqueueLocked(events []picr.AuditEvent[peer.ID]) {
 			break
 		}
 	}
+}
+
+func (g *Guard) enqueueTransportAuditLocked(event TransportAuditEvent) {
+	for {
+		select {
+		case g.transportEvents <- event:
+			return
+		default:
+			select {
+			case <-g.transportEvents:
+				g.droppedTransportEvents.Add(1)
+			default:
+			}
+		}
+	}
+}
+
+func cloneSuiteID(suite *picr.SuiteID) *picr.SuiteID {
+	if suite == nil {
+		return nil
+	}
+	value := *suite
+	return &value
+}
+
+func cloneAuditEvent(event picr.AuditEvent[peer.ID]) picr.AuditEvent[peer.ID] {
+	event.Suite = cloneSuiteID(event.Suite)
+	return event
 }
 
 func (g *Guard) now() picr.Time {

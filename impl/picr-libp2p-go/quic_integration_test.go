@@ -225,10 +225,12 @@ func TestRealQUICHybridPinMakesLaterClassicalQUICRefuse(t *testing.T) {
 	waitNotConnected(t, dialer, listener.ID())
 
 	// go-libp2p does not expose CurvePreferences on its QUIC transport. The
-	// standard library does read the tlsmlkem GODEBUG setting dynamically when
-	// CurvePreferences is nil, so this is the available loopback-only way to
-	// make the second real QUIC handshake classical.
+	// standard library reads these GODEBUG settings dynamically when
+	// CurvePreferences is nil. tlsmlkem=0 removes the hybrids, and
+	// tlsdemote256ecc=0 makes X25519 the first classical group again, so this
+	// loopback-only fixture keeps naming the exact classical group it asserts.
 	setGODEBUGValue(t, "tlsmlkem", "0")
+	setGODEBUGValue(t, "tlsdemote256ecc", "0")
 	err = connectHosts(dialer, listener)
 	if err == nil {
 		t.Fatal("classical QUIC reconnect succeeded despite the learned QUIC floor")

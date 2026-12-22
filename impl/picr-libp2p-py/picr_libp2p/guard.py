@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
 import picr
+from picr._validation import require_u64
 from picr import (
     AuditEvent,
     Offer,
@@ -156,10 +157,12 @@ class DowngradeGuard:
         # It cannot keep time monotonic across restarts; a host that
         # persists pins must supply a clock that does (spec section 7.6).
         self._clock: Callable[[], int] = clock or _monotonic_wall_clock()
-        # Guards the pin store and the counters. PinStore itself is not
-        # synchronized, so every store call made by this class holds it.
+        # Guards the pin store, the counters and the last time applied to
+        # the store. PinStore itself is not synchronized, so every store
+        # call made by this class holds it.
         self._lock = threading.Lock()
         self._stats = GuardStats()
+        self._last_applied_time = 0
 
     def suite_for(
         self, protocol_id: str, tls_group: Optional[int] = None
@@ -182,12 +185,19 @@ class DowngradeGuard:
         self, peer_id: str, now: Optional[int] = None
     ) -> DialAdvice:
         """Query the store before dialling (spec section 7.4)."""
-        t = self._clock() if now is None else now
+        sampled = self._clock() if now is None else now
         with self._lock:
+            t = self._apply_time("now", sampled)
             return DialAdvice(
                 required_pq_level=self.store.required_pq_level(peer_id, t),
                 binding_expected=self.store.binding_expected(peer_id, t),
             )
+
+    def _apply_time(self, field: str, sampled: int) -> int:
+        require_u64(field, sampled)
+        if sampled > self._last_applied_time:
+            self._last_applied_time = sampled
+        return self._last_applied_time
 
     def has_binding_profile(self, protocol_id: Optional[str]) -> bool:
         """Whether a PICR binding profile exists for this transport.
@@ -256,6 +266,7 @@ class DowngradeGuard:
         now: Optional[int] = None,
         tls_group: Optional[int] = None,
         group_capture: bool = False,
+        group_reported: bool = False,
     ) -> Outcome[str]:
         """Report one completed handshake, before application data.
 
@@ -269,9 +280,11 @@ class DowngradeGuard:
 
         group_capture is True when the host asserts a working per-session
         group capture and wants a missing group to fail closed (the QUIC
-        hook sets it only under require_group_capture). Then a per-session
-        protocol with no reported group is a reporting gap: it is a
-        reported but unknown suite (level 0), not unobservable. When False
+        hook sets it only under require_group_capture). group_reported is
+        True when the transport did report a group but the caller cannot
+        map it to a u16 codepoint. In either case a per-session protocol
+        with no usable group is a reporting gap: it is a reported but
+        unknown suite (level 0), not unobservable. When both are False
         (the default, as for TCP /tls/1.0.0), a missing group is treated
         as the transport not reporting one, so the session is unobservable.
 
@@ -279,7 +292,7 @@ class DowngradeGuard:
         caller must process the events and close the connection on
         Verdict.Refuse.
         """
-        t = self._clock() if now is None else now
+        sampled = self._clock() if now is None else now
         # A per-session protocol (/tls/1.0.0, QUIC) whose negotiated group
         # cannot be reported at all is unobservable: the transport cannot
         # say what ran, so the session is not evidence about the peer and
@@ -292,22 +305,24 @@ class DowngradeGuard:
             and self.protocol_suites[protocol_id] is None
             and tls_group is None
             and not group_capture
+            and not group_reported
         )
         suite = (
             self.suite_for(protocol_id, tls_group)
             if protocol_id is not None and not unobservable
             else None
         )
-        session = Session(
-            time=t,
-            identity_authenticated=authenticated,
-            suite=suite,
-            # A claimed binding without a suite is a host bug, treated as
-            # unbound (as PinStore.observe does). Session rejects it.
-            binding_verified=binding_verified and not unobservable,
-            unobservable=unobservable,
-        )
         with self._lock:
+            t = self._apply_time("time", sampled)
+            session = Session(
+                time=t,
+                identity_authenticated=authenticated,
+                suite=suite,
+                # A claimed binding without a suite is a host bug, treated as
+                # unbound (as PinStore.observe does). Session rejects it.
+                binding_verified=binding_verified and not unobservable,
+                unobservable=unobservable,
+            )
             outcome = self.store.observe(peer_id, session, self.registry)
             self._record_stats(outcome)
         return outcome
@@ -350,8 +365,9 @@ class DowngradeGuard:
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
-        t = self._clock() if now is None else now
+        sampled = self._clock() if now is None else now
         with self._lock:
+            t = self._apply_time("now", sampled)
             return self.store.pin(peer_id, t)
 
     def set_static_pin(self, peer_id: str, level: int) -> None:
@@ -367,8 +383,9 @@ class DowngradeGuard:
         Static pins are configuration and are left alone. Returns the
         Reset audit event, or None when there was no record; the host
         should persist it like the events in an observe outcome."""
-        t = self._clock() if now is None else now
+        sampled = self._clock() if now is None else now
         with self._lock:
+            t = self._apply_time("now", sampled)
             return self.store.reset(peer_id, t)
 
     def export_pins(self) -> Tuple[Tuple[str, Pin], ...]:
@@ -378,6 +395,7 @@ class DowngradeGuard:
 
     def restore_pin(self, peer_id: str, pin: Pin, now: Optional[int] = None) -> bool:
         """Load a persisted pin (spec section 7.5)."""
-        t = self._clock() if now is None else now
+        sampled = self._clock() if now is None else now
         with self._lock:
+            t = self._apply_time("now", sampled)
             return self.store.restore(peer_id, pin, t)
