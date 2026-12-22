@@ -207,20 +207,30 @@ The guard also exposes `RequiredPQLevel`, `Pin`, `SetStaticPin`, `Reset`,
 `ExportPins`, and `RestorePin`. Pins are process-local unless the host
 persists the exported values and restores them later.
 
-Audit events are available from `guard.Events()`. A nonblocking snapshot
-can be taken with `guard.DrainEvents()`. Both consume the same queue, so a
-host should use one consumption style for its audit trail. The channel is
-bounded. Its capacity defaults to 1024 events and can be changed with
-`WithAuditCapacity`. When the channel is full, the oldest queued event is
-dropped so the newest events are kept, and `DroppedEvents` increases.
-`DroppedEvents` is cumulative and draining does not reset it. The handshake never waits for an audit
-consumer, and refusal is still enforced. This means the audit trail can be
-incomplete under backpressure. Drops are counted per event, so a session
-with several events can be partially represented. A host that needs every
-event must continuously drain the channel and choose a capacity that
-absorbs bursts. This prototype does not provide a lossless audit delivery
-guarantee. When events are dropped, it also cannot claim that every audit
-event was processed before the refusal action, as spec section 7.6 asks.
+Pin-store audit events are available from `guard.Events()`. A nonblocking
+snapshot can be taken with `guard.DrainEvents()`. Both consume the same
+queue, so a host should use one consumption style for its audit trail. The
+channel is bounded. Its capacity defaults to 1024 events and can be changed
+with `WithAuditCapacity`. When the channel is full, the oldest queued event
+is dropped so the newest events are kept, and `DroppedEvents` increases.
+`DroppedEvents` is cumulative and draining does not reset it. The handshake
+never waits for an audit consumer, and refusal is still enforced. This means
+the audit trail can be incomplete under backpressure. Drops are counted per
+event, so a session with several events can be partially represented. A host
+that needs every event must continuously drain the channel and choose a
+capacity that absorbs bursts. This prototype does not provide a lossless
+audit delivery guarantee. When events are dropped, it also cannot claim that
+every audit event was processed before the refusal action, as spec section
+7.6 asks.
+
+Transport-level audit events are available from `guard.TransportEvents()`,
+with `guard.DrainTransportEvents()` as the equivalent nonblocking snapshot.
+The experimental BP-T profile uses this stream for the named `BindingAbsent`
+state: it is transport evidence, not a learned-pin `BindingLost` finding, so
+it is deliberately separate from the pin-store event vocabulary. The stream
+uses the same `WithAuditCapacity` capacity and newest-events drop rule, and
+`DroppedTransportEvents` counts its evictions. A complete BP-T audit trail
+must consume both audit streams.
 
 `guard.Stats()` returns a `GuardStats` copy with `Accepted` and `Refused`
 session counts and one counter per finding kind, plus `TransportUnobserved`.
@@ -230,10 +240,17 @@ several fields. Counting never changes a verdict, and stats are kept even
 when audit events are dropped.
 
 `TLSConstructor` and `NoiseConstructor` are conveniences for the standard
-transports. For another authenticated transport, construct it and pass it
-to `NewTransport` with the shared guard. WebTransport uses the same gater
-when its transport is enabled. No extra WebTransport mapper is required
-because its connection also exposes the underlying quic-go connection.
+transports. They reject a protocol id already assigned to another known
+implementation, such as labeling stock Noise with a hybrid Noise id or
+labeling TLS as `/noise`; those labels would make the fixed protocol mapping
+claim a suite the implementation did not run. Unknown private protocol ids
+remain available for private deployments. For another authenticated
+transport, construct it and pass it to `NewTransport` with the shared guard.
+Re-wrapping a transport for the same guard returns the existing wrapper, so
+one session is observed once; wrapping it for a different guard is rejected.
+WebTransport uses the same gater when its transport is enabled. No extra
+WebTransport mapper is required because its connection also exposes the
+underlying quic-go connection.
 
 ### The gater slot is single tenant
 
@@ -307,23 +324,25 @@ libp2p.Security(noise.ID, picrlibp2p.BindNoiseConstructor(guard, offer)),
 
 - The offer must list `picr.GroupX25519` and use `min_pq_level` 0. A
   hybrid suite listed before it can make an honest handshake abort
-  (spec §5.1).
+  (spec §5.1). Every offered suite must be present in the guard's registry;
+  an unknown local offer suite is rejected at construction.
 - Each side verifies the peer's offer against the suite that ran. A
   malformed, duplicate or unverified offer aborts the handshake in every
   policy mode.
 - A peer that sends no `picr_offer` does not abort the handshake. The
-  session is recorded as unbound, and the pin policy decides (spec §6).
-  Under the default `OnWeakened` of `Refuse`, a learned pin at level 1 or
-  above refuses it. A `BindingLost` refusal needs `OnBindingLost` set to
-  `Refuse`.
+  session is recorded as unbound, the guard emits one
+  `TransportAuditBindingAbsent` event even on first contact, and the pin
+  policy decides (spec §6). Under the default `OnWeakened` of `Refuse`, a
+  learned pin at level 1 or above refuses it. A `BindingLost` refusal needs
+  `OnBindingLost` set to `Refuse`.
 - Early muxer negotiation is kept. The session reports the muxer chosen
   during the handshake, as in stock Noise.
 
 Interop limits:
 
 - A stock Noise peer sends no `picr_offer`, so a BP-T peer sees it as
-  absent. No test in this repository runs a BP-T peer against a stock
-  Noise peer. The tests pair BP-T with BP-T.
+  absent and records `TransportAuditBindingAbsent`. The regression tests
+  cover both this mixed case and BP-T peers paired with each other.
 - A decoder that discards unknown fields cannot carry the offer.
   js-libp2p's proto decoder skips unknown fields and does not keep them
   ([015 §3](../../docs/research/015-js-libp2p-integration.md)), so a
@@ -481,6 +500,7 @@ go test -race ./...
 | `TestLearnedFloorAndRefuseDecision`, `TestPlainNoiseIsNotEvidence`, `TestStaticPinRefusesBelowFloor`, `TestExportRestoreRoundTrip`, `TestBindingExpectedPassthrough`, `TestCustomSuiteMapperIsUsed`, `TestUnknownProtocolReportsUnknownSuite`, `TestResetQueuesAuditEvent`, `TestAuditChannelFullDropsOldestEvents`, `TestAuditDrainDoesNotResetDroppedCount`, `TestAuditQueueKeepsNewestEventsInOrder`, `TestRefusedErrorNamesFindings`, `TestRefusalClosesSecureConnAndReturnsError` | Pin store decisions, advice passthroughs, reset, export and restore, bounded audit behavior, error text, and refusal closing | A fake secure connection, no network |
 | `TestGlobalFloorRefusesUnknownSuite`, `TestStaticPinRefusesUnknownSuite`, `TestUnknownSuiteActionRefusesSession`, `TestAcceptedUnknownSessionConsumesExpiredPin`, `TestRefusedUnknownSessionPreservesExpiredPin` | Unknown-suite floor, static-pin and policy refusal, plus expired-pin consumption and retention edges | A fake secure connection, no network |
 | `TestNewGaterRequiresGuard` | Constructor validation | No network |
+| `TestConstructorsRejectIncompatibleKnownProtocols`, `TestRepeatWrapSameGuardObservesOnce`, `TestRefusalErrorDoesNotAliasQueuedAuditEvent`, `TestBindNoiseRejectsUnknownOwnOfferSuite`, `TestBindingAbsentFirstContactIsAudited`, `TestTransportAuditQueueDropsOldestEvents`, `TestNewTransportRejectsNilInputs`, `TestBindNoiseConstructorFreezesOfferAtFactory`, `TestGuardFreezesRegistryAtConstruction`, and `TestInvalidOfferErrorHandlesNilCause` | Constructor protocol identity, duplicate wrapping, audit ownership and bounded transport audit behavior, local offer validation, constructor input freezing, and nil input handling | Real Noise handshakes where noted; otherwise fake connections and constructor calls |
 | `TestRealPlainNoiseConnectsButCannotPin` | Two real go-libp2p hosts over loopback TCP complete Noise and yamux through the wrapper, including early muxer negotiation | Nothing. It demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `TestRealTLSHybridPinsDialer` | Two real go-libp2p hosts over loopback TCP complete TLS and yamux through the wrapper, including ALPN early muxer negotiation | Nothing |
 | `TestRealTLSHybridPinMakesLaterPlainNoiseRefuse` | A real TLS session with wrapped TLS and Noise arms pins X25519MLKEM768 at level 3, then the same listener identity offering only Noise is refused by the dialer guard | Nothing. This is cross-transport evidence, not a claim that hybrid Noise exists |

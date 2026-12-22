@@ -132,10 +132,18 @@ type OfferCarrierInvalidOfferError struct {
 }
 
 func (e *OfferCarrierInvalidOfferError) Error() string {
+	if e == nil || e.Err == nil {
+		return "invalid picr offer"
+	}
 	return "invalid picr offer: " + e.Err.Error()
 }
 
-func (e *OfferCarrierInvalidOfferError) Unwrap() error { return e.Err }
+func (e *OfferCarrierInvalidOfferError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // EncodeOfferField returns the NoiseHandshakePayload field 4 fragment that
 // carries offer: tag 0x22, its length, then NoiseExtensions with a single

@@ -168,12 +168,15 @@ func newBindNoise(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer,
 	if guard == nil {
 		return nil, errors.New("picr guard must not be nil")
 	}
-	inner, err := noise.New(id, key, muxers)
+	offer.Suites = append([]picr.SuiteID(nil), offer.Suites...)
+	offerExtension, err := encodeOfferExtension(offer)
 	if err != nil {
 		return nil, err
 	}
-	offer.Suites = append([]picr.SuiteID(nil), offer.Suites...)
-	offerExtension, err := encodeOfferExtension(offer)
+	if err := guard.registry.CheckOwnOffer(offer.Suites); err != nil {
+		return nil, err
+	}
+	inner, err := noise.New(id, key, muxers)
 	if err != nil {
 		return nil, err
 	}
@@ -284,10 +287,15 @@ type bindSession struct {
 
 var _ bindingReporter = (*bindSession)(nil)
 var _ validatedSuiteReporter = (*bindSession)(nil)
+var _ bindingAbsentReporter = (*bindSession)(nil)
 
 // bindingVerified reports whether the peer's offer passed verify.
 func (s *bindSession) bindingVerified() bool {
 	return s.verified
+}
+
+func (s *bindSession) bindingOfferAbsent() bool {
+	return s.binding == bindingAbsent
 }
 
 func (s *bindSession) validatedSuite() (picr.SuiteID, bool) {
@@ -318,7 +326,11 @@ func BindNoiseConstructor(guard *Guard, offer picr.Offer) SecurityConstructor {
 }
 
 func bindNoiseConstructor(guard *Guard, offer picr.Offer, opts bindOptions) SecurityConstructor {
+	offer.Suites = append([]picr.SuiteID(nil), offer.Suites...)
 	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		if err := validateConstructorProtocol(id, constructorNoise); err != nil {
+			return nil, err
+		}
 		inner, err := newBindNoise(id, key, muxers, offer, guard, opts)
 		if err != nil {
 			return nil, err

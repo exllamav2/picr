@@ -149,6 +149,19 @@ func hasBindingLost(events []picr.AuditEvent[peer.ID]) bool {
 	return false
 }
 
+func requireBindingAbsentEvent(t *testing.T, guard *Guard, peerID peer.ID) TransportAuditEvent {
+	t.Helper()
+	events := guard.DrainTransportEvents()
+	if len(events) != 1 {
+		t.Fatalf("drained %d transport audit events; want one BindingAbsent event", len(events))
+	}
+	event := events[0]
+	if event.Kind != TransportAuditBindingAbsent || event.Peer != peerID {
+		t.Fatalf("transport audit event %+v; want BindingAbsent for %s", event, peerID)
+	}
+	return event
+}
+
 // TestBoundOfferVerify covers spec/bp-t-noise.md §3 and §4 and draft-v0.2 §5:
 // the honest exchange on two hosts, the stripped field of spec §6, and a
 // tampered offer.
@@ -184,6 +197,12 @@ func TestBoundOfferVerify(t *testing.T) {
 		if pin, ok := listenerGuard.Pin(dialer.ID()); !ok || !pin.Binding {
 			t.Fatalf("listener guard pin %+v, %t; want a binding pin for the dialer", pin, ok)
 		}
+		if events := dialerGuard.DrainTransportEvents(); len(events) != 0 {
+			t.Fatalf("verified offer produced dialer transport audit events: %+v", events)
+		}
+		if events := listenerGuard.DrainTransportEvents(); len(events) != 0 {
+			t.Fatalf("verified offer produced listener transport audit events: %+v", events)
+		}
 	})
 
 	t.Run("strip message 2 aborts under the enforcing policy", func(t *testing.T) {
@@ -208,6 +227,10 @@ func TestBoundOfferVerify(t *testing.T) {
 		}
 		if in.err != nil {
 			t.Fatalf("responder inbound error %v; the responder's own offer was verified", in.err)
+		}
+		requireBindingAbsentEvent(t, initiatorGuard, responder.id(t))
+		if events := responderGuard.DrainTransportEvents(); len(events) != 0 {
+			t.Fatalf("verified initiator offer produced responder transport audit events: %+v", events)
 		}
 	})
 
@@ -258,6 +281,7 @@ func TestBoundOfferVerify(t *testing.T) {
 		if !hasBindingLost(initiatorGuard.DrainEvents()) {
 			t.Fatal("initiator guard logged no BindingLost for the stripped peer")
 		}
+		requireBindingAbsentEvent(t, initiatorGuard, responder.id(t))
 	})
 
 	t.Run("tampered message 3 aborts the responder", func(t *testing.T) {
