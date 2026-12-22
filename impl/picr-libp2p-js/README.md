@@ -14,7 +14,7 @@ The package uses `impl/picr-js` through the relative `file:../picr-js`
 dependency. That keeps local `npm ci` reproducible before `picr-js` is
 published; it is not publishable dependency wiring and must be rewritten
 to the registry version as part of any actual npm publication. The
-package uses erasable TypeScript syntax only, so Node 26 runs the `.ts`
+package uses erasable TypeScript syntax only, so Node 26.5.0 or newer runs the `.ts`
 files directly with type stripping. There is no build step.
 
 ## What it does
@@ -61,7 +61,7 @@ The default protocol mapping is:
 Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
 is the id named by the spec draft. The 0.2.0 and 0.3.0 implementation
 draft ids are unknown until the draft and id settle. Released
-`@libp2p/noise` 17.0.12 implements only classical X25519 Noise. Plain
+`@libp2p/noise` 17.0.13 implements only classical X25519 Noise. Plain
 `/noise` really is level 0 evidence and, because it is unbound, cannot
 create a learned pin.
 
@@ -353,9 +353,7 @@ event.
 ## Exact versions
 
 Research note 015 read js-libp2p `main` at commit
-`10bcfec23330f7ff2aaf92dbf1b137f4924ceab5`. The direct packages here are
-pinned to the versions named in that note where the note named them, and
-to the current compatible releases for the TCP transport and yamux muxer:
+`10bcfec23330f7ff2aaf92dbf1b137f4924ceab5`. The versions below come from this checkout.
 
 | Package or runtime | Version |
 |---|---|
@@ -363,18 +361,20 @@ to the current compatible releases for the TCP transport and yamux muxer:
 | OpenSSL used by that Node runtime | 4.1.1 |
 | `libp2p` | 3.5.6 |
 | `@libp2p/interface` | 3.4.0 |
-| `@libp2p/noise` | 17.0.12 |
+| `@libp2p/noise` | 17.0.13 |
 | `@libp2p/tls` | 3.1.17 |
-| `@libp2p/tcp` | 11.0.34 |
-| `@libp2p/yamux` | 8.0.12 |
+| `@libp2p/tcp` | 11.0.35 |
+| `@libp2p/yamux` | 8.0.13 |
 | `@libp2p/crypto` | 5.2.1 |
 | `@multiformats/multiaddr` | 13.0.3 |
+| `typescript` | 7.0.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
 and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
-`@libp2p/yamux`, `@libp2p/crypto`, and `@multiformats/multiaddr` are
-dev dependencies used by the integration tests.
+`@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
+the integration tests. The development dependency `typescript` runs the
+CI type check.
 
 Important exact versions in the committed `package-lock.json` include
 `@libp2p/multistream-select` 7.0.34, `@libp2p/utils` 7.4.7,
