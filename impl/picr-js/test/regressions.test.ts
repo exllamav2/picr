@@ -13,6 +13,10 @@ import {
   Verdict,
   classicalSuiteInfo,
   standardRegistry,
+  standardRegistryWith,
+  RegistryDuplicateSuiteError,
+  UnknownSuiteError,
+  expected,
   GROUP,
   defaultPinPolicy,
   hybridSuiteInfo,
@@ -358,4 +362,28 @@ test("pin exports use Unicode scalar order across the UTF-16 boundary", () => {
     assert.ok(store.restore(peer, { level: 1, binding: false, lastRefreshed: 1n }, 1n));
   }
   assert.deepEqual(store.export().map(([peer]) => peer), peers);
+});
+
+test("standard registry extension rules and equal-level preference", () => {
+  for (const info of [classicalSuiteInfo(), hybridSuiteInfo(5)]) {
+    assert.throws(() => standardRegistryWith([{ id: CLASSICAL, info }]), RegistryDuplicateSuiteError);
+  }
+  const reg = standardRegistryWith([
+    { id: GROUP.PRIVATE_USE_START, info: hybridSuiteInfo(1) },
+    { id: GROUP.PRIVATE_USE_END, info: pqOnlySuiteInfo(5) },
+    { id: 0x11f0, info: hybridSuiteInfo(3) },
+  ]);
+  reg.checkOwnOffer([CLASSICAL, GROUP.PRIVATE_USE_START, GROUP.PRIVATE_USE_END, 0x11f0]);
+  assert.throws(() => reg.checkOwnOffer([CLASSICAL, 0x9999, 0x9998]),
+    (e: unknown) => e instanceof UnknownSuiteError && e.suite === 0x9999);
+  for (const order of [[GROUP.MLKEM768, 0x11f0], [0x11f0, GROUP.MLKEM768]]) {
+    assert.equal(expected(newOffer(3, order), newOffer(3, [...order].reverse()), reg), order[0]);
+  }
+});
+
+test("policy defaults match the entire reference table", () => {
+  assert.deepEqual(defaultPinPolicy(), {
+    globalMinPqLevel: 0, onWeakened: Action.Refuse, onBindingLost: Action.Log,
+    onUnknownSuite: Action.Log, maxAge: 180n * 86400n, capacity: 100_000,
+  });
 });

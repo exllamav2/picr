@@ -159,9 +159,8 @@ type Session struct {
 	// learned record (spec section 7.2 rule 8).
 	//
 	// Go silently drops Suite and BindingVerified when Unobservable is set.
-	// The Python Session raises ValueError if either is set on an
-	// unobservable session. The verdicts are the same; only the input
-	// validation differs.
+	// Python and TypeScript reject such malformed input before issuing
+	// a verdict. Neither approach uses the inconsistent claims.
 	Unobservable bool
 }
 

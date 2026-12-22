@@ -30,8 +30,8 @@ keys by (peer, transport).
 
 Host obligations (spec v0.2 section 7.6):
 
-* Serialize calls for the same peer. The store is not internally
-  synchronized.
+* Serialize all calls on one store. A capacity purge can remove
+  records for other peers, so per-peer locks are insufficient.
 * Supply a clock that does not go backwards, including across restarts.
   Backwards time is treated as no time passing.
 * Persist pins (see PinStore.iter and PinStore.restore) if protection
@@ -539,8 +539,8 @@ class PinStore(Generic[K]):
 
         # Lazy expiry. A stale record is treated as absent for every
         # check below, and deleted only if this session is accepted, so
-        # a refused session changes nothing (rule 5 takes precedence
-        # over rule 6).
+        # a refused session changes nothing (rule 4 takes precedence
+        # over rule 5).
         record = self._pins.get(peer)
         stale = record is not None and _is_stale(self._policy, record, now)
         if record is not None:

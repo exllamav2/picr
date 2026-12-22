@@ -296,6 +296,7 @@ function requireRegistry(registry: SuiteRegistry): void {
   }
 }
 
+/** Serialize all calls on a store. An insertion can purge other peers. */
 export class PinStore {
   readonly #policy: PinPolicy;
   readonly #pins = new Map<string, Pin>();

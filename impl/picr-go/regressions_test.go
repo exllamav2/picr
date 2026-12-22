@@ -321,3 +321,66 @@ func TestVerifyAsKeepsBothSidesOnSameExpectedSuite(t *testing.T) {
 		t.Fatal("VerifyAs with invalid role unexpectedly succeeded")
 	}
 }
+
+func TestStandardRegistryExtensionRules(t *testing.T) {
+	for _, info := range []SuiteInfo{ClassicalSuiteInfo(), HybridSuiteInfo(5)} {
+		if _, err := StandardRegistryWith([]SuiteEntry{{ID: GroupX25519, Info: info}}); !errors.Is(err, ErrRegistryDuplicateSuite) {
+			t.Fatalf("repeated standard id: %v", err)
+		}
+	}
+	reg, err := StandardRegistryWith([]SuiteEntry{
+		{ID: GroupPrivateUseStart, Info: HybridSuiteInfo(1)},
+		{ID: GroupPrivateUseEnd, Info: PQOnlySuiteInfo(5)},
+		{ID: 0x11f0, Info: HybridSuiteInfo(3)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.CheckOwnOffer([]SuiteID{GroupX25519, GroupPrivateUseStart, GroupPrivateUseEnd, 0x11f0}); err != nil {
+		t.Fatal(err)
+	}
+	var unknown *UnknownSuiteError
+	if err := reg.CheckOwnOffer([]SuiteID{GroupX25519, 0x9999, 0x9998}); !errors.As(err, &unknown) || unknown.Suite != 0x9999 {
+		t.Fatalf("first unknown: %v", err)
+	}
+	for _, order := range [][]SuiteID{{GroupMLKEM768, 0x11f0}, {0x11f0, GroupMLKEM768}} {
+		got, err := Expected(NewOffer(3, order), NewOffer(3, []SuiteID{order[1], order[0]}), reg)
+		if err != nil || got != order[0] {
+			t.Fatalf("order %v: got %d, %v", order, got, err)
+		}
+	}
+}
+
+func TestPinPolicyReferenceDefaults(t *testing.T) {
+	want := PinPolicy{GlobalMinPQLevel: 0, OnWeakened: ActionRefuse, OnBindingLost: ActionLog,
+		OnUnknownSuite: ActionLog, MaxAge: 180 * 86400, Capacity: 100000}
+	if got := DefaultPinPolicy(); got != want {
+		t.Fatalf("defaults = %+v, want %+v", got, want)
+	}
+}
+
+func TestUnobservableDiscardsInconsistentClaims(t *testing.T) {
+	store, err := NewPinStore[string](DefaultPinPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStaticPin("p", 1); err != nil {
+		t.Fatal(err)
+	}
+	s := regressionSession(17, suitePointer(regressionHybrid3), true, true)
+	s.Unobservable = true
+	out := store.Observe("p", s, StandardRegistry())
+	want := []EventKind{
+		FindingEvent{Finding: SuiteUnknown{}, Action: ActionLog},
+		FindingEvent{Finding: BelowStaticPin{Pinned: 1, Actual: 0}, Action: ActionRefuse},
+		TransportUnobserved{},
+	}
+	if out.Verdict != VerdictRefuse || !store.IsEmpty() || len(out.Events) != len(want) {
+		t.Fatalf("unexpected result: %+v, pins: %v", out, store.Pins())
+	}
+	for i, ev := range out.Events {
+		if ev.Kind != want[i] || ev.Peer != "p" || ev.Time != 17 || ev.Suite != nil || ev.BindingVerified {
+			t.Fatalf("event %d: %+v, want %v without claims", i, ev, want[i])
+		}
+	}
+}

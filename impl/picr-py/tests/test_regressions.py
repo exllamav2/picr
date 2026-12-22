@@ -88,6 +88,16 @@ def policy(**overrides) -> PinPolicy:
 
 
 class RegistryTests(unittest.TestCase):
+    def test_repeated_standard_id_and_equal_level_preference(self) -> None:
+        with self.assertRaises(picr.DuplicateSuite):
+            SuiteRegistry.standard_with([(group.X25519, SuiteInfo.classical())])
+        reg = SuiteRegistry.standard()
+        for order in ([group.MLKEM768, HYBRID3], [HYBRID3, group.MLKEM768]):
+            self.assertEqual(
+                picr.expected(Offer.new(3, order), Offer.new(3, order[::-1]), reg),
+                order[0],
+            )
+
     def test_registry_owns_its_validated_rows(self) -> None:
         row = [CLASSICAL, SuiteInfo.classical()]
         reg = SuiteRegistry([row])
@@ -1044,6 +1054,13 @@ class PinStoreTests(unittest.TestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_pin_policy_reference_defaults(self) -> None:
+        self.assertEqual(PinPolicy(), PinPolicy(
+            global_min_pq_level=0, on_weakened=Action.Refuse,
+            on_binding_lost=Action.Log, on_unknown_suite=Action.Log,
+            max_age=180 * 86400, capacity=100_000,
+        ))
+
     def test_pin_policy_validation_reports_each_config_error(self) -> None:
         cases = [
             (policy(global_min_pq_level=picr.MAX_PQ_LEVEL + 1), picr.GlobalMinAboveMax),
