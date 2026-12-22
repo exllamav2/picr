@@ -275,6 +275,22 @@
       }
     },
     {
+      "name": "maximum_field_number_before_offer",
+      "payload_hex": "220ff8ffffff0f01a2060600020001001d",
+      "comment": "skip the largest legal protobuf field number (2^29 - 1) and decode the following offer",
+      "expect": {
+        "outcome": "present",
+        "offer": {
+          "version": 2,
+          "min_pq_level": 0,
+          "suites": [
+            "0x001d"
+          ]
+        },
+        "canonical_hex": "2209a2060600020001001d"
+      }
+    },
+    {
       "name": "split_extensions_single_offer",
       "payload_hex": "22040a0012002209a2060600020001001d",
       "comment": "multiple extensions entries are accepted when exactly one carries picr_offer",

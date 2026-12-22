@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -233,6 +234,34 @@ test("oversize pin snapshot is rejected from open-handle metadata", (t) => {
   );
 });
 
+test("snapshot size limit includes the checksum and allows an exact fit", (t) => {
+  // PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
+  // record before the key and optional suite. Fill the last key to fit.
+  const budget = MAX_SNAPSHOT_BYTES - 24;
+  const full = Math.floor(budget / (MAX_KEY_BYTES + 19));
+  const tail = "z".repeat(budget % (MAX_KEY_BYTES + 19) - 19);
+  const target = path.join(tempDir(t), "pins.bin");
+  const policy = snapshotPolicy(full + 1);
+  const store = new PinStore(policy);
+  const pin = { level: 3, binding: false, lastRefreshed: 100n, lastSuite: null };
+  for (let i = 0; i < full; i++) {
+    assert.equal(store.restore(String(i).padStart(MAX_KEY_BYTES, "0"), pin, 100n), true);
+  }
+  assert.equal(store.restore(tail, pin, 100n), true);
+  savePinStore(target, store);
+  assert.equal(fs.statSync(target).size, MAX_SNAPSHOT_BYTES);
+
+  // Adding the suite fits the body, but puts the CRC two bytes over.
+  assert.equal(store.restore(tail, { ...pin, lastSuite: GROUP.X25519_MLKEM768 }, 100n), true);
+  assert.throws(
+    () => savePinStore(target, store),
+    (error: unknown) => error instanceof PinSnapshotEncodeError && error.reason === "too_large",
+  );
+  const loaded = loadPinStore(target, policy, 100n);
+  assert.equal(loaded.len(), full + 1);
+  assert.deepEqual(loaded.pin(tail, 100n), pin);
+});
+
 test("overlong peer key is rejected on encode without creating a file", (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
@@ -390,6 +419,24 @@ test("failed save preserves existing snapshot and cleans temporary file", (t) =>
   assert.throws(() => savePinStore(pathName, seedStore(150n, 140n)));
   fs.chmodSync(dir, 0o700);
   assert.deepEqual(fs.readFileSync(pathName), before);
+  requireNoTempFiles(dir);
+});
+
+test("failed file sync preserves the previous snapshot and removes staging files", (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "pins.bin");
+  savePinStore(target, seedStore(100n, 90n));
+
+  const failure = new Error("sync failed");
+  const sync = t.mock.method(fs, "fsyncSync", () => { throw failure; });
+  try {
+    syncBuiltinESMExports();
+    assert.throws(() => savePinStore(target, seedStore(150n, 140n)), (error) => error === failure);
+  } finally {
+    sync.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(fs.readFileSync(target), REFERENCE_SNAPSHOT);
   requireNoTempFiles(dir);
 });
 

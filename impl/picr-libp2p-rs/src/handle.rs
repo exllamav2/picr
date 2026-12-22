@@ -1319,6 +1319,57 @@ mod tests {
     }
 
     #[test]
+    fn stats_count_repeated_refusals_across_expiry() {
+        let (handle, now) = stepped_handle(PinPolicy {
+            global_min_pq_level: 1,
+            max_age: 10,
+            ..PinPolicy::default()
+        });
+        let handle = handle.with_audit_capacity(1);
+        let peer = PeerId::random();
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: T0,
+            last_suite: None,
+        };
+        assert!(handle.restore_pin(peer, pin));
+
+        // Unobservable QUIC sessions still count when the global floor refuses.
+        for _ in 0..2 {
+            assert_eq!(handle.observe_unknown_suite(&peer).verdict, Verdict::Refuse);
+        }
+        handle.set_static_pin(peer, 2).unwrap();
+        // Both retries see the same pin. Refusal cannot consume expiry.
+        for time in [T0, T0 + 10] {
+            now.store(time, Ordering::Relaxed);
+            for _ in 0..2 {
+                assert_eq!(
+                    handle.observe(&peer, NOISE, &NoEvidence).verdict,
+                    Verdict::Refuse
+                );
+            }
+        }
+        assert!(handle.dropped_events() > 0);
+        assert_eq!(handle.export_pins(), vec![(peer, pin)]);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                refused: 6,
+                below_global_floor: 6,
+                below_static_pin: 4,
+                suite_unknown: 2,
+                transport_unobserved: 2,
+                suite_weakened: 2,
+                binding_lost: 2,
+                post_expiry_below_prior: 2,
+                post_expiry_binding_lost: 2,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
     fn stats_count_unobservable_transport_session() {
         let handle = handle(PinPolicy::default());
         let outcome = handle.observe_unknown_suite(&PeerId::random());
