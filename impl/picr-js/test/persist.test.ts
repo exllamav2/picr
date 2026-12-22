@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import * as fs from "node:fs";
+import fsModule, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -504,3 +505,42 @@ test("loading uses one policy for the capacity check and the restored store", (t
     (e: unknown) => e instanceof PinSnapshotCorruptError && e.reason === "count_over_capacity");
   assert.equal(reads, 1);
 });
+
+// The implementation uses the named ESM exports. Keep them in sync with
+// the temporary changes to the built-in module, including on test failure.
+function mockFileMethod(t: test.TestContext, method: "readSync" | "writeFileSync" | "fsyncSync",
+                        replacement: (...args: any[]) => unknown): void {
+  const mock = t.mock.method(fsModule, method, replacement);
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test("short reads share bounded storage even when only a few bytes arrive", (t) => {
+  const file = path.join(tempDir(t), "pins");
+  writeSnapshot(file, REFERENCE_SNAPSHOT);
+  const read = fs.readSync;
+  const buffers = new Set<ArrayBufferLike>();
+  mockFileMethod(t, "readSync", (fd, buffer, offset, length, position) => {
+    buffers.add(buffer.buffer);
+    return read(fd, buffer, offset, Math.min(length, 3), position);
+  });
+  const loaded = loadPinStore(file, snapshotPolicy(10), 200n);
+  assert.deepEqual(loaded.export(), seedStore(100n, 90n).export());
+  assert.ok(buffers.size <= 2, `retained ${buffers.size} buffers for one tiny snapshot`);
+});
+
+for (const [operation, code] of [["writeFileSync", "ENOSPC"], ["fsyncSync", "EIO"]] as const) {
+  test(`${code} from ${operation} aborts before replacement and cleans the temporary file`, (t) => {
+    const dir = tempDir(t);
+    const target = path.join(dir, "pins");
+    writeSnapshot(target, REFERENCE_SNAPSHOT);
+    const failure = Object.assign(new Error(code), { code });
+    mockFileMethod(t, operation, () => { throw failure; });
+    assert.throws(() => savePinStore(target, seedStore(150n, 140n)), (error) => error === failure);
+    assert.deepEqual(fs.readFileSync(target), REFERENCE_SNAPSHOT);
+    requireNoTempFiles(dir);
+  });
+}

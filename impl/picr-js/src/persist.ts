@@ -427,22 +427,27 @@ function readCappedRegularFile(target: string): Buffer {
     if (metadata.size > MAX_SNAPSHOT_BYTES) {
       throw new PinSnapshotTooLargeError(target);
     }
+    // A short read must not retain an entire new chunk per call. Keep
+    // filling the current allocation, allowing one byte beyond the cap
+    // to detect a file that grew after fstat.
     const chunks: Buffer[] = [];
-    let remaining = MAX_SNAPSHOT_BYTES + 1;
-    while (remaining > 0) {
-      const chunk = Buffer.alloc(Math.min(READ_CHUNK, remaining));
-      const count = fs.readSync(file, chunk, 0, chunk.length, null);
-      if (count === 0) {
-        break;
+    let total = 0;
+    while (total <= MAX_SNAPSHOT_BYTES) {
+      const size = total === 0 ? metadata.size + 1 : MAX_SNAPSHOT_BYTES + 1 - total;
+      const chunk = Buffer.alloc(Math.min(READ_CHUNK, size));
+      let used = 0;
+      while (used < chunk.length) {
+        const count = fs.readSync(file, chunk, used, chunk.length - used, null);
+        if (count === 0) {
+          chunks.push(chunk.subarray(0, used));
+          return Buffer.concat(chunks, total + used);
+        }
+        used += count;
       }
-      chunks.push(chunk.subarray(0, count));
-      remaining -= count;
+      chunks.push(chunk);
+      total += used;
     }
-    const input = Buffer.concat(chunks);
-    if (input.length > MAX_SNAPSHOT_BYTES) {
-      throw new PinSnapshotTooLargeError(target);
-    }
-    return input;
+    throw new PinSnapshotTooLargeError(target);
   } finally {
     fs.closeSync(file);
   }
