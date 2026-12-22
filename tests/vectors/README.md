@@ -318,7 +318,7 @@ them with their own tests (`impl/picr-py/tests/test_*_vectors.py`,
 
 ## Randomized differential test
 
-`tools/difftest.sh [seeds] [cases] [first-seed]` generates random pin
+`tools/difftest.sh [seeds] [cases] [first-seed] [steps-per-random-case]` generates random pin
 store, negotiation, and offer decode cases in the formats above with
 `impl/picr-core/examples/gen_traces.rs`, records what the Rust code
 does, and replays them through the Python port
@@ -327,7 +327,7 @@ does, and replays them through the Python port
 (`impl/picr-js/bin/difftest.ts`). The TypeScript replay runs only with
 Node 26 or newer and is otherwise skipped; CI sets
 `PICR_REQUIRE_ALL_REPLAYS=1` so a missing Go or Node 26 toolchain fails
-the run instead. Every generated pin case includes at
+the run instead. Every random pin case includes at
 least one `export_restore` migration; extra migrations are added
 randomly. Pin cases where one purge expires
 several records are kept; the simultaneous `Expired` run is
@@ -375,3 +375,14 @@ through list lengths 1 to 64. All four ports check the original fields
 and exact bytes. The Python replay also checks acceptance against the
 §4 layout independently of the Rust result. Omitting `--properties`
 when running the generator directly reproduces the old corpus.
+
+In the same mode, each `observe`, `restore`, `reset` and `query` is
+followed by `check_pins`. The migration operation already checks both
+maps. `tools/check_pin_trace.py` applies §7 to the inputs independently
+and checks every resulting map, verdict, restore decision and dialer
+query before the language replays. The optional fourth argument fixes
+the length of random sequences before adding the map checks. It must
+be at least six and leaves scripted cases alone. For example, run
+`PICR_REQUIRE_ALL_REPLAYS=1 tools/difftest.sh 1 100 42 128` to replay
+seed 42 with 128 steps per random sequence. Set `KEEP_DIFF_TRACES=1`
+to keep passing traces. Failed runs always retain their traces.
