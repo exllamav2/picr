@@ -713,6 +713,45 @@ class GuardTest(unittest.TestCase):
             ),
         )
 
+    def test_concurrent_clock_samples_do_not_insert_stale_pins(self) -> None:
+        first_sampled = threading.Event()
+        release_first = threading.Event()
+        tick_lock = threading.Lock()
+        tick = [T0]
+
+        def clock() -> int:
+            with tick_lock:
+                value = tick[0]
+                tick[0] += 10
+            if value == T0:
+                first_sampled.set()
+                release_first.wait(2)
+            return value
+
+        guard = DowngradeGuard(
+            policy=picr.PinPolicy(max_age=10),
+            clock=clock,
+        )
+        peer = "peer-clock-race"
+        first_results = []
+
+        def observe_hybrid() -> None:
+            first_results.append(
+                guard.after_handshake(peer, HYBRID, True, False)
+            )
+
+        first = threading.Thread(target=observe_hybrid)
+        first.start()
+        self.assertTrue(first_sampled.wait(2))
+        guard.after_handshake(peer, "/future-security/1.0", True, False)
+        release_first.set()
+        first.join(2)
+        self.assertFalse(first.is_alive())
+        self.assertEqual(len(first_results), 1)
+
+        for _, pin in guard.export_pins():
+            self.assertGreaterEqual(pin.last_refreshed, T0 + 10)
+
     def test_stats_snapshot_is_frozen(self) -> None:
         guard = self.make_guard()
         guard.after_handshake("peer-stats-frozen", NOISE, True, False, now=T0)
