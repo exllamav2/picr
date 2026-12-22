@@ -63,7 +63,11 @@ def damaged_snapshots(rng, header, rows):
     yield "trailing_bytes", checksum(body + rng.randbytes(rng.randrange(1, 12)))
     yield "unsorted", checksum(header + b"".join(reversed(rows)))
     yield "unsorted", checksum(header + b"".join(rows[:-1]) + rows[-2])
-    yield "truncated", checksum(body[:-rng.randrange(1, 11)])
+    short = body[:-rng.randrange(1, 11)]
+    # A record is at least 19 bytes. If the count no longer fits after the
+    # cut, readers must report that before they parse any record.
+    fits = len(rows) <= (len(short) - len(header)) // 19
+    yield "truncated" if fits else "count_over_remaining", checksum(short)
     last = len(body) - len(rows[-1])
     # The last key is nonempty. A leading ff also keeps it last in byte order.
     yield "invalid_utf8", replace(last + 8, b"\xff")
