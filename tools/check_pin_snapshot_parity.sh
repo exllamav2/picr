@@ -24,7 +24,7 @@ use std::env;
 
 fn policy() -> PinPolicy {
     let mut policy = PinPolicy::default();
-    policy.capacity = 1000;
+    policy.capacity = 100_000;
     policy
 }
 
@@ -49,8 +49,12 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     match args[1].as_str() {
         "write" => seed().save_to_file(&args[2]).unwrap(),
-        "copy" => {
-            let store = PinStore::<String>::load_from_file(&args[2], policy(), u64::MAX).unwrap();
+        "copy" | "extend" => {
+            let mut store = PinStore::<String>::load_from_file(&args[2], policy(), u64::MAX).unwrap();
+            if args[1] == "extend" {
+                let pin = Pin { level: 1, binding: false, last_refreshed: 1, last_suite: None };
+                assert!(store.restore("z".to_owned(), pin, u64::MAX));
+            }
             store.save_to_file(&args[3]).unwrap();
         }
         _ => panic!("bad mode"),
@@ -80,7 +84,7 @@ import (
 
 func policy() picr.PinPolicy {
 	policy := picr.DefaultPinPolicy()
-	policy.Capacity = 1000
+	policy.Capacity = 100_000
 	return policy
 }
 
@@ -120,10 +124,13 @@ func main() {
 		if err := picr.SavePinStore(os.Args[2], seed()); err != nil {
 			panic(err)
 		}
-	case "copy":
+	case "copy", "extend":
 		store, err := picr.LoadPinStore(os.Args[2], policy(), picr.Time(^uint64(0)))
 		if err != nil {
 			panic(err)
+		}
+		if os.Args[1] == "extend" && !store.Restore("z", picr.Pin{Level: 1, LastRefreshed: 1}, 1) {
+			panic("restore z")
 		}
 		if err := picr.SavePinStore(os.Args[3], store); err != nil {
 			panic(err)
@@ -139,7 +146,7 @@ import { PinStore, defaultPinPolicy } from '$ROOT/impl/picr-js/src/index.ts';
 import { loadPinStore, savePinStore } from '$ROOT/impl/picr-js/src/persist.ts';
 
 function policy() {
-  return { ...defaultPinPolicy(), capacity: 1000 };
+  return { ...defaultPinPolicy(), capacity: 100_000 };
 }
 
 function seed() {
@@ -162,8 +169,12 @@ function seed() {
 
 if (process.argv[2] === 'write') {
   savePinStore(process.argv[3], seed());
-} else if (process.argv[2] === 'copy') {
-  savePinStore(process.argv[4], loadPinStore(process.argv[3], policy(), (1n << 64n) - 1n));
+} else if (['copy', 'extend'].includes(process.argv[2])) {
+  const store = loadPinStore(process.argv[3], policy(), (1n << 64n) - 1n);
+  if (process.argv[2] === 'extend' && !store.restore('z', { level: 1, binding: false, lastRefreshed: 1n }, 1n)) {
+    throw new Error('restore z');
+  }
+  savePinStore(process.argv[4], store);
 } else {
   throw new Error('bad mode');
 }
@@ -176,7 +187,7 @@ import picr
 
 def policy():
     result = picr.PinPolicy()
-    result.capacity = 1000
+    result.capacity = 100_000
     return result
 
 def seed():
@@ -197,8 +208,11 @@ def seed():
 
 if sys.argv[1] == 'write':
     picr.save_pin_store(sys.argv[2], seed())
-elif sys.argv[1] == 'copy':
-    picr.save_pin_store(sys.argv[3], picr.load_pin_store(sys.argv[2], policy(), (1 << 64) - 1))
+elif sys.argv[1] in ('copy', 'extend'):
+    store = picr.load_pin_store(sys.argv[2], policy(), (1 << 64) - 1)
+    if sys.argv[1] == 'extend' and not store.restore('z', picr.Pin(1, False, 1), 1):
+        raise RuntimeError('restore z')
+    picr.save_pin_store(sys.argv[3], store)
 else:
     raise SystemExit('bad mode')
 EOF

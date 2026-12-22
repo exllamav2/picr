@@ -1,14 +1,17 @@
 """POSIX file tests using the four binaries built by check_pin_snapshot_parity.sh."""
 
+import filecmp
 import os
 from pathlib import Path
 import resource
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 
 WORK = Path(sys.argv.pop(1))
@@ -26,6 +29,25 @@ def limit_file_size():
     resource.setrlimit(resource.RLIMIT_FSIZE, (16, 16))
 
 
+def write_limit_snapshot(path):
+    # Distribute the payload over the smallest possible record count.
+    # Each record has 19 fixed bytes, no suite and a unique ASCII prefix.
+    payload = 64 * 1024 * 1024 - 24
+    count = (payload + 1042) // 1043
+    width, extra = divmod(payload, count)
+    header = struct.pack("<8sIQ", b"PICRPINS", 1, count)
+    crc = zlib.crc32(header)
+    with path.open("wb") as stream:
+        stream.write(header)
+        for index in range(count):
+            size = width + (index < extra) - 19
+            key = str(index).zfill(8).encode().ljust(size, b"x")
+            record = struct.pack("<Q", size) + key + struct.pack("<BBQB", 3, 0, 1, 0)
+            stream.write(record)
+            crc = zlib.crc32(record, crc)
+        stream.write(struct.pack("<I", crc))
+
+
 class FileTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=WORK)
@@ -36,7 +58,7 @@ class FileTests(unittest.TestCase):
 
     def invoke(self, command, *args, error=None, **kwargs):
         result = subprocess.run(
-            [*command, *args], capture_output=True, text=True, timeout=15,
+            [*command, *args], capture_output=True, text=True, timeout=60,
             env=dict(os.environ, NODE_DISABLE_COMPILE_CACHE="1", PYTHONDONTWRITEBYTECODE="1",
                      LC_ALL="C", PYTHONUTF8="1"), **kwargs,
         )
@@ -45,6 +67,35 @@ class FileTests(unittest.TestCase):
         else:
             self.assertGreater(result.returncode, 0, result.stderr)
             self.assertRegex(result.stderr, error)
+
+    def test_size_limit(self):
+        source = self.root / "exact"
+        write_limit_snapshot(source)
+        self.assertEqual(source.stat().st_size, 64 * 1024 * 1024)
+        for name, command in COMMANDS.items():
+            with self.subTest(port=name):
+                self.invoke(command, "copy", source, self.target)
+                self.assertTrue(filecmp.cmp(source, self.target, shallow=False))
+                self.target.write_bytes(self.reference)
+                self.invoke(command, "extend", source, self.target, error={
+                    "go": "67108884 bytes, above the 67108864 byte cap",
+                    "rust": "TooLarge.*67108884",
+                    "js": "PinSnapshotEncodeError.*too_large",
+                    "py": "PinSnapshotEncodeError.*too_large",
+                }[name])
+                self.assertEqual(self.target.read_bytes(), self.reference)
+                self.assertEqual(set(self.root.iterdir()), {self.target, source})
+        with source.open("ab") as stream:
+            stream.write(b"x")
+        for name, command in COMMANDS.items():
+            with self.subTest(port=name, over=True):
+                self.invoke(command, "copy", source, self.target, error={
+                    "go": "67108865 bytes, above the 67108864 byte cap",
+                    "rust": "TooLarge.*67108865",
+                    "js": "PinSnapshotTooLargeError",
+                    "py": "PinSnapshotTooLargeError",
+                }[name])
+                self.assertEqual(self.target.read_bytes(), self.reference)
 
     def test_parent_after_symlink(self):
         real = self.root / "real"
