@@ -35,6 +35,7 @@ interface NegativeVector {
   name: string;
   hex: string;
   error: string;
+  capacity?: number;
 }
 
 const vectors = JSON.parse(fs.readFileSync(
@@ -90,7 +91,7 @@ test("pin snapshot vector file shape is complete", () => {
   assert.equal(vectors.version, PIN_SNAPSHOT_VERSION);
   assert.equal(vectors.checksum, "crc32-ieee-le");
   assert.equal(vectors.positive.length, 5);
-  assert.equal(vectors.negative.length, 12);
+  assert.equal(vectors.negative.length, 24);
   assert.equal(vectors.canonical_error_kinds.includes("checksum_mismatch"), true);
   assert.equal(vectors.canonical_error_kinds.includes("unsorted"), true);
 });
@@ -118,7 +119,7 @@ test("negative pin snapshot vectors produce canonical error kinds", (t) => {
   for (const vector of vectors.negative) {
     const pathName = writeVector(dir, vector);
     try {
-      loadPinStore(pathName, { ...defaultPinPolicy(), capacity: 16 }, 200n);
+      loadPinStore(pathName, { ...defaultPinPolicy(), capacity: vector.capacity ?? 16 }, 200n);
     } catch (error) {
       if (vector.error === "unsupported_version") {
         assert.equal(error instanceof PinSnapshotUnsupportedVersionError, true, vector.name);
@@ -162,6 +163,18 @@ test("every shared vector case is consumed by this test file", () => {
     [
       "bad-magic",
       "count-over-remaining-bytes",
+      "count-includes-header",
+      "valid-over-capacity",
+      "invalid-binding",
+      "unknown-tag",
+      "incomplete-suite",
+      "invalid-level",
+      "empty-evidence",
+      "bad-final-record",
+      "overlong-utf8",
+      "surrogate-utf8",
+      "reversed-unicode-keys",
+      "wide-key-length",
       "crc-flip-in-level-byte",
       "crc-flip-in-timestamp",
       "duplicate",

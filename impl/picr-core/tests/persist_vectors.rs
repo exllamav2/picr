@@ -145,7 +145,8 @@ fn pin_snapshot_negative_vectors_have_canonical_error_kinds() {
         let name = case["name"].as_str().unwrap();
         let path = temp_file(&format!("negative-{name}"));
         fs::write(&path, hex_bytes(case["hex"].as_str().unwrap())).unwrap();
-        let err = match PinStore::<String>::load_from_file(&path, policy(100_000), 200) {
+        let capacity = case["capacity"].as_u64().unwrap_or(100_000) as usize;
+        let err = match PinStore::<String>::load_from_file(&path, policy(capacity), 200) {
             Ok(_) => panic!("{name}: negative vector unexpectedly loaded"),
             Err(err) => err,
         };

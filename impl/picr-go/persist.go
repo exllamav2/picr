@@ -170,7 +170,7 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 	// Every record carries at least its key length, level, binding,
 	// timestamp, and suite tag. This bound keeps a corrupt count from
 	// sizing a large allocation before the input itself is checked.
-	if count > uint64(len(input)/pinSnapshotMinRecord) {
+	if count > uint64(reader.remaining()/pinSnapshotMinRecord) {
 		return nil, 0, pinSnapshotCorrupt(path, "count_over_remaining")
 	}
 	if count > uint64(capacity) {
@@ -199,7 +199,7 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 		if hasPreviousKey && bytes.Compare(keyBytes, previousKey) <= 0 {
 			return nil, 0, pinSnapshotCorrupt(path, "unsorted")
 		}
-		previousKey = append(previousKey[:0], keyBytes...)
+		previousKey = keyBytes
 		hasPreviousKey = true
 		if !utf8.Valid(keyBytes) {
 			return nil, 0, pinSnapshotCorrupt(path, "invalid_utf8")

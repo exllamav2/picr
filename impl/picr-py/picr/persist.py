@@ -212,7 +212,7 @@ def _decode_snapshot(
     if version != PIN_SNAPSHOT_VERSION:
         raise PinSnapshotUnsupportedVersionError(path, version)
     count = reader.u64()
-    if count > len(body) // MIN_RECORD_LEN:
+    if count > reader.remaining() // MIN_RECORD_LEN:
         raise PinSnapshotCorruptError(path, "count_over_remaining")
     if count > capacity:
         raise PinSnapshotCorruptError(path, "count_over_capacity")

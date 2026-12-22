@@ -135,7 +135,11 @@ func TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds(t *testing.T) {
 	for _, testCase := range vectors.Negative {
 		t.Run(testCase.Name, func(t *testing.T) {
 			path := writeVectorSnapshot(t, testCase.Hex)
-			_, err := LoadPinStore(path, snapshotTestPolicy(100000), 200)
+			capacity := testCase.Capacity
+			if capacity == 0 {
+				capacity = 100000
+			}
+			_, err := LoadPinStore(path, snapshotTestPolicy(capacity), 200)
 			if err == nil {
 				t.Fatal("negative vector unexpectedly loaded")
 			}

@@ -263,7 +263,7 @@ function decodeSnapshot(
     throw new ValidationFailure("unsupported version", version);
   }
   const countWide = reader.u64();
-  if (countWide > BigInt(Math.floor(body.length / MIN_RECORD_LEN))) {
+  if (countWide > BigInt(Math.floor(reader.remaining() / MIN_RECORD_LEN))) {
     throw new ValidationFailure("count_over_remaining");
   }
   if (countWide > BigInt(capacity)) {
@@ -290,7 +290,7 @@ function decodeSnapshot(
     if (previousKey !== null && Buffer.compare(keyBytes, previousKey) <= 0) {
       throw new ValidationFailure("unsorted");
     }
-    previousKey = Buffer.from(keyBytes);
+    previousKey = keyBytes;
     let peer: string;
     try {
       peer = decoder.decode(keyBytes);

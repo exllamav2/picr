@@ -48,7 +48,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
         self.assertEqual(VECTORS["version"], picr.PIN_SNAPSHOT_VERSION)
         self.assertEqual(VECTORS["checksum"], "crc32-ieee-le")
         self.assertEqual(len(VECTORS["positive"]), 5)
-        self.assertEqual(len(VECTORS["negative"]), 12)
+        self.assertEqual(len(VECTORS["negative"]), 24)
         self.assertIn("unsorted", VECTORS["canonical_error_kinds"])
         self.assertIn("checksum_mismatch", VECTORS["canonical_error_kinds"])
 
@@ -82,15 +82,16 @@ class PinSnapshotVectorTests(unittest.TestCase):
             for case in VECTORS["negative"]:
                 with self.subTest(case=case["name"]):
                     path.write_bytes(bytes.fromhex(case["hex"]))
+                    policy = picr.PinPolicy(capacity=case.get("capacity", 16))
                     if case["error"] == "unsupported_version":
                         with self.assertRaises(
                             picr.PinSnapshotUnsupportedVersionError
                         ) as caught:
-                            picr.load_pin_store(path, picr.PinPolicy(capacity=16), 200)
+                            picr.load_pin_store(path, policy, 200)
                         self.assertEqual(caught.exception.reason, case["error"])
                     else:
                         with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
-                            picr.load_pin_store(path, picr.PinPolicy(capacity=16), 200)
+                            picr.load_pin_store(path, policy, 200)
                         self.assertEqual(caught.exception.reason, case["error"])
 
     def test_clamp_vector(self) -> None:
@@ -142,6 +143,18 @@ class PinSnapshotVectorTests(unittest.TestCase):
                     "invalid-utf8",
                     "oversize-key",
                     "count-over-remaining-bytes",
+                    "count-includes-header",
+                    "valid-over-capacity",
+                    "invalid-binding",
+                    "unknown-tag",
+                    "incomplete-suite",
+                    "invalid-level",
+                    "empty-evidence",
+                    "bad-final-record",
+                    "overlong-utf8",
+                    "surrogate-utf8",
+                    "reversed-unicode-keys",
+                    "wide-key-length",
                 ]
             ),
         )

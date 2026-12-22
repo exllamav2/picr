@@ -309,7 +309,7 @@ fn decode_snapshot_body(
     // Every record carries at least its key length, level, binding,
     // timestamp, and suite tag. This bound keeps a corrupt count from
     // sizing a large allocation before the input itself is checked.
-    if count > (input.len() / MIN_RECORD_LEN) as u64 {
+    if count > (reader.remaining() / MIN_RECORD_LEN) as u64 {
         return Err(ValidationError::Corrupt("count_over_remaining"));
     }
     if count > capacity as u64 {
@@ -317,7 +317,7 @@ fn decode_snapshot_body(
     }
 
     let mut records = Vec::new();
-    let mut previous_key: Option<Vec<u8>> = None;
+    let mut previous_key: Option<&[u8]> = None;
     let mut clamped_records = 0usize;
     for _ in 0..count {
         let key_len = reader.u64()?;
@@ -330,13 +330,10 @@ fn decode_snapshot_body(
         let key_len =
             usize::try_from(key_len).map_err(|_| ValidationError::Corrupt("key_too_long"))?;
         let key_bytes = reader.take(key_len)?;
-        if previous_key
-            .as_deref()
-            .is_some_and(|previous| key_bytes <= previous)
-        {
+        if previous_key.is_some_and(|previous| key_bytes <= previous) {
             return Err(ValidationError::Corrupt("unsorted"));
         }
-        previous_key = Some(key_bytes.to_vec());
+        previous_key = Some(key_bytes);
         let peer = String::from_utf8(key_bytes.to_vec())
             .map_err(|_| ValidationError::Corrupt("invalid_utf8"))?;
 
