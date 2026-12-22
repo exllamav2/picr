@@ -287,7 +287,12 @@ def _fsync_directory(directory: str) -> None:
         except OSError:
             pass
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            # The rename has committed. As with directory fsync, this
+            # cannot be reported as a failure to replace the snapshot.
+            pass
 
 
 def _write_atomic(target: str, data: bytes) -> None:
@@ -312,9 +317,6 @@ def _write_atomic(target: str, data: bytes) -> None:
             file.flush()
             os.fsync(file.fileno())
         os.replace(temp, target)
-        # Best-effort directory durability. Opening or syncing a directory
-        # is not portable, but where supported it covers the rename itself.
-        _fsync_directory(directory)
     except BaseException:
         if fd >= 0:
             try:
@@ -326,6 +328,9 @@ def _write_atomic(target: str, data: bytes) -> None:
         except OSError:
             pass
         raise
+
+    # The temporary name is no longer ours after replace.
+    _fsync_directory(directory)
 
 
 def save_pin_store(path: Pathish, store: PinStore[str]) -> None:

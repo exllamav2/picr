@@ -1,10 +1,12 @@
 """Atomic file-backed pin snapshot tests."""
 
+import errno
 import os
 import json
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -375,6 +377,68 @@ class PinSnapshotTests(unittest.TestCase):
             os.chmod(directory, 0o700)
         self.assertEqual(path.read_bytes(), before)
         require_no_temp_files(self, directory)
+
+    @unittest.skipUnless(os.name == "posix", "requires directory descriptors")
+    def test_directory_close_is_best_effort_after_commit(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        close = os.close
+
+        def close_directory(fd):
+            is_directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+            close(fd)
+            if is_directory:
+                raise OSError(errno.EIO, "directory close")
+
+        with patch("picr.persist.os.close", close_directory):
+            picr.save_pin_store(path, seed_store(100, 90))
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
+    def test_process_exit_on_either_side_of_replace(self) -> None:
+        # Exit without unwinding finally blocks, like a process crash.
+        program = """
+import os, sys
+import picr
+
+replace = os.replace
+def stop(source, target):
+    if sys.argv[2] == "after":
+        replace(source, target)
+    os._exit(42)
+
+os.replace = stop
+picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
+"""
+        for when in ("before", "after"):
+            with self.subTest(when=when):
+                directory = Path(self.tempdir())
+                path = directory / "pins.bin"
+                write_snapshot(path, REFERENCE_SNAPSHOT)
+                child = subprocess.run(
+                    [sys.executable, "-c", program, str(path), when],
+                    cwd=Path(__file__).resolve().parents[1], timeout=15,
+                )
+                self.assertEqual(child.returncode, 42)
+                loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+                self.assertEqual(len(loaded), 2 if when == "before" else 0)
+                temps = list(directory.glob(".pins.bin.tmp-*"))
+                self.assertEqual(len(temps), 1 if when == "before" else 0)
+                if temps:
+                    self.assertEqual(stat.S_IMODE(temps[0].stat().st_mode), 0o600)
+                    self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
+    def test_file_sync_errors_preserve_old_snapshot_and_errno(self) -> None:
+        directory = self.tempdir()
+        path = Path(directory) / "pins.bin"
+        write_snapshot(path, REFERENCE_SNAPSHOT)
+        for code in (errno.ENOSPC, errno.EIO):
+            with self.subTest(code=code):
+                failure = OSError(code, os.strerror(code))
+                with patch("picr.persist.os.fsync", side_effect=failure):
+                    with self.assertRaises(OSError) as caught:
+                        picr.save_pin_store(path, seed_store(150, 140))
+                self.assertEqual(caught.exception.errno, code)
+                self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+                require_no_temp_files(self, directory)
 
     def test_failed_rename_cleans_temp_file_and_leaves_target(self) -> None:
         directory = self.tempdir()
