@@ -5,7 +5,10 @@ certificate are skipped when libp2p cannot be imported."""
 
 import asyncio
 import sys
+import time
+import typing
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -206,6 +209,76 @@ class AdapterTest(unittest.TestCase):
         self.assertTrue(conn.closed)
         self.assertEqual(ctx.exception.peer_id, "peer-ref")
 
+    def test_missing_remote_peer_rejected_and_closed(self) -> None:
+        conn = FakeSecureConn(HYBRID, None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
+
+        with self.assertRaises(ValueError):
+            run(wrapped.upgrade_security(object(), True, "peer"))
+
+        self.assertTrue(conn.closed)
+        self.assertEqual(guard.export_pins(), ())
+
+    def test_close_failure_does_not_mask_refusal(self) -> None:
+        class BrokenClose(FakeSecureConn):
+            async def close(self):
+                raise OSError("already disconnected")
+
+        conn = BrokenClose(NOISE, "peer")
+        guard = DowngradeGuard(
+            policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+        )
+        wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
+
+        with self.assertRaises(DowngradeRefused):
+            run(wrapped.upgrade_security(object(), True, "peer"))
+
+    def test_close_cleanup_is_bounded(self) -> None:
+        class HangingClose(FakeSecureConn):
+            async def close(self):
+                await asyncio.sleep(60)
+
+        conn = HangingClose(NOISE, "peer")
+        guard = DowngradeGuard(
+            policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+        )
+        wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
+
+        with patch("picr_libp2p._cleanup._CLOSE_TIMEOUT_SECONDS", 0.01):
+            started = time.monotonic()
+            with self.assertRaises(DowngradeRefused):
+                run(wrapped.upgrade_security(object(), True, "peer"))
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.5)
+
+    def test_cancelled_close_cleanup_still_finishes(self) -> None:
+        async def scenario():
+            conn = FakeSecureConn(NOISE, "peer")
+            guard = DowngradeGuard(
+                policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+            )
+            entered = asyncio.Event()
+
+            async def close():
+                entered.set()
+                await asyncio.sleep(0)
+                conn.closed = True
+
+            conn.close = close
+            wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
+            task = asyncio.create_task(
+                wrapped.upgrade_security(object(), True, "peer")
+            )
+            await entered.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            self.assertTrue(conn.closed)
+
+        run(scenario())
+
     def test_unauthenticated_protocol_writes_nothing(self) -> None:
         """/plaintext/2.0.0 does not prove the peer identity, so the
         session touches no per-peer state."""
@@ -387,6 +460,38 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNone(guard.pin(peer_a, now=T0))
 
     @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_identity_check_uses_the_captured_remote_peer(self) -> None:
+        """A changing get_remote_peer() cannot authenticate the first
+        identity by returning the certificate's identity on a later call."""
+        certified_peer, cert = make_tls_peer()
+        reported_peer, _ = make_tls_peer()
+        self.assertNotEqual(certified_peer, reported_peer)
+
+        class ChangingPeerConn(FakeSecureConn):
+            def __init__(self):
+                super().__init__(
+                    TLS,
+                    reported_peer,
+                    conn=FakeTlsIo(cert),
+                    picr_tls_group=X25519_MLKEM768,
+                )
+                self.calls = 0
+
+            def get_remote_peer(self):
+                self.calls += 1
+                if self.calls == 1:
+                    return reported_peer
+                return certified_peer
+
+        conn = ChangingPeerConn()
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin(reported_peer, now=T0))
+        self.assertIsNone(guard.pin(certified_peer, now=T0))
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
     def test_tls_bad_signature_is_unauthenticated(self) -> None:
         """A certificate whose SignedKey signature does not verify
         against the embedded host key is not authenticated."""
@@ -547,6 +652,12 @@ class AdapterTest(unittest.TestCase):
         pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertFalse(pin.binding)
+
+    def test_authenticating_annotation_is_typed(self) -> None:
+        hints = typing.get_type_hints(GuardedUpgrader.__init__)
+        self.assertEqual(
+            hints["authenticating"], typing.Optional[frozenset[str]]
+        )
 
     def test_other_attrs_forwarded(self) -> None:
         conn = FakeSecureConn(NOISE, "peer-fwd")
