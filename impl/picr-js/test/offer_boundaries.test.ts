@@ -136,3 +136,14 @@ test("encoding checks suite count before copying any array elements", () => {
   Object.defineProperty(offer.suites, 0, { get() { assert.fail("read an oversized list"); } });
   assert.throws(() => encodeOffer(offer), OfferTooManySuitesError);
 });
+
+test("a proxy cannot supply an invalid suite count to the encoder", () => {
+  for (const length of [-1, NaN, 0.5, "1"]) {
+    const suites = new Proxy([0x001d], {
+      get(target, key) {
+        return key === "length" ? length : Reflect.get(target, key);
+      },
+    });
+    assert.throws(() => encodeOffer({ picrVersion: 2, minPqLevel: 0, suites }));
+  }
+});

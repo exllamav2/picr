@@ -1,6 +1,6 @@
 import { MAX_PQ_LEVEL } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
-import { requireObject, requireU16, requireU8 } from "./validation.ts";
+import { requireObject, requireU16, requireU8, requireUsize } from "./validation.ts";
 
 export const PICR_VERSION = 2;
 export const MAX_SUITES = 64;
@@ -109,6 +109,7 @@ export function checkedOffer(offer: Offer): Offer {
     throw new TypeError("suites must be an array");
   }
   const count = suites.length;
+  requireUsize("suites.length", count);
   if (count === 0) {
     throw new OfferNoSuitesError();
   }
