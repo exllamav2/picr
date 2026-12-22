@@ -19,11 +19,13 @@ import {
 import type { GuardStats } from "../src/index.ts";
 import {
   Guard,
+  PicrConnectionEncrypter,
   PicrRefusedError,
   UNOBSERVABLE,
   defaultSuiteMapper,
   tlsGroupSuite,
   wrapConnectionEncrypter,
+  wrapConnectionEncrypterFactory,
 } from "../src/index.ts";
 
 function fakePeer(id: string): PeerId {
@@ -866,4 +868,28 @@ test("a custom async abort rejection does not escape a handled refusal", async (
   assert.equal(aborts, 1);
   // Allow an unhandled rejection from abort to reach the test runner.
   await new Promise<void>((resolve) => setImmediate(resolve));
+});
+
+test("wrapping an already guarded factory counts a handshake only once", async () => {
+  const guard = new Guard(defaultPinPolicy());
+  const stream = {} as MessageStream;
+  const factory = () => fakeEncrypter("/noise", fakePeer("peer"), stream);
+  const guarded = wrapConnectionEncrypterFactory(factory, guard);
+  const wrapped = wrapConnectionEncrypterFactory(guarded, guard)({});
+
+  assert.equal((await wrapped.secureOutbound(stream)).connection, stream);
+  assert.equal(guard.stats().accepted, 1);
+});
+
+test("nested encrypters observe each distinct guard once", async () => {
+  const first = new Guard(defaultPinPolicy());
+  const second = new Guard(defaultPinPolicy());
+  const stream = {} as MessageStream;
+  const inner = wrapConnectionEncrypter(fakeEncrypter("/noise", fakePeer("peer"), stream), first);
+  const middle = wrapConnectionEncrypter(inner, second);
+  const outer = new PicrConnectionEncrypter(middle, first);
+
+  await outer.secureInbound(stream);
+  assert.equal(first.stats().accepted, 1);
+  assert.equal(second.stats().accepted, 1);
 });

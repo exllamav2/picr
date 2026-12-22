@@ -138,6 +138,12 @@ export class PicrConnectionEncrypter<Extension = unknown> implements ConnectionE
   async #finish(promise: Promise<SecuredConnection<Extension>>): Promise<SecuredConnection<Extension>> {
     const secured = await promise;
     try {
+      // A nested wrapper has already observed this handshake for its guard.
+      for (let inner = this.#inner; inner instanceof PicrConnectionEncrypter; inner = inner.#inner) {
+        if (inner.#guard === this.#guard) {
+          return secured;
+        }
+      }
       const outcome = this.#guard.observeSecuredConnection(this.protocol, secured);
       if (outcome.verdict === Verdict.Refuse) {
         throw new PicrRefusedError(secured.remotePeer, this.protocol, outcome);
