@@ -81,11 +81,14 @@ In go-libp2p v0.52.0:
   `p2p/muxer/yamux/conn.go:16-22` exposes only `**yamux.Session`.
 
 That last fact is why TCP plus Noise or TLS is not observed twice. The
-gater uses a positive transport capability test: only a connection that can
-produce a non-nil `*quic.Conn` is QUIC-family evidence. No per-connection
-tracking is needed. In quic-go v0.64.1, `interface.go:207-210` defines
-`ConnectionState.TLS` as a `tls.ConnectionState`, and `connection.go:777-784`
-copies the current TLS connection state before returning it.
+gater uses a positive transport capability test when `As` produces a non-nil
+`*quic.Conn`. If that probe fails but the remote multiaddr is QUIC, QUIC v1,
+or WebTransport, the connection still bypassed the security wrapper, so the
+gater observes it as unobservable evidence rather than skipping it. No
+per-connection tracking is needed. In quic-go v0.64.1,
+`interface.go:207-210` defines `ConnectionState.TLS` as a
+`tls.ConnectionState`, and `connection.go:777-784` copies the current TLS
+connection state before returning it.
 
 The default protocol mapping is:
 
