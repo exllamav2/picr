@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 )
@@ -71,11 +72,11 @@ type pinStepInput struct {
 }
 
 type pinCaseInput struct {
-	Name        *string           `json:"name"`
-	Policy      *pinPolicyInput   `json:"policy"`
-	PolicyError json.RawMessage   `json:"policy_error"`
-	StaticPins  *map[string]uint8 `json:"static_pins"`
-	Steps       *[]pinStepInput   `json:"steps"`
+	Name        *string            `json:"name"`
+	Policy      *pinPolicyInput    `json:"policy"`
+	PolicyError json.RawMessage    `json:"policy_error"`
+	StaticPins  *map[string]*uint8 `json:"static_pins"`
+	Steps       *[]pinStepInput    `json:"steps"`
 }
 
 type offerInput struct {
@@ -611,9 +612,16 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	staticPins, err := required(caseContext, "static_pins", input.StaticPins)
+	staticPinInput, err := required(caseContext, "static_pins", input.StaticPins)
 	if err != nil {
 		return err
+	}
+	staticPins := make(map[string]uint8, len(staticPinInput))
+	for peer, level := range staticPinInput {
+		if level == nil {
+			return fmt.Errorf("%s: static pin for %q has a null level", caseContext, peer)
+		}
+		staticPins[peer] = *level
 	}
 	steps, err := required(caseContext, "steps", input.Steps)
 	if err != nil {
@@ -961,6 +969,17 @@ func replayDecodeCase(index int, input decodeCaseInput) error {
 	offer, decodeErr := picr.DecodeOffer(buf)
 	var actual any
 	if decodeErr == nil {
+		encoded, err := offer.Encode()
+		if err != nil {
+			return fmt.Errorf("%s: accepted offer failed to encode: %w", context, err)
+		}
+		if !bytes.Equal(encoded, buf) {
+			return fmt.Errorf("%s: re-encoded %x, want %x", context, encoded, buf)
+		}
+		again, err := picr.DecodeOffer(encoded)
+		if err != nil || !reflect.DeepEqual(again, offer) {
+			return fmt.Errorf("%s: round trip got %+v (%v), want %+v", context, again, err, offer)
+		}
 		suites := make([]string, len(offer.Suites))
 		for i, suite := range offer.Suites {
 			suites[i] = suiteHex(suite)
@@ -983,6 +1002,46 @@ func replayDecodeCase(index int, input decodeCaseInput) error {
 	return nil
 }
 
+// checkFieldNames rejects object keys that match a field of the input
+// type only when case is ignored. encoding/json accepts such keys, while
+// the JS and Python replays treat the real field as missing.
+func checkFieldNames(context string, value any, typ reflect.Type) error {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch typ.Kind() {
+	case reflect.Struct:
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		for index := range typ.NumField() {
+			field := typ.Field(index)
+			name := field.Tag.Get("json")
+			for key, child := range object {
+				if key == name {
+					if err := checkFieldNames(context+"."+name, child, field.Type); err != nil {
+						return err
+					}
+				} else if strings.EqualFold(key, name) {
+					return fmt.Errorf("%s: field %q must be spelled %q", context, key, name)
+				}
+			}
+		}
+	case reflect.Slice:
+		items, ok := value.([]any)
+		if !ok {
+			return nil
+		}
+		for index, item := range items {
+			if err := checkFieldNames(fmt.Sprintf("%s[%d]", context, index), item, typ.Elem()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func replay(path string) (runCounts, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -991,6 +1050,13 @@ func replay(path string) (runCounts, error) {
 	var trace traceInput
 	if err := json.Unmarshal(data, &trace); err != nil {
 		return runCounts{}, fmt.Errorf("invalid trace JSON: %w", err)
+	}
+	var untyped any
+	if err := json.Unmarshal(data, &untyped); err != nil {
+		return runCounts{}, fmt.Errorf("invalid trace JSON: %w", err)
+	}
+	if err := checkFieldNames("trace", untyped, reflect.TypeOf(trace)); err != nil {
+		return runCounts{}, err
 	}
 	registryEntries, err := required("trace", "registry", trace.Registry)
 	if err != nil {

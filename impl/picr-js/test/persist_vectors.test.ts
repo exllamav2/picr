@@ -4,8 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
-import { defaultPinPolicy } from "../src/index.ts";
-import type { Pin, PinStore } from "../src/index.ts";
+import { PinStore, defaultPinPolicy } from "../src/index.ts";
+import type { Pin } from "../src/index.ts";
 import {
   PIN_SNAPSHOT_VERSION,
   PinSnapshotCorruptError,
@@ -35,6 +35,7 @@ interface NegativeVector {
   name: string;
   hex: string;
   error: string;
+  capacity?: number;
 }
 
 const vectors = JSON.parse(fs.readFileSync(
@@ -49,6 +50,18 @@ const vectors = JSON.parse(fs.readFileSync(
   negative: NegativeVector[];
   clamp: PositiveVector & { clamped_records: number };
 };
+
+const generated = process.env.PICR_SNAPSHOT_CASES;
+const extra: {
+  positive: PositiveVector[];
+  negative: NegativeVector[];
+  clamps: (typeof vectors.clamp)[];
+} = generated
+  ? JSON.parse(fs.readFileSync(generated, "utf8"))
+  : { positive: [], negative: [], clamps: [] };
+if (generated) {
+  assert.ok(extra.positive.length && extra.negative.length && extra.clamps.length);
+}
 
 function tempDir(t: test.TestContext): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "picr-js-vectors-"));
@@ -97,13 +110,17 @@ test("pin snapshot vector file shape is complete", () => {
 
 test("positive pin snapshot vectors load and re-encode exactly", (t) => {
   const dir = tempDir(t);
-  for (const vector of vectors.positive) {
-    const pathName = writeVector(dir, vector);
-    const report = loadPinStoreWithReport(
-      pathName,
-      { ...defaultPinPolicy(), capacity: vector.capacity },
-      BigInt(vector.now),
-    );
+  for (const vector of [...vectors.positive, ...extra.positive]) {
+    const policy = { ...defaultPinPolicy(), capacity: vector.capacity };
+    const now = BigInt(vector.now);
+    const original = new PinStore(policy);
+    for (const record of vector.records.toReversed()) {
+      assert.ok(original.restore(record.peer, expectedPin(record), now), vector.name);
+    }
+    const pathName = path.join(dir, "original.bin");
+    savePinStore(pathName, original);
+    assert.deepEqual(fs.readFileSync(pathName), Buffer.from(vector.hex, "hex"), vector.name);
+    const report = loadPinStoreWithReport(pathName, policy, now);
     assert.equal(report.clampedRecords, 0, vector.name);
     assertStoreMatches(report.store, vector.records);
 
@@ -115,10 +132,10 @@ test("positive pin snapshot vectors load and re-encode exactly", (t) => {
 
 test("negative pin snapshot vectors produce canonical error kinds", (t) => {
   const dir = tempDir(t);
-  for (const vector of vectors.negative) {
+  for (const vector of [...vectors.negative, ...extra.negative]) {
     const pathName = writeVector(dir, vector);
     try {
-      loadPinStore(pathName, { ...defaultPinPolicy(), capacity: 16 }, 200n);
+      loadPinStore(pathName, { ...defaultPinPolicy(), capacity: vector.capacity ?? 16 }, 200n);
     } catch (error) {
       if (vector.error === "unsupported_version") {
         assert.equal(error instanceof PinSnapshotUnsupportedVersionError, true, vector.name);
@@ -135,15 +152,16 @@ test("negative pin snapshot vectors produce canonical error kinds", (t) => {
 
 test("future timestamp vector clamps records and reports the count", (t) => {
   const dir = tempDir(t);
-  const vector = vectors.clamp;
-  const pathName = writeVector(dir, vector);
-  const report = loadPinStoreWithReport(
-    pathName,
-    { ...defaultPinPolicy(), capacity: vector.capacity },
-    BigInt(vector.now),
-  );
-  assert.equal(report.clampedRecords, vector.clamped_records);
-  assertStoreMatches(report.store, vector.records);
+  for (const vector of [vectors.clamp, ...extra.clamps]) {
+    const pathName = writeVector(dir, vector);
+    const report = loadPinStoreWithReport(
+      pathName,
+      { ...defaultPinPolicy(), capacity: vector.capacity },
+      BigInt(vector.now),
+    );
+    assert.equal(report.clampedRecords, vector.clamped_records, vector.name);
+    assertStoreMatches(report.store, vector.records);
+  }
 });
 
 test("every shared vector case is consumed by this test file", () => {

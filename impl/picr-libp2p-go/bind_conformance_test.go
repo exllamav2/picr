@@ -326,6 +326,20 @@ func TestSharedBPNoiseCarrierConformance(t *testing.T) {
 	if len(vector.Decode) == 0 {
 		t.Fatal("BP-T Noise vector has no decode cases")
 	}
+	if path := os.Getenv("PICR_NOISE_CASES"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var extra bpTNoiseVector
+		if err := json.Unmarshal(data, &extra); err != nil {
+			t.Fatal(err)
+		}
+		if len(extra.Decode) == 0 {
+			t.Fatal("no generated BP-T Noise cases")
+		}
+		vector.Decode = append(vector.Decode, extra.Decode...)
+	}
 
 	names := make(map[string]bool)
 	for _, tc := range vector.Decode {
@@ -357,6 +371,11 @@ func TestSharedBPNoiseCarrierConformance(t *testing.T) {
 				}
 				if wantCanonical := bpTHex(t, tc.Expect.CanonicalHex); !bytes.Equal(canonical, wantCanonical) {
 					t.Fatalf("canonical encode = %x, want %x", canonical, wantCanonical)
+				}
+				again, present, err := DecodeOfferCarrier(canonical)
+				if err != nil || !present || again.PICRVersion != want.PICRVersion ||
+					again.MinPQLevel != want.MinPQLevel || !slices.Equal(again.Suites, want.Suites) {
+					t.Fatalf("round trip got %+v, present=%t, err=%v, want %+v", again, present, err, want)
 				}
 			case "absent":
 				if err != nil {
