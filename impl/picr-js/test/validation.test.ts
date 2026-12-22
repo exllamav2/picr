@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import {
   Action,
@@ -25,7 +26,7 @@ import {
   validatePinPolicy,
 } from "../src/index.ts";
 import type { Offer, Pin, PinPolicy, Session } from "../src/index.ts";
-import { bytesToHex } from "../src/json_replay.ts";
+import { bytesToHex, jsonDeepEqual, parseJsonExact } from "../src/json_replay.ts";
 
 const CLASSICAL = 0x001d;
 const HYBRID = 0x11ec;
@@ -99,6 +100,25 @@ test("decode accepts only Uint8Array input", () => {
   for (const bad of badInputs) {
     assert.throws(() => decodeOffer(bad as Uint8Array), TypeError);
   }
+});
+
+test("offer decoding recognizes Uint8Array across realms without trusting toStringTag", () => {
+  const bytes = runInNewContext("new Uint8Array([0, 2, 0, 1, 0, 29])");
+  const offer = newOffer(0, [CLASSICAL]);
+  assert.deepEqual(decodeOffer(bytes), offer);
+  assert.deepEqual(decodeOffer(Buffer.from([9, ...bytes, 9]).subarray(1, 7)), offer);
+  for (const input of [new Int8Array(bytes), new Uint8ClampedArray(bytes), new DataView(bytes.buffer)]) {
+    Object.defineProperty(input, Symbol.toStringTag, { value: "Uint8Array" });
+    assert.throws(() => decodeOffer(input as unknown as Uint8Array), TypeError);
+  }
+});
+
+test("replay timestamps cannot be rounded by decimal or exponent notation", () => {
+  for (const token of ["9007199254740993e0", "9007199254740993.0", "1E-400", "1.00000000000000001"]) {
+    assert.throws(() => parseJsonExact(token), /integer/);
+  }
+  assert.equal(jsonDeepEqual(parseJsonExact("9007199254740993"), 9007199254740992n), false);
+  assert.equal(parseJsonExact("18446744073709551615"), (1n << 64n) - 1n);
 });
 
 test("suite registry validates ids, levels, and hybrid flags", () => {

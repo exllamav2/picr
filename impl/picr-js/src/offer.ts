@@ -139,8 +139,7 @@ export function encodeOffer(offer: Offer): Uint8Array {
   out[1] = snapshot.picrVersion & 0xff;
   out[2] = snapshot.minPqLevel;
   out[3] = snapshot.suites.length;
-  for (let index = 0; index < snapshot.suites.length; index++) {
-    const suite = snapshot.suites[index];
+  for (const [index, suite] of snapshot.suites.entries()) {
     const offset = 4 + 2 * index;
     out[offset] = suite >>> 8;
     out[offset + 1] = suite & 0xff;
@@ -160,28 +159,27 @@ class Reader {
     return this.#pos;
   }
 
-  bytes(count: number): Uint8Array {
-    const end = this.#pos + count;
-    if (end > this.#buf.length) {
+  u8(): number {
+    const byte = this.#buf[this.#pos++];
+    if (byte === undefined) {
       throw new OfferTruncatedError();
     }
-    const out = this.#buf.subarray(this.#pos, end);
-    this.#pos = end;
-    return out;
-  }
-
-  u8(): number {
-    return this.bytes(1)[0];
+    return byte;
   }
 
   u16(): number {
-    const bytes = this.bytes(2);
-    return (bytes[0] << 8) | bytes[1];
+    return (this.u8() << 8) | this.u8();
   }
 }
 
+// The intrinsic getter uses the typed array's internal name across realms.
+// Calling it directly ignores a caller-supplied Symbol.toStringTag.
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag,
+)!.get!;
+
 export function decodeOffer(buf: Uint8Array): Offer {
-  if (!(buf instanceof Uint8Array)) {
+  if (!ArrayBuffer.isView(buf) || typedArrayName.call(buf) !== "Uint8Array") {
     throw new TypeError("offer bytes must be a Uint8Array");
   }
   const reader = new Reader(buf);
