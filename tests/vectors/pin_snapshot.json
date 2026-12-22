@@ -11,7 +11,11 @@
     "unsorted",
     "key_too_long",
     "count_over_remaining",
-    "invalid_utf8"
+    "invalid_utf8",
+    "binding_not_boolean",
+    "invalid_suite_tag",
+    "level_above_maximum",
+    "no_evidence"
   ],
   "positive": [
     {
@@ -136,6 +140,28 @@
           "last_suite": null
         }
       ]
+    },
+    {
+      "name": "at-capacity-prefix-keys",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c80000000000000000020000000000000061000301c80000000000000001ec116ec45dd4",
+      "now": "200",
+      "capacity": 2,
+      "records": [
+        {
+          "peer": "a",
+          "level": 1,
+          "binding": false,
+          "last_refreshed": "200",
+          "last_suite": null
+        },
+        {
+          "peer": "a\u0000",
+          "level": 3,
+          "binding": true,
+          "last_refreshed": "200",
+          "last_suite": "0x11ec"
+        }
+      ]
     }
   ],
   "negative": [
@@ -210,6 +236,36 @@
       "hex": "5049435250494e5301000000ffffffffffffffffa531f112",
       "error": "count_over_remaining",
       "comment": "correct CRC over a count that cannot fit in the remaining bytes"
+    },
+    {
+      "name": "non-boolean-binding",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620302c80000000000000000e0894b4d",
+      "error": "binding_not_boolean",
+      "comment": "valid first record and correct CRC, second record has binding byte 2"
+    },
+    {
+      "name": "unknown-suite-tag",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620301c80000000000000002cf537248",
+      "error": "invalid_suite_tag",
+      "comment": "valid first record and correct CRC, second record has suite tag 2 with no suite bytes"
+    },
+    {
+      "name": "excessive-level",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620601c80000000000000000a19e2bd7",
+      "error": "level_above_maximum",
+      "comment": "valid first record and correct CRC, second record has level 6"
+    },
+    {
+      "name": "missing-evidence",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620000c80000000000000000dc3f5cd0",
+      "error": "no_evidence",
+      "comment": "valid first record and correct CRC, second record has level 0 without a binding"
+    },
+    {
+      "name": "truncated-suite",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620301c80000000000000001ec6fbf005b",
+      "error": "truncated",
+      "comment": "valid first record and correct CRC, second record has only one byte of the declared suite id"
     }
   ],
   "clamp": {
