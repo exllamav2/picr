@@ -263,6 +263,15 @@ Encoding requirements:
 - There is no required sort order beyond preference: the list order
   IS the preference order, and any permutation is a different offer.
 
+*Implementation note on diagnostic order.* A valid encoding takes
+6 to 132 bytes. The reference decoder checks for a complete four-byte
+header, then a count no greater than 64, then exactly `4 + 2 × count`
+bytes. Missing bytes give `Truncated` and extra bytes give
+`TrailingBytes`. Thus `00 01 00 41` gives `TooManySuites(65)` even
+though its version is also wrong. Structural validation checks version,
+floor, empty list, upper count bound and duplicate ids in that order.
+It reports the first repeat encountered while scanning the list.
+
 `min_pq_level` is the floor, restated in the unit §3 defines. It
 travels inside the authenticated offer; a separately transported floor
 is the Terrapin shape (§6, BP-T note). It is directional per D5: each
@@ -298,6 +307,11 @@ verify(I, R, actual, reg):
     e = expected(I, R, reg)        // NO_SUITE or malformed: abort
     actual == e  or  abort before first application data
 ```
+
+*Implementation note.* The reference checks the initiator's offer
+before the responder's (`InitiatorMalformed`, `ResponderMalformed`).
+`NO_SUITE` denotes failure, not a suite id. `NoMutualSuite` takes
+precedence over comparing the result with the actual suite.
 
 Normative requirements:
 
@@ -353,6 +367,16 @@ Design choices, stated so they can be argued with:
 application byte in either direction. A `NO_SUITE` result, a
 malformed offer, or a mismatch between `expected` and the suite the
 transport reports MUST abort the session.
+
+*How the implementations handle R4.* The check above is for a
+binding exchange. A profile defines which negotiation the offers
+describe. For R2 the inputs are the actual ordered choices, fixed
+before selection. They cannot be inferred from the selected suite.
+An absent binding, when policy permits continuing, skips `verify`
+and reaches §7 unbound. A failed verification never takes that path.
+For a verified exchange, observation uses the same authenticated peer,
+suite and registry interpretation. Both paths process the audit events
+and enforce the verdict before application data.
 
 Two notes on usage:
 
@@ -492,9 +516,10 @@ The cost is real: before offer binding is ubiquitous, an honest rollback
 or a heterogeneous transport rollout can be indistinguishable from a
 strip and will be refused. Hosts running a measurement-first migration
 explicitly set `on_weakened` to `Log`; operators use `reset` after a
-verified honest rollback. This narrow default does not extend to unknown
-suites or binding loss. A dialer can also use `required_pq_level` as its
-own offer's `min_pq_level`, so the handshake itself cannot settle lower.
+verified honest rollback. The `SuiteUnknown` and `BindingLost` actions
+default to `Log`. A measured unknown suite can also trigger
+`SuiteWeakened` on a live positive pin. A dialer can put
+`required_pq_level` in its offer to constrain a verified exchange.
 See `docs/design/learned-pin-default-enforcement.md`.
 
 ### 7.2 Rules
@@ -537,8 +562,10 @@ handshake, before any application data, and returns `Accept` or
    `binding` is a latch for the life of the record: once set it
    stays set until expiry or `reset`. `last_refreshed` and
    `last_suite` move under this rule: a refreshing session whose
-   suite differs from `last_suite` replaces it and emits
-   `SuiteChanged`, while the same suite again emits nothing. On a
+   suite differs from an existing `last_suite` replaces it and emits
+   `SuiteChanged`. A first suite after restoring an absent `last_suite`
+   fills it silently (§7.5). Repeating the suite suppresses only
+   `SuiteChanged`. On a
    pin with `binding` set, an unbound evidence
    session at or above the pin level keeps the record alive while
    reporting `BindingLost` each time.
@@ -557,8 +584,8 @@ handshake, before any application data, and returns `Accept` or
    or the pin may have been starved on purpose. A bound session below
    the old level is the peers' honest choice and produces neither
    post-expiry finding. The `Expired` event and the post-expiry
-   findings are reported by every authenticated session that finds
-   the record stale, including one that is refused; only the
+   findings are reported by every authenticated, observable session
+   that finds the record stale, including one that is refused; only the
    deletion waits for an `Accept`. Until then each new session that
    finds the record stale reports them again.
 6. **Capacity.** When `observe` is about to insert a record for a new
@@ -569,7 +596,9 @@ handshake, before any application data, and returns `Accept` or
    records and has its own capacity rule in §7.5.
 7. **`reset` deletes the record.** It is the audited per-peer forget,
    the answer to "this peer's history is wrong". The `Reset` event
-   carries the record's level and binding. Static pins are operator
+   carries the record's level and binding. The implementations emit
+   it only on removal, even for a stale record, without first emitting
+   expiry events. Static pins are operator
    configuration, kept separately: they never expire, are not touched
    by `reset`, and a violation always refuses.
 8. **Unobservable sessions.** A session is unobservable when the host
@@ -647,6 +676,26 @@ session sets the pin, which `reset` and static pins exist to correct.
 | `PostExpiryBelowPrior` | pin had expired and this unbound session is below what it said | Log, always |
 | `PostExpiryBindingLost` | pin had expired with binding set, and this session is unbound | Log, best effort |
 
+*Implementation note on audit order.* The core implementations
+return all applicable findings. Any `Refuse` action makes the verdict
+`Refuse`. They check `SuiteUnknown` then `BelowGlobalFloor`, stop for
+an unauthenticated session after `Unauthenticated`, and otherwise
+check `BelowStaticPin`. An unobservable session then ends with
+`TransportUnobserved`. For the remaining cases the event order depends on the record.
+
+- A live record can produce `SuiteWeakened` then `BindingLost`.
+- A stale record produces `Expired`, then any `PostExpiryBelowPrior`
+  and `PostExpiryBindingLost` findings, in that order.
+- Refusal stops before mutation. On acceptance a stale record is
+  removed. Learning may require a capacity purge. Its `Expired`
+  events precede insertion and have no guaranteed order across peers.
+  `StoreFull` leaves the verdict at `Accept`. Learning can emit
+  `Raised`, `BindingPinned` and `SuiteChanged`, in that order.
+
+The level fields on `BelowGlobalFloor` are `floor` and `actual`.
+`BelowStaticPin` and `SuiteWeakened` carry `pinned` and `actual`.
+`PostExpiryBelowPrior` carries `prior` and `actual`.
+
 A bound, verified session below a learned pin is the peers' honest
 choice and is not `SuiteWeakened` or `PostExpiryBelowPrior`.
 
@@ -689,13 +738,26 @@ Before connecting, a dialer that wants prevention can ask:
   observable unbound session can run at without a level finding (`BelowGlobalFloor`,
   `BelowStaticPin` or `SuiteWeakened`), the maximum of the global floor, the live
   learned pin, and the static pin. Put it in the offer's
-  `min_pq_level` and the handshake itself cannot settle lower.
+  `min_pq_level` to constrain a verified exchange. A legacy session
+  without a binding still needs the host's own policy checks.
 - `binding_expected(peer, now)`: whether this peer is expected to bind
   its offers. A dialer can skip transports that cannot carry the
   binding.
 
 `pin(peer, now)` returns the live pin or nothing; an expired record
 reads as absent.
+
+*Implementation note on time.* The four ports use unsigned 64-bit
+whole seconds. A day is 86,400 seconds. At `max(0, now − last_refreshed)
+≥ max_age` a pin is stale. This comparison uses elapsed time, so a
+deadline beyond the largest timestamp cannot wrap. A query leaves the
+record intact. For example, a record refreshed at 0 with `max_age = 10`
+is absent at 10 but visible to a later query at 9 if still stored.
+Hosts supply a consistent clock across calls and restarts (§7.6).
+A qualifying refresh takes the greater of the old and session times.
+The last qualifying call in serialized order supplies `last_suite`,
+even on a tie. A verified lower-level session can set the binding latch without
+refreshing the time or suite.
 
 ### 7.5 Persistence
 
@@ -706,6 +768,13 @@ level 0 and no binding, or a `last_refreshed` in the future relative
 to the supplied time. It also rejects a record for a new peer when the
 store is already at capacity. Replacing an existing peer's record does
 not increase occupancy and is not rejected for capacity.
+
+*Implementation note.* The optional [PICRPINS v1 snapshot
+format](../tests/vectors/README.md#pin_snapshotjson) stores records
+with string keys. File readers clamp future timestamps to the supplied
+time and count the changes before restoring a new store. Direct
+`restore` still rejects future timestamps. Hosts supply policy and
+static pins separately.
 
 `restore` never purges stale records. For a new peer, its capacity
 check counts every record already present, including stale records
@@ -755,8 +824,12 @@ pins (see §9).
   `observe` MUST be treated as unguarded: the global floor, static
   pins and learned pins do not apply to it, and the host MUST NOT
   describe it as protected. A host that needs those guarantees
-  disables such a transport or observes its sessions as unknown,
-  which refuses them wherever a floor or static pin applies.
+  disables the transport or adds an observation hook. When a local
+  stack, role and configuration cannot report a suite, rule 8 applies.
+  A capable path missing a result for one session reports a missing
+  suite instead. Preserve a reported numeric id even if it is unknown
+  to the registry. A path that cannot measure a suite cannot enforce a
+  learned level.
 
 ## 8. Threat model
 

@@ -201,13 +201,15 @@ conditions:
   Any floor above 0 excludes 0x001d, so `Expected` can never name it and
   the honest handshake aborts.
 
-The first suite in the initiator's list that both offers share and the
-registry knows must also be 0x001d. Otherwise `Expected` names a
-different suite, and the handshake aborts with a mismatch. A hybrid
-suite may therefore appear in an offer only after 0x001d, or where the
-peer does not also offer it. The Go tests use `min_pq_level` 0 with
-0x001d in every honest case (`bind_verify_test.go`,
-`bind_transport_test.go`).
+For a transport offering only stock `/noise`, R2 gives each peer the
+list `[0x001d]`. The multi-suite examples test encoding and selection.
+They do not add suites to this transport.
+
+For example, with both floors zero, the predicate accepts actual
+`0x001d` for initiator `[0x001d, 0x11ec]` and responder
+`[0x11ec, 0x001d]`. Only the initiator's order matters. Reversing
+the roles in that example selects `0x11ec` and causes a mismatch
+against the same actual suite.
 
 ## 6. Absent and malformed states
 

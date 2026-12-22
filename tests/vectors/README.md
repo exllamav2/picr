@@ -243,7 +243,35 @@ invariants these cases protect are summarized in
 
 ## pin_snapshot.json
 
-PICRPINS v1 file-snapshot vectors. `positive` cases contain exact complete
+This optional PICRPINS v1 format stores all learned records, including
+stale records. Policy and static pins are supplied separately. Integers
+are unsigned and little-endian.
+
+| Field | Encoding |
+|---|---|
+| Magic | eight ASCII bytes `PICRPINS` |
+| Version | u32, value 1 |
+| Record count | u64 |
+| Records | exactly that many entries in the order below |
+| Checksum | u32 IEEE CRC-32 of all preceding bytes |
+
+Each record starts with a u64 key length in bytes, then the key in
+strict UTF-8. Next come the level (u8), binding (u8, 0 or 1), refresh
+time (u64 seconds) and a suite tag (u8, 0 or 1). Only tag 1 is followed
+by a u16 `last_suite`. Sort keys in strictly increasing unsigned byte
+order. Preserve an initial U+FEFF and do no Unicode normalization.
+The empty key is valid. The maximum key length is 1024 bytes.
+
+A file is 24 to 67,108,864 bytes including the checksum. Check the
+checksum before parsing. Each record needs at least 19 bytes, so a
+count above `floor((size − 24) / 19)` cannot fit. Check that bound
+before the configured capacity. Reject incomplete records, invalid
+flags, invalid levels, a level of zero without a binding, duplicate
+or unordered keys and trailing bytes. File loads clamp future times
+to `now` and report the count. The checksum cannot detect malicious
+replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+
+**Vectors.** `positive` cases contain exact complete
 snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
 `now`, `capacity`, and exact expected decoded `records`. Runners must also
 re-encode those records and compare the exact bytes. `negative` cases
