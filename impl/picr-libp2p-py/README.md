@@ -153,6 +153,11 @@ adapter where the transport does so, but they receive no suite credit
 until the draft and id settle. Any other absent protocol is likewise
 unknown, level 0, and never positive evidence.
 
+From `05bde0f` a malformed `picr_tls_group` report, such as an integer
+above 65535, counts as an unknown suite on the TLS path. It can cause
+`SuiteWeakened` under a live positive pin. An unavailable group on
+stock TLS remains unobservable.
+
 The shared conformance oracle is `../../tests/vectors/guard_mapping.json`.
 `tests/test_mapping_conformance.py` checks vector rows against the
 production mapping and production rows against the vector in both
@@ -325,6 +330,8 @@ observed retroactively. With `require_group_capture=True`, the adapter refuses w
 was unavailable. If capture was installed but the group is missing,
 the core decides at level 0. That can still mean `Accept` on first contact.
 Repeated installation with the same guard keeps the stricter setting.
+From `05bde0f` it also reuses the security wrapper, so a single
+handshake increments the counters once.
 Installing another guard on the same swarm raises `ValueError`.
 Unrecognized QUIC-shaped connections produce a warning and bypass
 observation unless strict capture is requested, which closes them. QUIC

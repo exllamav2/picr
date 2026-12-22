@@ -243,9 +243,9 @@ The language-specific load surface is:
 | corrupt structural input | `PinStoreLoadError::Corrupt { reason, .. }` | `PinSnapshotCorruptError.Reason` | `PinSnapshotCorruptError.reason` | `PinSnapshotCorruptError.reason` |
 
 Rust exposes encode-cap failures as typed `PinStoreEncodeError` values inside
-its `io::Result` save API. TypeScript and Python use `PinSnapshotEncodeError`
-with `reason` equal to `key_too_long` or `too_large`. Go deliberately keeps
-its smaller save-error surface: an overlong key is a `PinSnapshotCorruptError`
+its `io::Result` save API. For these size limits TypeScript and Python
+use `PinSnapshotEncodeError` with `reason` equal to `key_too_long` or
+`too_large`. In Go an overlong key is a `PinSnapshotCorruptError`
 with reason `key_too_long`, while encoded output over the cap is
 `ErrPinSnapshotTooLarge`.
 

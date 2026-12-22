@@ -52,8 +52,8 @@ but they do not pass through a `sec.SecureTransport`, so the `Transport`
 wrapper cannot see them. The gater's `InterceptUpgraded` method:
 
 1. uses the authenticated peer from `network.Conn.RemotePeer()`;
-2. reaches the underlying quic-go connection through `network.Conn.As`;
-3. reads `ConnectionState().TLS.CurveID` as the PICR suite;
+2. checks `network.Conn.As` for the underlying quic-go connection;
+3. uses `ConnectionState().TLS.CurveID` when available;
 4. calls the same `PinStore.Observe` path with
    `IdentityAuthenticated: true` and `BindingVerified: false`; and
 5. returns false when the verdict is `VerdictRefuse`, after which go-libp2p
@@ -84,10 +84,9 @@ In go-libp2p v0.52.0:
   connection only to its muxer, and the bundled yamux connection at
   `p2p/muxer/yamux/conn.go:16-22` exposes only `**yamux.Session`.
 
-That last fact is why TCP plus Noise or TLS is not observed twice. The
-gater uses a positive transport capability test: only a connection that can
-produce a non-nil `*quic.Conn` is QUIC-family evidence. No per-connection
-tracking is needed. In quic-go v0.64.1, `interface.go:207-210` defines
+Ordinary TCP connections expose neither a quic-go connection nor a
+QUIC-family remote address. Their wrapped security transport observes
+them once. In quic-go v0.64.1, `interface.go:207-210` defines
 `ConnectionState.TLS` as a `tls.ConnectionState`, and `connection.go:777-784`
 copies the current TLS connection state before returning it.
 
@@ -116,10 +115,16 @@ is neither read nor written. A reported `CurveID` of 0 is measured
 suite 0 on TCP, QUIC and WebTransport, so a live positive learned
 pin refuses it by default.
 
-The gater only calls the QUIC mapper if `Conn.As` first exposes a
-non-nil `*quic.Conn`. A transport that hides that capability bypasses
-observation entirely. With no delegate the gater allows it. See
+Check the fallback when `Conn.As` fails. Starting with `8173e14`, the
+gater also recognizes `/quic`, `/quic-v1` and `/webtransport` in the
+remote multiaddr. The address identifies the transport, never its
+negotiated group. Without a quic-go connection the default mapper
+returns no measurement. The gater observes an unobservable session,
+so a positive global floor can still refuse it. See
 `TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved`.
+
+Earlier versions skip that observation. A connection with neither
+a quic-go connection nor a recognized address still bypasses this hook.
 
 The shared conformance oracle for these rows is
 `../../tests/vectors/guard_mapping.json`. The Go tests check vector rows
