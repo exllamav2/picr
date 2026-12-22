@@ -330,13 +330,8 @@ export class PinStore {
     requireObject("session", session);
     // Snapshot the caller's session fields once so a getter cannot give
     // validateSession and the audit events different values.
-    const snapshot: Session = {
-      time: session.time,
-      identityAuthenticated: session.identityAuthenticated,
-      suite: session.suite,
-      bindingVerified: session.bindingVerified,
-      unobservable: session.unobservable,
-    };
+    const { time, identityAuthenticated, suite, bindingVerified, unobservable = false } = session;
+    const snapshot: Session = { time, identityAuthenticated, suite, bindingVerified, unobservable };
     validateSession(snapshot);
     requireRegistry(registry);
     const now = snapshot.time;

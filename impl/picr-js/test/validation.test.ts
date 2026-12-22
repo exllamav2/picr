@@ -204,6 +204,13 @@ test("session and restore inputs are strictly validated", () => {
   assert.throws(() => store.observe("peer", { ...valid, bindingVerified: 0 as unknown as boolean }, reg), TypeError);
   assert.throws(() => store.observe("peer", { ...valid, suite: 0x10000 }, reg), RangeError);
 
+  for (const bad of [null, 0, "false"]) {
+    assert.throws(() => store.observe("peer", { ...valid, unobservable: bad as unknown as boolean }, reg), TypeError);
+  }
+  let reads = 0;
+  store.observe("peer", { ...valid, get unobservable() { return ++reads > 1; } }, reg);
+  assert.equal(reads, 1);
+
   const validPin: Pin = { level: 1, binding: true, lastRefreshed: 0n };
   assert.equal(store.restore("restored", validPin, 0n), true);
   assert.equal(store.restore("bad-semantic", { level: 6, binding: true, lastRefreshed: 0n }, 0n), false);
