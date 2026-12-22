@@ -1,5 +1,10 @@
 # libp2p integration: where the state machine fits
 
+This early design predates the v0.2 unobservable rule. The
+[Python guard](../../impl/picr-libp2p-py/README.md) treats stock TLS
+as unobservable and handles QUIC separately. A protocol-list check alone
+does not verify a PICR offer.
+
 Date: 2026-12-10. Based on a read of libp2p/py-libp2p PR #1310 at head
 `48394af5` (branch `paschal533:feat/pqc-noise-xxhfs`) and py-libp2p `main`.
 Status: working document. Proposes PICR's first concrete binding profile

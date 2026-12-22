@@ -1,5 +1,10 @@
 # rust-libp2p integration: hook points and a first PR
 
+This is a design study of the revision below. The
+[Rust guard](../../impl/picr-libp2p-rs/README.md) now observes QUIC as
+unobservable by default. Its experimental Noise codec has no transport
+hook in stock rust-libp2p.
+
 Date: 2026-12-10. Based on a read of libp2p/rust-libp2p `main` at
 `d27588fd08d52b1f4a3e91aa2ad7176db63409ff` (shallow clone). Pinned
 dependency versions from `Cargo.lock`: snow 0.10.0, rustls 0.23.46,
