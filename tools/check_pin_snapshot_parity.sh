@@ -203,7 +203,8 @@ def seed():
         ('a', picr.Pin(level=1, binding=True, last_refreshed=7, last_suite=1)),
     ]
     for peer, pin in records:
-        assert store.restore(peer, pin, now), peer
+        if not store.restore(peer, pin, now):
+            raise AssertionError(peer)
     return store
 
 if sys.argv[1] == 'write':

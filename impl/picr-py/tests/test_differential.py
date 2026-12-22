@@ -48,7 +48,7 @@ class DifferentialTraces(unittest.TestCase):
     )
     def test_generated_trace(self) -> None:
         path = Path(TRACE_PATH)
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         reg = common.registry_from_json(data["registry"])
 
         counts = (

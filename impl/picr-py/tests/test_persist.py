@@ -49,7 +49,7 @@ def snapshot_policy(capacity: int) -> picr.PinPolicy:
 
 def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
     store = picr.PinStore(snapshot_policy(10))
-    assert store.restore(
+    if not store.restore(
         "peer-a",
         picr.Pin(
             level=3,
@@ -58,8 +58,9 @@ def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
             last_suite=picr.group.X25519_MLKEM768,
         ),
         200,
-    )
-    assert store.restore(
+    ):
+        raise AssertionError("seed restore failed for peer-a")
+    if not store.restore(
         "peer-b",
         picr.Pin(
             level=1,
@@ -68,7 +69,8 @@ def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
             last_suite=None,
         ),
         200,
-    )
+    ):
+        raise AssertionError("seed restore failed for peer-b")
     return store
 
 
