@@ -21,8 +21,10 @@ import {
   Guard,
   PicrConnectionEncrypter,
   PicrRefusedError,
+  TLS_GROUP_NAME_TO_SUITE,
   UNOBSERVABLE,
   defaultSuiteMapper,
+  tlsGroupNameToSuite,
   tlsGroupSuite,
   wrapConnectionEncrypter,
   wrapConnectionEncrypterFactory,
@@ -62,6 +64,75 @@ test("default protocol mapping covers Noise, hybrid Noise ids, TLS and unknown p
   }
   assert.equal(defaultSuiteMapper("/future-security/1.0", secured), null);
   assert.equal(defaultSuiteMapper("/tls/1.0.0", secured), UNOBSERVABLE);
+});
+
+test("changing the published TLS table does not affect the default mapper", () => {
+  const table = TLS_GROUP_NAME_TO_SUITE;
+  assert.equal(table.get("prime256v1"), GROUP.SECP256R1);
+  assert.ok(table instanceof Map);
+  try {
+    table.delete("prime256v1");
+    assert.equal(tlsGroupNameToSuite("prime256v1"), GROUP.SECP256R1);
+  } finally {
+    table.set("prime256v1", GROUP.SECP256R1);
+  }
+});
+
+test("negative zero is reported as an unknown TLS group", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const secured = fakeSecured(fakePeer("peer"), { getNegotiatedGroup: () => -0 });
+  const outcome = guard.observeSecuredConnection("/tls/1.0.0", secured);
+  assert.equal(outcome.events[0].suite, null);
+  assert.equal(guard.stats().suiteUnknown, 1);
+  assert.equal(guard.stats().transportUnobserved, 0);
+});
+
+test("an inaccessible negotiated group method falls back to ephemeral key info", () => {
+  const socket = {
+    get getNegotiatedGroup(): never { throw new Error("unavailable"); },
+    getEphemeralKeyInfo() { return { name: "X25519" }; },
+  };
+  assert.equal(tlsGroupSuite(fakeSecured(fakePeer("peer"), socket)), GROUP.X25519);
+});
+
+test("an inaccessible ephemeral key method leaves TLS unobservable", () => {
+  const socket = {
+    get getEphemeralKeyInfo(): never { throw new Error("unavailable"); },
+  };
+  assert.equal(tlsGroupSuite(fakeSecured(fakePeer("peer"), socket)), UNOBSERVABLE);
+});
+
+test("TLS reporting methods are read once and called on the socket", () => {
+  let negotiatedReads = 0;
+  let ephemeralReads = 0;
+  const socket = {
+    get getNegotiatedGroup() {
+      negotiatedReads++;
+      return function (this: unknown) { return this === socket ? undefined : "X448"; };
+    },
+    get getEphemeralKeyInfo() {
+      ephemeralReads++;
+      return function (this: unknown) { return this === socket ? { name: "X25519" } : null; };
+    },
+  };
+  assert.equal(tlsGroupSuite(fakeSecured(fakePeer("peer"), socket)), GROUP.X25519);
+  assert.deepEqual([negotiatedReads, ephemeralReads], [1, 1]);
+});
+
+test("TLS group name is read once per report", () => {
+  let reads = 0;
+  const named = { get name() { return ++reads === 1 ? "X25519" : undefined; } };
+  const secured = fakeSecured(fakePeer("peer"), { getEphemeralKeyInfo: () => named });
+  assert.equal(tlsGroupSuite(secured), GROUP.X25519);
+  assert.equal(reads, 1);
+});
+
+test("TLS DH size is read once per report", () => {
+  let reads = 0;
+  const dh = { type: "DH", get size() { return ++reads === 1 ? 2048 : undefined; } };
+  const secured = fakeSecured(fakePeer("peer"), { getEphemeralKeyInfo: () => dh });
+  assert.equal(tlsGroupSuite(secured), 0x0100);
+  assert.equal(reads, 1);
 });
 
 test("TLS group extraction maps Node client names and handles server silence", () => {
