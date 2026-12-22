@@ -10,8 +10,10 @@ dispatches application streams.
 aioquic 1.9.3 computes the negotiated TLS group but does not retain it
 in public post-handshake state. The capture below is prototype surgery:
 it records the group whose key exchange computation succeeds, on the
-TLS context performing that handshake. It never reads the offered group
-list. Other changes to their behavior are unsupported prototype risk.
+TLS context performing that handshake, and separately records whether
+that context's handshake ran under the capture. It never reads the
+offered group list. Other changes to their behavior are unsupported
+prototype risk.
 
 If the capture is not installed (the private methods are absent), the
 runtime cannot report a group, so the session is unobservable. If the
@@ -25,6 +27,7 @@ session whose handshake ran without the capture is refused outright.
 
 from __future__ import annotations
 
+import copy
 import functools
 import logging
 import math
@@ -48,10 +51,67 @@ QUIC_PROTOCOL_NAMES = frozenset(
 )
 
 _GROUP_ATTRIBUTE = "picr_negotiated_group"
+_CAPTURE_PARTICIPATED_ATTRIBUTE = "picr_capture_participated"
 _capture_lock = threading.Lock()
 _capture_local = threading.local()
 _capture_installed = False
-_observed_outcomes: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+class _IdentityKey:
+    """Weak dictionary key that compares object identity, not __eq__."""
+
+    __slots__ = ("_hash", "_ref")
+
+    def __init__(self, obj: Any, on_expire: Any = None) -> None:
+        self._hash = id(obj)
+        if on_expire is None:
+            self._ref = weakref.ref(obj)
+        else:
+            self._ref = weakref.ref(obj, on_expire)
+
+    def __hash__(self) -> int:
+        return self._hash
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, _IdentityKey):
+            return NotImplemented
+        mine = self._ref()
+        return mine is not None and mine is other._ref()
+
+
+class _IdentityWeakKeyDict:
+    """Very small identity-keyed weak dictionary for observation memos."""
+
+    def __init__(self) -> None:
+        self._data = {}
+
+    def get(self, obj: Any) -> Any:
+        try:
+            key = _IdentityKey(obj)
+        except TypeError:
+            return None
+        return self._data.get(key)
+
+    def set(self, obj: Any, value: Any) -> bool:
+        holder = {}
+        data = self._data
+
+        def expire(ref: Any, holder: dict = holder, data: dict = data) -> None:
+            key = holder.get("key")
+            if key is not None:
+                data.pop(key, None)
+
+        try:
+            key = _IdentityKey(obj, expire)
+        except TypeError:
+            return False
+        holder["key"] = key
+        data[key] = value
+        return True
+
+
+_observed_outcomes = _IdentityWeakKeyDict()
+_observed_lock = threading.Lock()
 
 
 def _group_value(value: Any) -> Optional[int]:
@@ -76,6 +136,13 @@ def _remember_group(context: Any, value: Any) -> None:
     group_value = _group_value(value)
     if group_value is not None:
         setattr(context, _GROUP_ATTRIBUTE, group_value)
+
+
+def _mark_capture_participated(context: Any) -> None:
+    state_name = getattr(getattr(context, "state", None), "name", "")
+    if isinstance(state_name, str) and state_name.endswith("POST_HANDSHAKE"):
+        return
+    setattr(context, _CAPTURE_PARTICIPATED_ATTRIBUTE, True)
 
 
 def _install_aioquic_group_capture() -> bool:
@@ -125,6 +192,7 @@ def _install_aioquic_group_capture() -> bool:
             # which TLS context is performing that handshake.
             had_prior = hasattr(_capture_local, "context")
             prior = getattr(_capture_local, "context", None)
+            _mark_capture_participated(self)
             _capture_local.context = self
             try:
                 return original_handle_message(self, input_data, output_buf)
@@ -184,6 +252,15 @@ def negotiated_group(connection: Any) -> Optional[int]:
     return _group_value(getattr(tls_context, _GROUP_ATTRIBUTE, None))
 
 
+def _capture_participated(connection: Any) -> bool:
+    """Whether this connection's TLS context ran inside the capture."""
+    native = getattr(connection, "_quic", None)
+    tls_context = getattr(native, "tls", None)
+    return (
+        getattr(tls_context, _CAPTURE_PARTICIPATED_ATTRIBUTE, False) is True
+    )
+
+
 def protocol_id_for(connection: Any) -> str:
     """Map the negotiated QUIC wire version to the guard protocol id."""
     native = getattr(connection, "_quic", None)
@@ -211,6 +288,24 @@ def remote_peer_id(connection: Any) -> Any:
     return getattr(connection, "peer_id", None)
 
 
+def _connection_facts(
+    connection: Any,
+) -> tuple[str, str, bool, Optional[int]]:
+    authenticated_peer = verified_remote_peer_id(connection)
+    peer = authenticated_peer
+    if peer is None:
+        peer = getattr(connection, "peer_id", None)
+    peer_str = str(peer) if peer is not None else "unknown"
+    verified = getattr(connection, "is_peer_verified", False) is True
+    authenticated = verified and authenticated_peer is not None
+    return (
+        peer_str,
+        protocol_id_for(connection),
+        authenticated,
+        negotiated_group(connection),
+    )
+
+
 def observe_connection(
     connection: Any,
     guard: DowngradeGuard,
@@ -226,28 +321,77 @@ def observe_connection(
     switch: when True, a connection with no recorded group is a reported
     unknown suite (level 0). The default False judges it unobservable.
     enforce_connection passes True only with require_group_capture and
-    the capture installed for this handshake.
+    capture participation in this handshake.
     """
     require_bool("group_capture", group_capture)
-    authenticated_peer = verified_remote_peer_id(connection)
-    peer = authenticated_peer
-    if peer is None:
-        peer = getattr(connection, "peer_id", None)
-    peer_str = str(peer) if peer is not None else "unknown"
-    verified = getattr(connection, "is_peer_verified", False) is True
-    authenticated = verified and authenticated_peer is not None
+    peer_str, protocol_id, authenticated, group = _connection_facts(
+        connection
+    )
     return guard.after_handshake(
         peer_str,
-        protocol_id_for(connection),
+        protocol_id,
         authenticated,
         False,
-        tls_group=negotiated_group(connection),
+        tls_group=group,
         group_capture=group_capture,
     )
 
 
 async def close_connection(connection: Any) -> None:
     await close_best_effort(connection)
+
+
+def _copy_outcome(outcome: Outcome[str]) -> Outcome[str]:
+    return Outcome(
+        verdict=outcome.verdict,
+        events=copy.deepcopy(outcome.events),
+    )
+
+
+def _outcome_time(outcome: Outcome[str]) -> Optional[int]:
+    if not outcome.events:
+        return None
+    return outcome.events[0].time
+
+
+class _CachedObservation:
+    """Immutable connection facts plus a private outcome snapshot."""
+
+    __slots__ = (
+        "peer_id",
+        "protocol_id",
+        "authenticated",
+        "tls_group",
+        "capture_at_handshake",
+        "time",
+        "strict",
+        "outcome",
+    )
+
+    def __init__(
+        self,
+        *,
+        peer_id: str,
+        protocol_id: str,
+        authenticated: bool,
+        tls_group: Optional[int],
+        capture_at_handshake: bool,
+        strict: bool,
+        outcome: Outcome[str],
+    ) -> None:
+        self.peer_id = peer_id
+        self.protocol_id = protocol_id
+        self.authenticated = authenticated
+        self.tls_group = tls_group
+        self.capture_at_handshake = capture_at_handshake
+        self.replace_outcome(outcome, strict=strict)
+
+    def replace_outcome(
+        self, outcome: Outcome[str], *, strict: bool
+    ) -> None:
+        self.outcome = _copy_outcome(outcome)
+        self.time = _outcome_time(outcome)
+        self.strict = strict
 
 
 async def enforce_connection(
@@ -267,65 +411,116 @@ async def enforce_connection(
     unobservable (spec rule 8); the second case is logged as a warning.
     """
     require_bool("require_group_capture", require_group_capture)
-    peer = remote_peer_id(connection)
-    peer_str = str(peer) if peer is not None else "unknown"
+    peer_str, protocol_id, authenticated, group = _connection_facts(
+        connection
+    )
+    capture_at_handshake = _capture_participated(connection)
+    log_observation = False
+
     try:
-        memo = _observed_outcomes.get(connection)
-    except TypeError:
-        memo = None
-    # Keyed by the guard object itself, weakly: a dead guard's entry is
-    # dropped, so a recycled id() can never return another guard's outcome.
-    observed = memo.get(guard) if memo is not None else None
-    new_observation = observed is None
-    if observed is None:
-        # The handshake already ran, so record whether capture was in place
-        # for it; a capture installed after this point does not apply to it.
-        capture_at_handshake = _capture_installed
-        if (
-            capture_at_handshake
-            and not require_group_capture
-            and negotiated_group(connection) is None
-        ):
-            logger.warning(
-                "QUIC session with %s recorded no TLS group although the "
-                "capture is installed; judged unobservable (set "
-                "require_group_capture=True to fail closed)",
-                peer_str,
-            )
-        try:
-            outcome = observe_connection(
-                connection,
-                guard,
-                group_capture=capture_at_handshake and require_group_capture,
-            )
-        except BaseException:
-            await close_connection(connection)
-            raise
-        observed = (outcome, capture_at_handshake)
-        # Concurrent duplicate add_conn calls for the same object must not
-        # turn one handshake into two pin-store observations. If the
-        # connection cannot be weakly referenced it is simply not memoized.
-        if memo is None:
-            memo = weakref.WeakKeyDictionary()
-            try:
-                _observed_outcomes[connection] = memo
-            except TypeError:
-                memo = None
-        if memo is not None:
-            memo[guard] = observed
-    outcome, capture_at_handshake = observed
-    if new_observation:
+        # The synchronous cache-and-observe section is serialized. A
+        # connection object is keyed by identity, not by any __eq__ it
+        # defines, and each cached result is a private snapshot.
+        with _observed_lock:
+            guard_memos = _observed_outcomes.get(connection)
+            cached = guard_memos.get(guard) if guard_memos is not None else None
+
+            if cached is not None:
+                peer_str = cached.peer_id
+                if require_group_capture and not cached.strict:
+                    if (
+                        cached.capture_at_handshake
+                        and cached.tls_group is not None
+                    ):
+                        # A recorded group is judged the same way in both
+                        # modes; only the strictness watermark changes.
+                        cached.strict = True
+                    elif not cached.capture_at_handshake:
+                        logger.warning(
+                            "refusing QUIC session with %s: group capture "
+                            "unavailable and require_group_capture is set",
+                            peer_str,
+                        )
+                        corrected = guard._unobservable_refusal(
+                            cached.peer_id,
+                            cached.authenticated,
+                            now=cached.time,
+                            superseded=cached.outcome,
+                        )
+                        cached.replace_outcome(corrected, strict=True)
+                        log_observation = True
+                    else:
+                        corrected = guard._observe_handshake_common(
+                            cached.peer_id,
+                            cached.protocol_id,
+                            cached.authenticated,
+                            False,
+                            now=cached.time,
+                            tls_group=cached.tls_group,
+                            group_capture=True,
+                            superseded=cached.outcome,
+                        )
+                        cached.replace_outcome(corrected, strict=True)
+                        log_observation = True
+                outcome = _copy_outcome(cached.outcome)
+            else:
+                if require_group_capture and not capture_at_handshake:
+                    logger.warning(
+                        "refusing QUIC session with %s: group capture "
+                        "unavailable and require_group_capture is set",
+                        peer_str,
+                    )
+                    fresh = guard._unobservable_refusal(
+                        peer_str, authenticated
+                    )
+                else:
+                    if (
+                        capture_at_handshake
+                        and not require_group_capture
+                        and group is None
+                    ):
+                        logger.warning(
+                            "QUIC session with %s recorded no TLS group "
+                            "although the capture is installed; judged "
+                            "unobservable (set require_group_capture=True "
+                            "to fail closed)",
+                            peer_str,
+                        )
+                    fresh = guard.after_handshake(
+                        peer_str,
+                        protocol_id,
+                        authenticated,
+                        False,
+                        tls_group=group,
+                        group_capture=(
+                            capture_at_handshake and require_group_capture
+                        ),
+                    )
+                log_observation = True
+                memo = _CachedObservation(
+                    peer_id=peer_str,
+                    protocol_id=protocol_id,
+                    authenticated=authenticated,
+                    tls_group=group,
+                    capture_at_handshake=capture_at_handshake,
+                    strict=require_group_capture,
+                    outcome=fresh,
+                )
+                if guard_memos is None:
+                    guard_memos = _IdentityWeakKeyDict()
+                    if not _observed_outcomes.set(connection, guard_memos):
+                        guard_memos = None
+                if guard_memos is not None:
+                    guard_memos.set(guard, memo)
+                outcome = _copy_outcome(fresh)
+    except BaseException:
+        await close_connection(connection)
+        raise
+
+    if log_observation:
         for event in outcome.events:
             logger.info("picr audit %s", event)
     if outcome.verdict is Verdict.Refuse:
-        await close_connection(connection)
-        raise refused_error(peer_str, outcome)
-    if require_group_capture and not capture_at_handshake:
-        logger.warning(
-            "refusing QUIC session with %s: group capture unavailable "
-            "and require_group_capture is set",
-            peer_str,
-        )
         await close_connection(connection)
         raise refused_error(peer_str, outcome)
     return outcome

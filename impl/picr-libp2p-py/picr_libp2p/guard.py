@@ -313,6 +313,30 @@ class DowngradeGuard:
         caller must process the events and close the connection on
         Verdict.Refuse.
         """
+        return self._observe_handshake_common(
+            peer_id,
+            protocol_id,
+            authenticated,
+            binding_verified,
+            now=now,
+            tls_group=tls_group,
+            group_capture=group_capture,
+            group_reported=group_reported,
+        )
+
+    def _observe_handshake_common(
+        self,
+        peer_id: str,
+        protocol_id: Optional[str],
+        authenticated: bool,
+        binding_verified: bool,
+        now: Optional[int] = None,
+        tls_group: Optional[int] = None,
+        group_capture: bool = False,
+        group_reported: bool = False,
+        *,
+        superseded: Optional[Outcome[str]] = None,
+    ) -> Outcome[str]:
         _require_peer_id(peer_id)
         require_bool("authenticated", authenticated)
         require_bool("binding_verified", binding_verified)
@@ -350,6 +374,42 @@ class DowngradeGuard:
                 unobservable=unobservable,
             )
             outcome = self.store.observe(peer_id, session, self.registry)
+            if superseded is not None:
+                self._subtract_stats(superseded)
+            self._record_stats(outcome)
+        return outcome
+
+    def _unobservable_refusal(
+        self,
+        peer_id: str,
+        authenticated: bool,
+        now: Optional[int] = None,
+        *,
+        superseded: Optional[Outcome[str]] = None,
+    ) -> Outcome[str]:
+        """Count one unobservable session as a host-enforced refusal.
+
+        The store still produces the ordinary unobservable-session audit
+        events. Because the session is unobservable, it neither reads nor
+        writes learned pin state; the refusal is the host's strict capture
+        policy, not a learned-pin finding.
+        """
+        _require_peer_id(peer_id)
+        require_bool("authenticated", authenticated)
+        sampled = self._clock() if now is None else now
+        with self._lock:
+            t = self._apply_time("time", sampled)
+            session = Session(
+                time=t,
+                identity_authenticated=authenticated,
+                suite=None,
+                binding_verified=False,
+                unobservable=True,
+            )
+            outcome = self.store.observe(peer_id, session, self.registry)
+            outcome.verdict = picr.Verdict.Refuse
+            if superseded is not None:
+                self._subtract_stats(superseded)
             self._record_stats(outcome)
         return outcome
 
@@ -358,7 +418,8 @@ class DowngradeGuard:
         with self._lock:
             return replace(self._stats)
 
-    def _record_stats(self, outcome: Outcome[str]) -> None:
+    @staticmethod
+    def _stats_increments(outcome: Outcome[str]) -> Dict[str, int]:
         session_field = (
             "accepted" if outcome.verdict is picr.Verdict.Accept else "refused"
         )
@@ -381,13 +442,24 @@ class DowngradeGuard:
                 increments["transport_unobserved"] = (
                     increments.get("transport_unobserved", 0) + 1
                 )
+        return increments
+
+    def _apply_stats_increments(
+        self, increments: Dict[str, int], direction: int
+    ) -> None:
         self._stats = replace(
             self._stats,
             **{
-                field: getattr(self._stats, field) + count
+                field: getattr(self._stats, field) + direction * count
                 for field, count in increments.items()
             },
         )
+
+    def _record_stats(self, outcome: Outcome[str]) -> None:
+        self._apply_stats_increments(self._stats_increments(outcome), 1)
+
+    def _subtract_stats(self, outcome: Outcome[str]) -> None:
+        self._apply_stats_increments(self._stats_increments(outcome), -1)
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
