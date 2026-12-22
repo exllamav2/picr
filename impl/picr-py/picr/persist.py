@@ -126,11 +126,12 @@ def _path_string(path: Pathish) -> str:
     return target
 
 
-def _crc32(data: bytes) -> int:
+def _crc32(data: bytes | bytearray) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
 def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
+    size = MIN_SNAPSHOT_LEN
     entries: List[Tuple[bytes, Pin]] = []
     for peer, pin in store.iter():
         if not isinstance(peer, str):
@@ -143,6 +144,9 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             ) from exc
         if len(key) > MAX_KEY_BYTES:
             raise PinSnapshotEncodeError(path, "key_too_long")
+        size += MIN_RECORD_LEN + len(key) + (2 if pin.last_suite is not None else 0)
+        if size > MAX_SNAPSHOT_BYTES:
+            raise PinSnapshotEncodeError(path, "too_large")
         entries.append((key, pin))
     entries.sort(key=lambda entry: entry[0])
 
@@ -160,9 +164,7 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             out += struct.pack("<B", TAG_NO_SUITE)
         else:
             out += struct.pack("<BH", TAG_SUITE, pin.last_suite)
-    if len(out) + CRC_LEN > MAX_SNAPSHOT_BYTES:
-        raise PinSnapshotEncodeError(path, "too_large")
-    out += struct.pack("<I", _crc32(bytes(out)))
+    out += struct.pack("<I", _crc32(out))
     return bytes(out)
 
 

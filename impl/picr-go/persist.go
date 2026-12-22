@@ -52,19 +52,29 @@ func pinSnapshotCorrupt(path, reason string) error {
 }
 
 func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
-	peers := make([]string, 0, len(pins))
-	for peer := range pins {
+	size := int64(pinSnapshotHeaderLen + pinSnapshotCRCLen)
+	for peer, pin := range pins {
 		if !utf8.ValidString(peer) {
 			return nil, fmt.Errorf("pin snapshot %s cannot encode peer key that is not valid UTF-8", path)
 		}
 		if uint64(len(peer)) > MaxPinSnapshotKeyBytes {
 			return nil, pinSnapshotCorrupt(path, "key_too_long")
 		}
+		size += int64(pinSnapshotMinRecord + len(peer))
+		if pin.LastSuite != nil {
+			size += 2
+		}
+	}
+	if size > MaxPinSnapshotBytes {
+		return nil, &PinSnapshotTooLargeError{Path: path, Size: size}
+	}
+	peers := make([]string, 0, len(pins))
+	for peer := range pins {
 		peers = append(peers, peer)
 	}
 	sort.Strings(peers)
 
-	out := make([]byte, 0, pinSnapshotHeaderLen+pinSnapshotCRCLen+len(peers)*pinSnapshotMinRecord)
+	out := make([]byte, 0, size)
 	out = append(out, pinSnapshotMagic...)
 	out = binary.LittleEndian.AppendUint32(out, PinSnapshotVersion)
 	out = binary.LittleEndian.AppendUint64(out, uint64(len(peers)))
@@ -87,9 +97,6 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 		}
 	}
 	out = binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(out))
-	if int64(len(out)) > MaxPinSnapshotBytes {
-		return nil, &PinSnapshotTooLargeError{Path: path, Size: int64(len(out))}
-	}
 	return out, nil
 }
 
@@ -380,7 +387,7 @@ func SavePinStore(path string, store *PinStore[string]) error {
 	if store == nil {
 		return errors.New("cannot save a nil pin store")
 	}
-	data, err := marshalPinSnapshot(path, store.Pins())
+	data, err := marshalPinSnapshot(path, store.pins)
 	if err != nil {
 		return err
 	}

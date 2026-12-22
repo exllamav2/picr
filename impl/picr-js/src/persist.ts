@@ -128,63 +128,45 @@ export interface PinStoreLoadReport {
   clampedRecords: number;
 }
 
-function encodeU32(value: number): Buffer {
-  const out = Buffer.alloc(4);
-  out.writeUInt32LE(value, 0);
-  return out;
-}
-
-function encodeU64(value: bigint): Buffer {
-  const out = Buffer.alloc(8);
-  out.writeBigUInt64LE(value, 0);
-  return out;
-}
-
-function strictUtf8Bytes(peer: string): Buffer | null {
-  const bytes = Buffer.from(peer, "utf8");
-  return bytes.toString("utf8") === peer ? bytes : null;
-}
-
 function encodeSnapshot(pathName: string, store: PinStore): Buffer {
-  const records: Array<{ key: Buffer; pin: Pin }> = [];
-  for (const [peer, pin] of store.pins()) {
-    const key = strictUtf8Bytes(peer);
-    if (key === null) {
+  // export() already orders valid strings by Unicode scalar value, which
+  // is UTF-8 byte order. Check the total before allocating the wire bytes.
+  const records = store.export();
+  let size = MIN_SNAPSHOT_LEN;
+  for (const [peer, pin] of records) {
+    if (!peer.isWellFormed()) {
       throw new PinSnapshotEncodeError(pathName, "peer key is not valid UTF-8");
     }
-    if (key.length > MAX_KEY_BYTES) {
+    const length = Buffer.byteLength(peer, "utf8");
+    if (length > MAX_KEY_BYTES) {
       throw new PinSnapshotEncodeError(pathName, "key_too_long");
     }
-    records.push({ key, pin });
-  }
-  records.sort((left, right) => Buffer.compare(left.key, right.key));
-
-  const parts: Buffer[] = [
-    MAGIC,
-    encodeU32(PIN_SNAPSHOT_VERSION),
-    encodeU64(BigInt(records.length)),
-  ];
-  for (const record of records) {
-    const pin = record.pin;
-    parts.push(encodeU64(BigInt(record.key.length)), record.key);
-    parts.push(Buffer.from([pin.level, pin.binding ? 1 : 0]));
-    parts.push(encodeU64(pin.lastRefreshed));
-    if (pin.lastSuite === undefined || pin.lastSuite === null) {
-      parts.push(Buffer.from([TAG_NO_SUITE]));
-    } else {
-      const suite = Buffer.alloc(3);
-      suite[0] = TAG_SUITE;
-      suite.writeUInt16LE(pin.lastSuite, 1);
-      parts.push(suite);
+    size += MIN_RECORD_LEN + length + (pin.lastSuite == null ? 0 : 2);
+    if (size > MAX_SNAPSHOT_BYTES) {
+      throw new PinSnapshotEncodeError(pathName, "too_large");
     }
   }
-  const body = Buffer.concat(parts);
-  if (body.length + CRC_LEN > MAX_SNAPSHOT_BYTES) {
-    throw new PinSnapshotEncodeError(pathName, "too_large");
+
+  const out = Buffer.alloc(size);
+  let offset = MAGIC.copy(out);
+  offset = out.writeUInt32LE(PIN_SNAPSHOT_VERSION, offset);
+  offset = out.writeBigUInt64LE(BigInt(records.length), offset);
+  for (const [peer, pin] of records) {
+    const length = Buffer.byteLength(peer, "utf8");
+    offset = out.writeBigUInt64LE(BigInt(length), offset);
+    offset += out.write(peer, offset, length, "utf8");
+    offset = out.writeUInt8(pin.level, offset);
+    offset = out.writeUInt8(pin.binding ? 1 : 0, offset);
+    offset = out.writeBigUInt64LE(pin.lastRefreshed, offset);
+    if (pin.lastSuite == null) {
+      offset = out.writeUInt8(TAG_NO_SUITE, offset);
+    } else {
+      offset = out.writeUInt8(TAG_SUITE, offset);
+      offset = out.writeUInt16LE(pin.lastSuite, offset);
+    }
   }
-  const checksum = Buffer.alloc(4);
-  checksum.writeUInt32LE(crc32(body), 0);
-  return Buffer.concat([body, checksum]);
+  out.writeUInt32LE(crc32(out.subarray(0, offset)), offset);
+  return out;
 }
 
 class ValidationFailure extends Error {

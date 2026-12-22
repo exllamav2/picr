@@ -259,17 +259,27 @@ impl<'a> Reader<'a> {
 }
 
 fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
+    // Size the wire representation before allocating it. Keep the exact
+    // length for TooLarge even if the store exceeds the cap by many records.
+    let mut size = HEADER_LEN + CRC_LEN;
+    for (peer, pin) in store.iter() {
+        if peer.len() as u64 > MAX_KEY_BYTES {
+            return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
+        }
+        size = size.saturating_add(
+            MIN_RECORD_LEN + peer.len() + if pin.last_suite.is_some() { 2 } else { 0 },
+        );
+    }
+    if size as u64 > MAX_SNAPSHOT_BYTES {
+        return Err(PinStoreEncodeError::TooLarge { size });
+    }
     let mut entries: Vec<_> = store.iter().collect();
     entries.sort_by_key(|(left, _)| *left);
-
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(size);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&PIN_SNAPSHOT_VERSION.to_le_bytes());
     out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
     for (peer, pin) in entries {
-        if peer.len() as u64 > MAX_KEY_BYTES {
-            return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
-        }
         out.extend_from_slice(&(peer.len() as u64).to_le_bytes());
         out.extend_from_slice(peer.as_bytes());
         out.push(pin.level);
@@ -285,9 +295,7 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeEr
     }
     let checksum = crc32(&out);
     out.extend_from_slice(&checksum.to_le_bytes());
-    if out.len() as u64 > MAX_SNAPSHOT_BYTES {
-        return Err(PinStoreEncodeError::TooLarge { size: out.len() });
-    }
+    debug_assert_eq!(out.len(), size);
     Ok(out)
 }
 
