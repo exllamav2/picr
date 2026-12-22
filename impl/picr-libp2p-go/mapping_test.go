@@ -158,6 +158,33 @@ func TestQUICGroupSuiteUnobservableOnlyWithoutQUIC(t *testing.T) {
 	}
 }
 
+func TestUnreportedQUICGroupPreservesBoundPin(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.OnBindingLost = picr.ActionRefuse
+	guard := newTestGuard(t, policy, WithQUICSuiteMapper(
+		func(network.Conn) (picr.SuiteID, bool) { return 0, false },
+	))
+	id := randomPeerID(t)
+	pin := picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime - 1}
+	if !guard.RestorePin(id, pin) {
+		t.Fatal("restore failed")
+	}
+
+	// No group was observable. A reported group of zero would instead
+	// trigger both weakening and binding loss against this live pin.
+	outcome := guard.observeQUIC(&fakeNetConn{remote: id})
+	if outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("unobservable QUIC session refused: %#v", outcome.Events)
+	}
+	want := GuardStats{Accepted: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats = %+v, want %+v", got, want)
+	}
+	if got, ok := guard.Pin(id); !ok || got != pin {
+		t.Fatalf("unobservable QUIC session changed pin to %+v", got)
+	}
+}
+
 func TestReportedZeroQUICGroupAfterPinIsRefused(t *testing.T) {
 	var reported picr.SuiteID
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithQUICSuiteMapper(
