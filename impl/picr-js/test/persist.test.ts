@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -390,6 +391,24 @@ test("failed save preserves existing snapshot and cleans temporary file", (t) =>
   assert.throws(() => savePinStore(pathName, seedStore(150n, 140n)));
   fs.chmodSync(dir, 0o700);
   assert.deepEqual(fs.readFileSync(pathName), before);
+  requireNoTempFiles(dir);
+});
+
+test("failed file sync preserves the previous snapshot and removes staging files", (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "pins.bin");
+  savePinStore(target, seedStore(100n, 90n));
+
+  const failure = new Error("sync failed");
+  const sync = t.mock.method(fs, "fsyncSync", () => { throw failure; });
+  try {
+    syncBuiltinESMExports();
+    assert.throws(() => savePinStore(target, seedStore(150n, 140n)), (error) => error === failure);
+  } finally {
+    sync.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(fs.readFileSync(target), REFERENCE_SNAPSHOT);
   requireNoTempFiles(dir);
 });
 

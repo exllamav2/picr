@@ -11,6 +11,7 @@ import threading
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -360,6 +361,18 @@ class PinSnapshotTests(unittest.TestCase):
         finally:
             os.chmod(directory, 0o700)
         self.assertEqual(path.read_bytes(), before)
+        require_no_temp_files(self, directory)
+
+    def test_failed_file_sync_preserves_previous_snapshot(self) -> None:
+        directory = self.tempdir()
+        path = Path(directory) / "pins.bin"
+        picr.save_pin_store(path, seed_store(100, 90))
+
+        with patch.object(os, "fsync", side_effect=OSError("sync failed")):
+            with self.assertRaisesRegex(OSError, "sync failed"):
+                picr.save_pin_store(path, seed_store(150, 140))
+
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
         require_no_temp_files(self, directory)
 
     def test_failed_rename_cleans_temp_file_and_leaves_target(self) -> None:

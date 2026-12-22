@@ -343,6 +343,25 @@ func TestPinSnapshotOversizeFileRejectedFromOpenHandleMetadata(t *testing.T) {
 	}
 }
 
+func TestPinSnapshotInvalidUTF8PreservesPreviousFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins.bin")
+	store := seedSnapshotStore(t, 100, 90)
+	if err := SavePinStore(path, store); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Restore("peer-\xff", Pin{Level: 3, LastRefreshed: 100}, 200) {
+		t.Fatal("in-memory store rejected a binary key")
+	}
+	if err := SavePinStore(path, store); err == nil {
+		t.Fatal("saved an invalid UTF-8 peer key")
+	}
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSnapshotPins(t, loaded.Pins(), seedSnapshotStore(t, 100, 90).Pins())
+}
+
 func TestPinSnapshotOverlongKeyRejectedOnEncode(t *testing.T) {
 	store, err := NewPinStore[string](snapshotTestPolicy(10))
 	if err != nil {
