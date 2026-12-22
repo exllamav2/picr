@@ -489,6 +489,10 @@ class PinStore(Generic[K]):
         """Process one completed handshake. Call before any application
         data is sent or accepted, and close the connection on
         Verdict.Refuse."""
+        # Use one validated snapshot even if the caller still holds a
+        # reference to the dataclass field dictionary.
+        s = Session(s.time, s.identity_authenticated, s.suite,
+                    s.binding_verified, s.unobservable)
         now = s.time
         out = Outcome(verdict=Verdict.Accept, events=[])
         known = reg.pq_level(s.suite) if s.suite is not None else None
@@ -687,7 +691,7 @@ class PinStore(Generic[K]):
         p = self._pins.get(peer)
         if p is None or _is_stale(self._policy, p, now):
             return None
-        return p
+        return replace(p)
 
     def required_pq_level(self, peer: K, now: Time) -> int:
         """For the dialer, before connecting: the lowest PQ level this
@@ -716,7 +720,7 @@ class PinStore(Generic[K]):
 
     def iter(self) -> Iterator[Tuple[K, Pin]]:
         """All records, for persistence."""
-        return iter(self._pins.items())
+        return ((peer, replace(pin)) for peer, pin in self._pins.items())
 
     def restore(self, peer: K, pin: Pin, now: Time) -> bool:
         """Load a persisted record. Refuses a record observe() could
@@ -726,6 +730,8 @@ class PinStore(Generic[K]):
         it reads from: anyone who can write it can lower pins."""
         if not isinstance(pin, Pin):
             raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
+        # Frozen dataclasses can still share a mutable __dict__.
+        pin = Pin(pin.level, pin.binding, pin.last_refreshed, pin.last_suite)
         require_u8("pin.level", pin.level)
         require_bool("pin.binding", pin.binding)
         require_u64("pin.last_refreshed", pin.last_refreshed)

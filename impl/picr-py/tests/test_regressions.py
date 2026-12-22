@@ -88,6 +88,20 @@ def policy(**overrides) -> PinPolicy:
 
 
 class RegistryTests(unittest.TestCase):
+    def test_registry_owns_its_validated_rows(self) -> None:
+        row = [CLASSICAL, SuiteInfo.classical()]
+        reg = SuiteRegistry([row])
+        row[1] = SuiteInfo.hybrid(5)
+        self.assertEqual(reg.pq_level(CLASSICAL), 0)
+
+    def test_registry_values_do_not_alias_the_table(self) -> None:
+        info = SuiteInfo.classical()
+        reg = SuiteRegistry([(CLASSICAL, info)])
+        for exposed in (info, reg.get(CLASSICAL)):
+            with self.subTest(exposed=exposed):
+                vars(exposed)["pq_level"] = 5
+                self.assertEqual(reg.pq_level(CLASSICAL), 0)
+
     def test_suite_registry_rejects_duplicate_ids(self) -> None:
         with self.assertRaises(picr.DuplicateSuite):
             SuiteRegistry([(HYBRID3, SuiteInfo.hybrid(3)), (HYBRID3, SuiteInfo.hybrid(3))])
@@ -206,6 +220,18 @@ class NegoTests(unittest.TestCase):
 
 
 class PinStoreTests(unittest.TestCase):
+    def test_frozen_pin_dicts_do_not_alias_store_state(self) -> None:
+        for access in ("restore", "pin", "iter"):
+            with self.subTest(access=access):
+                store = new_store(policy())
+                source = Pin(level=3, binding=False, last_refreshed=1)
+                self.assertTrue(store.restore("peer", source, 1))
+                exposed = {"restore": source, "pin": store.pin("peer", 1),
+                           "iter": dict(store.iter())["peer"]}[access]
+                # Frozen dataclasses still expose a writable field dictionary.
+                vars(exposed)["level"] = 0
+                self.assertEqual(store.required_pq_level("peer", 1), 3)
+
     def test_unauthenticated_epoch_poisoning_is_gone(self) -> None:
         reg = registry()
         store = new_store(policy())
@@ -1024,6 +1050,15 @@ class PolicyTests(unittest.TestCase):
 
 
 class UnobservableTests(unittest.TestCase):
+    def test_observe_does_not_use_a_mutated_unobservable_claim(self) -> None:
+        store = new_store(policy(global_min_pq_level=3))
+        s = Session(time=1, identity_authenticated=True, suite=None,
+                    binding_verified=False, unobservable=True)
+        vars(s)["suite"] = HYBRID3
+        with self.assertRaises(ValueError):
+            store.observe("peer", s, registry())
+        self.assertTrue(store.is_empty())
+
     def test_unobservable_session_neither_reads_nor_writes_record(self) -> None:
         """Spec 7.2 rule 8: an unobservable session is level 0 for floors
         but never touches the learned record, even a stale one."""

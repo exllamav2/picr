@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 import zlib
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -142,6 +143,19 @@ class PinSnapshotTests(unittest.TestCase):
         with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
             picr.load_pin_store(path, snapshot_policy(capacity), 200)
         return caught.exception
+
+    def test_load_uses_one_policy_even_if_caller_changes_it_during_read(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        policy = snapshot_policy(1)
+
+        def read(_target):
+            policy.capacity = 2
+            return REFERENCE_SNAPSHOT
+
+        with patch("picr.persist._read_capped_regular_file", read):
+            with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
+                picr.load_pin_store(path, policy, 200)
+        self.assertEqual(caught.exception.reason, "count_over_capacity")
 
     def test_round_trip_matches_shared_binary_schema(self) -> None:
         directory = self.tempdir()

@@ -29,7 +29,7 @@ import stat
 import struct
 import tempfile
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Tuple, Union
 
 from ._validation import require_u64
@@ -400,6 +400,7 @@ def load_pin_store_with_report(
         raise TypeError(
             f"policy must be a PinPolicy, got {type(policy).__name__}"
         )
+    policy = replace(policy)
     policy.validate()
     require_u64("now", now)
     data = _read_capped_regular_file(target)
