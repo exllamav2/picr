@@ -119,12 +119,20 @@ or rollback protection. Use a trusted directory and one writer per path.
 [Snapshot handling](docs/ADOPTION.md#file-backed-pin-persistence) covers
 links, load failures and recovery.
 
-## Known dependency disclosure
+## Known dependency maintenance risks
 
-`RUSTSEC-2024-0381` affects the `pqcrypto-kyber` dependency pulled in by
-`snow` when `picr-demo` enables its round-3 Kyber1024 feature. That
-dependency is confined to the demonstration binary: the demo uses round-3
-Kyber1024 only as an illustrative hybrid primitive, does not claim it is
-FIPS 203 ML-KEM, and the core libraries and libp2p guards do not depend
-on that feature. This is disclosed here rather than hidden; users of the
-core or guard packages do not need the demo-only dependency.
+The December 2026 lockfiles contain four crates that RustSec lists as
+unmaintained. The advisories name no patched versions.
+
+- `picr-demo` enables round-3 Kyber1024 in `snow`. This brings in
+  [pqcrypto-kyber 0.8.1](https://rustsec.org/advisories/RUSTSEC-2024-0381.html),
+  [pqcrypto-traits 0.3.5](https://rustsec.org/advisories/RUSTSEC-2026-0162.html)
+  and [pqcrypto-internals 0.2.11](https://rustsec.org/advisories/RUSTSEC-2026-0163.html).
+  Only the demo enables this feature. Round-3 Kyber differs from FIPS 203 ML-KEM.
+- On Linux the Rust guard pulls in
+  [paste 1.0.15](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
+  through `netlink-packet-core` and `if-watch` in the libp2p TCP and QUIC
+  dependencies.
+
+These advisories concern maintenance. They identify no specific exploit
+in PICR.
