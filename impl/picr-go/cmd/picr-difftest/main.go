@@ -961,6 +961,17 @@ func replayDecodeCase(index int, input decodeCaseInput) error {
 	offer, decodeErr := picr.DecodeOffer(buf)
 	var actual any
 	if decodeErr == nil {
+		encoded, err := offer.Encode()
+		if err != nil {
+			return fmt.Errorf("%s: accepted offer failed to encode: %w", context, err)
+		}
+		if !bytes.Equal(encoded, buf) {
+			return fmt.Errorf("%s: re-encoded %x, want %x", context, encoded, buf)
+		}
+		again, err := picr.DecodeOffer(encoded)
+		if err != nil || !reflect.DeepEqual(again, offer) {
+			return fmt.Errorf("%s: round trip got %+v (%v), want %+v", context, again, err, offer)
+		}
 		suites := make([]string, len(offer.Suites))
 		for i, suite := range offer.Suites {
 			suites[i] = suiteHex(suite)

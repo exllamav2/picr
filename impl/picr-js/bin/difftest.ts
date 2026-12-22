@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import process from "node:process";
 
@@ -345,22 +346,21 @@ function replayNegoCase(value: JsonValue, verifyMode: boolean, registry: SuiteRe
 function replayDecodeCase(index: number, value: JsonValue): void {
   const input = asObject(value, `decode case ${index}`);
   const bytes = hexToBytes(asString(input.hex, `decode case ${index} hex`));
-  let actual: JsonValue;
+  let offer: Offer;
   try {
-    const offer = decodeOffer(bytes);
-    actual = {
-      version: offer.picrVersion,
-      min_pq_level: offer.minPqLevel,
-      suites: offer.suites.map((suite) => suiteHex(suite)),
-    };
-    const roundTrip = encodeOffer(offer);
-    if (roundTrip.length !== bytes.length || !roundTrip.every((byte, offset) => byte === bytes[offset])) {
-      throw new Error(`decode case ${index}: accepted input does not round trip`);
-    }
+    offer = decodeOffer(bytes);
   } catch (error) {
-    actual = offerErrorToJson(error);
+    compareStep(input.result, offerErrorToJson(error), `decode case ${index}`);
+    return;
   }
-  compareStep(input.result, actual, `decode case ${index}`);
+  compareStep(input.result, {
+    version: offer.picrVersion,
+    min_pq_level: offer.minPqLevel,
+    suites: offer.suites.map((suite) => suiteHex(suite)),
+  }, `decode case ${index}`);
+  const encoded = encodeOffer(offer);
+  assert.deepEqual(encoded, bytes, `decode case ${index}: noncanonical bytes`);
+  assert.deepEqual(decodeOffer(encoded), offer, `decode case ${index}: offer changed`);
 }
 
 interface RunCounts {

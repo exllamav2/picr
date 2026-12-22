@@ -368,3 +368,10 @@ valid suite orders that are not numeric sorted order, an oversized
 count prefix without its body, fully materialized 65- and 255-entry
 oversized offers, a valid exact 64-entry boundary offer, and out of
 range minimum PQ levels. CI runs 20 seeds of 200 cases.
+
+`difftest.sh` enables `gen_traces --properties`. After the mutation
+cases it adds the same number of valid `round_trip` offers, cycling
+through list lengths 1 to 64. All four ports check the original fields
+and exact bytes. The Python replay also checks acceptance against the
+§4 layout independently of the Rust result. Omitting `--properties`
+when running the generator directly reproduces the old corpus.

@@ -11,6 +11,7 @@ the trace and the replay before comparing.
 
 import json
 import os
+import struct
 import sys
 import unittest
 from pathlib import Path
@@ -27,6 +28,18 @@ TRACE_PATH = os.environ.get("PICR_DIFF_TRACES")
 
 
 def _check_decode_result(tc: unittest.TestCase, result: dict, buf: bytes) -> None:
+    # Check §4 independently of every port, including shared rejections.
+    fields = None
+    if len(buf) >= 4:
+        version, floor, count = struct.unpack_from(">HBB", buf)
+        if len(buf) == 4 + 2 * count:
+            suites = struct.unpack_from(f">{count}H", buf, 4)
+            if (
+                version == 2 and floor <= 5 and 1 <= count <= 64
+                and len(set(suites)) == count
+            ):
+                fields = (version, floor, suites)
+    tc.assertEqual("kind" not in result, fields is not None, buf.hex())
     try:
         offer = picr.Offer.decode(buf)
     except picr.OfferError as exc:
@@ -39,6 +52,10 @@ def _check_decode_result(tc: unittest.TestCase, result: dict, buf: bytes) -> Non
         tc.assertEqual(
             offer.suites, [common.suite_id(suite) for suite in result["suites"]]
         )
+        tc.assertEqual((offer.picr_version, offer.min_pq_level, tuple(offer.suites)), fields)
+        encoded = offer.encode()
+        tc.assertEqual(encoded, buf)
+        tc.assertEqual(picr.Offer.decode(encoded), offer)
 
 
 class DifferentialTraces(unittest.TestCase):

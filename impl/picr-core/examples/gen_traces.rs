@@ -245,6 +245,8 @@ struct Config {
     /// this behind a flag so a caller can still generate the legacy
     /// observable-only corpus for comparison.
     unobservable: bool,
+    /// Run additional checks without changing the legacy seeded corpus.
+    properties: bool,
 }
 
 fn suite_hex(id: SuiteId) -> String {
@@ -1654,11 +1656,18 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn decode_result_json(bytes: &[u8]) -> Value {
     match Offer::decode(bytes) {
-        Ok(offer) => json!({
-            "version": offer.picr_version,
-            "min_pq_level": offer.min_pq_level,
-            "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
-        }),
+        Ok(offer) => {
+            assert_eq!(
+                offer.encode().unwrap(),
+                bytes,
+                "noncanonical offer accepted"
+            );
+            json!({
+                "version": offer.picr_version,
+                "min_pq_level": offer.min_pq_level,
+                "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
+            })
+        }
         Err(error) => offer_error_json(&error),
     }
 }
@@ -1817,7 +1826,7 @@ fn min_pq_level_decode_bytes(rng: &mut Rng, level: u8) -> Vec<u8> {
     bytes
 }
 
-fn generate_decode(rng: &mut Rng, count: usize) -> Value {
+fn generate_decode(rng: &mut Rng, count: usize, properties: bool) -> Value {
     let mut cases = Vec::with_capacity(count);
     for index in 0..count {
         let (bytes, mutation) = match index % 18 {
@@ -1841,6 +1850,17 @@ fn generate_decode(rng: &mut Rng, count: usize) -> Value {
             _ => (min_pq_level_decode_bytes(rng, 255), "min_pq_level_255"),
         };
         cases.push(decode_case_json(&bytes, mutation));
+    }
+    // Append after the mutations so enabling these checks consumes no
+    // randomness from the earlier cases. Exercise every legal list length.
+    if properties {
+        for index in 0..count {
+            let suites = random_unique_suites(rng, 1 + index % MAX_SUITES);
+            let offer = Offer::new(rng.below(6) as u8, suites);
+            let bytes = offer.encode().expect("generated offer must encode");
+            assert_eq!(Offer::decode(&bytes), Ok(offer), "round trip {index}");
+            cases.push(decode_case_json(&bytes, "round_trip"));
+        }
     }
     Value::Array(cases)
 }
@@ -2016,13 +2036,14 @@ fn generate_nego(rng: &mut Rng, count: usize, seed: u64, reg: &SuiteRegistry) ->
 }
 
 fn usage() -> &'static str {
-    "usage: gen_traces --seed N --cases M [--unobservable]"
+    "usage: gen_traces --seed N --cases M [--unobservable] [--properties]"
 }
 
 fn parse_args() -> Result<Config, String> {
     let mut seed = None;
     let mut cases = None;
     let mut unobservable = false;
+    let mut properties = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
@@ -2044,6 +2065,8 @@ fn parse_args() -> Result<Config, String> {
             );
         } else if arg == "--unobservable" {
             unobservable = true;
+        } else if arg == "--properties" {
+            properties = true;
         } else if arg == "--cases" {
             let value = args
                 .next()
@@ -2072,6 +2095,7 @@ fn parse_args() -> Result<Config, String> {
         seed,
         cases,
         unobservable,
+        properties,
     })
 }
 
@@ -2090,7 +2114,7 @@ fn try_main() -> Result<(), String> {
         ));
     }
     let nego = generate_nego(&mut rng, config.cases, config.seed, &registry);
-    let decode = generate_decode(&mut rng, config.cases);
+    let decode = generate_decode(&mut rng, config.cases, config.properties);
     let document = json!({
         "registry": registry_json(),
         "cases": cases,
