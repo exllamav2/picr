@@ -6,8 +6,8 @@ covers where the two PICR calls sit in a handshake, how to build an
 offer, how to fill a `Session`, policy choices, a conformance
 checklist, and per-stack notes. The reference code is `impl/picr-core`
 (Rust), with ports in `impl/picr-py` (Python), `impl/picr-go` (Go),
-and `impl/picr-js` (TypeScript). Where a port disagrees with the Rust
-reference, Rust is correct.
+and `impl/picr-js` (TypeScript). If ports disagree, check the draft and shared vectors
+and report the conflicting case.
 
 The Rust core is currently ahead of the portable API in one
 implementation detail: it uses typed session evidence
@@ -302,8 +302,9 @@ peer, time, suite, or evidence detail needed for incident response.
 - `min_pq_level` is your floor. 0 means the offer itself never refuses
   a suite. For prevention on the dialer side, set it from
   `pins.required_pq_level(&peer, now)` before dialing (spec §7.4);
-  `expected` then cannot settle below what this peer has run before,
-  and the handshake aborts instead of downgrading.
+  `expected` then cannot settle below that requirement. This works
+  only when the offers are bound and checked. A host permitting an
+  absent offer still needs the store check.
 - `suites` is 1 to 64 ids, no duplicates, in preference order, most
   preferred first. The order is the preference: any permutation is a
   different offer, and the initiator's order picks among mutually
@@ -494,11 +495,11 @@ Two port details to keep in mind:
   transports cannot report a suite (Rust QUIC, stdlib-ssl TLS in
   py-libp2p, inbound Node TLS on v26), this refuses those paths even
   though they did not weaken a learned pin.
-- `global_min_pq_level`: a hard floor for everyone, always enforced.
-  A nonzero value refuses all classical peers.
-- `set_static_pin(peer, level)`: operator configuration, applies from
-  first contact, never expires, survives `reset`, and a violation
-  always refuses. This is the answer for peers that matter before any
+- `global_min_pq_level` applies to every observation. A positive value
+  refuses classical, unknown and unobservable sessions.
+- `set_static_pin(peer, level)` applies from first contact with an
+  authenticated peer. It never expires, survives `reset` and always
+  refuses a violation. This is the answer for peers that matter before any
   history exists; first contact is otherwise unprotected (spec §9).
 - `max_age` and `capacity`: pins expire lazily after `max_age`
   unrefreshed; a longer value protects longer and also keeps lockout
@@ -513,12 +514,11 @@ Two port details to keep in mind:
   otherwise trusts the storage: anyone who can write it can lower
   pins (spec §7.5, §9). Without persistence, protection ends at
   restart.
-- Pin key: keying by peer identity alone makes a proof on one
-  transport a requirement on all of them, which is the point (an
-  attacker cannot escape to a weaker transport) and the risk (a peer
-  whose transports differ gets findings, and under `Refuse` that is
-  the cross transport lockout of spec §9). Keying by
-  `(peer, transport)` is allowed; the key type `K` is your choice.
+- A single key per peer lets a pin learned over TLS cover a later
+  observable, unbound Noise session. It can also block a legitimate
+  change of transport. A separate key per `(peer, transport)` avoids that
+  lockout but stops the comparison across transports. Neither choice
+  extends enforcement to a path that bypasses the guard.
 
 ## 5. Conformance checklist
 
@@ -577,15 +577,16 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   transport's and binding check's own results. In Python, Go and
   TypeScript the same rule applies to the identity-authenticated and
   binding-verified session fields (§7.6).
-- Persist pins through `iter` and `restore` if protection should
-  survive a restart (§7.6).
+- To retain protection across restarts use the
+  [snapshot helpers](ADOPTION.md#file-backed-pin-persistence) or export
+  and restore the records (§7.6). Reapply static pins separately.
 
 Then run the conformance vectors in `tests/vectors/`
 (`tests/vectors/offer.json`, `tests/vectors/nego.json`,
 `tests/vectors/pin.json`, `tests/vectors/pin_adversarial.json`,
 `tests/vectors/pin_snapshot.json`, `tests/vectors/registry.json`, and
 `tests/vectors/standard_registry.json`; the §10 tables are the
-normative text). `cargo test -p picr-core` runs them against the Rust
+normative text). Run `cargo test -p picr-core` in `impl/` for the Rust
 reference, and `go test ./...` in `impl/picr-go` runs the same vector
 files against the Go port. Guard implementations also check
 `tests/vectors/guard_mapping.json`. Go and Rust also check the experimental BP-T codec against

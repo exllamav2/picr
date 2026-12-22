@@ -235,5 +235,6 @@ programs. The first line is `picr-pins-v1`. Each later line is:
 <peer id> <level> <binding 0 or 1> <last refreshed unix time>
 ```
 
-This format is only a test harness persistence mechanism. It is not a PICR
-wire format or a required host storage format.
+This test format omits `last_suite`. It cannot be loaded by the
+[core snapshot helpers](../../docs/ADOPTION.md#file-backed-pin-persistence),
+which use a binary `PICRPINS` file with a checksum.

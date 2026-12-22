@@ -27,27 +27,20 @@ earlier protocol selection.
 
 ## The idea
 
-Two parts:
+1. **Check the handshake.** When a binding profile exists, each peer
+   authenticates its offer, verifies the other peer's offer and recomputes
+   the expected suite. A mismatch aborts the handshake before application
+   data. Both sides must actually use the profile for this check to work.
+2. **Remember the peer.** A host can learn a floor from an authenticated
+   peer's measured suite and record whether it has verified an offer
+   binding. By default a later observable, unbound session below a live
+   floor is refused. Losing a binding is logged. An unobservable session
+   skips the learned record. A verified binding can allow a lower suite.
 
-1. **Check each handshake.** Both peers put their offered suites inside the
-   authenticated handshake, recompute what should have been negotiated, and
-   abort before any application data if it differs. This catches tampering
-   with the offer list.
-2. **Remember each peer.** A stripped offer looks exactly like an honest
-   peer that never upgraded, so no single handshake can tell them apart.
-   So each node remembers, for each authenticated peer, the highest
-   post-quantum level it has actually run with that peer and whether the
-   peer has ever bound its offer into the handshake. A later session that
-   comes in below either is flagged. This is HSTS style pinning applied
-   to key exchange, with expiry, an operator reset and an audit trail. An
-   observable, unbound session below a live learned pin is refused by default; a
-   measurement-first migration can explicitly choose log-only learned
-   weakening, and operators can pin important peers ahead of time. Without prior policy,
-   learned pins cannot protect first contact.
-
-The cross-session pin is the only part that spans handshakes: property C of
-the spec (no regression over time) rests on it, and the pin store is
-described in `spec/draft-v0.2.md` §7.
+Learned pins cannot protect first contact. For a minimum that must hold
+even on first contact or on a bound session, set a static pin for the
+authenticated peer or a global floor. The [draft](spec/draft-v0.2.md)
+describes the pin store in §7, including expiry, reset and audit events.
 
 ## Prerequisites
 
@@ -81,6 +74,7 @@ From the repository root, run these commands in a subshell.
 
 ```sh
 (
+set -e
 cd impl
 cargo run -p picr-demo     # in-process strip attack on a real hybrid Noise handshake
 cargo test -p picr-core    # conformance vectors
@@ -135,9 +129,9 @@ Nothing is published to crates.io, npm, or PyPI.
 | `impl/picr-go` | Go port of the core (standard library only), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-js` | TypeScript port of the core (no dependencies, Node 26 runs it directly), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
-| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later classical Noise session to it is refused. |
+| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later unbound classical Noise session is refused by default while the pin is live. |
 | `impl/picr-libp2p-js` | Experimental js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. |
-| `impl/picr-libp2p-py` | Experimental py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
+| `impl/picr-libp2p-py` | Wraps the py-libp2p security upgrader and observes QUIC through a separate swarm hook. |
 | `tests/vectors/` | Shared JSON vectors for the cores, guard mappers and experimental Noise codecs. |
 | `tools/interop/` | Exercises all six directions between Go, Rust and JavaScript, including Noise downgrades after hybrid TLS. Node 26 listeners cannot measure the TLS group. |
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |

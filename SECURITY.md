@@ -8,8 +8,7 @@ specification is still a draft, the libp2p integrations are prototypes,
 no independent outside security review has happened, and no upstream
 libp2p stack currently carries PICR offers by default. The experimental
 Go Noise constructor adds carriage between participating peers. Do not
-deploy this as the
-only protection for production traffic.
+deploy this as the only protection for production traffic.
 
 The implementation-current security model is documented in
 [docs/threat-model.md](docs/threat-model.md). That file states what the
@@ -88,16 +87,20 @@ than new vulnerabilities by themselves:
 
 ## Operational warning
 
-The default pin policy refuses a live pinned-peer suite weakening
-(`on_weakened = Refuse`). Unknown-suite and binding-loss findings still
+The default pin policy refuses an observable, unbound session below an
+authenticated peer's live learned level (`on_weakened = Refuse`).
+A verified binding exempts the session from that comparison. The
+experimental [Go Noise profile](spec/bp-t-noise.md) can verify classical
+Noise without authenticating the earlier choice between TLS and Noise. Unknown-suite and binding-loss findings still
 log by default, and a measurement or migration deployment can explicitly
 opt back into log-only learned weakening with `on_weakened = Log`. Static
 pins and global floors always refuse sessions below the applicable floor.
 
 The unknown-suite distinction matters. A suite value the transport
 reports, but the registry does not know, is measured level-0 evidence:
-against a live learned pin above level 0 it can produce `SuiteWeakened` and can be
-refused when learned weakening is enforced. A missing result on a measurable path has the same effect. When a
+against a live learned pin above level 0 it can produce `SuiteWeakened`
+and be refused. A missing result on a measurable path has the same
+effect. When a
 transport class cannot report a suite, an authenticated session instead
 emits `SuiteUnknown` and `TransportUnobserved`, global floors and static
 pins still apply, but the learned record is neither read nor written, so

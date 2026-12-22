@@ -21,9 +21,9 @@ PICR has two separate mechanisms:
    the host records positive evidence about the suite that actually ran.
    Positive evidence means a registry-known suite at PQ level 1 or above,
    or a verified offer binding.
-   A later unbound session below that learned post-quantum level is
-   `SuiteWeakened`; loss of a previously verified offer binding is
-   `BindingLost`. This half works in the current prototypes, but only for
+   For a live record, a later observable unbound session below the
+   learned level emits `SuiteWeakened`. If the record requires a
+   binding it also emits `BindingLost`. This half works in the current prototypes, but only for
    transports that reach the guard and can report evidence.
 
 The operational claim is **detect-on-change with trust on first use**.
@@ -315,11 +315,11 @@ does not move backwards across restarts.
 
 ## Rolling back a fleet change
 
-A fleet-wide change to the reported group can look like a downgrade to the
-pins. For example, `GODEBUG=tlsmlkem=0` on Go hosts disables the default
-hybrid groups (see [the integration guide](integration-guide.md), section
-6). Hosts that already pinned a hybrid level then see classical sessions as
-weakened. Under the default `on_weakened = Refuse`, each host whose store
+For example, `GODEBUG=tlsmlkem=0` disables hybrid groups in Go's
+default TLS curve list on the tested Go 1.27.4 toolchain. The
+[loopback controls](../tools/mitm/README.md#cases) use this setting.
+A later unbound classical session with a live hybrid pin now looks
+like a downgrade. Under the default `on_weakened = Refuse`, each host whose store
 holds such a pin refuses those sessions, and refused sessions do not refresh
 the pin. Without intervention the refusals last until each pin expires,
 which is up to `max_age` (180 days by default) after its last
@@ -328,8 +328,8 @@ refreshing session. A lower accepted session does not refresh the pin.
 Recover in this order:
 
 1. Revert the group setting (for example, remove `GODEBUG=tlsmlkem=0`) and
-   roll the hosts back. Accepted hybrid sessions clear the refusals and
-   refresh the pins.
+   roll the hosts back. An accepted session at or above the live
+   learned level refreshes the pin.
 2. If the classical setting must stay for now, set `on_weakened = Log` on
    the affected hosts while the fleet converges, and restore `Refuse`
    afterwards. Log mode records `SuiteWeakened` instead of refusing.
