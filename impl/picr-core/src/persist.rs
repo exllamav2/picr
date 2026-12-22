@@ -540,31 +540,36 @@ fn late_close_failure_preserves_prior_file_and_removes_temporary() {
     fs::remove_dir(dir).unwrap(); // Must be empty.
 }
 
-fn read_regular_file(path: &Path) -> Result<Vec<u8>, PinStoreLoadError> {
-    // Opening a FIFO for reading blocks until a writer appears, so the
-    // handle check below would never run. Reject what is already known not
-    // to be a regular file first. The check on the open handle stays
-    // authoritative, and a stat failure is left for the open to report.
-    if fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+#[test]
+fn failed_stat_stops_before_open() {
+    // Opening "." would produce a different error on any platform.
+    let result = read_regular_file(Path::new("."), |_| Err(io::Error::other("stat failed")));
+    assert!(matches!(result, Err(PinStoreLoadError::Io { source, .. })
+        if source.to_string() == "stat failed"));
+}
+
+fn read_regular_file(
+    path: &Path,
+    stat: impl FnOnce(&Path) -> io::Result<fs::Metadata>,
+) -> Result<Vec<u8>, PinStoreLoadError> {
+    let path_error = |source: io::Error| match source.kind() {
+        io::ErrorKind::NotFound => PinStoreLoadError::NotFound {
+            path: path.to_path_buf(),
+            source,
+        },
+        _ => PinStoreLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        },
+    };
+    // Opening a FIFO can block before the handle check. If stat fails we
+    // cannot rule out a FIFO, so propagate that error without opening.
+    if !stat(path).map_err(path_error)?.is_file() {
         return Err(PinStoreLoadError::NotRegularFile {
             path: path.to_path_buf(),
         });
     }
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            return Err(PinStoreLoadError::NotFound {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-        Err(source) => {
-            return Err(PinStoreLoadError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
+    let mut file = File::open(path).map_err(path_error)?;
     let metadata = file.metadata().map_err(|source| PinStoreLoadError::Io {
         path: path.to_path_buf(),
         source,
@@ -652,7 +657,7 @@ impl PinStore<String> {
             .validate()
             .map_err(PinStoreLoadError::InvalidPolicy)?;
         let path = path.as_ref();
-        let input = read_regular_file(path)?;
+        let input = read_regular_file(path, |p| fs::metadata(p))?;
         let (records, clamped_records) =
             decode_snapshot(&input, now, policy.capacity).map_err(|err| match err {
                 ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {

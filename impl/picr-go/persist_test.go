@@ -492,3 +492,13 @@ func TestSerializedObserveAndSaveShareOneCapacitySlot(t *testing.T) {
 	requireSameSnapshotPins(t, store.Pins(), want)
 	requireSameSnapshotPins(t, saved.Pins(), want)
 }
+
+func TestFailedStatStopsBeforeOpen(t *testing.T) {
+	failure := errors.New("stat failed")
+	_, err := readPinSnapshotFile(".", func(string) (os.FileInfo, error) {
+		return nil, failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("stat error lost: %v", err)
+	}
+}

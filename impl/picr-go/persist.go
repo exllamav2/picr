@@ -342,12 +342,14 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 	return nil
 }
 
-func readPinSnapshotFile(path string) ([]byte, error) {
-	// Opening a FIFO for reading blocks until a writer appears, so the
-	// handle check below would never run. Reject what is already known not
-	// to be a regular file first. The check on the open handle stays
-	// authoritative, and a stat failure is left for the open to report.
-	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+func readPinSnapshotFile(path string, stat func(string) (os.FileInfo, error)) ([]byte, error) {
+	// Opening a FIFO can block before the handle check. If stat fails we
+	// cannot rule out a FIFO, so propagate that error without opening.
+	before, err := stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
 		return nil, &PinSnapshotNotRegularFileError{Path: path}
 	}
 	file, err := os.Open(path)
@@ -430,7 +432,7 @@ func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreL
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
-	input, err := readPinSnapshotFile(path)
+	input, err := readPinSnapshotFile(path, os.Stat)
 	if err != nil {
 		return nil, err
 	}
