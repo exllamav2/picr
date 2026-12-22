@@ -74,6 +74,10 @@ rather than failing the handshake by themselves.
 
 ## Use
 
+Run `npm ci --ignore-scripts` in `impl/picr-libp2p-js`. Save the first
+block there as `host.ts` and run `node host.ts`. This starts a loopback
+listener. Call `await node.stop()` when finished.
+
 Install one wrapped factory per security arm. Both factories can share
 one guard and therefore one pin store. Put TLS first when local policy
 prefers it.
@@ -103,7 +107,8 @@ const node = await createLibp2p({
 });
 ```
 
-Before dialing, query the same guard:
+Before dialing, set `remotePeerId` to the destination peer ID and
+query the same guard:
 
 ```ts
 const advice = guard.beforeDial(remotePeerId);
@@ -142,8 +147,7 @@ private implementation detail, not a stable upstream API.
 The reader first feature-detects `socket.getNegotiatedGroup()`. When the
 method returns a string, that name is mapped to the IANA codepoint. When
 it returns a number, a value in 0..0xffff is the codepoint itself; any
-other number is an unknown suite (`null`, level 0). When the method is
-absent, the reader falls back to `socket.getEphemeralKeyInfo()`: a string
+other number is an unknown suite (`null`, level 0). If the method is absent, throws, or returns null or undefined, the reader falls back to `socket.getEphemeralKeyInfo()`: a string
 `name` is mapped to the IANA codepoint, and `{ type: "DH", size }` maps to
 the RFC 7919 finite-field codepoint for that size. The name mapping covers
 the names observed on Node 26, including `X25519MLKEM768` to `0x11ec`,
@@ -255,7 +259,7 @@ therefore always reports `bindingVerified: false`.
 Consequences:
 
 - No session observed by this wrapper can set the binding latch. Unless
-  the host restores a binding pin written by some future implementation,
+  the host restores a binding pin from another integration,
   `bindingExpected` remains false and `BindingLost` cannot occur.
 - An attacker who strips only a future binding extension is
   indistinguishable from the current honest network.

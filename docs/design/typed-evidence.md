@@ -50,7 +50,10 @@ not as a produced event.
 ## Policy mapping
 
 All suite evidence resolves through the same registry level table. The
-differences are in learned-pin interaction and audit meaning:
+table assumes an authenticated peer and the same registry at verification
+and observation. Without authentication only the global checks run,
+followed by `Unauthenticated`. A binding token for a suite unknown to
+the observation registry does not count as a binding.
 
 | | `Bound` | `Unbound` | `Unobservable` |
 |---|---|---|---|
@@ -58,15 +61,14 @@ differences are in learned-pin interaction and audit meaning:
 | `SuiteUnknown` | Never | Emitted when no registry-known suite is available | Emitted |
 | Global floor | Applies | Applies | Applies |
 | Static pin | Applies | Applies | Applies; inability to observe cannot waive a host-configured floor |
-| Learned-pin findings (`SuiteWeakened`, `BindingLost`, post-expiry findings) | Applies when the session is weaker than learned evidence | Applies when measurable evidence is weaker than learned evidence | Never minted from unobservable evidence |
+| Learned-pin findings (`SuiteWeakened`, `BindingLost`, post-expiry findings) | None, even below the learned level | Below the learned level or missing a previously pinned binding | Never minted from unobservable evidence |
 | Learned-pin state | Can refresh, raise, pin binding, and update `last_suite` | Can refresh only according to the normal learned-pin rules | Neither read nor written |
 | Lazy expiry | Applies normally | Applies normally | Does not trigger or consume expiry |
 | Additional audit | Normal learned-pin events | Normal learned-pin events | `TransportUnobserved` marks host provenance |
 
 The distinction matters because `Unbound(None)` and `Unobservable` are
 different facts. `Unbound(None)` says a measurable transport reported no
-suite for this session; it is evidence and may produce learned-pin
-findings. `Unobservable` says the host could not measure the suite at
+suite for this session; it can produce findings but cannot create or refresh a pin. `Unobservable` says the host could not measure the suite at
 all; treating it as measured level 0 would fabricate
 `SuiteWeakened{pinned:N,actual:0}` against a peer. Under a strict
 `on_weakened` policy that fabrication could refuse an honest connection.
@@ -81,22 +83,15 @@ measurable peer evidence.
 
 ## Persistence and restore
 
-`PinStore::restore` is the deliberate trusted-storage exception. It can
-reload a record containing `binding: true` without a live
-`VerifiedBinding` because the record is state the store itself produced
-earlier. That exception applies only to persistence. Restore input must
-come from storage the host trusts; a forged or hostile store can mint or
-suppress audit events even though it cannot directly mint a verdict.
-The typed API governs live observations, not the trust boundary of the
-host's database.
+`PinStore::restore` and file snapshot loading accept persisted binding
+pins without a live `VerifiedBinding`. A forged level or binding flag can
+change later verdicts. A forged `last_suite` alone can only change the
+audit trail. Protect the snapshot and its directory.
 
 ## Port and vector status
 
-This is currently Rust implementation/API hardening ahead of the spec.
-Python, Go, and TypeScript retain the legacy fields and replay the same
-portable vectors. The shared vector format has an additive optional
-`"unobservable": true` marker; shared unobservable cases can become
-portable only after those ports implement the same evidence model.
-Until then the existing entries, the documented legacy translation rule,
-the Rust model check, and Rust-specific tests keep the typed behavior
-covered without making typed evidence a wire requirement.
+All four ports run the shared `"unobservable": true` cases in
+[the pin vectors](../../tests/vectors/pin.json) and differential traces.
+Python, Go and TypeScript use boolean fields. Rust uses separate
+session constructors and an authenticated peer token. These API choices
+do not change the wire format.
