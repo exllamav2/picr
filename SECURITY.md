@@ -6,7 +6,9 @@ PICR is early research software, not a supported production security
 product. This policy describes the December 2026 prototype state. The
 specification is still a draft, the libp2p integrations are prototypes,
 no independent outside security review has happened, and no upstream
-libp2p stack currently carries PICR offers. Do not deploy this as the
+libp2p stack currently carries PICR offers by default. The experimental
+Go Noise constructor adds carriage between participating peers. Do not
+deploy this as the
 only protection for production traffic.
 
 The implementation-current security model is documented in
@@ -75,8 +77,8 @@ than new vulnerabilities by themselves:
 - pin-storage tampering, non-monotone host clocks, endpoint compromise,
   traffic analysis, and cryptographic primitive breaks;
 - documented audit delivery limits, including loss when a bounded audit
-  queue is full or growth of the Rust prototype queue when a host never
-  drains it;
+  queue is full in the Go, Rust and JavaScript guards, and reliance on
+  host logging in Python;
 - the documented availability trade-off of learned-pin refusal, whether
   left at the default or further tightened by an operator;
 - vulnerabilities in upstream libp2p, TLS, QUIC, Node, Python, Go, or
@@ -90,13 +92,13 @@ The default pin policy refuses a live pinned-peer suite weakening
 (`on_weakened = Refuse`). Unknown-suite and binding-loss findings still
 log by default, and a measurement or migration deployment can explicitly
 opt back into log-only learned weakening with `on_weakened = Log`. Static
-pins and nonzero global floors always refuse.
+pins and global floors always refuse sessions below the applicable floor.
 
 The unknown-suite distinction matters. A suite value the transport
 reports, but the registry does not know, is measured level-0 evidence:
-against a live learned pin it can produce `SuiteWeakened` and can be
-refused when learned weakening is enforced. An unreported suite in the
-transport-unobservable sense is not a weakening measurement: the session
+against a live learned pin above level 0 it can produce `SuiteWeakened` and can be
+refused when learned weakening is enforced. A missing result on a measurable path has the same effect. When a
+transport class cannot report a suite, an authenticated session instead
 emits `SuiteUnknown` and `TransportUnobserved`, global floors and static
 pins still apply, but the learned record is neither read nor written, so
 it cannot produce `SuiteWeakened`, clear a binding latch, refresh a pin,
@@ -111,6 +113,11 @@ host must also persist pins, protect that storage, use a monotone clock,
 drain audit events, and ensure every enabled transport is actually
 observed; otherwise the effective protection is weaker than the API
 shape suggests.
+
+The snapshot CRC detects accidental damage. It provides no authenticity
+or rollback protection. Use a trusted directory and one writer per path.
+[Snapshot handling](docs/ADOPTION.md#file-backed-pin-persistence) covers
+links, load failures and recovery.
 
 ## Known dependency disclosure
 

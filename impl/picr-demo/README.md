@@ -131,7 +131,10 @@ learned floor.
 
 ## How to run
 
-```
+From the repository root, with Rust 1.88 or newer, Cargo and a C compiler,
+
+```sh
+cd impl
 cargo run -p picr-demo
 ```
 
@@ -145,7 +148,8 @@ Kyber1024 code.
   with a peer is weak, nothing distinguishes it from an honestly weak
   peer. Learned watermarks only work from the second contact onward,
   and an attacker who blocks a relationship longer than `max_age` can
-  wait a pin out. The audit trail detects this; it does not prevent it.
+  wait a pin out. Post-expiry audit is best effort. A capacity purge may already
+  have removed the expired record.
 - A live pinned-peer weakening is refused by default. Unknown-suite and
   binding-loss findings are logged unless their actions are tightened;
   additional pre-history enforcement comes from static pins or a dialer
@@ -162,8 +166,8 @@ Kyber1024 code.
   implementation behind snow's hfs support, wired in to have a real
   hybrid pattern rather than a simulated one. It is round 3 Kyber, not
   FIPS 203 ML-KEM, and the two are not wire compatible. A real
-  deployment would use X25519 plus ML-KEM-768 (as libp2p noiseHFS
-  does); snow 0.10.3 only ships a Kyber1024 KEM. PICR does not care
+  deployment would use X25519 plus ML-KEM-768 (as proposed for libp2p
+  noiseHFS); snow 0.10.3 only ships a Kyber1024 KEM. PICR does not care
   which KEM sits behind a suite id, so the demo's point is unaffected.
 - `Session` evidence is only as honest as the host and transport
   adapter that produce it. The demo reports the suite snow actually
