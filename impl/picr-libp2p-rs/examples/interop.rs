@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libp2p::core::UpgradeInfo;
 use libp2p::core::transport::TransportError;
@@ -409,27 +409,61 @@ fn load_or_create_key(path: Option<&str>) -> Result<identity::Keypair, String> {
     Ok(keypair)
 }
 
-#[cfg(unix)]
 fn write_file_atomic(path: &str, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let temporary = format!("{path}.tmp");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(bytes)?;
-    drop(file);
-    fs::rename(temporary, path)
-}
-
-#[cfg(not(unix))]
-fn write_file_atomic(path: &str, bytes: &[u8]) -> io::Result<()> {
-    let temporary = format!("{path}.tmp");
-    fs::write(&temporary, bytes)?;
-    fs::rename(temporary, path)
+    let target = FsPath::new(path);
+    let directory = target.parent().unwrap_or_else(|| FsPath::new("."));
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_owned());
+    for attempt in 0..100_u32 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let temporary = directory.join(format!(
+            ".{name}.tmp-{}-{stamp}-{attempt}",
+            std::process::id()
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+                drop(file);
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+        }
+        if let Err(error) = file.write_all(bytes).and_then(|_| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        drop(file);
+        return match fs::rename(&temporary, target) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                Err(error)
+            }
+        };
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary file",
+    ))
 }
 
 fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
@@ -441,16 +475,18 @@ fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("read pins {path}: {error}")),
     };
+    let mut saw_header = false;
     for (index, line) in text.lines().enumerate() {
         let line_number = index + 1;
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        if index == 0 {
+        if !saw_header {
             if line != "picr-pins-v1" {
                 return Err(format!("pins {path} has unsupported header {line:?}"));
             }
+            saw_header = true;
             continue;
         }
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -489,6 +525,9 @@ fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
                 "pins {path} line {line_number} was refused by the pin store"
             ));
         }
+    }
+    if !saw_header {
+        return Err(format!("pins {path} has no picr-pins-v1 header"));
     }
     Ok(())
 }
@@ -989,4 +1028,73 @@ fn quote(text: &str) -> String {
 fn print_json_line(line: String) {
     println!("{line}");
     let _ = io::stdout().flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = env::temp_dir().join(format!(
+            "picr-interop-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create test directory");
+        path
+    }
+
+    #[test]
+    fn restore_pins_requires_header() {
+        let handle = PicrHandle::new(PinPolicy::default()).expect("new handle");
+        let peer = PeerId::random();
+        for (index, body) in ["".to_owned(), "\n".to_owned(), format!("\n{peer} 3 0 1\n")]
+            .into_iter()
+            .enumerate()
+        {
+            let directory = test_dir(&format!("header{index}"));
+            let path = directory.join("pins");
+            fs::write(&path, body).expect("write pins fixture");
+            let path = path.to_string_lossy().into_owned();
+            assert!(
+                restore_pins(Some(&path), &handle).is_err(),
+                "accepted a pins file without a header: {path}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_uses_private_unique_temp() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = test_dir("atomic");
+        let path = directory.join("marker");
+        let fixed_temporary = directory.join("marker.tmp");
+        fs::write(&fixed_temporary, b"leftover").expect("write fixed temporary");
+        let mut permissions = fixed_temporary
+            .metadata()
+            .expect("temporary metadata")
+            .permissions();
+        permissions.set_mode(0o644);
+        fs::set_permissions(&fixed_temporary, permissions).expect("loosen temporary mode");
+
+        let path_string = path.to_string_lossy().into_owned();
+        write_file_atomic(&path_string, b"sample").expect("atomic write");
+        assert_eq!(
+            fs::metadata(&path)
+                .expect("marker metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::read(&fixed_temporary).expect("fixed temporary contents"),
+            b"leftover",
+            "atomic write reused the fixed temporary sibling"
+        );
+    }
 }
