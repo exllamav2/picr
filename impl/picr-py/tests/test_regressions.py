@@ -3,6 +3,7 @@
 Test names mirror the Rust originals so the mapping is easy to audit.
 """
 
+from copy import copy
 import sys
 import unittest
 from dataclasses import FrozenInstanceError
@@ -980,6 +981,15 @@ class PinStoreTests(unittest.TestCase):
         assert_frozen(returned)
         assert_frozen(snapshot(store)["peer"])
         self.assertEqual(store.pin("peer", 0), want)
+
+    def test_shallow_copy_shares_purge_bound(self) -> None:
+        store = new_store(policy(capacity=1, max_age=1))
+        alias = copy(store)
+        self.assertTrue(alias.restore("old", Pin(3, False, 1), 1))
+        out = store.observe("new", session(2, HYBRID5, True, False), registry())
+        self.assertIn(picr.Expired(level=3, binding=False), kinds(out))
+        self.assertIsNotNone(alias.pin("new", 2))
+        self.assertEqual(len(store), 1)
 
     def test_purge_bound_covers_restored_stale_record(self) -> None:
         reg = registry()

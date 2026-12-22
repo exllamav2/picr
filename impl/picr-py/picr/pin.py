@@ -452,9 +452,16 @@ def _flag(
     )
 
 
+class _PinRecords(Dict[K, Pin]):
+    """Keep the purge bound with the records shared by shallow copies."""
+
+    no_stale_before: Time = U64_MAX
+
+
 class PinStore(Generic[K]):
     """Per-peer learned-floor store. K is whatever identity the
-    transport authenticates (in libp2p, the peer ID)."""
+    transport authenticates (in libp2p, the peer ID). Shallow copies
+    share state and must use the same lock."""
 
     def __init__(self, policy: PinPolicy) -> None:
         if not isinstance(policy, PinPolicy):
@@ -464,9 +471,8 @@ class PinStore(Generic[K]):
         copied = replace(policy)
         copied.validate()
         self._policy = copied
-        self._pins: Dict[K, Pin] = {}
+        self._pins = _PinRecords[K]()
         self._static_pins: Dict[K, int] = {}
-        self._no_stale_before = U64_MAX
 
     def policy(self) -> PinPolicy:
         return replace(self._policy)
@@ -616,8 +622,8 @@ class PinStore(Generic[K]):
                 last_refreshed=now,
                 last_suite=s.suite,
             )
-            self._no_stale_before = min(
-                self._no_stale_before, _stale_at(self._policy, fresh)
+            self._pins.no_stale_before = min(
+                self._pins.no_stale_before, _stale_at(self._policy, fresh)
             )
             self._pins[peer] = fresh
 
@@ -647,7 +653,7 @@ class PinStore(Generic[K]):
     def _purge(self, now: Time, events: List[AuditEvent[K]]) -> int:
         """Remove every stale record. Returns how many were removed.
 
-        _no_stale_before is a lower bound on the earliest time any
+        no_stale_before is a lower bound on the earliest time any
         record can be stale, so the scan is skipped while now is below
         it. The bound is conservative: inserts and restores only lower
         it, and refreshes and removals (resets, purges, records replaced
@@ -655,7 +661,7 @@ class PinStore(Generic[K]):
         it. It may therefore cause a scan that finds nothing, but must
         never skip a scan that would find a stale record.
         """
-        if now < self._no_stale_before:
+        if now < self._pins.no_stale_before:
             return 0
         stale: List[Tuple[K, Pin]] = []
         next_stale = U64_MAX
@@ -671,7 +677,7 @@ class PinStore(Generic[K]):
                 )
             )
             del self._pins[peer]
-        self._no_stale_before = next_stale
+        self._pins.no_stale_before = next_stale
         return len(stale)
 
     def reset(self, peer: K, now: Time) -> Optional[AuditEvent[K]]:
@@ -750,8 +756,8 @@ class PinStore(Generic[K]):
             and len(self._pins) >= self._policy.capacity
         ):
             return False
-        self._no_stale_before = min(
-            self._no_stale_before, _stale_at(self._policy, pin)
+        self._pins.no_stale_before = min(
+            self._pins.no_stale_before, _stale_at(self._policy, pin)
         )
         self._pins[peer] = pin
         return True

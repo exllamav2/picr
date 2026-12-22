@@ -384,3 +384,19 @@ func TestUnobservableDiscardsInconsistentClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreValueCopySharesPurgeBound(t *testing.T) {
+	store, err := NewPinStore[string](regressionPolicy(1, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := *store
+	if !alias.Restore("old", Pin{Level: 3, LastRefreshed: 1}, 1) {
+		t.Fatal("restore")
+	}
+	session := regressionSession(2, suitePointer(GroupX25519MLKEM768), true, false)
+	out := store.Observe("new", session, StandardRegistry())
+	if _, ok := alias.Pin("new", 2); !ok || store.Len() != 1 {
+		t.Fatalf("stale peer blocked insertion: events=%+v pins=%+v", out.Events, store.Pins())
+	}
+}
