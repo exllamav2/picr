@@ -500,10 +500,10 @@ type pinStepJSON struct {
 }
 
 type pinCaseJSON struct {
-	Name       string           `json:"name"`
-	Policy     pinPolicyJSON    `json:"policy"`
-	StaticPins map[string]uint8 `json:"static_pins"`
-	Steps      []pinStepJSON    `json:"steps"`
+	Name       string            `json:"name"`
+	Policy     pinPolicyJSON     `json:"policy"`
+	StaticPins map[string]*uint8 `json:"static_pins"`
+	Steps      []pinStepJSON     `json:"steps"`
 }
 
 type pinVectorFile struct {
@@ -855,7 +855,10 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 		t.Fatalf("invalid policy: %v", err)
 	}
 	for peer, level := range vector.StaticPins {
-		if err := store.SetStaticPin(peer, level); err != nil {
+		if level == nil {
+			t.Fatalf("static pin for %q has a null level", peer)
+		}
+		if err := store.SetStaticPin(peer, *level); err != nil {
 			t.Fatalf("invalid static pin for %q: %v", peer, err)
 		}
 	}
