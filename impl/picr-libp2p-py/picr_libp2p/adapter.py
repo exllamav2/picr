@@ -63,6 +63,7 @@ from typing import Any, Optional, Tuple
 
 import picr
 from picr import Offer, Outcome, Role, Verdict
+from picr._validation import require_bool
 
 from .guard import DowngradeGuard
 from .quic import check_repeat_install as check_quic_repeat_install
@@ -460,6 +461,7 @@ def install(
     repeat install() with a different guard raises ValueError before the
     network is changed, since the QUIC hook can only enforce one guard.
     """
+    require_bool("require_group_capture", require_group_capture)
     from libp2p.network.swarm import Swarm
 
     if not isinstance(network, Swarm):

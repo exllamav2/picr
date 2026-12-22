@@ -35,6 +35,7 @@ import weakref
 from typing import Any, Optional
 
 from picr import Outcome, Verdict
+from picr._validation import require_bool
 
 from .guard import DowngradeGuard
 
@@ -227,6 +228,7 @@ def observe_connection(
     enforce_connection passes True only with require_group_capture and
     the capture installed for this handshake.
     """
+    require_bool("group_capture", group_capture)
     authenticated_peer = verified_remote_peer_id(connection)
     peer = authenticated_peer
     if peer is None:
@@ -269,6 +271,7 @@ async def enforce_connection(
     by the default policy. Without it (the default) both are accepted as
     unobservable (spec rule 8); the second case is logged as a warning.
     """
+    require_bool("require_group_capture", require_group_capture)
     peer = remote_peer_id(connection)
     peer_str = str(peer) if peer is not None else "unknown"
     try:
@@ -492,6 +495,7 @@ def install_add_conn_hook(
 
     Returns the number of registered transports that look like QUIC.
     """
+    require_bool("require_group_capture", require_group_capture)
     check_repeat_install(network, guard)
     quic_transports = _registered_quic_transports(network)
     if quic_transports or _aioquic_importable():

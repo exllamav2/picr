@@ -644,6 +644,30 @@ class QuicObservationTest(unittest.TestCase):
             run(scenario())
         self.assertTrue(conn.closed)
 
+    def test_install_require_group_capture_is_genuine_bool(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        network.upgrader = object()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            with self.assertRaises(TypeError):
+                adapter_module.install(
+                    network, guard, require_group_capture="false"
+                )
+
+    def test_enforce_require_group_capture_is_genuine_bool(self) -> None:
+        conn = FakeQuicConnection()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with self.assertRaises(TypeError):
+            run(
+                enforce_connection(
+                    conn,
+                    guard,
+                    DowngradeRefused,
+                    require_group_capture=1,
+                )
+            )
+
     def test_unrecognised_quic_type_warns_once_and_passes_by_default(
         self,
     ) -> None:

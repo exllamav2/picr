@@ -21,10 +21,11 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
 import picr
-from picr._validation import require_u64
+from picr._validation import require_bool, require_u64
 from picr import (
     AuditEvent,
     Offer,
@@ -48,21 +49,28 @@ from picr import (
 # None means the suite is reported per session as tls_group. A protocol
 # id absent from the map is an unknown suite, level 0, which the store
 # reports as SuiteUnknown.
-DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = {
-    # X25519 only.
-    "/noise": group.X25519,
-    # X25519 plus ML-KEM-768 (Noise XXhfs). 0.1.0 is the only id the spec
-    # draft names. The 0.2.0 and identity-bound 0.3.0 implementation draft
-    # ids are deliberately absent: they still authenticate identity where
-    # the transport does so, but receive no suite credit until they settle.
-    "/noise-mlkem768-hfs/0.1.0": group.X25519_MLKEM768,
-    # The suite is the negotiated TLS group, supplied per session.
-    "/tls/1.0.0": None,
-    # QUIC runs TLS 1.3 inside the transport. The suite is likewise the
-    # negotiated TLS group, supplied per session.
-    "/quic-v1": None,
-    "/quic": None,
-}
+DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
+    {
+        # X25519 only.
+        "/noise": group.X25519,
+        # X25519 plus ML-KEM-768 (Noise XXhfs). 0.1.0 is the only id the spec
+        # draft names. The 0.2.0 and identity-bound 0.3.0 implementation draft
+        # ids are deliberately absent: they still authenticate identity where
+        # the transport does so, but receive no suite credit until they settle.
+        "/noise-mlkem768-hfs/0.1.0": group.X25519_MLKEM768,
+        # The suite is the negotiated TLS group, supplied per session.
+        "/tls/1.0.0": None,
+        # QUIC runs TLS 1.3 inside the transport. The suite is likewise the
+        # negotiated TLS group, supplied per session.
+        "/quic-v1": None,
+        "/quic": None,
+    }
+)
+
+
+def _require_peer_id(peer_id: object) -> None:
+    if not isinstance(peer_id, str):
+        raise TypeError(f"peer_id must be a str, got {type(peer_id).__name__}")
 
 
 @dataclass(frozen=True)
@@ -147,8 +155,18 @@ class DowngradeGuard:
         protocol_suites: Optional[Mapping[str, Optional[SuiteId]]] = None,
         clock: Optional[Callable[[], int]] = None,
     ) -> None:
-        self.registry = registry or SuiteRegistry.standard()
-        self.store: PinStore[str] = PinStore(policy or PinPolicy())
+        if registry is not None and not isinstance(registry, SuiteRegistry):
+            raise TypeError(
+                f"registry must be a SuiteRegistry, got {type(registry).__name__}"
+            )
+        if clock is not None and not callable(clock):
+            raise TypeError(f"clock must be callable, got {type(clock).__name__}")
+        self.registry = (
+            SuiteRegistry.standard() if registry is None else registry
+        )
+        self.store: PinStore[str] = PinStore(
+            PinPolicy() if policy is None else policy
+        )
         self.protocol_suites: Dict[str, Optional[SuiteId]] = dict(
             DEFAULT_PROTOCOL_SUITES if protocol_suites is None else protocol_suites
         )
@@ -156,7 +174,9 @@ class DowngradeGuard:
         # clock within this process, like the Rust, Go and JS guards.
         # It cannot keep time monotonic across restarts; a host that
         # persists pins must supply a clock that does (spec section 7.6).
-        self._clock: Callable[[], int] = clock or _monotonic_wall_clock()
+        self._clock: Callable[[], int] = (
+            _monotonic_wall_clock() if clock is None else clock
+        )
         # Guards the pin store, the counters and the last time applied to
         # the store. PinStore itself is not synchronized, so every store
         # call made by this class holds it.
@@ -185,6 +205,7 @@ class DowngradeGuard:
         self, peer_id: str, now: Optional[int] = None
     ) -> DialAdvice:
         """Query the store before dialling (spec section 7.4)."""
+        _require_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -292,6 +313,11 @@ class DowngradeGuard:
         caller must process the events and close the connection on
         Verdict.Refuse.
         """
+        _require_peer_id(peer_id)
+        require_bool("authenticated", authenticated)
+        require_bool("binding_verified", binding_verified)
+        require_bool("group_capture", group_capture)
+        require_bool("group_reported", group_reported)
         sampled = self._clock() if now is None else now
         # A per-session protocol (/tls/1.0.0, QUIC) whose negotiated group
         # cannot be reported at all is unobservable: the transport cannot
@@ -330,7 +356,7 @@ class DowngradeGuard:
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""
         with self._lock:
-            return self._stats
+            return replace(self._stats)
 
     def _record_stats(self, outcome: Outcome[str]) -> None:
         session_field = (
@@ -365,6 +391,7 @@ class DowngradeGuard:
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
+        _require_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -373,6 +400,7 @@ class DowngradeGuard:
     def set_static_pin(self, peer_id: str, level: int) -> None:
         """Operator configuration: this peer must always run at least
         `level`. A violation always refuses."""
+        _require_peer_id(peer_id)
         with self._lock:
             self.store.set_static_pin(peer_id, level)
 
@@ -383,6 +411,7 @@ class DowngradeGuard:
         Static pins are configuration and are left alone. Returns the
         Reset audit event, or None when there was no record; the host
         should persist it like the events in an observe outcome."""
+        _require_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -395,6 +424,7 @@ class DowngradeGuard:
 
     def restore_pin(self, peer_id: str, pin: Pin, now: Optional[int] = None) -> bool:
         """Load a persisted pin (spec section 7.5)."""
+        _require_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)

@@ -16,7 +16,12 @@ sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
 
 import picr
-from picr_libp2p import DialAdvice, DowngradeGuard, GuardStats
+from picr_libp2p import (
+    DEFAULT_PROTOCOL_SUITES,
+    DialAdvice,
+    DowngradeGuard,
+    GuardStats,
+)
 
 HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
@@ -761,6 +766,77 @@ class GuardTest(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             snapshot.accepted = 999
         self.assertEqual(guard.stats(), GuardStats(accepted=1))
+
+    def test_stats_snapshots_are_detached(self) -> None:
+        guard = self.make_guard()
+        first = vars(guard.stats())
+        first.pop("accepted")
+        first["refused"] = "not an int"
+
+        self.assertEqual(vars(guard.stats()).get("accepted"), 0)
+        guard.after_handshake("peer-stats-detached", HYBRID, True, False, now=T0)
+        self.assertEqual(guard.stats(), GuardStats(accepted=1))
+
+    def test_default_protocol_suites_cannot_be_mutated(self) -> None:
+        with self.assertRaises(TypeError):
+            DEFAULT_PROTOCOL_SUITES["/noise"] = X25519_MLKEM768  # type: ignore[index]
+        self.assertEqual(DowngradeGuard().suite_for("/noise"), X25519)
+
+    def test_after_handshake_flags_are_genuine_bools(self) -> None:
+        for field, kwargs in (
+            ("authenticated", {}),
+            ("binding_verified", {}),
+            ("group_capture", {"group_capture": "false"}),
+            ("group_reported", {"group_reported": 1}),
+        ):
+            with self.subTest(field=field):
+                args = ["peer-flag", TLS, True, False]
+                if field == "authenticated":
+                    args[2] = "true"
+                elif field == "binding_verified":
+                    args[3] = "false"
+                with self.assertRaises(TypeError):
+                    DowngradeGuard().after_handshake(*args, **kwargs)
+
+    def test_constructor_uses_none_not_truthiness_for_defaults(self) -> None:
+        for policy in (False, 0, "", {}, []):
+            with self.subTest(policy=policy), self.assertRaises(TypeError):
+                DowngradeGuard(policy=policy)
+
+        empty = DowngradeGuard(protocol_suites={})
+        self.assertIsNone(empty.suite_for("/noise"))
+
+        class QuietClock:
+            def __bool__(self) -> bool:
+                return False
+
+            def __call__(self) -> int:
+                return T0
+
+        clock = QuietClock()
+        guard = DowngradeGuard(clock=clock)
+        guard.after_handshake("peer-quiet-clock", NOISE, True, False)
+        self.assertEqual(guard.stats().accepted, 1)
+
+        with self.assertRaises(TypeError):
+            DowngradeGuard(registry=False)
+        with self.assertRaises(TypeError):
+            DowngradeGuard(clock=0)
+
+    def test_peer_ids_are_text_at_guard_boundaries(self) -> None:
+        guard = self.make_guard()
+        pin = picr.Pin(3, False, T0)
+        for call in (
+            lambda: guard.set_static_pin(b"peer", 3),
+            lambda: guard.restore_pin(b"peer", pin, now=T0),
+            lambda: guard.after_handshake(b"peer", HYBRID, True, False, now=T0),
+            lambda: guard.before_dial(b"peer", now=T0),
+            lambda: guard.pin(b"peer", now=T0),
+            lambda: guard.reset(b"peer", now=T0),
+        ):
+            with self.subTest(call=call):
+                with self.assertRaises(TypeError):
+                    call()
 
     def test_pin_round_trip(self) -> None:
         guard = self.make_guard()
