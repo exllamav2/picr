@@ -92,47 +92,47 @@ export function newOffer(minPqLevel: number, suites: readonly SuiteId[]): Offer 
   };
 }
 
-export function validateOffer(offer: Offer): void {
+// Shared internally by validation, encoding and negotiation. Never read a
+// caller's version, floor or suite a second time after checking it.
+export function checkedOffer(offer: Offer): Offer {
   requireObject("offer", offer);
-  requireU16("picrVersion", offer.picrVersion);
-  requireU8("minPqLevel", offer.minPqLevel);
-  if (offer.picrVersion !== PICR_VERSION) {
-    throw new OfferUnsupportedVersionError(offer.picrVersion);
+  const { picrVersion, minPqLevel, suites } = offer;
+  requireU16("picrVersion", picrVersion);
+  requireU8("minPqLevel", minPqLevel);
+  if (picrVersion !== PICR_VERSION) {
+    throw new OfferUnsupportedVersionError(picrVersion);
   }
-  if (offer.minPqLevel > MAX_PQ_LEVEL) {
-    throw new OfferMinPqLevelOutOfRangeError(offer.minPqLevel);
+  if (minPqLevel > MAX_PQ_LEVEL) {
+    throw new OfferMinPqLevelOutOfRangeError(minPqLevel);
   }
-  if (!Array.isArray(offer.suites)) {
+  if (!Array.isArray(suites)) {
     throw new TypeError("suites must be an array");
   }
-  if (offer.suites.length === 0) {
+  const count = suites.length;
+  if (count === 0) {
     throw new OfferNoSuitesError();
   }
-  if (offer.suites.length > MAX_SUITES) {
-    throw new OfferTooManySuitesError(offer.suites.length);
+  if (count > MAX_SUITES) {
+    throw new OfferTooManySuitesError(count);
   }
   const seen = new Set<SuiteId>();
-  for (let index = 0; index < offer.suites.length; index++) {
-    const suite = offer.suites[index];
+  for (let index = 0; index < count; index++) {
+    const suite = suites[index];
     requireU16(`suites[${index}]`, suite);
     if (seen.has(suite)) {
       throw new OfferDuplicateSuiteError(suite);
     }
     seen.add(suite);
   }
+  return { picrVersion, minPqLevel, suites: [...seen] };
+}
+
+export function validateOffer(offer: Offer): void {
+  checkedOffer(offer);
 }
 
 export function encodeOffer(offer: Offer): Uint8Array {
-  requireObject("offer", offer);
-  // Snapshot every caller field once so a getter cannot return one
-  // value to validateOffer and a different value to the encoder.
-  const suites = offer.suites;
-  const snapshot: Offer = {
-    picrVersion: offer.picrVersion,
-    minPqLevel: offer.minPqLevel,
-    suites: Array.isArray(suites) ? [...suites] : suites,
-  };
-  validateOffer(snapshot);
+  const snapshot = checkedOffer(offer);
   const out = new Uint8Array(4 + 2 * snapshot.suites.length);
   out[0] = snapshot.picrVersion >>> 8;
   out[1] = snapshot.picrVersion & 0xff;

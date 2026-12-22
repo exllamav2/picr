@@ -157,6 +157,22 @@ class RegistryTests(unittest.TestCase):
 
 
 class OfferTests(unittest.TestCase):
+    def test_encode_and_verify_use_the_exact_suite_order_validated(self) -> None:
+        class ChangingOrder(list):
+            reads = 0
+
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__() if self.reads == 1 else reversed(self)
+
+        regular = Offer.new(0, [HYBRID3, CLASSICAL])
+        with self.subTest("encode"):
+            local = Offer(2, 0, ChangingOrder(regular.suites))
+            self.assertEqual(local.encode(), regular.encode())
+        with self.subTest("verify"):
+            local = Offer(2, 0, ChangingOrder(regular.suites))
+            self.assertEqual(picr.verify(local, regular, HYBRID3, registry()), HYBRID3)
+
     def test_oversized_offer_length_truncation_is_gone(self) -> None:
         offer = Offer.new(0, list(range(65)))
         with self.assertRaises(picr.TooManySuites) as cm:

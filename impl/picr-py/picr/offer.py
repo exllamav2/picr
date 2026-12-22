@@ -92,13 +92,12 @@ class Offer:
     def encode(self) -> bytes:
         """Encode. Fails instead of truncating when the offer is outside
         the valid domain."""
-        self.validate()
+        checked = self._validated_copy()
         out = bytearray()
-        out += self.picr_version.to_bytes(2, "big")
-        out.append(self.min_pq_level)
-        # validate() bounds the count to MAX_SUITES, which fits in u8.
-        out.append(len(self.suites))
-        for s in self.suites:
+        out += checked.picr_version.to_bytes(2, "big")
+        out.append(checked.min_pq_level)
+        out.append(len(checked.suites))
+        for s in checked.suites:
             out += s.to_bytes(2, "big")
         return bytes(out)
 
@@ -135,22 +134,32 @@ class Offer:
         simply never match (spec v0.2 section 5). Values outside the
         fixed width integer domains Rust uses are type errors or value
         errors before the structural checks."""
-        require_u16("picr_version", self.picr_version)
-        require_u8("min_pq_level", self.min_pq_level)
-        if self.picr_version != PICR_VERSION:
-            raise UnsupportedVersion(self.picr_version)
-        if self.min_pq_level > MAX_PQ_LEVEL:
-            raise MinPqLevelOutOfRange(self.min_pq_level)
-        if not self.suites:
+        self._validated_copy()
+
+    def _validated_copy(self) -> "Offer":
+        """Keep the exact fields checked, including preference order."""
+        version, floor, suites = self.picr_version, self.min_pq_level, self.suites
+        require_u16("picr_version", version)
+        require_u8("min_pq_level", floor)
+        if version != PICR_VERSION:
+            raise UnsupportedVersion(version)
+        if floor > MAX_PQ_LEVEL:
+            raise MinPqLevelOutOfRange(floor)
+        count = len(suites)
+        if count == 0:
             raise NoSuites()
-        if len(self.suites) > MAX_SUITES:
-            raise TooManySuites(len(self.suites))
+        if count > MAX_SUITES:
+            raise TooManySuites(count)
         seen = set()
-        for index, s in enumerate(self.suites):
-            require_u16(f"suites[{index}]", s)
-            if s in seen:
-                raise DuplicateSuite(s)
-            seen.add(s)
+        checked = []
+        for index in range(count):
+            suite = suites[index]
+            require_u16(f"suites[{index}]", suite)
+            if suite in seen:
+                raise DuplicateSuite(suite)
+            seen.add(suite)
+            checked.append(suite)
+        return Offer(version, floor, checked)
 
 
 class _Reader:

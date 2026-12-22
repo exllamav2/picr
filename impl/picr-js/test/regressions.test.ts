@@ -334,3 +334,19 @@ test("registry stores the level it validated", () => {
   assert.equal(reg.pqLevel(CLASSICAL), 0);
   assert.equal(reads, 1);
 });
+
+test("verify applies each offer's validated floor and suite order", () => {
+  const registry = standardRegistry();
+  const offered = newOffer(0, [CLASSICAL, HYBRID3]);
+  for (const role of [Role.Initiator, Role.Responder]) {
+    let reads = 0;
+    const local = { ...offered, get minPqLevel() { return ++reads <= 2 ? 3 : 0; } };
+    assert.equal(verifyAs(role, local, offered, HYBRID3, registry), HYBRID3);
+    assert.equal(reads, 1);
+  }
+  let reads = 0;
+  const suites = [HYBRID3, CLASSICAL];
+  Object.defineProperty(suites, 0, { get() { return ++reads === 1 ? HYBRID3 : CLASSICAL; } });
+  assert.equal(verify(newOffer(0, [HYBRID3, CLASSICAL]), { ...offered, suites }, HYBRID3, registry), HYBRID3);
+  assert.equal(reads, 1);
+});
