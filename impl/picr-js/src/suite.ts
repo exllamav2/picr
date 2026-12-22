@@ -69,13 +69,17 @@ function copyInfo(info: SuiteInfo): SuiteInfo {
   return { pqLevel: info.pqLevel, hybrid: info.hybrid };
 }
 
-function validateEntry(entry: SuiteEntry, index: number): void {
-  requireU16(`suites[${index}].id`, entry?.id);
-  if (entry.info === null || typeof entry.info !== "object") {
+function checkedEntry(entry: SuiteEntry, index: number): SuiteEntry {
+  const id = entry?.id;
+  requireU16(`suites[${index}].id`, id);
+  const input = entry.info;
+  if (input === null || typeof input !== "object") {
     throw new TypeError(`suites[${index}].info must be a SuiteInfo object`);
   }
-  requireU8(`suites[${index}].info.pqLevel`, entry.info.pqLevel);
-  requireBool(`suites[${index}].info.hybrid`, entry.info.hybrid);
+  const info = copyInfo(input);
+  requireU8(`suites[${index}].info.pqLevel`, info.pqLevel);
+  requireBool(`suites[${index}].info.hybrid`, info.hybrid);
+  return Object.freeze({ id, info: Object.freeze(info) });
 }
 
 export class SuiteRegistry {
@@ -85,22 +89,20 @@ export class SuiteRegistry {
     if (!Array.isArray(suites)) {
       throw new TypeError("suites must be an array");
     }
-    const entries = Array.from(suites, (entry) => ({ id: entry?.id, info: entry?.info }));
-    for (let index = 0; index < entries.length; index++) {
-      const entry = entries[index];
-      validateEntry(entry as SuiteEntry, index);
-      for (let prior = 0; prior < index; prior++) {
-        if (entries[prior].id === entry.id) {
-          throw new RegistryDuplicateSuiteError(entry.id as number);
-        }
+    const entries: SuiteEntry[] = [];
+    const ids = new Set<SuiteId>();
+    for (const suite of suites) {
+      const entry = checkedEntry(suite, entries.length);
+      if (ids.has(entry.id)) {
+        throw new RegistryDuplicateSuiteError(entry.id);
       }
-      if ((entry.info as SuiteInfo).pqLevel > MAX_PQ_LEVEL) {
-        throw new RegistryLevelAboveMaxError(entry.id as number, (entry.info as SuiteInfo).pqLevel);
+      if (entry.info.pqLevel > MAX_PQ_LEVEL) {
+        throw new RegistryLevelAboveMaxError(entry.id, entry.info.pqLevel);
       }
+      ids.add(entry.id);
+      entries.push(entry);
     }
-    this.#suites = Object.freeze(
-      entries.map((entry) => Object.freeze({ id: entry.id as number, info: Object.freeze(copyInfo(entry.info as SuiteInfo)) })),
-    );
+    this.#suites = Object.freeze(entries);
   }
 
   get(suite: SuiteId): SuiteInfo | undefined {

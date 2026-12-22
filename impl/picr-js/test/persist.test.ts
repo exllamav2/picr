@@ -494,3 +494,13 @@ test("concurrent save and load never observes a torn snapshot", async (t) => {
   }
   requireNoTempFiles(dir);
 });
+
+test("loading uses one policy for the capacity check and the restored store", (t) => {
+  const target = path.join(tempDir(t), "pins");
+  savePinStore(target, seedStore(1n, 2n));
+  let reads = 0;
+  const policy = { ...defaultPinPolicy(), get capacity() { return ++reads <= 2 ? 1 : 2; } };
+  assert.throws(() => loadPinStore(target, policy, 2n),
+    (e: unknown) => e instanceof PinSnapshotCorruptError && e.reason === "count_over_capacity");
+  assert.equal(reads, 1);
+});

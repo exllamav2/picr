@@ -28,6 +28,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { crc32 } from "node:zlib";
 
+import { copyPolicy } from "./inputs.ts";
 import { PinStore, validatePinPolicy } from "./pin.ts";
 import type { Pin, PinPolicy, Time } from "./pin.ts";
 import { MAX_PQ_LEVEL } from "./suite.ts";
@@ -489,7 +490,8 @@ export function loadPinStoreWithReport(
   now: Time,
 ): PinStoreLoadReport {
   requireString("path", targetPath);
-  validatePinPolicy(policy);
+  const fixedPolicy = copyPolicy(policy);
+  validatePinPolicy(fixedPolicy);
   requireU64("now", now);
   let input: Buffer;
   try {
@@ -503,7 +505,7 @@ export function loadPinStoreWithReport(
 
   let decoded: DecodedSnapshot;
   try {
-    decoded = decodeSnapshot(input, now, policy.capacity);
+    decoded = decodeSnapshot(input, now, fixedPolicy.capacity);
   } catch (error) {
     if (error instanceof ValidationFailure) {
       if (error.version !== null) {
@@ -514,7 +516,7 @@ export function loadPinStoreWithReport(
     throw error;
   }
 
-  const store = new PinStore(policy);
+  const store = new PinStore(fixedPolicy);
   for (const [peer, pin] of decoded.records) {
     if (!store.restore(peer, pin, now)) {
       throw new PinSnapshotCorruptError(targetPath, "validated snapshot record was rejected");

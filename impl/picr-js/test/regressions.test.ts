@@ -305,3 +305,32 @@ test("unobservable session cannot claim a suite or binding", () => {
   };
   assert.ok(thrown(() => store.observe("peer", withBinding, registry)) instanceof TypeError);
 });
+
+test("a non-enumerable policy field still refuses learned weakening", () => {
+  const policy = defaultPinPolicy();
+  Object.defineProperty(policy, "onWeakened", { enumerable: false });
+  const store = new PinStore(policy);
+  const reg = standardRegistry();
+  store.observe("peer", session(1n, HYBRID3, true, false), reg);
+  assert.equal(store.observe("peer", session(2n, CLASSICAL, true, false), reg).verdict, Verdict.Refuse);
+  assert.deepEqual(store.policy(), defaultPinPolicy());
+});
+
+test("restore keeps the same pin it checked", () => {
+  const store = new PinStore(defaultPinPolicy());
+  let reads = 0;
+  assert.equal(store.restore("peer", {
+    get level() { return ++reads <= 3 ? 3 : 0; },
+    binding: false, lastRefreshed: 1n,
+  }, 1n), true);
+  assert.equal(store.requiredPqLevel("peer", 1n), 3);
+  assert.equal(reads, 1);
+});
+
+test("registry stores the level it validated", () => {
+  let reads = 0;
+  const info = { get pqLevel() { return ++reads <= 2 ? 0 : 6; }, hybrid: false };
+  const reg = new SuiteRegistry([{ id: CLASSICAL, info }]);
+  assert.equal(reg.pqLevel(CLASSICAL), 0);
+  assert.equal(reads, 1);
+});
