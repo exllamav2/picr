@@ -64,9 +64,7 @@ async def _await_trio_close(close_awaitable: Any) -> None:
                 await close_awaitable
             if timeout_scope.cancelled_caught:
                 logger.warning("best-effort connection close timed out")
-    except trio.Cancelled:
-        raise
-    except BaseException as error:
+    except Exception as error:
         _log_close_failure(error)
 
 
@@ -92,7 +90,7 @@ async def _await_asyncio_close(close_awaitable: Any) -> None:
             close_task.result()
         except asyncio.CancelledError:
             logger.warning("best-effort connection close did not complete")
-        except BaseException as error:
+        except Exception as error:
             _log_close_failure(error)
     else:
         logger.warning("best-effort connection close timed out")

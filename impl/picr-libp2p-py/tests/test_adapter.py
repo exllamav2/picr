@@ -6,6 +6,7 @@ certificate are skipped when libp2p cannot be imported."""
 import asyncio
 import sys
 import time
+import typing
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -651,6 +652,12 @@ class AdapterTest(unittest.TestCase):
         pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertFalse(pin.binding)
+
+    def test_authenticating_annotation_is_typed(self) -> None:
+        hints = typing.get_type_hints(GuardedUpgrader.__init__)
+        self.assertEqual(
+            hints["authenticating"], typing.Optional[frozenset[str]]
+        )
 
     def test_other_attrs_forwarded(self) -> None:
         conn = FakeSecureConn(NOISE, "peer-fwd")

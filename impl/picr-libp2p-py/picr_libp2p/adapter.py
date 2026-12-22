@@ -151,7 +151,7 @@ class GuardedUpgrader:
         upgrader: Any,
         guard: DowngradeGuard,
         *,
-        authenticating: Optional[frozenset] = None,
+        authenticating: Optional[frozenset[str]] = None,
     ) -> None:
         self._upgrader = upgrader
         self.guard = guard
