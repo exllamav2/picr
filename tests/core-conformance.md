@@ -115,6 +115,7 @@ an inconsistent unobservable session or discarding its claims.
 | Policy and Static errors | `pin_policy_validation_reports_each_config_error`, `set_static_pin_rejects_level_above_max` | `TestPinPolicyConfigErrorsCarryPayloads`, `TestTypedErrorsWorkWithErrorsIsAndAs` | `pin policy validates actions, integer domains, and semantic bounds`, `pin store copies policy and validates static pins` | `test_pin_policy_validation_reports_each_config_error`, `test_set_static_pin_rejects_level_above_max` |
 | Unobservable with claims | `Session::unobservable` excludes those arguments. `json_pin_unobservable_marker_rejects_suite` and `json_pin_unobservable_marker_rejects_binding` test the input adapter | `TestUnobservableDiscardsInconsistentClaims` | `unobservable session cannot claim a suite or binding` | `test_unobservable_session_rejects_suite_or_binding_claim`, `test_observe_does_not_use_a_mutated_unobservable_claim` |
 | Expiry bound after restore and purge | `purge_bound_covers_restored_stale_record`, `purge_bound_is_recomputed_after_a_purge` | `TestPurgeBoundCoversRestoredStaleRecord`, `TestPurgeBoundIsRecomputedAfterPurge` | `purge bound covers restored stale record`, `purge bound is recomputed after purge` | `test_purge_bound_covers_restored_stale_record`, `test_purge_bound_is_recomputed_after_a_purge` |
+| §7.5 · pin values exchanged with callers do not alias the learned record | `pin_restore_getter_and_iter_do_not_alias_store_state` | `TestPinLastSuiteAlias` | `pin restore getter and exports copy state` | `test_frozen_pin_dicts_do_not_alias_store_state` |
 
 ### §7.2 · observations
 
@@ -158,6 +159,18 @@ For a host claiming verified binding with an absent or unknown suite,
 Rust cannot construct the claimed verification token through its
 normal API. The raw audit flag can differ on this malformed host input.
 All four treat it as unbound for decisions and learning.
+
+Rust also checks the operation tree against an independent state model
+in [model_check.rs](../impl/picr-core/tests/model_check.rs).
+`exhaustive_pin_store_default_depths` covers seven scenarios including
+Log and Refuse on weakening, a static pin, and stores of capacity one
+and two. `exhaustive_pin_store_one_level_deeper` is an optional longer
+run. The finite tree checks the modeled inputs and depths only.
+
+One lock must cover all aliases. `TestStoreValueCopySharesPurgeBound`
+in Go and `test_shallow_copy_shares_purge_bound` in Python restore
+through one alias and purge through the other. In TypeScript assignment
+shares the object. Rust uses a mutable borrow for writes.
 
 ## §§1–2, 5–6, 7.6 and 8–11 · integration boundary
 
@@ -227,6 +240,15 @@ disk-full cases in `persist_unix` and the Rust disk-full case in
 | Reject pipes before a blocking open | `fifo_snapshot_path_is_rejected_without_blocking` | `TestPinSnapshotFIFORejectedWithoutBlocking` | `FIFO pin snapshot path is rejected without blocking` | `test_fifo_snapshot_path_is_rejected_without_blocking` |
 | Out of space before replacement | `snapshot_write_propagates_disk_full` | `TestSnapshotWritePropagatesDiskFull` | `ENOSPC from writeFileSync aborts before replacement and cleans the temporary file` | `test_file_sync_errors_preserve_old_snapshot_and_errno` |
 | Failed rename cleans up | `failed_rename_cleans_temp_file` | `TestPinSnapshotFailedRenameCleansTempFile` | `failed rename cleans temporary file and leaves target intact` | `test_failed_rename_cleans_temp_file_and_leaves_target` |
+
+Rust and Go also inject failed preliminary metadata checks in
+`failed_stat_stops_before_open` and `TestFailedStatStopsBeforeOpen`.
+Rust's `late_close_failure_preserves_prior_file_and_removes_temporary`
+checks the final step before rename. The fallible close implementation
+is Unix-specific. TypeScript covers short reads in
+`short reads share bounded storage even when only a few bytes arrive`.
+Python tests key collisions in
+`test_duplicate_wire_keys_do_not_replace_prior_file`.
 
 A trusted, stable parent directory is required. A path check and a
 descriptor check cannot prevent a hostile directory entry swap between
