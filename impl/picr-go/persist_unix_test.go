@@ -4,7 +4,9 @@ package picr
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -27,5 +29,23 @@ func TestPinSnapshotFIFORejectedWithoutBlocking(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("loading a FIFO blocked")
+	}
+}
+
+func TestSnapshotWritePropagatesDiskFull(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires the Linux no-space device")
+	}
+	// Only write to the open device. It must never be a rename target.
+	sink, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	// Exercise both a buffered flush and a write larger than the buffer.
+	for _, n := range []int{24, 8192} {
+		if err := writeAndSyncSnapshot(sink, make([]byte, n)); !errors.Is(err, syscall.ENOSPC) {
+			t.Fatalf("writing %d bytes: got %v, want ENOSPC", n, err)
+		}
 	}
 }

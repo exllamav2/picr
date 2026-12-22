@@ -286,6 +286,17 @@ func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[s
 	return decodePinSnapshotBody(path, input[:bodyLen], now, capacity)
 }
 
+func writeAndSyncSnapshot(file *os.File, data []byte) error {
+	writer := bufio.NewWriter(file)
+	if _, err := writer.Write(data); err != nil {
+		return err
+	}
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
 func writePinSnapshotAtomic(path string, data []byte) error {
 	// Split leaves symlink/.. intact so the OS resolves the same parent
 	// for temporary creation, rename and directory sync.
@@ -310,14 +321,7 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 		return err
 	}
 
-	writer := bufio.NewWriter(file)
-	if _, err := writer.Write(data); err != nil {
-		return err
-	}
-	if err := writer.Flush(); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
+	if err := writeAndSyncSnapshot(file, data); err != nil {
 		return err
 	}
 	if err := file.Close(); err != nil {

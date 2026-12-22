@@ -447,6 +447,22 @@ fn create_temp_file(target: &Path) -> io::Result<(File, PathBuf)> {
     ))
 }
 
+fn write_and_sync(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.flush()?;
+    file.sync_all()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn snapshot_write_propagates_disk_full() {
+    // Use the kernel's no-space device as a write sink only. Never pass a
+    // device path to the atomic replacement helper.
+    let mut sink = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let err = write_and_sync(&mut sink, b"PICRPINS").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+}
+
 fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
@@ -460,9 +476,7 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         // Creation mode is filtered by umask, which can also mask owner bits.
         #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(bytes)?;
-        file.flush()?;
-        file.sync_all()?;
+        write_and_sync(&mut file, bytes)?;
         drop(file);
         fs::rename(&temp, target)?;
         // Best-effort directory durability. Some platforms cannot open
