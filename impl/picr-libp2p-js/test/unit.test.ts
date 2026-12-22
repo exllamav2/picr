@@ -647,6 +647,42 @@ test("guard stats count post-expiry binding lost", () => {
   );
 });
 
+test("guard stats count repeated refusals across expiry despite audit loss", () => {
+  let now = 1_000n;
+  const policy = { ...defaultPinPolicy(), globalMinPqLevel: 1, maxAge: 10n };
+  const guard = new Guard(policy, { clock: () => now, auditCapacity: 1 });
+  const peer = fakePeer("stats-retries");
+  const pin = { level: 3, binding: true, lastRefreshed: now, lastSuite: null };
+  assert.equal(guard.restorePin(peer, pin), true);
+
+  // The global floor refuses even when inbound TLS cannot report a group.
+  const inbound = fakeSecured(peer, { getEphemeralKeyInfo: () => null });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(guard.observeSecuredConnection("/tls/1.0.0", inbound).verdict, Verdict.Refuse);
+  }
+  guard.setStaticPin(peer, 2);
+  // Both retries see the same pin. Refusal cannot consume expiry.
+  for (const time of [1_000n, 1_010n]) {
+    now = time;
+    for (let i = 0; i < 2; i++) {
+      assert.equal(guard.observeSecuredConnection("/noise", fakeSecured(peer)).verdict, Verdict.Refuse);
+    }
+  }
+  assert.ok(guard.droppedEvents() > 0);
+  assert.deepStrictEqual(guard.exportPins(), [["stats-retries", pin]]);
+  assert.deepStrictEqual(guard.stats(), zeroStats({
+    refused: 6,
+    belowGlobalFloor: 6,
+    belowStaticPin: 4,
+    suiteUnknown: 2,
+    transportUnobserved: 2,
+    suiteWeakened: 2,
+    bindingLost: 2,
+    postExpiryBelowPrior: 2,
+    postExpiryBindingLost: 2,
+  }));
+});
+
 test("guard stats count unobservable transport sessions", () => {
   const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
   const peer = fakePeer("stats-unobservable");

@@ -520,6 +520,49 @@ func TestRefusedErrorNamesFindings(t *testing.T) {
 	}
 }
 
+func TestGuardStatsAcrossRefusalsAndExpiry(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.GlobalMinPQLevel = 1
+	policy.MaxAge = 10
+	now := testTime
+	guard := newTestGuard(t, policy, WithClock(func() picr.Time { return now }), WithAuditCapacity(1))
+	id := randomPeerID(t)
+	pin := picr.Pin{Level: 3, Binding: true, LastRefreshed: now}
+	if !guard.RestorePin(id, pin) {
+		t.Fatal("restore failed")
+	}
+
+	// The global floor refuses even when the TLS group is unobservable.
+	for i := 0; i < 2; i++ {
+		if got := guard.observe(newFakeSecureConn(id), libp2ptls.ID); got.Verdict != picr.VerdictRefuse {
+			t.Fatalf("unobservable TLS verdict = %s", got.Verdict)
+		}
+	}
+	if err := guard.SetStaticPin(id, 2); err != nil {
+		t.Fatal(err)
+	}
+	// Both retries see the same pin. Refusal cannot consume expiry.
+	for _, now = range []picr.Time{testTime, testTime + policy.MaxAge} {
+		for i := 0; i < 2; i++ {
+			if got := observeForTest(guard, id, plainNoiseProtocol); got.Verdict != picr.VerdictRefuse {
+				t.Fatalf("Noise verdict at %d = %s", now, got.Verdict)
+			}
+		}
+	}
+	if guard.DroppedEvents() == 0 || guard.ExportPins()[id] != pin {
+		t.Fatal("expected audit loss and an unchanged pin")
+	}
+	want := GuardStats{
+		Refused: 6, BelowGlobalFloor: 6, BelowStaticPin: 4,
+		SuiteUnknown: 2, TransportUnobserved: 2,
+		SuiteWeakened: 2, BindingLost: 2,
+		PostExpiryBelowPrior: 2, PostExpiryBindingLost: 2,
+	}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats = %+v, want %+v", got, want)
+	}
+}
+
 func TestGuardStats(t *testing.T) {
 	policy := picr.DefaultPinPolicy()
 	policy.OnWeakened = picr.ActionRefuse

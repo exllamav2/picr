@@ -650,6 +650,39 @@ class GuardTest(unittest.TestCase):
             GuardStats(accepted=1, post_expiry_binding_lost=1),
         )
 
+    def test_stats_count_repeated_refusals_across_expiry(self) -> None:
+        policy = picr.PinPolicy(global_min_pq_level=1, max_age=10)
+        guard = self.make_guard(policy=policy)
+        peer = "stats-retries"
+        pin = picr.Pin(level=3, binding=True, last_refreshed=T0)
+        self.assertTrue(guard.restore_pin(peer, pin, now=T0))
+
+        # The global floor refuses even when TLS cannot report a group.
+        for _ in range(2):
+            out = guard.after_handshake(peer, TLS, True, False, now=T0)
+            self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        guard.set_static_pin(peer, 2)
+        # Both retries see the same pin. Refusal cannot consume expiry.
+        for now in (T0, T0 + policy.max_age):
+            for _ in range(2):
+                out = guard.after_handshake(peer, NOISE, True, False, now=now)
+                self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertEqual(dict(guard.export_pins()), {peer: pin})
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(
+                refused=6,
+                below_global_floor=6,
+                below_static_pin=4,
+                suite_unknown=2,
+                transport_unobserved=2,
+                suite_weakened=2,
+                binding_lost=2,
+                post_expiry_below_prior=2,
+                post_expiry_binding_lost=2,
+            ),
+        )
+
     def test_stats_count_unobservable_transport_session(self) -> None:
         guard = self.make_guard()
 
