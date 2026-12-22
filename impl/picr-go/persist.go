@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -52,19 +51,29 @@ func pinSnapshotCorrupt(path, reason string) error {
 }
 
 func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
-	peers := make([]string, 0, len(pins))
-	for peer := range pins {
+	size := int64(pinSnapshotHeaderLen + pinSnapshotCRCLen)
+	for peer, pin := range pins {
 		if !utf8.ValidString(peer) {
-			return nil, fmt.Errorf("pin snapshot %s cannot encode peer key that is not valid UTF-8", path)
+			return nil, pinSnapshotCorrupt(path, "invalid_utf8")
 		}
 		if uint64(len(peer)) > MaxPinSnapshotKeyBytes {
 			return nil, pinSnapshotCorrupt(path, "key_too_long")
 		}
+		size += int64(pinSnapshotMinRecord + len(peer))
+		if pin.LastSuite != nil {
+			size += 2
+		}
+	}
+	if size > MaxPinSnapshotBytes {
+		return nil, &PinSnapshotTooLargeError{Path: path, Size: size}
+	}
+	peers := make([]string, 0, len(pins))
+	for peer := range pins {
 		peers = append(peers, peer)
 	}
 	sort.Strings(peers)
 
-	out := make([]byte, 0, pinSnapshotHeaderLen+pinSnapshotCRCLen+len(peers)*pinSnapshotMinRecord)
+	out := make([]byte, 0, size)
 	out = append(out, pinSnapshotMagic...)
 	out = binary.LittleEndian.AppendUint32(out, PinSnapshotVersion)
 	out = binary.LittleEndian.AppendUint64(out, uint64(len(peers)))
@@ -87,9 +96,6 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 		}
 	}
 	out = binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(out))
-	if int64(len(out)) > MaxPinSnapshotBytes {
-		return nil, &PinSnapshotTooLargeError{Path: path, Size: int64(len(out))}
-	}
 	return out, nil
 }
 
@@ -170,7 +176,7 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 	// Every record carries at least its key length, level, binding,
 	// timestamp, and suite tag. This bound keeps a corrupt count from
 	// sizing a large allocation before the input itself is checked.
-	if count > uint64(len(input)/pinSnapshotMinRecord) {
+	if count > uint64(reader.remaining()/pinSnapshotMinRecord) {
 		return nil, 0, pinSnapshotCorrupt(path, "count_over_remaining")
 	}
 	if count > uint64(capacity) {
@@ -199,7 +205,7 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 		if hasPreviousKey && bytes.Compare(keyBytes, previousKey) <= 0 {
 			return nil, 0, pinSnapshotCorrupt(path, "unsorted")
 		}
-		previousKey = append(previousKey[:0], keyBytes...)
+		previousKey = keyBytes
 		hasPreviousKey = true
 		if !utf8.Valid(keyBytes) {
 			return nil, 0, pinSnapshotCorrupt(path, "invalid_utf8")
@@ -279,19 +285,7 @@ func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[s
 	return decodePinSnapshotBody(path, input[:bodyLen], now, capacity)
 }
 
-func writePinSnapshotAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	file, err := os.CreateTemp(dir, "."+base+".tmp-*")
-	if err != nil {
-		return err
-	}
-	temp := file.Name()
-	defer func() {
-		_ = file.Close()
-		_ = os.Remove(temp)
-	}()
-
+func writeAndSyncSnapshot(file *os.File, data []byte) error {
 	writer := bufio.NewWriter(file)
 	if _, err := writer.Write(data); err != nil {
 		return err
@@ -299,7 +293,34 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 	if err := writer.Flush(); err != nil {
 		return err
 	}
-	if err := file.Sync(); err != nil {
+	return file.Sync()
+}
+
+func writePinSnapshotAtomic(path string, data []byte) error {
+	// Split leaves symlink/.. intact so the OS resolves the same parent
+	// for temporary creation, rename and directory sync.
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	file, err := os.CreateTemp(dir, "."+base+".tmp-*")
+	if err != nil {
+		return err
+	}
+	temp := file.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = file.Close()
+			_ = os.Remove(temp)
+		}
+	}()
+	// CreateTemp's mode is filtered by umask, including the owner bits.
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
+
+	if err := writeAndSyncSnapshot(file, data); err != nil {
 		return err
 	}
 	if err := file.Close(); err != nil {
@@ -308,6 +329,8 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 	if err := os.Rename(temp, path); err != nil {
 		return err
 	}
+
+	renamed = true
 
 	// Best-effort directory durability. Opening or syncing a directory is
 	// not portable, but where supported it covers the rename itself.
@@ -318,12 +341,14 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 	return nil
 }
 
-func readPinSnapshotFile(path string) ([]byte, error) {
-	// Opening a FIFO for reading blocks until a writer appears, so the
-	// handle check below would never run. Reject what is already known not
-	// to be a regular file first. The check on the open handle stays
-	// authoritative, and a stat failure is left for the open to report.
-	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+func readPinSnapshotFile(path string, stat func(string) (os.FileInfo, error)) ([]byte, error) {
+	// Opening a FIFO can block before the handle check. If stat fails we
+	// cannot rule out a FIFO, so propagate that error without opening.
+	before, err := stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
 		return nil, &PinSnapshotNotRegularFileError{Path: path}
 	}
 	file, err := os.Open(path)
@@ -367,7 +392,10 @@ func SavePinStore(path string, store *PinStore[string]) error {
 	if store == nil {
 		return errors.New("cannot save a nil pin store")
 	}
-	data, err := marshalPinSnapshot(path, store.Pins())
+	if store.pins == nil {
+		return errors.New("cannot save an uninitialized pin store: use NewPinStore")
+	}
+	data, err := marshalPinSnapshot(path, store.pins)
 	if err != nil {
 		return err
 	}
@@ -406,7 +434,7 @@ func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreL
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
-	input, err := readPinSnapshotFile(path)
+	input, err := readPinSnapshotFile(path, os.Stat)
 	if err != nil {
 		return nil, err
 	}

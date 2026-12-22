@@ -1,3 +1,4 @@
+import { copyPolicy } from "./inputs.ts";
 import { MAX_PQ_LEVEL, SuiteRegistry } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
 import {
@@ -121,8 +122,8 @@ function requireAction(field: string, action: unknown): asserts action is Action
   }
 }
 
-export function validatePinPolicy(policy: PinPolicy): void {
-  requireObject("policy", policy);
+function checkedPolicy(input: PinPolicy): PinPolicy {
+  const policy = copyPolicy(input);
   requireU8("globalMinPqLevel", policy.globalMinPqLevel);
   requireAction("onWeakened", policy.onWeakened);
   requireAction("onBindingLost", policy.onBindingLost);
@@ -138,6 +139,11 @@ export function validatePinPolicy(policy: PinPolicy): void {
   if (policy.capacity === 0) {
     throw new ZeroCapacityError();
   }
+  return policy;
+}
+
+export function validatePinPolicy(policy: PinPolicy): void {
+  checkedPolicy(policy);
 }
 
 export interface Session {
@@ -217,7 +223,6 @@ export interface Pin {
 }
 
 function validatePinRecord(pin: Pin): void {
-  requireObject("pin", pin);
   requireU8("pin.level", pin.level);
   requireBool("pin.binding", pin.binding);
   requireU64("pin.lastRefreshed", pin.lastRefreshed);
@@ -270,6 +275,17 @@ function flag(out: Outcome, peer: string, session: Session, finding: Finding, ac
   out.events.push(sessionEvent(peer, session, { kind: "Finding", finding, action }));
 }
 
+// Valid UTF-8 keys sort by Unicode scalar value. Native string comparison
+// instead puts supplementary characters before U+E000 through U+FFFF.
+function comparePeers(left: string, right: string): number {
+  const limit = Math.min(left.length, right.length);
+  for (let i = 0; i < limit; i++) {
+    const difference = left.codePointAt(i)! - right.codePointAt(i)!;
+    if (difference !== 0) return difference;
+  }
+  return left.length - right.length;
+}
+
 function requirePeer(peer: string): void {
   requireString("peer", peer);
 }
@@ -280,6 +296,7 @@ function requireRegistry(registry: SuiteRegistry): void {
   }
 }
 
+/** Serialize all calls on a store. An insertion can purge other peers. */
 export class PinStore {
   readonly #policy: PinPolicy;
   readonly #pins = new Map<string, Pin>();
@@ -287,8 +304,7 @@ export class PinStore {
   #noStaleBefore: Time = U64_MAX;
 
   constructor(policy: PinPolicy) {
-    validatePinPolicy(policy);
-    this.#policy = { ...policy };
+    this.#policy = checkedPolicy(policy);
   }
 
   policy(): PinPolicy {
@@ -314,13 +330,8 @@ export class PinStore {
     requireObject("session", session);
     // Snapshot the caller's session fields once so a getter cannot give
     // validateSession and the audit events different values.
-    const snapshot: Session = {
-      time: session.time,
-      identityAuthenticated: session.identityAuthenticated,
-      suite: session.suite,
-      bindingVerified: session.bindingVerified,
-      unobservable: session.unobservable,
-    };
+    const { time, identityAuthenticated, suite, bindingVerified, unobservable = false } = session;
+    const snapshot: Session = { time, identityAuthenticated, suite, bindingVerified, unobservable };
     validateSession(snapshot);
     requireRegistry(registry);
     const now = snapshot.time;
@@ -533,7 +544,7 @@ export class PinStore {
   export(): Array<[string, Pin]> {
     return [...this.#pins.entries()]
       .map(([peer, pin]): [string, Pin] => [peer, copyPin(pin)])
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      .sort(([left], [right]) => comparePeers(left, right));
   }
 
   pins(): Map<string, Pin> {
@@ -542,18 +553,19 @@ export class PinStore {
 
   restore(peer: string, pin: Pin, now: Time): boolean {
     requirePeer(peer);
-    validatePinRecord(pin);
+    requireObject("pin", pin);
+    const stored = copyPin(pin);
+    validatePinRecord(stored);
     requireU64("now", now);
-    const impossible = pin.level > MAX_PQ_LEVEL ||
-      (pin.level === 0 && !pin.binding) ||
-      pin.lastRefreshed > now;
+    const impossible = stored.level > MAX_PQ_LEVEL ||
+      (stored.level === 0 && !stored.binding) ||
+      stored.lastRefreshed > now;
     if (impossible) {
       return false;
     }
     if (!this.#pins.has(peer) && this.#pins.size >= this.#policy.capacity) {
       return false;
     }
-    const stored = copyPin(pin);
     const staleTime = staleAt(this.#policy, stored);
     if (staleTime < this.#noStaleBefore) {
       this.#noStaleBefore = staleTime;

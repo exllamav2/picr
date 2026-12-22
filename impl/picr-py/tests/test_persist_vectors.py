@@ -54,7 +54,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
         self.assertEqual(VECTORS["version"], picr.PIN_SNAPSHOT_VERSION)
         self.assertEqual(VECTORS["checksum"], "crc32-ieee-le")
         self.assertEqual(len(VECTORS["positive"]), 6)
-        self.assertEqual(len(VECTORS["negative"]), 17)
+        self.assertEqual(len(VECTORS["negative"]), 29)
         self.assertIn("unsorted", VECTORS["canonical_error_kinds"])
         self.assertIn("checksum_mismatch", VECTORS["canonical_error_kinds"])
 
@@ -155,6 +155,18 @@ class PinSnapshotVectorTests(unittest.TestCase):
                     "invalid-utf8",
                     "oversize-key",
                     "count-over-remaining-bytes",
+                    "count-includes-header",
+                    "valid-over-capacity",
+                    "invalid-binding",
+                    "unknown-tag",
+                    "incomplete-suite",
+                    "invalid-level",
+                    "empty-evidence",
+                    "bad-final-record",
+                    "overlong-utf8",
+                    "surrogate-utf8",
+                    "reversed-unicode-keys",
+                    "wide-key-length",
                 ]
             ),
         )

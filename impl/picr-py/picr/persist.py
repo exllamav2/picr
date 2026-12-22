@@ -29,7 +29,7 @@ import stat
 import struct
 import tempfile
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Tuple, Union
 
 from ._validation import require_u64
@@ -126,25 +126,33 @@ def _path_string(path: Pathish) -> str:
     return target
 
 
-def _crc32(data: bytes) -> int:
+def _crc32(data: bytes | bytearray) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
 def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
+    size = MIN_SNAPSHOT_LEN
     entries: List[Tuple[bytes, Pin]] = []
     for peer, pin in store.iter():
         if not isinstance(peer, str):
             raise PinSnapshotEncodeError(path, "peer key is not a string")
         try:
-            key = peer.encode("utf-8")
+            key = str.encode(peer, "utf-8")
         except UnicodeEncodeError as exc:
             raise PinSnapshotEncodeError(
                 path, "peer key is not valid UTF-8"
             ) from exc
         if len(key) > MAX_KEY_BYTES:
             raise PinSnapshotEncodeError(path, "key_too_long")
+        size += MIN_RECORD_LEN + len(key) + (2 if pin.last_suite is not None else 0)
+        if size > MAX_SNAPSHOT_BYTES:
+            raise PinSnapshotEncodeError(path, "too_large")
         entries.append((key, pin))
     entries.sort(key=lambda entry: entry[0])
+    # Distinct str subclass instances can compare unequal with identical text.
+    for i in range(1, len(entries)):
+        if entries[i - 1][0] == entries[i][0]:
+            raise PinSnapshotEncodeError(path, "duplicate peer key")
 
     out = bytearray()
     out += MAGIC
@@ -160,9 +168,7 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             out += struct.pack("<B", TAG_NO_SUITE)
         else:
             out += struct.pack("<BH", TAG_SUITE, pin.last_suite)
-    if len(out) + CRC_LEN > MAX_SNAPSHOT_BYTES:
-        raise PinSnapshotEncodeError(path, "too_large")
-    out += struct.pack("<I", _crc32(bytes(out)))
+    out += struct.pack("<I", _crc32(out))
     return bytes(out)
 
 
@@ -212,7 +218,7 @@ def _decode_snapshot(
     if version != PIN_SNAPSHOT_VERSION:
         raise PinSnapshotUnsupportedVersionError(path, version)
     count = reader.u64()
-    if count > len(body) // MIN_RECORD_LEN:
+    if count > reader.remaining() // MIN_RECORD_LEN:
         raise PinSnapshotCorruptError(path, "count_over_remaining")
     if count > capacity:
         raise PinSnapshotCorruptError(path, "count_over_capacity")
@@ -287,7 +293,12 @@ def _fsync_directory(directory: str) -> None:
         except OSError:
             pass
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            # The rename has committed. As with directory fsync, this
+            # cannot be reported as a failure to replace the snapshot.
+            pass
 
 
 def _write_atomic(target: str, data: bytes) -> None:
@@ -296,6 +307,9 @@ def _write_atomic(target: str, data: bytes) -> None:
     if not base:
         raise ValueError("pin snapshot path has no file name")
 
+    # mkstemp applies abspath, which collapses symlink/.. lexically.
+    # Resolve only the parent so replace still replaces a final symlink.
+    directory = os.path.realpath(directory, strict=True)
     fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{base}.tmp-")
     try:
         # mkstemp already creates the file owner-only. os.fchmod is missing
@@ -309,9 +323,6 @@ def _write_atomic(target: str, data: bytes) -> None:
             file.flush()
             os.fsync(file.fileno())
         os.replace(temp, target)
-        # Best-effort directory durability. Opening or syncing a directory
-        # is not portable, but where supported it covers the rename itself.
-        _fsync_directory(directory)
     except BaseException:
         if fd >= 0:
             try:
@@ -323,6 +334,9 @@ def _write_atomic(target: str, data: bytes) -> None:
         except OSError:
             pass
         raise
+
+    # The temporary name is no longer ours after replace.
+    _fsync_directory(directory)
 
 
 def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
@@ -397,6 +411,7 @@ def load_pin_store_with_report(
         raise TypeError(
             f"policy must be a PinPolicy, got {type(policy).__name__}"
         )
+    policy = replace(policy)
     policy.validate()
     require_u64("now", now)
     data = _read_capped_regular_file(target)

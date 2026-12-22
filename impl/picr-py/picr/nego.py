@@ -68,11 +68,11 @@ def expected(i: Offer, r: Offer, reg: SuiteRegistry) -> SuiteId:
     suite in the initiator's order that the responder also offered and
     whose PQ level meets both peers' minimum."""
     try:
-        i.validate()
+        i = i._validated_copy()
     except OfferError as e:
         raise InitiatorMalformed(e) from e
     try:
-        r.validate()
+        r = r._validated_copy()
     except OfferError as e:
         raise ResponderMalformed(e) from e
     floor = max(i.min_pq_level, r.min_pq_level)

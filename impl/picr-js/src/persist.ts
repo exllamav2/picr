@@ -28,6 +28,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { crc32 } from "node:zlib";
 
+import { copyPolicy } from "./inputs.ts";
 import { PinStore, validatePinPolicy } from "./pin.ts";
 import type { Pin, PinPolicy, Time } from "./pin.ts";
 import { MAX_PQ_LEVEL } from "./suite.ts";
@@ -127,63 +128,54 @@ export interface PinStoreLoadReport {
   clampedRecords: number;
 }
 
-function encodeU32(value: number): Buffer {
-  const out = Buffer.alloc(4);
-  out.writeUInt32LE(value, 0);
-  return out;
-}
-
-function encodeU64(value: bigint): Buffer {
-  const out = Buffer.alloc(8);
-  out.writeBigUInt64LE(value, 0);
-  return out;
-}
-
-function strictUtf8Bytes(peer: string): Buffer | null {
-  const bytes = Buffer.from(peer, "utf8");
-  return bytes.toString("utf8") === peer ? bytes : null;
+function requireSnapshotPath(value: string): void {
+  requireString("path", value);
+  // Node replaces lone surrogates with U+FFFD when converting paths to UTF-8.
+  if (!value.isWellFormed()) {
+    throw new TypeError("path must be well-formed Unicode");
+  }
 }
 
 function encodeSnapshot(pathName: string, store: PinStore): Buffer {
-  const records: Array<{ key: Buffer; pin: Pin }> = [];
-  for (const [peer, pin] of store.pins()) {
-    const key = strictUtf8Bytes(peer);
-    if (key === null) {
+  // export() already orders valid strings by Unicode scalar value, which
+  // is UTF-8 byte order. Check the total before allocating the wire bytes.
+  // Read the store's own records even if a subclass overrides export().
+  const records = PinStore.prototype.export.call(store);
+  let size = MIN_SNAPSHOT_LEN;
+  for (const [peer, pin] of records) {
+    if (!peer.isWellFormed()) {
       throw new PinSnapshotEncodeError(pathName, "peer key is not valid UTF-8");
     }
-    if (key.length > MAX_KEY_BYTES) {
+    const length = Buffer.byteLength(peer, "utf8");
+    if (length > MAX_KEY_BYTES) {
       throw new PinSnapshotEncodeError(pathName, "key_too_long");
     }
-    records.push({ key, pin });
-  }
-  records.sort((left, right) => Buffer.compare(left.key, right.key));
-
-  const parts: Buffer[] = [
-    MAGIC,
-    encodeU32(PIN_SNAPSHOT_VERSION),
-    encodeU64(BigInt(records.length)),
-  ];
-  for (const record of records) {
-    const pin = record.pin;
-    parts.push(encodeU64(BigInt(record.key.length)), record.key);
-    parts.push(Buffer.from([pin.level, pin.binding ? 1 : 0]));
-    parts.push(encodeU64(pin.lastRefreshed));
-    if (pin.lastSuite === undefined || pin.lastSuite === null) {
-      parts.push(Buffer.from([TAG_NO_SUITE]));
-    } else {
-      const suite = Buffer.alloc(3);
-      suite[0] = TAG_SUITE;
-      suite.writeUInt16LE(pin.lastSuite, 1);
-      parts.push(suite);
+    size += MIN_RECORD_LEN + length + (pin.lastSuite == null ? 0 : 2);
+    if (size > MAX_SNAPSHOT_BYTES) {
+      throw new PinSnapshotEncodeError(pathName, "too_large");
     }
   }
-  const body = Buffer.concat(parts);
-  if (body.length + CRC_LEN > MAX_SNAPSHOT_BYTES) {
-    throw new PinSnapshotEncodeError(pathName, "too_large");
+
+  const out = Buffer.alloc(size);
+  let offset = MAGIC.copy(out);
+  offset = out.writeUInt32LE(PIN_SNAPSHOT_VERSION, offset);
+  offset = out.writeBigUInt64LE(BigInt(records.length), offset);
+  for (const [peer, pin] of records) {
+    const length = Buffer.byteLength(peer, "utf8");
+    offset = out.writeBigUInt64LE(BigInt(length), offset);
+    offset += out.write(peer, offset, length, "utf8");
+    offset = out.writeUInt8(pin.level, offset);
+    offset = out.writeUInt8(pin.binding ? 1 : 0, offset);
+    offset = out.writeBigUInt64LE(pin.lastRefreshed, offset);
+    if (pin.lastSuite == null) {
+      offset = out.writeUInt8(TAG_NO_SUITE, offset);
+    } else {
+      offset = out.writeUInt8(TAG_SUITE, offset);
+      offset = out.writeUInt16LE(pin.lastSuite, offset);
+    }
   }
-  const checksum = Buffer.alloc(4);
-  checksum.writeUInt32LE(crc32(body), 0);
-  return Buffer.concat([body, checksum]);
+  out.writeUInt32LE(crc32(out.subarray(0, offset)), offset);
+  return out;
 }
 
 class ValidationFailure extends Error {
@@ -262,7 +254,7 @@ function decodeSnapshot(
     throw new ValidationFailure("unsupported version", version);
   }
   const countWide = reader.u64();
-  if (countWide > BigInt(Math.floor(body.length / MIN_RECORD_LEN))) {
+  if (countWide > BigInt(Math.floor(reader.remaining() / MIN_RECORD_LEN))) {
     throw new ValidationFailure("count_over_remaining");
   }
   if (countWide > BigInt(capacity)) {
@@ -289,7 +281,7 @@ function decodeSnapshot(
     if (previousKey !== null && Buffer.compare(keyBytes, previousKey) <= 0) {
       throw new ValidationFailure("unsorted");
     }
-    previousKey = Buffer.from(keyBytes);
+    previousKey = keyBytes;
     let peer: string;
     try {
       peer = decoder.decode(keyBytes);
@@ -335,10 +327,9 @@ function tempPath(target: string): string {
   const base = path.basename(target);
   tempCounter += 1;
   const random = randomBytes(8).toString("hex");
-  return path.join(
-    directory,
-    `.${base}.tmp-${process.pid}-${Date.now().toString(36)}-${tempCounter}-${random}`,
-  );
+  // path.join would collapse symlink/.. before the OS resolved the link.
+  const prefix = directory.endsWith(path.sep) ? directory : directory + path.sep;
+  return `${prefix}.${base}.tmp-${process.pid}-${Date.now().toString(36)}-${tempCounter}-${random}`;
 }
 
 function createTempFile(target: string): { file: number; temp: string } {
@@ -427,22 +418,27 @@ function readCappedRegularFile(target: string): Buffer {
     if (metadata.size > MAX_SNAPSHOT_BYTES) {
       throw new PinSnapshotTooLargeError(target);
     }
+    // A short read must not retain an entire new chunk per call. Keep
+    // filling the current allocation, allowing one byte beyond the cap
+    // to detect a file that grew after fstat.
     const chunks: Buffer[] = [];
-    let remaining = MAX_SNAPSHOT_BYTES + 1;
-    while (remaining > 0) {
-      const chunk = Buffer.alloc(Math.min(READ_CHUNK, remaining));
-      const count = fs.readSync(file, chunk, 0, chunk.length, null);
-      if (count === 0) {
-        break;
+    let total = 0;
+    while (total <= MAX_SNAPSHOT_BYTES) {
+      const size = total === 0 ? metadata.size + 1 : MAX_SNAPSHOT_BYTES + 1 - total;
+      const chunk = Buffer.alloc(Math.min(READ_CHUNK, size));
+      let used = 0;
+      while (used < chunk.length) {
+        const count = fs.readSync(file, chunk, used, chunk.length - used, null);
+        if (count === 0) {
+          chunks.push(chunk.subarray(0, used));
+          return Buffer.concat(chunks, total + used);
+        }
+        used += count;
       }
-      chunks.push(chunk.subarray(0, count));
-      remaining -= count;
+      chunks.push(chunk);
+      total += used;
     }
-    const input = Buffer.concat(chunks);
-    if (input.length > MAX_SNAPSHOT_BYTES) {
-      throw new PinSnapshotTooLargeError(target);
-    }
-    return input;
+    throw new PinSnapshotTooLargeError(target);
   } finally {
     fs.closeSync(file);
   }
@@ -464,7 +460,7 @@ function readCappedRegularFile(target: string): Buffer {
  * `PinStore` call while `savePinStore` reads the records.
  */
 export function savePinStore(targetPath: string, store: PinStore): void {
-  requireString("path", targetPath);
+  requireSnapshotPath(targetPath);
   if (!(store instanceof PinStore)) {
     throw new TypeError("store must be a PinStore");
   }
@@ -488,8 +484,9 @@ export function loadPinStoreWithReport(
   policy: PinPolicy,
   now: Time,
 ): PinStoreLoadReport {
-  requireString("path", targetPath);
-  validatePinPolicy(policy);
+  requireSnapshotPath(targetPath);
+  const fixedPolicy = copyPolicy(policy);
+  validatePinPolicy(fixedPolicy);
   requireU64("now", now);
   let input: Buffer;
   try {
@@ -503,7 +500,7 @@ export function loadPinStoreWithReport(
 
   let decoded: DecodedSnapshot;
   try {
-    decoded = decodeSnapshot(input, now, policy.capacity);
+    decoded = decodeSnapshot(input, now, fixedPolicy.capacity);
   } catch (error) {
     if (error instanceof ValidationFailure) {
       if (error.version !== null) {
@@ -514,7 +511,7 @@ export function loadPinStoreWithReport(
     throw error;
   }
 
-  const store = new PinStore(policy);
+  const store = new PinStore(fixedPolicy);
   for (const [peer, pin] of decoded.records) {
     if (!store.restore(peer, pin, now)) {
       throw new PinSnapshotCorruptError(targetPath, "validated snapshot record was rejected");

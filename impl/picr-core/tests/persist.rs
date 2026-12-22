@@ -169,55 +169,54 @@ fn corrupt_truncated_and_malformed_snapshots_are_rejected() {
         );
     }
 
+    let mut unchecked = valid.clone();
+    unchecked[34] ^= 1;
+    fs::write(&path, &unchecked).unwrap();
+    assert!(matches!(
+        load_error(&path, 10),
+        PinStoreLoadError::Corrupt {
+            reason: "checksum_mismatch",
+            ..
+        }
+    ));
+
     let cases: Vec<CorruptionCase> = vec![
-        ("bad magic", Box::new(|bytes| bytes[0] ^= 1)),
-        (
-            "invalid utf8 key",
-            Box::new(|bytes| {
-                bytes[28] = 0xff;
-            }),
-        ),
-        (
-            "nonboolean binding",
-            Box::new(|bytes| {
-                bytes[35] = 2;
-            }),
-        ),
-        (
-            "invalid suite tag",
-            Box::new(|bytes| {
-                bytes[44] = 9;
-            }),
-        ),
-        (
-            "pin level above maximum",
-            Box::new(|bytes| {
-                bytes[34] = 6;
-            }),
-        ),
+        ("bad_magic", Box::new(|bytes| bytes[0] ^= 1)),
+        ("invalid_utf8", Box::new(|bytes| bytes[28] = 0xff)),
+        ("binding_not_boolean", Box::new(|bytes| bytes[35] = 2)),
+        ("invalid_suite_tag", Box::new(|bytes| bytes[44] = 9)),
+        ("level_above_maximum", Box::new(|bytes| bytes[34] = 6)),
     ];
-    for (name, corrupt) in cases {
+    for (expected, corrupt) in cases {
         let mut bytes = valid.clone();
         corrupt(&mut bytes);
+        replace_crc(&mut bytes);
         fs::write(&path, bytes).unwrap();
-        assert!(
-            matches!(load_error(&path, 10), PinStoreLoadError::Corrupt { .. }),
-            "{name} was accepted"
-        );
+        match load_error(&path, 10) {
+            PinStoreLoadError::Corrupt { reason, .. } => assert_eq!(reason, expected),
+            other => panic!("expected {expected}, got {other:?}"),
+        }
     }
 
     let mut trailing = valid.clone();
-    trailing.push(0);
+    trailing.insert(trailing.len() - 4, 0);
+    replace_crc(&mut trailing);
     fs::write(&path, trailing).unwrap();
     assert!(matches!(
         load_error(&path, 10),
-        PinStoreLoadError::Corrupt { .. }
+        PinStoreLoadError::Corrupt {
+            reason: "trailing_bytes",
+            ..
+        }
     ));
 
     fs::write(&path, &valid).unwrap();
     assert!(matches!(
         load_error(&path, 1),
-        PinStoreLoadError::Corrupt { .. }
+        PinStoreLoadError::Corrupt {
+            reason: "count_over_capacity",
+            ..
+        }
     ));
 }
 
@@ -442,8 +441,12 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
     let second_pins = pin_map(&second);
     let done = Arc::new(AtomicBool::new(false));
 
+    // Hold one writer between saves until the reader has verified a file.
+    let (read, wait) = std::sync::mpsc::channel();
+    let mut wait = Some(wait);
     let mut writers = Vec::new();
     for index in 0..4 {
+        let wait = wait.take();
         let path = Arc::clone(&path);
         let first = Arc::clone(&first);
         let second = Arc::clone(&second);
@@ -455,6 +458,11 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
                     &second
                 };
                 store.save_to_file(path.as_ref()).unwrap();
+                if round == 0
+                    && let Some(rx) = &wait
+                {
+                    rx.recv().unwrap();
+                }
             }
         }));
     }
@@ -463,6 +471,7 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
         let path = Arc::clone(&path);
         let done = Arc::clone(&done);
         thread::spawn(move || {
+            let mut reads = 0;
             while !done.load(Ordering::Acquire) {
                 let loaded =
                     PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
@@ -471,7 +480,12 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
                     pins == first_pins || pins == second_pins,
                     "reader observed a torn snapshot"
                 );
+                reads += 1;
+                if reads == 1 {
+                    read.send(()).unwrap();
+                }
             }
+            reads
         })
     };
 
@@ -479,9 +493,100 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
         writer.join().unwrap();
     }
     done.store(true, Ordering::Release);
-    reader.join().unwrap();
+    assert!(reader.join().unwrap() > 0);
 
     let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
     assert!(pin_map(&loaded) == pin_map(&first) || pin_map(&loaded) == pin_map(&second));
     assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn serialized_observe_and_save_share_one_capacity_slot() {
+    use picr_core::{AuthenticatedPeer, EventKind, Session, SuiteRegistry, Verdict};
+    use std::sync::{Barrier, Mutex};
+
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let config = PinPolicy {
+        max_age: 10,
+        ..policy(2)
+    };
+    let mut store = PinStore::new(config.clone()).unwrap();
+    for (peer, pin) in seed_store(9, 0).iter() {
+        assert!(store.restore(peer.clone(), *pin, 10));
+    }
+
+    // Host serialization covers both the cross-peer purge and the save.
+    let store = Mutex::new(store);
+    let ready = Barrier::new(2);
+    let reg = SuiteRegistry::standard();
+    let observe = |name: &str| {
+        let peer = AuthenticatedPeer::authenticate_with(&name.to_owned(), |_| true).unwrap();
+        ready.wait();
+        let mut locked = store.lock().unwrap();
+        let out = locked.observe(&peer, &Session::unbound(10, Some(group::MLKEM1024)), &reg);
+        assert_eq!(out.verdict, Verdict::Accept);
+        locked.save_to_file(&path).unwrap();
+        out.events
+    };
+    let (left, right) = thread::scope(|scope| {
+        let first = scope.spawn(|| observe("left"));
+        let second = observe("right");
+        (first.join().unwrap(), second)
+    });
+    let (winner, won, lost) = if left.len() == 2 {
+        ("left", left, right)
+    } else {
+        ("right", right, left)
+    };
+    assert_eq!(won.len(), 2);
+    assert_eq!(won[0].peer, "peer-b");
+    assert_eq!(
+        won[0].kind,
+        EventKind::Expired {
+            level: 1,
+            binding: false
+        }
+    );
+    assert_eq!(won[1].kind, EventKind::Raised { from: 0, to: 5 });
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].kind, EventKind::StoreFull);
+
+    let saved = PinStore::<String>::load_from_file(&path, config, 10).unwrap();
+    let pins = pin_map(&saved);
+    assert_eq!(pins, pin_map(&store.into_inner().unwrap()));
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins["peer-a"], pin_map(&seed_store(9, 0))["peer-a"]);
+    assert_eq!(pins[winner].level, 5);
+}
+
+#[test]
+fn reload_enforces_clamped_pin_under_current_policy() {
+    use picr_core::{AuthenticatedPeer, Session, SuiteRegistry, Verdict};
+    let dir = TestDir::new();
+    let path = dir.path().join("pins");
+    let name = "peer-a".to_owned();
+    let mut original = seed_store(100, 90);
+    original.set_static_pin(name.clone(), 5).unwrap();
+    assert_eq!(original.required_pq_level(&name, 100), 5);
+    original.save_to_file(&path).unwrap();
+
+    let config = PinPolicy {
+        max_age: 10,
+        ..policy(10)
+    };
+    let report = PinStore::load_from_file_with_report(path, config, 50).unwrap();
+    assert_eq!(report.clamped_records, 2);
+    let mut store = report.store;
+    assert_eq!(store.required_pq_level(&name, 59), 3);
+    assert!(store.binding_expected(&name, 59));
+    let before = store.pin(&name, 59).unwrap();
+    assert_eq!(before.last_refreshed, 50);
+    let peer = AuthenticatedPeer::authenticate_with(&name, |_| true).unwrap();
+    let session = Session::unbound(59, Some(group::X25519));
+    let out = store.observe(&peer, &session, &SuiteRegistry::standard());
+    assert_eq!(out.verdict, Verdict::Refuse);
+    assert_eq!(store.pin(&name, 59), Some(before));
+    assert_eq!(store.required_pq_level(&name, 60), 0);
+    assert!(!store.binding_expected(&name, 60));
 }

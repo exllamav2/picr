@@ -1,5 +1,8 @@
 # tests/
 
+See the [core conformance index](core-conformance.md) for the draft rules,
+implementation entry points and test cases in Rust, Go, TypeScript and Python.
+
 The tests live next to the code in `impl/picr-core/tests/` and run with
 `cargo test -p picr-core` from `impl/`.
 

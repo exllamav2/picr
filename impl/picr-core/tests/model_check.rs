@@ -433,7 +433,7 @@ impl RestoreChoice {
                 level: 3,
                 binding: false,
                 last_refreshed: now,
-                last_suite: Some(PQ3),
+                last_suite: Some(CLASSICAL),
             },
         }
     }
@@ -613,9 +613,8 @@ fn standard_scenario(
 }
 
 fn policy_scenarios() -> Vec<PolicyScenario> {
-    let default_log = base_policy();
-    let weakened_refuse = PinPolicy {
-        on_weakened: Action::Refuse,
+    let weakened_log = PinPolicy {
+        on_weakened: Action::Log,
         ..base_policy()
     };
     let binding_lost_refuse = PinPolicy {
@@ -636,8 +635,8 @@ fn policy_scenarios() -> Vec<PolicyScenario> {
     };
 
     vec![
-        standard_scenario("default-log", default_log, None),
-        standard_scenario("weakened-refuse", weakened_refuse, None),
+        standard_scenario("weakened-log", weakened_log, None),
+        standard_scenario("weakened-refuse", base_policy(), None),
         standard_scenario("binding-lost-refuse", binding_lost_refuse, None),
         standard_scenario("global-floor-3", floor3, None),
         standard_scenario("capacity-1", capacity1, None),
@@ -1643,6 +1642,20 @@ fn run_or_panic(extra_depth: usize) {
             panic!("model check disagreement(s):\n{rendered}");
         }
     }
+}
+
+#[test]
+fn model_exercises_both_weakening_actions_and_skewed_restore() {
+    let scenarios = policy_scenarios();
+    for action in [Action::Log, Action::Refuse] {
+        assert!(
+            scenarios
+                .iter()
+                .any(|scenario| scenario.policy.on_weakened == action)
+        );
+    }
+    let pin = RestoreChoice::SuiteSkewLevel3.pin(0, MODEL_MAX_AGE);
+    assert_ne!(pin.level, model_suite_level(pin.last_suite).unwrap());
 }
 
 #[test]

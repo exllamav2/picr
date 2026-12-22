@@ -2147,7 +2147,7 @@ fn try_main() -> Result<(), String> {
     let mut out = io::BufWriter::new(stdout.lock());
     serde_json::to_writer(&mut out, &document).map_err(|e| format!("cannot write JSON: {e}"))?;
     writeln!(&mut out).map_err(|e| format!("cannot write newline: {e}"))?;
-    Ok(())
+    out.flush().map_err(|e| format!("cannot flush JSON: {e}"))
 }
 
 fn main() {

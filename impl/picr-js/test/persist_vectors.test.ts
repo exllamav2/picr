@@ -103,7 +103,7 @@ test("pin snapshot vector file shape is complete", () => {
   assert.equal(vectors.version, PIN_SNAPSHOT_VERSION);
   assert.equal(vectors.checksum, "crc32-ieee-le");
   assert.equal(vectors.positive.length, 6);
-  assert.equal(vectors.negative.length, 17);
+  assert.equal(vectors.negative.length, 29);
   assert.equal(vectors.canonical_error_kinds.includes("checksum_mismatch"), true);
   assert.equal(vectors.canonical_error_kinds.includes("unsorted"), true);
 });
@@ -181,6 +181,18 @@ test("every shared vector case is consumed by this test file", () => {
     [
       "bad-magic",
       "count-over-remaining-bytes",
+      "count-includes-header",
+      "valid-over-capacity",
+      "invalid-binding",
+      "unknown-tag",
+      "incomplete-suite",
+      "invalid-level",
+      "empty-evidence",
+      "bad-final-record",
+      "overlong-utf8",
+      "surrogate-utf8",
+      "reversed-unicode-keys",
+      "wide-key-length",
       "crc-flip-in-level-byte",
       "crc-flip-in-timestamp",
       "duplicate",

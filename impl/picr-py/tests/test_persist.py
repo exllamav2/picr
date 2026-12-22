@@ -1,15 +1,18 @@
 """Atomic file-backed pin snapshot tests."""
 
-import os
+import errno
 import json
+import os
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -47,7 +50,7 @@ def snapshot_policy(capacity: int) -> picr.PinPolicy:
 
 def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
     store = picr.PinStore(snapshot_policy(10))
-    assert store.restore(
+    if not store.restore(
         "peer-a",
         picr.Pin(
             level=3,
@@ -56,8 +59,9 @@ def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
             last_suite=picr.group.X25519_MLKEM768,
         ),
         200,
-    )
-    assert store.restore(
+    ):
+        raise AssertionError("seed restore failed for peer-a")
+    if not store.restore(
         "peer-b",
         picr.Pin(
             level=1,
@@ -66,7 +70,8 @@ def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
             last_suite=None,
         ),
         200,
-    )
+    ):
+        raise AssertionError("seed restore failed for peer-b")
     return store
 
 
@@ -127,6 +132,59 @@ def exported(store: picr.PinStore[str]) -> list[tuple[str, picr.Pin]]:
 
 
 class PinSnapshotTests(unittest.TestCase):
+    def test_reload_enforces_clamped_pin_under_current_policy(self) -> None:
+        path = Path(self.tempdir()) / "pins"
+        original = seed_store(100, 90)
+        original.set_static_pin("peer-a", 5)
+        self.assertEqual(original.required_pq_level("peer-a", 100), 5)
+        picr.save_pin_store(path, original)
+
+        policy = picr.PinPolicy(max_age=10, capacity=10)
+        report = picr.load_pin_store_with_report(path, policy, 50)
+        self.assertEqual(report.clamped_records, 2)
+        store = report.store
+        self.assertEqual(store.required_pq_level("peer-a", 59), 3)
+        self.assertTrue(store.binding_expected("peer-a", 59))
+        before = store.pin("peer-a", 59)
+        self.assertEqual(before.last_refreshed, 50)
+        session = picr.Session(59, True, picr.group.X25519, False)
+        out = store.observe("peer-a", session, picr.SuiteRegistry.standard())
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertEqual(store.pin("peer-a", 59), before)
+        self.assertEqual(store.required_pq_level("peer-a", 60), 0)
+        self.assertFalse(store.binding_expected("peer-a", 60))
+
+    def test_peer_keys_use_str_contents(self) -> None:
+        class Peer(str):
+            def encode(self, encoding="utf-8", errors="strict"):
+                return self.lower().encode(encoding, errors)
+
+        path = Path(self.tempdir()) / "pins"
+        store = picr.PinStore(snapshot_policy(2))
+        self.assertTrue(store.restore(Peer("Peer"), picr.Pin(3, False, 7), 7))
+        self.assertTrue(store.restore("peer", picr.Pin(1, False, 7), 7))
+        picr.save_pin_store(path, store)
+        loaded = picr.load_pin_store(path, snapshot_policy(2), 7)
+        self.assertEqual(loaded.pin("Peer", 7).level, 3)
+        self.assertEqual(loaded.pin("peer", 7).level, 1)
+
+    def test_duplicate_wire_keys_do_not_replace_prior_file(self) -> None:
+        class IdentityKey(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                return self is other
+
+        path = Path(self.tempdir()) / "pins"
+        path.write_bytes(REFERENCE_SNAPSHOT)
+        store = picr.PinStore(snapshot_policy(2))
+        for level in (3, 1):
+            self.assertTrue(store.restore(IdentityKey("peer"), picr.Pin(level, False, 7), 7))
+        self.assertEqual(len(store), 2)
+        with self.assertRaises(picr.PinSnapshotEncodeError):
+            picr.save_pin_store(path, store)
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
     def tempdir(self) -> str:
         directory = tempfile.mkdtemp(prefix="picr-py-persist-")
 
@@ -144,6 +202,19 @@ class PinSnapshotTests(unittest.TestCase):
         with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
             picr.load_pin_store(path, snapshot_policy(capacity), 200)
         return caught.exception
+
+    def test_load_uses_one_policy_even_if_caller_changes_it_during_read(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        policy = snapshot_policy(1)
+
+        def read(_target):
+            policy.capacity = 2
+            return REFERENCE_SNAPSHOT
+
+        with patch("picr.persist._read_capped_regular_file", read):
+            with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
+                picr.load_pin_store(path, policy, 200)
+        self.assertEqual(caught.exception.reason, "count_over_capacity")
 
     def test_round_trip_matches_shared_binary_schema(self) -> None:
         directory = self.tempdir()
@@ -403,6 +474,68 @@ class PinSnapshotTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
         require_no_temp_files(self, directory)
 
+    @unittest.skipUnless(os.name == "posix", "requires directory descriptors")
+    def test_directory_close_is_best_effort_after_commit(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        close = os.close
+
+        def close_directory(fd):
+            is_directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+            close(fd)
+            if is_directory:
+                raise OSError(errno.EIO, "directory close")
+
+        with patch("picr.persist.os.close", close_directory):
+            picr.save_pin_store(path, seed_store(100, 90))
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
+    def test_process_exit_on_either_side_of_replace(self) -> None:
+        # Exit without unwinding finally blocks, like a process crash.
+        program = """
+import os, sys
+import picr
+
+replace = os.replace
+def stop(source, target):
+    if sys.argv[2] == "after":
+        replace(source, target)
+    os._exit(42)
+
+os.replace = stop
+picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
+"""
+        for when in ("before", "after"):
+            with self.subTest(when=when):
+                directory = Path(self.tempdir())
+                path = directory / "pins.bin"
+                write_snapshot(path, REFERENCE_SNAPSHOT)
+                child = subprocess.run(
+                    [sys.executable, "-c", program, str(path), when],
+                    cwd=Path(__file__).resolve().parents[1], timeout=15,
+                )
+                self.assertEqual(child.returncode, 42)
+                loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+                self.assertEqual(len(loaded), 2 if when == "before" else 0)
+                temps = list(directory.glob(".pins.bin.tmp-*"))
+                self.assertEqual(len(temps), 1 if when == "before" else 0)
+                if temps:
+                    self.assertEqual(stat.S_IMODE(temps[0].stat().st_mode), 0o600)
+                    self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
+    def test_file_sync_errors_preserve_old_snapshot_and_errno(self) -> None:
+        directory = self.tempdir()
+        path = Path(directory) / "pins.bin"
+        write_snapshot(path, REFERENCE_SNAPSHOT)
+        for code in (errno.ENOSPC, errno.EIO):
+            with self.subTest(code=code):
+                failure = OSError(code, os.strerror(code))
+                with patch("picr.persist.os.fsync", side_effect=failure):
+                    with self.assertRaises(OSError) as caught:
+                        picr.save_pin_store(path, seed_store(150, 140))
+                self.assertEqual(caught.exception.errno, code)
+                self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+                require_no_temp_files(self, directory)
+
     def test_failed_rename_cleans_temp_file_and_leaves_target(self) -> None:
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"
@@ -443,6 +576,38 @@ class PinSnapshotTests(unittest.TestCase):
         self.assertLess(data.index("\uffff".encode()), data.index("😀".encode()))
         loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
         self.assertEqual(exported(loaded), exported(store))
+
+    def test_serialized_observe_and_save_share_one_capacity_slot(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        policy = picr.PinPolicy(capacity=2, max_age=10)
+        store = picr.PinStore(policy)
+        seed = seed_store(9, 0)
+        for peer, pin in seed.iter():
+            self.assertTrue(store.restore(peer, pin, 10))
+        ready = threading.Barrier(2, timeout=10)
+        lock = threading.Lock()
+        registry = picr.SuiteRegistry.standard()
+
+        def observe(peer):
+            ready.wait()
+            # The host holds one lock across both the purge and the save.
+            with lock:
+                session = picr.Session(10, True, picr.group.MLKEM1024, False)
+                out = store.observe(peer, session, registry)
+                self.assertEqual(out.verdict, picr.Verdict.Accept)
+                picr.save_pin_store(path, store)
+                return out.events
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            won, lost = sorted(pool.map(observe, ["left", "right"]), key=len, reverse=True)
+        self.assertEqual(won[0].peer, "peer-b")
+        self.assertEqual([ev.kind for ev in won], [picr.Expired(1, False), picr.Raised(0, 5)])
+        self.assertEqual([ev.kind for ev in lost], [picr.StoreFull()])
+        saved = picr.load_pin_store(path, policy, 10)
+        self.assertEqual(exported(saved), exported(store))
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved.pin("peer-a", 10), seed.pin("peer-a", 10))
+        self.assertEqual(saved.pin(won[1].peer, 10).level, 5)
 
     def test_concurrent_save_and_load_never_observes_torn_snapshot(self) -> None:
         directory = self.tempdir()

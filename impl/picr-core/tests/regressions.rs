@@ -797,9 +797,8 @@ fn registry_attribute_skew_fails_at_least_one_side() {
             initiator_side.is_err() || responder_side.is_err(),
             "both sides accepted {actual:#06x} under skewed registries"
         );
-        if initiator_side.is_ok() && responder_side.is_ok() {
-            assert_eq!(initiator_side, responder_side);
-        }
+        assert_eq!(initiator_side.ok(), (actual == x).then_some(x));
+        assert_eq!(responder_side.ok(), (actual == y).then_some(y));
     }
 }
 

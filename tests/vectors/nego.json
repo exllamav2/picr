@@ -140,6 +140,31 @@
       "initiator": { "min_pq_level": 0, "suites": ["0xfe01", "0x001d"] },
       "responder": { "min_pq_level": 0, "suites": ["0xfe01"] },
       "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "N22_both_malformed_initiator_first",
+      "initiator": {
+        "min_pq_level": 6,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "responder": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d",
+          "0x001d"
+        ]
+      },
+      "result": {
+        "error": {
+          "kind": "InitiatorMalformed",
+          "error": {
+            "kind": "MinPqLevelOutOfRange",
+            "level": 6
+          }
+        }
+      }
     }
   ],
   "verify": [
@@ -224,6 +249,20 @@
       "result": {
         "error": { "kind": "Mismatch", "expected": "0x11ec", "actual": "0x001d" }
       }
+    },
+    {
+      "name": "V10_malformed_responder",
+      "initiator": {"min_pq_level": 0, "suites": ["0x11ec"]},
+      "responder": {"min_pq_level": 0, "suites": ["0x11ec", "0x11ec"]},
+      "actual": "0x11ec",
+      "result": {"error": {"kind": "ResponderMalformed", "error": {"kind": "DuplicateSuite", "suite": "0x11ec"}}}
+    },
+    {
+      "name": "V11_both_malformed",
+      "initiator": {"min_pq_level": 6, "suites": ["0x11ec"]},
+      "responder": {"min_pq_level": 0, "suites": []},
+      "actual": "0x11ec",
+      "result": {"error": {"kind": "InitiatorMalformed", "error": {"kind": "MinPqLevelOutOfRange", "level": 6}}}
     }
   ]
 }

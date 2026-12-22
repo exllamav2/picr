@@ -285,7 +285,9 @@ snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
 `now`, `capacity`, and exact expected decoded `records`. Runners must also
 re-encode those records and compare the exact bytes. `negative` cases
 contain exact complete snapshot hex and a canonical snake-case error kind
-in `error`. Structural negative cases carry a correct CRC so they exercise
+in `error`. The optional `capacity` selects a smaller store for a negative
+case. Check that the minimum record bytes fit after the header before
+reporting a capacity error. Structural negative cases carry a correct CRC so they exercise
 validation beyond the checksum; the two bit-flip cases deliberately retain
 the original CRC and must fail as `checksum_mismatch`. `clamp` is a valid
 snapshot containing future timestamps, with the exact post-clamp records

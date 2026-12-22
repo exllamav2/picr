@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::pin::{ConfigError, Pin, PinPolicy, PinStore, Time};
 use crate::suite::MAX_PQ_LEVEL;
@@ -259,17 +259,27 @@ impl<'a> Reader<'a> {
 }
 
 fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
+    // Size the wire representation before allocating it. Keep the exact
+    // length for TooLarge even if the store exceeds the cap by many records.
+    let mut size = HEADER_LEN + CRC_LEN;
+    for (peer, pin) in store.iter() {
+        if peer.len() as u64 > MAX_KEY_BYTES {
+            return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
+        }
+        size = size.saturating_add(
+            MIN_RECORD_LEN + peer.len() + if pin.last_suite.is_some() { 2 } else { 0 },
+        );
+    }
+    if size as u64 > MAX_SNAPSHOT_BYTES {
+        return Err(PinStoreEncodeError::TooLarge { size });
+    }
     let mut entries: Vec<_> = store.iter().collect();
     entries.sort_by_key(|(left, _)| *left);
-
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(size);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&PIN_SNAPSHOT_VERSION.to_le_bytes());
     out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
     for (peer, pin) in entries {
-        if peer.len() as u64 > MAX_KEY_BYTES {
-            return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
-        }
         out.extend_from_slice(&(peer.len() as u64).to_le_bytes());
         out.extend_from_slice(peer.as_bytes());
         out.push(pin.level);
@@ -285,9 +295,7 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeEr
     }
     let checksum = crc32(&out);
     out.extend_from_slice(&checksum.to_le_bytes());
-    if out.len() as u64 > MAX_SNAPSHOT_BYTES {
-        return Err(PinStoreEncodeError::TooLarge { size: out.len() });
-    }
+    debug_assert_eq!(out.len(), size);
     Ok(out)
 }
 
@@ -309,7 +317,7 @@ fn decode_snapshot_body(
     // Every record carries at least its key length, level, binding,
     // timestamp, and suite tag. This bound keeps a corrupt count from
     // sizing a large allocation before the input itself is checked.
-    if count > (input.len() / MIN_RECORD_LEN) as u64 {
+    if count > (reader.remaining() / MIN_RECORD_LEN) as u64 {
         return Err(ValidationError::Corrupt("count_over_remaining"));
     }
     if count > capacity as u64 {
@@ -317,7 +325,7 @@ fn decode_snapshot_body(
     }
 
     let mut records = Vec::new();
-    let mut previous_key: Option<Vec<u8>> = None;
+    let mut previous_key: Option<&[u8]> = None;
     let mut clamped_records = 0usize;
     for _ in 0..count {
         let key_len = reader.u64()?;
@@ -330,13 +338,10 @@ fn decode_snapshot_body(
         let key_len =
             usize::try_from(key_len).map_err(|_| ValidationError::Corrupt("key_too_long"))?;
         let key_bytes = reader.take(key_len)?;
-        if previous_key
-            .as_deref()
-            .is_some_and(|previous| key_bytes <= previous)
-        {
+        if previous_key.is_some_and(|previous| key_bytes <= previous) {
             return Err(ValidationError::Corrupt("unsorted"));
         }
-        previous_key = Some(key_bytes.to_vec());
+        previous_key = Some(key_bytes);
         let peer = String::from_utf8(key_bytes.to_vec())
             .map_err(|_| ValidationError::Corrupt("invalid_utf8"))?;
 
@@ -442,7 +447,54 @@ fn create_temp_file(target: &Path) -> io::Result<(File, PathBuf)> {
     ))
 }
 
-fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_and_sync(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.flush()?;
+    file.sync_all()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn snapshot_write_propagates_disk_full() {
+    // Use the kernel's no-space device as a write sink only. Never pass a
+    // device path to the atomic replacement helper.
+    let mut sink = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let err = write_and_sync(&mut sink, b"PICRPINS").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+}
+
+// File::drop discards delayed write errors. POSIX can report them at
+// close even when the preceding sync succeeded.
+#[cfg(unix)]
+fn close_snapshot(file: File) -> io::Result<()> {
+    use std::ffi::c_int;
+    use std::os::fd::IntoRawFd;
+
+    unsafe extern "C" {
+        fn close(fd: c_int) -> c_int;
+    }
+
+    let fd = file.into_raw_fd();
+    // SAFETY: into_raw_fd transfers ownership of this open descriptor.
+    // Close it exactly once. Even on EINTR, retrying could close a reused fd.
+    if unsafe { close(fd) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn close_snapshot(file: File) -> io::Result<()> {
+    drop(file);
+    Ok(())
+}
+
+fn write_atomic(
+    target: &Path,
+    bytes: &[u8],
+    close_file: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -452,10 +504,11 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = parent_dir(target);
     let (mut file, temp) = create_temp_file(target)?;
     let result = (|| {
-        file.write_all(bytes)?;
-        file.flush()?;
-        file.sync_all()?;
-        drop(file);
+        // Creation mode is filtered by umask, which can also mask owner bits.
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        write_and_sync(&mut file, bytes)?;
+        close_file(file)?;
         fs::rename(&temp, target)?;
         // Best-effort directory durability. Some platforms cannot open
         // or fsync a directory with this API; the rename remains atomic.
@@ -470,31 +523,53 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn read_regular_file(path: &Path) -> Result<Vec<u8>, PinStoreLoadError> {
-    // Opening a FIFO for reading blocks until a writer appears, so the
-    // handle check below would never run. Reject what is already known not
-    // to be a regular file first. The check on the open handle stays
-    // authoritative, and a stat failure is left for the open to report.
-    if fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+#[cfg(test)]
+#[test]
+fn late_close_failure_preserves_prior_file_and_removes_temporary() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-close")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    fs::write(&path, b"previous").unwrap();
+    let result = write_atomic(&path, b"replacement", |file| {
+        close_snapshot(file)?;
+        Err(io::Error::other("delayed close failure"))
+    });
+    assert_eq!(result.unwrap_err().to_string(), "delayed close failure");
+    assert_eq!(fs::read(&path).unwrap(), b"previous");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+#[test]
+fn failed_stat_stops_before_open() {
+    // Opening "." would produce a different error on any platform.
+    let result = read_regular_file(Path::new("."), |_| Err(io::Error::other("stat failed")));
+    assert!(matches!(result, Err(PinStoreLoadError::Io { source, .. })
+        if source.to_string() == "stat failed"));
+}
+
+fn read_regular_file(
+    path: &Path,
+    stat: impl FnOnce(&Path) -> io::Result<fs::Metadata>,
+) -> Result<Vec<u8>, PinStoreLoadError> {
+    let path_error = |source: io::Error| match source.kind() {
+        io::ErrorKind::NotFound => PinStoreLoadError::NotFound {
+            path: path.to_path_buf(),
+            source,
+        },
+        _ => PinStoreLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        },
+    };
+    // Opening a FIFO can block before the handle check. If stat fails we
+    // cannot rule out a FIFO, so propagate that error without opening.
+    if !stat(path).map_err(path_error)?.is_file() {
         return Err(PinStoreLoadError::NotRegularFile {
             path: path.to_path_buf(),
         });
     }
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            return Err(PinStoreLoadError::NotFound {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-        Err(source) => {
-            return Err(PinStoreLoadError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
+    let mut file = File::open(path).map_err(path_error)?;
     let metadata = file.metadata().map_err(|source| PinStoreLoadError::Io {
         path: path.to_path_buf(),
         source,
@@ -536,7 +611,10 @@ impl PinStore<String> {
     /// renamed over `path`. On Unix the temporary file is created mode
     /// 0600, so the renamed snapshot is owner-only even if it replaces an
     /// older file with a wider mode. A failure before or during the rename
-    /// removes the temporary file and leaves any prior snapshot untouched.
+    /// leaves any prior snapshot untouched and attempts to remove the
+    /// temporary file. Unix also checks the close result before renaming.
+    /// Elsewhere, the standard library does not expose a close result.
+    /// Parent directory sync after replacement is best effort.
     ///
     /// Encoding fails instead of writing a file this implementation could
     /// not load when a peer key exceeds [`MAX_KEY_BYTES`] or the encoded
@@ -544,7 +622,7 @@ impl PinStore<String> {
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let encoded = encode_snapshot(self)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        write_atomic(path.as_ref(), &encoded)
+        write_atomic(path.as_ref(), &encoded, close_snapshot)
     }
 
     /// Load a learned-pin snapshot from `path` into a fresh store.
@@ -579,7 +657,7 @@ impl PinStore<String> {
             .validate()
             .map_err(PinStoreLoadError::InvalidPolicy)?;
         let path = path.as_ref();
-        let input = read_regular_file(path)?;
+        let input = read_regular_file(path, |p| fs::metadata(p))?;
         let (records, clamped_records) =
             decode_snapshot(&input, now, policy.capacity).map_err(|err| match err {
                 ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {

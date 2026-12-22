@@ -83,19 +83,23 @@ class SuiteRegistry:
     def __init__(
         self, suites: Iterable[Tuple[SuiteId, SuiteInfo]] = ()
     ) -> None:
-        entries = list(suites)
-        for i, (s, info) in enumerate(entries):
+        entries = []
+        seen = set()
+        for s, info in suites:
             require_u16("suite id", s)
             if not isinstance(info, SuiteInfo):
                 raise TypeError(
                     f"suite info must be a SuiteInfo, got {type(info).__name__}"
                 )
+            info = SuiteInfo(info.pq_level, info.is_hybrid)
             require_u8("pq_level", info.pq_level)
             require_bool("is_hybrid", info.is_hybrid)
-            if any(t == s for t, _ in entries[:i]):
+            if s in seen:
                 raise DuplicateSuite(s)
             if info.pq_level > MAX_PQ_LEVEL:
                 raise LevelAboveMax(s, info.pq_level)
+            entries.append((s, info))
+            seen.add(s)
         self._suites = entries
 
     @classmethod
@@ -112,16 +116,20 @@ class SuiteRegistry:
         """Like try_new, for tables written in code."""
         return cls(suites)
 
-    def get(self, s: SuiteId) -> Optional[SuiteInfo]:
+    def _lookup(self, s: SuiteId) -> Optional[SuiteInfo]:
         require_u16("suite id", s)
         for t, info in self._suites:
             if t == s:
                 return info
         return None
 
+    def get(self, s: SuiteId) -> Optional[SuiteInfo]:
+        info = self._lookup(s)
+        return SuiteInfo(info.pq_level, info.is_hybrid) if info is not None else None
+
     def pq_level(self, s: SuiteId) -> Optional[int]:
         """None if this registry does not know the suite."""
-        info = self.get(s)
+        info = self._lookup(s)
         return info.pq_level if info is not None else None
 
     def check_own_offer(self, suites: Sequence[SuiteId]) -> Optional[SuiteId]:
@@ -133,7 +141,7 @@ class SuiteRegistry:
         or None when every suite is known.
         """
         for s in suites:
-            if self.get(s) is None:
+            if self._lookup(s) is None:
                 return s
         return None
 

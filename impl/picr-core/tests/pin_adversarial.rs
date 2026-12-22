@@ -43,7 +43,8 @@ fn registry_from(entries: &Value) -> SuiteRegistry {
         .iter()
         .map(|e| {
             let id = suite_id(&e["id"]);
-            let pq_level = e["pq_level"].as_u64().unwrap() as u8;
+            let pq_level =
+                u8::try_from(e["pq_level"].as_u64().unwrap()).expect("vector integer exceeds u8");
             let info = if e["hybrid"].as_bool().unwrap() {
                 SuiteInfo::hybrid(pq_level)
             } else {
@@ -65,12 +66,14 @@ fn pin_action(v: &Value) -> Action {
 
 fn pin_policy(v: &Value) -> PinPolicy {
     PinPolicy {
-        global_min_pq_level: v["global_min_pq_level"].as_u64().unwrap() as u8,
+        global_min_pq_level: u8::try_from(v["global_min_pq_level"].as_u64().unwrap())
+            .expect("vector integer exceeds u8"),
         on_weakened: pin_action(&v["on_weakened"]),
         on_binding_lost: pin_action(&v["on_binding_lost"]),
         on_unknown_suite: pin_action(&v["on_unknown_suite"]),
         max_age: v["max_age"].as_u64().unwrap(),
-        capacity: v["capacity"].as_u64().unwrap() as usize,
+        capacity: usize::try_from(v["capacity"].as_u64().unwrap())
+            .expect("vector integer exceeds usize"),
     }
 }
 
@@ -129,7 +132,7 @@ fn typed_expect_events(v: &Value, dropped_binding_claim: bool) -> Value {
 
 fn pin_record(v: &Value) -> Pin {
     Pin {
-        level: v["level"].as_u64().unwrap() as u8,
+        level: u8::try_from(v["level"].as_u64().unwrap()).expect("vector integer exceeds u8"),
         binding: v["binding"].as_bool().unwrap(),
         last_refreshed: v["last_refreshed"].as_u64().unwrap(),
         last_suite: v["last_suite"].as_str().map(|_| suite_id(&v["last_suite"])),
@@ -275,7 +278,8 @@ fn json_pin_adversarial_cases() {
                 store
                     .set_static_pin(
                         peer.clone(),
-                        level.as_u64().expect("static pin level") as u8,
+                        u8::try_from(level.as_u64().expect("static pin level"))
+                            .expect("vector integer exceeds u8"),
                     )
                     .unwrap_or_else(|e| panic!("{name}: invalid static pin: {e}"));
             }
@@ -330,7 +334,8 @@ fn json_pin_adversarial_cases() {
                     let time = step["time"].as_u64().unwrap();
                     assert_eq!(
                         store.required_pq_level(&peer, time),
-                        step["expect"]["required_pq_level"].as_u64().unwrap() as u8,
+                        u8::try_from(step["expect"]["required_pq_level"].as_u64().unwrap())
+                            .expect("vector integer exceeds u8"),
                         "{context} required_pq_level"
                     );
                     assert_eq!(

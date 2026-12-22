@@ -13,6 +13,10 @@ import {
   Verdict,
   classicalSuiteInfo,
   standardRegistry,
+  standardRegistryWith,
+  RegistryDuplicateSuiteError,
+  UnknownSuiteError,
+  expected,
   GROUP,
   defaultPinPolicy,
   hybridSuiteInfo,
@@ -304,4 +308,82 @@ test("unobservable session cannot claim a suite or binding", () => {
     unobservable: true,
   };
   assert.ok(thrown(() => store.observe("peer", withBinding, registry)) instanceof TypeError);
+});
+
+test("a non-enumerable policy field still refuses learned weakening", () => {
+  const policy = defaultPinPolicy();
+  Object.defineProperty(policy, "onWeakened", { enumerable: false });
+  const store = new PinStore(policy);
+  const reg = standardRegistry();
+  store.observe("peer", session(1n, HYBRID3, true, false), reg);
+  assert.equal(store.observe("peer", session(2n, CLASSICAL, true, false), reg).verdict, Verdict.Refuse);
+  assert.deepEqual(store.policy(), defaultPinPolicy());
+});
+
+test("restore keeps the same pin it checked", () => {
+  const store = new PinStore(defaultPinPolicy());
+  let reads = 0;
+  assert.equal(store.restore("peer", {
+    get level() { return ++reads <= 3 ? 3 : 0; },
+    binding: false, lastRefreshed: 1n,
+  }, 1n), true);
+  assert.equal(store.requiredPqLevel("peer", 1n), 3);
+  assert.equal(reads, 1);
+});
+
+test("registry stores the level it validated", () => {
+  let reads = 0;
+  const info = { get pqLevel() { return ++reads <= 2 ? 0 : 6; }, hybrid: false };
+  const reg = new SuiteRegistry([{ id: CLASSICAL, info }]);
+  assert.equal(reg.pqLevel(CLASSICAL), 0);
+  assert.equal(reads, 1);
+});
+
+test("verify applies each offer's validated floor and suite order", () => {
+  const registry = standardRegistry();
+  const offered = newOffer(0, [CLASSICAL, HYBRID3]);
+  for (const role of [Role.Initiator, Role.Responder]) {
+    let reads = 0;
+    const local = { ...offered, get minPqLevel() { return ++reads <= 2 ? 3 : 0; } };
+    assert.equal(verifyAs(role, local, offered, HYBRID3, registry), HYBRID3);
+    assert.equal(reads, 1);
+  }
+  let reads = 0;
+  const suites = [HYBRID3, CLASSICAL];
+  Object.defineProperty(suites, 0, { get() { return ++reads === 1 ? HYBRID3 : CLASSICAL; } });
+  assert.equal(verify(newOffer(0, [HYBRID3, CLASSICAL]), { ...offered, suites }, HYBRID3, registry), HYBRID3);
+  assert.equal(reads, 1);
+});
+
+test("pin exports use Unicode scalar order across the UTF-16 boundary", () => {
+  const store = new PinStore(defaultPinPolicy());
+  const peers = ["10", "2", "\ue000", "\u{10000}", "\u{10001}"];
+  for (const peer of [...peers].reverse()) {
+    assert.ok(store.restore(peer, { level: 1, binding: false, lastRefreshed: 1n }, 1n));
+  }
+  assert.deepEqual(store.export().map(([peer]) => peer), peers);
+});
+
+test("standard registry extension rules and equal-level preference", () => {
+  for (const info of [classicalSuiteInfo(), hybridSuiteInfo(5)]) {
+    assert.throws(() => standardRegistryWith([{ id: CLASSICAL, info }]), RegistryDuplicateSuiteError);
+  }
+  const reg = standardRegistryWith([
+    { id: GROUP.PRIVATE_USE_START, info: hybridSuiteInfo(1) },
+    { id: GROUP.PRIVATE_USE_END, info: pqOnlySuiteInfo(5) },
+    { id: 0x11f0, info: hybridSuiteInfo(3) },
+  ]);
+  reg.checkOwnOffer([CLASSICAL, GROUP.PRIVATE_USE_START, GROUP.PRIVATE_USE_END, 0x11f0]);
+  assert.throws(() => reg.checkOwnOffer([CLASSICAL, 0x9999, 0x9998]),
+    (e: unknown) => e instanceof UnknownSuiteError && e.suite === 0x9999);
+  for (const order of [[GROUP.MLKEM768, 0x11f0], [0x11f0, GROUP.MLKEM768]]) {
+    assert.equal(expected(newOffer(3, order), newOffer(3, [...order].reverse()), reg), order[0]);
+  }
+});
+
+test("policy defaults match the entire reference table", () => {
+  assert.deepEqual(defaultPinPolicy(), {
+    globalMinPqLevel: 0, onWeakened: Action.Refuse, onBindingLost: Action.Log,
+    onUnknownSuite: Action.Log, maxAge: 180n * 86400n, capacity: 100_000,
+  });
 });

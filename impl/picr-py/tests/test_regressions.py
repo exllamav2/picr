@@ -3,6 +3,7 @@
 Test names mirror the Rust originals so the mapping is easy to audit.
 """
 
+from copy import copy
 import sys
 import unittest
 from dataclasses import FrozenInstanceError
@@ -88,6 +89,30 @@ def policy(**overrides) -> PinPolicy:
 
 
 class RegistryTests(unittest.TestCase):
+    def test_repeated_standard_id_and_equal_level_preference(self) -> None:
+        with self.assertRaises(picr.DuplicateSuite):
+            SuiteRegistry.standard_with([(group.X25519, SuiteInfo.classical())])
+        reg = SuiteRegistry.standard()
+        for order in ([group.MLKEM768, HYBRID3], [HYBRID3, group.MLKEM768]):
+            self.assertEqual(
+                picr.expected(Offer.new(3, order), Offer.new(3, order[::-1]), reg),
+                order[0],
+            )
+
+    def test_registry_owns_its_validated_rows(self) -> None:
+        row = [CLASSICAL, SuiteInfo.classical()]
+        reg = SuiteRegistry([row])
+        row[1] = SuiteInfo.hybrid(5)
+        self.assertEqual(reg.pq_level(CLASSICAL), 0)
+
+    def test_registry_values_do_not_alias_the_table(self) -> None:
+        info = SuiteInfo.classical()
+        reg = SuiteRegistry([(CLASSICAL, info)])
+        for exposed in (info, reg.get(CLASSICAL)):
+            with self.subTest(exposed=exposed):
+                vars(exposed)["pq_level"] = 5
+                self.assertEqual(reg.pq_level(CLASSICAL), 0)
+
     def test_suite_registry_rejects_duplicate_ids(self) -> None:
         with self.assertRaises(picr.DuplicateSuite):
             SuiteRegistry([(HYBRID3, SuiteInfo.hybrid(3)), (HYBRID3, SuiteInfo.hybrid(3))])
@@ -143,6 +168,22 @@ class RegistryTests(unittest.TestCase):
 
 
 class OfferTests(unittest.TestCase):
+    def test_encode_and_verify_use_the_exact_suite_order_validated(self) -> None:
+        class ChangingOrder(list):
+            reads = 0
+
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__() if self.reads == 1 else reversed(self)
+
+        regular = Offer.new(0, [HYBRID3, CLASSICAL])
+        with self.subTest("encode"):
+            local = Offer(2, 0, ChangingOrder(regular.suites))
+            self.assertEqual(local.encode(), regular.encode())
+        with self.subTest("verify"):
+            local = Offer(2, 0, ChangingOrder(regular.suites))
+            self.assertEqual(picr.verify(local, regular, HYBRID3, registry()), HYBRID3)
+
     def test_oversized_offer_length_truncation_is_gone(self) -> None:
         offer = Offer.new(0, list(range(65)))
         with self.assertRaises(picr.TooManySuites) as cm:
@@ -206,6 +247,18 @@ class NegoTests(unittest.TestCase):
 
 
 class PinStoreTests(unittest.TestCase):
+    def test_frozen_pin_dicts_do_not_alias_store_state(self) -> None:
+        for access in ("restore", "pin", "iter"):
+            with self.subTest(access=access):
+                store = new_store(policy())
+                source = Pin(level=3, binding=False, last_refreshed=1)
+                self.assertTrue(store.restore("peer", source, 1))
+                exposed = {"restore": source, "pin": store.pin("peer", 1),
+                           "iter": dict(store.iter())["peer"]}[access]
+                # Frozen dataclasses still expose a writable field dictionary.
+                vars(exposed)["level"] = 0
+                self.assertEqual(store.required_pq_level("peer", 1), 3)
+
     def test_unauthenticated_epoch_poisoning_is_gone(self) -> None:
         reg = registry()
         store = new_store(policy())
@@ -929,6 +982,15 @@ class PinStoreTests(unittest.TestCase):
         assert_frozen(snapshot(store)["peer"])
         self.assertEqual(store.pin("peer", 0), want)
 
+    def test_shallow_copy_shares_purge_bound(self) -> None:
+        store = new_store(policy(capacity=1, max_age=1))
+        alias = copy(store)
+        self.assertTrue(alias.restore("old", Pin(3, False, 1), 1))
+        out = store.observe("new", session(2, HYBRID5, True, False), registry())
+        self.assertIn(picr.Expired(level=3, binding=False), kinds(out))
+        self.assertIsNotNone(alias.pin("new", 2))
+        self.assertEqual(len(store), 1)
+
     def test_purge_bound_covers_restored_stale_record(self) -> None:
         reg = registry()
         store = new_store(policy(capacity=1, max_age=10))
@@ -1002,6 +1064,13 @@ class PinStoreTests(unittest.TestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_pin_policy_reference_defaults(self) -> None:
+        self.assertEqual(PinPolicy(), PinPolicy(
+            global_min_pq_level=0, on_weakened=Action.Refuse,
+            on_binding_lost=Action.Log, on_unknown_suite=Action.Log,
+            max_age=180 * 86400, capacity=100_000,
+        ))
+
     def test_pin_policy_validation_reports_each_config_error(self) -> None:
         cases = [
             (policy(global_min_pq_level=picr.MAX_PQ_LEVEL + 1), picr.GlobalMinAboveMax),
@@ -1024,6 +1093,15 @@ class PolicyTests(unittest.TestCase):
 
 
 class UnobservableTests(unittest.TestCase):
+    def test_observe_does_not_use_a_mutated_unobservable_claim(self) -> None:
+        store = new_store(policy(global_min_pq_level=3))
+        s = Session(time=1, identity_authenticated=True, suite=None,
+                    binding_verified=False, unobservable=True)
+        vars(s)["suite"] = HYBRID3
+        with self.assertRaises(ValueError):
+            store.observe("peer", s, registry())
+        self.assertTrue(store.is_empty())
+
     def test_unobservable_session_neither_reads_nor_writes_record(self) -> None:
         """Spec 7.2 rule 8: an unobservable session is level 0 for floors
         but never touches the learned record, even a stale one."""

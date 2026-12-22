@@ -1,6 +1,6 @@
 import { MAX_PQ_LEVEL } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
-import { requireObject, requireU16, requireU8 } from "./validation.ts";
+import { requireObject, requireU16, requireU8, requireUsize } from "./validation.ts";
 
 export const PICR_VERSION = 2;
 export const MAX_SUITES = 64;
@@ -92,54 +92,54 @@ export function newOffer(minPqLevel: number, suites: readonly SuiteId[]): Offer 
   };
 }
 
-export function validateOffer(offer: Offer): void {
+// Shared internally by validation, encoding and negotiation. Never read a
+// caller's version, floor or suite a second time after checking it.
+export function checkedOffer(offer: Offer): Offer {
   requireObject("offer", offer);
-  requireU16("picrVersion", offer.picrVersion);
-  requireU8("minPqLevel", offer.minPqLevel);
-  if (offer.picrVersion !== PICR_VERSION) {
-    throw new OfferUnsupportedVersionError(offer.picrVersion);
+  const { picrVersion, minPqLevel, suites } = offer;
+  requireU16("picrVersion", picrVersion);
+  requireU8("minPqLevel", minPqLevel);
+  if (picrVersion !== PICR_VERSION) {
+    throw new OfferUnsupportedVersionError(picrVersion);
   }
-  if (offer.minPqLevel > MAX_PQ_LEVEL) {
-    throw new OfferMinPqLevelOutOfRangeError(offer.minPqLevel);
+  if (minPqLevel > MAX_PQ_LEVEL) {
+    throw new OfferMinPqLevelOutOfRangeError(minPqLevel);
   }
-  if (!Array.isArray(offer.suites)) {
+  if (!Array.isArray(suites)) {
     throw new TypeError("suites must be an array");
   }
-  if (offer.suites.length === 0) {
+  const count = suites.length;
+  requireUsize("suites.length", count);
+  if (count === 0) {
     throw new OfferNoSuitesError();
   }
-  if (offer.suites.length > MAX_SUITES) {
-    throw new OfferTooManySuitesError(offer.suites.length);
+  if (count > MAX_SUITES) {
+    throw new OfferTooManySuitesError(count);
   }
   const seen = new Set<SuiteId>();
-  for (let index = 0; index < offer.suites.length; index++) {
-    const suite = offer.suites[index];
+  for (let index = 0; index < count; index++) {
+    const suite = suites[index];
     requireU16(`suites[${index}]`, suite);
     if (seen.has(suite)) {
       throw new OfferDuplicateSuiteError(suite);
     }
     seen.add(suite);
   }
+  return { picrVersion, minPqLevel, suites: [...seen] };
+}
+
+export function validateOffer(offer: Offer): void {
+  checkedOffer(offer);
 }
 
 export function encodeOffer(offer: Offer): Uint8Array {
-  requireObject("offer", offer);
-  // Snapshot every caller field once so a getter cannot return one
-  // value to validateOffer and a different value to the encoder.
-  const suites = offer.suites;
-  const snapshot: Offer = {
-    picrVersion: offer.picrVersion,
-    minPqLevel: offer.minPqLevel,
-    suites: Array.isArray(suites) ? [...suites] : suites,
-  };
-  validateOffer(snapshot);
+  const snapshot = checkedOffer(offer);
   const out = new Uint8Array(4 + 2 * snapshot.suites.length);
   out[0] = snapshot.picrVersion >>> 8;
   out[1] = snapshot.picrVersion & 0xff;
   out[2] = snapshot.minPqLevel;
   out[3] = snapshot.suites.length;
-  for (let index = 0; index < snapshot.suites.length; index++) {
-    const suite = snapshot.suites[index];
+  for (const [index, suite] of snapshot.suites.entries()) {
     const offset = 4 + 2 * index;
     out[offset] = suite >>> 8;
     out[offset + 1] = suite & 0xff;
@@ -159,28 +159,27 @@ class Reader {
     return this.#pos;
   }
 
-  bytes(count: number): Uint8Array {
-    const end = this.#pos + count;
-    if (end > this.#buf.length) {
+  u8(): number {
+    const byte = this.#buf[this.#pos++];
+    if (byte === undefined) {
       throw new OfferTruncatedError();
     }
-    const out = this.#buf.subarray(this.#pos, end);
-    this.#pos = end;
-    return out;
-  }
-
-  u8(): number {
-    return this.bytes(1)[0];
+    return byte;
   }
 
   u16(): number {
-    const bytes = this.bytes(2);
-    return (bytes[0] << 8) | bytes[1];
+    return (this.u8() << 8) | this.u8();
   }
 }
 
+// The intrinsic getter uses the typed array's internal name across realms.
+// Calling it directly ignores a caller-supplied Symbol.toStringTag.
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag,
+)!.get!;
+
 export function decodeOffer(buf: Uint8Array): Offer {
-  if (!(buf instanceof Uint8Array)) {
+  if (!ArrayBuffer.isView(buf) || typedArrayName.call(buf) !== "Uint8Array") {
     throw new TypeError("offer bytes must be a Uint8Array");
   }
   const reader = new Reader(buf);
@@ -194,7 +193,9 @@ export function decodeOffer(buf: Uint8Array): Offer {
   for (let index = 0; index < count; index++) {
     suites.push(reader.u16());
   }
-  if (reader.pos !== buf.length) {
+  // An own length property can shadow the array length, but numeric
+  // element access on a genuine typed array uses its actual bounds.
+  if (buf[reader.pos] !== undefined) {
     throw new OfferTrailingBytesError();
   }
   const offer: Offer = { picrVersion, minPqLevel, suites };

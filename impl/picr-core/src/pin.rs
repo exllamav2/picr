@@ -31,8 +31,8 @@
 //!
 //! Host obligations (spec v0.2 §7.6):
 //!
-//! * Serialize calls for the same peer. The store is not internally
-//!   synchronized.
+//! * Serialize all calls on one store. A capacity purge can remove
+//!   records for other peers, so per-peer locks are insufficient.
 //! * Supply a clock that does not go backwards, including across
 //!   restarts. Backwards time is treated as no time passing. A clock that
 //!   jumps forward expires pins early, and a far future timestamp makes a
