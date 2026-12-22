@@ -69,6 +69,9 @@ class Core:
     name_prefix: str
     # Regex matching the version constant. Group 1 is the decimal version.
     version: re.Pattern[str]
+    # Regex matching a line comment, removed before the table and the
+    # constants are read.
+    comment: re.Pattern[str] = re.compile(r"//[^\n]*")
     # Optional slice of the source that holds the group constants.
     constants_start: str | None = None
     constants_end: str | None = None
@@ -96,6 +99,7 @@ CORES = [
         row=re.compile(r"\(group\.(\w+),\s*SuiteInfo\.(\w+)\(\s*(\d*)\s*\)\)"),
         name_prefix="",
         version=re.compile(r"^STANDARD_REGISTRY_VERSION = (\d+)$", re.M),
+        comment=re.compile(r"#[^\n]*"),
     ),
     Core(
         label="go",
@@ -151,6 +155,7 @@ def parse_core(core: Core, root: Path) -> tuple[int, list[Row]]:
     constants_text = text
     if core.constants_start is not None:
         constants_text = slice_between(text, core.constants_start, core.constants_end)
+    constants_text = core.comment.sub("", constants_text)
     constants: dict[str, int] = {}
     for match in core.constant.finditer(constants_text):
         identifier = match.group(1)
@@ -160,7 +165,9 @@ def parse_core(core: Core, root: Path) -> tuple[int, list[Row]]:
             raise ValueError(f"duplicate constant {identifier}")
         constants[identifier] = int(match.group(2), 16)
 
-    table = slice_between(text, core.table_start, core.table_end)
+    table = core.comment.sub(
+        "", slice_between(text, core.table_start, core.table_end)
+    )
     rows: list[Row] = []
     for match in core.row.finditer(table):
         identifier, constructor, level_text = match.group(1), match.group(2), match.group(3)
@@ -193,15 +200,19 @@ def load_reference(root: Path) -> tuple[int, list[Row]]:
     data = json.loads((root / REFERENCE).read_text(encoding="utf-8"))
     rows = []
     for entry in data["suites"]:
+        if type(entry["pq_level"]) is not int or type(entry["hybrid"]) is not bool:
+            raise ValueError(f"{REFERENCE}: {entry['name']} has a wrong JSON type")
         rows.append(
             Row(
                 int(entry["id"], 16),
                 normalize(entry["name"]),
-                int(entry["pq_level"]),
-                bool(entry["hybrid"]),
+                entry["pq_level"],
+                entry["hybrid"],
             )
         )
-    return int(data["version"]), rows
+    if type(data["version"]) is not int:
+        raise ValueError(f"{REFERENCE}: version is not an integer")
+    return data["version"], rows
 
 
 def render(version: int, rows: list[Row]) -> list[str]:
@@ -242,7 +253,7 @@ def check(root: Path, cores: list[Core] = CORES) -> int:
         print(f"registry parity: {failures} core(s) disagree with {REFERENCE}",
               file=sys.stderr)
     else:
-        print(f"registry parity: {len(CORES)} cores agree with {REFERENCE} "
+        print(f"registry parity: {len(cores)} cores agree with {REFERENCE} "
               f"(STANDARD_REGISTRY_VERSION {reference_version}, "
               f"{len(reference_rows)} suites)")
     return failures
