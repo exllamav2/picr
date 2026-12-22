@@ -61,15 +61,15 @@ The first six rows run in Rust `json_vectors`, Go and TypeScript
 | §§4, 10.1 · injective big-endian u16 version, u8 floor, u8 count, ordered u16 IDs, maximum 132 bytes | Codec | E1–E5 round trips, including E3 with unknown IDs and E5 at 64 suites. Rust also checks `offer_encoding_is_injective` |
 | §§4, 10.2 · require version 2 without clamping | Codec | `enc_unsupported_version`, `enc_unsupported_version_zero`, D2, D11, D13 |
 | §4 · floor 0–5 | Codec | `enc_min_pq_level_out_of_range`, `enc_min_pq_level_out_of_range_max`, D3, D12 |
-| §4 · require 1–64 entries and check count before list allocation | Codec | `enc_no_suites`, `enc_too_many_suites`, D1, D4, D10, E5. Allocation order is checked by code review |
-| §4 · reject repeated IDs including nonadjacent ones | Codec | `enc_duplicate_suite`, D5, D16 |
-| §4 · exact length, no truncation or extra bytes | Codec | D6–D9, D14–D15 |
-| §§5, 10.3 · validate both sides before choice, initiator error first | Select, Verify | N9, N16–N17, V6, V10–V11 |
+| §4 · require 1–64 entries and check count before list allocation | Codec | `enc_no_suites`, `enc_too_many_suites`, D1, D4, D10, D17, E5. Allocation order is checked by code review |
+| §4 · reject repeated IDs including nonadjacent ones | Codec | `enc_duplicate_suite`, D5, D16, D21 |
+| §4 · exact length, no truncation or extra bytes | Codec | D6–D9, D14–D15, D18–D20 |
+| §§5, 10.3 · validate both sides before choice, initiator error first | Select, Verify | N9, N16–N17, N22, V6, V10–V11 |
 | §5 · initiator's first known mutual suite at or above both floors, independent of stored pins | Select | N1–N5, N7–N8, N10–N13, N15, N18, N20 |
 | §5 · no acceptable suite is an error | Select, Verify | N6, N19, N21, V3 |
 | §5 · compare actual suite exactly, including unknown or lower actual values | Verify | V1, V8 succeed, V2, V4–V5, V7, V9 fail |
 | §5 · order local and remote views by role | Verify | Roles below |
-| §5 R4 · a present malformed binding fails independently of pin policy | Codec, Verify | D1–D16, V6, V10–V11. The host must abort and handle absent bindings separately |
+| §5 R4 · a present malformed binding fails independently of pin policy | Codec, Verify | D1–D21, V6, V10–V11. The host must abort and handle absent bindings separately |
 
 Native test names here and below can be found under the test roots above.
 A trailing `*` denotes a family of tests.
@@ -135,7 +135,7 @@ Names starting with `adv_` select the adversarial runner.
 | 5 · expired binding and lower level logged independently, bound lower suppresses both | Observe, Audit | `lazy_expiry_reports_both_post_expiry_findings`, `expired_binding_only_pin`, `lazy_expiry_post_expiry_below_prior`, `post_expiry_bound_below_prior_has_no_post_findings` |
 | 6 · only a new insertion at capacity purges stale entries, live peers survive, StoreFull leaves new peer unpinned | Learn, Purge | `capacity_purge_one_stale_record_then_insert`, `capacity_purge_expires_three_records_at_once`, `store_full_when_nothing_is_stale`, `capacity_purge_makes_post_expiry_best_effort` |
 | 6 and §9 · earliest possible expiry skips premature scans, saturated deadline still requires the actual age check | Expiry, Purge | `capacity_at_max_time_keeps_unreachable_expiry`, `events_carry_time_near_u64_max`. The fast path is a code review check |
-| 7 · audited per-peer forget, independent permanent static minimum | Reset, Static, Audit | `reset_events`, `adv_reset_erases_suite_trail`, `static_pins_refuse_and_survive_reset`, `static_pin_keeps_required_level_after_learned_expiry` |
+| 7 · audited per-peer forget, independent permanent static minimum | Reset, Static, Audit | `reset_events`, `adv_reset_erases_suite_trail`, `static_pins_refuse_and_survive_reset`, `static_pin_keeps_required_level_after_learned_expiry`, `same_suite_latch_read_only_expiry_then_stale_reset` |
 | 8 · unobservable still checks Unknown and global floor, unauthenticated stops before static | Observe, Audit | `unobservable_unknown_suite_refuse_policy`, `unobservable_refused_by_global_floor`, `unobservable_unauthenticated_stops_early`, `unobservable_unauthenticated_refused_by_global_floor` |
 | 8 · authenticated checks static and finishes with TransportUnobserved, bypassing learned state | Observe, Audit, Query | `unobservable_still_fails_static_pin`, `unobservable_after_pin_is_not_weakened`, `unobservable_preserves_binding_pin_and_query`, `unobservable_does_not_create_pin`, `unobservable_does_not_expire_stale_pin` |
 
@@ -148,7 +148,7 @@ Names starting with `adv_` select the adversarial runner.
 | PostExpiryBelowPrior and PostExpiryBindingLost always log | Observe, Audit | `strict_expiry_repeats_until_accepted`, `expiry_at_equal_level_reports_only_binding_lost`, `expired_level_only_pin_at_equal_level` |
 | Session metadata and actions, maintenance events omit suite, Expired and Reset retain old level and binding | Audit, Reset, Purge | `events_carry_time_near_u64_max`, `expired_metadata_differs_on_contact_and_purge`, `reset_events`, `capacity_purge_expires_two_records_at_once` |
 | Raised and BindingPinned precede SuiteChanged, which names the old suite. No change event for an identical refresh | Learn, Audit | `adv_suite_changed_orders_after_raise_and_binding`, `suite_changed_audits_cross_suite_refresh`, `adv_replayed_identical_evidence_is_idempotent`, `adv_binding_only_pin_level0_suite_change` |
-| §7.4 · live-only pin and binding, required level is maximum of global, static and live | Query, Expiry | `query_required_level_and_binding_before_and_after_expiry`, `static_pin_keeps_required_level_after_learned_expiry`, `unobservable_preserves_binding_pin_and_query` |
+| §7.4 · live-only pin and binding, required level is maximum of global, static and live | Query, Expiry | `query_required_level_and_binding_before_and_after_expiry`, `static_pin_keeps_required_level_after_learned_expiry`, `unobservable_preserves_binding_pin_and_query`, `same_suite_latch_read_only_expiry_then_stale_reset` |
 | §7.5 · export includes stale entries, restore rejects level >5, empty evidence or future time | Storage | `check_pins_lists_live_and_stale_records_exactly`, `restore_accepts_valid_records`, `restore_rejects_invalid_records`, `adv_export_import_roundtrip_preserves_suite_trail` |
 | §7.5 · no purge on restore, count stale occupants, allow replacement at capacity | Storage | `adv_restore_at_capacity_with_stale_occupant`, `adv_restore_capacity_only_blocks_new_peers`, `adv_restore_boundaries_and_duplicate_last_wins`, `adv_restore_overwrites_live_pin_without_events` |
 | §7.5 · missing last suite adopts silently, unknown values retained, forged values affect audit only | Storage, Learn | `restored_pin_without_last_suite_adopts_silently`, `restored_unknown_last_suite_kept_until_refresh`, `adv_restore_level_inconsistent_last_suite`, `adv_binding_only_pin_foreign_last_suite`, `adv_forged_last_suite_suppresses_suite_changed` |

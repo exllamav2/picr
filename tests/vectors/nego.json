@@ -140,6 +140,31 @@
       "initiator": { "min_pq_level": 0, "suites": ["0xfe01", "0x001d"] },
       "responder": { "min_pq_level": 0, "suites": ["0xfe01"] },
       "result": { "error": { "kind": "NoMutualSuite" } }
+    },
+    {
+      "name": "N22_both_malformed_initiator_first",
+      "initiator": {
+        "min_pq_level": 6,
+        "suites": [
+          "0x001d"
+        ]
+      },
+      "responder": {
+        "min_pq_level": 0,
+        "suites": [
+          "0x001d",
+          "0x001d"
+        ]
+      },
+      "result": {
+        "error": {
+          "kind": "InitiatorMalformed",
+          "error": {
+            "kind": "MinPqLevelOutOfRange",
+            "level": 6
+          }
+        }
+      }
     }
   ],
   "verify": [

@@ -2558,6 +2558,146 @@
         },
         {"op": "check_pins", "time": 18446744073709551615, "expect": {"pins": {"live": {"level": 5, "binding": true, "last_refreshed": 18446744073709551606, "last_suite": "0x0202"}, "new": {"level": 1, "binding": false, "last_refreshed": 18446744073709551615, "last_suite": "0x0200"}}}}
       ]
+    },
+    {
+      "name": "same_suite_latch_read_only_expiry_then_stale_reset",
+      "comment": "No suite change on the second call. Querying an expired record does not delete it. Reset audits the raw record exactly once.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 10,
+        "capacity": 1
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "k",
+          "session": {
+            "time": 4,
+            "suite": "0x11ec",
+            "binding_verified": false,
+            "identity_authenticated": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "k",
+                "time": 4,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "k",
+          "session": {
+            "time": 5,
+            "suite": "0x11ec",
+            "binding_verified": true,
+            "identity_authenticated": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "k",
+                "time": 5,
+                "suite": "0x11ec",
+                "binding_verified": true,
+                "kind": "BindingPinned"
+              }
+            ]
+          }
+        },
+        {
+          "op": "query",
+          "peer": "k",
+          "time": 15,
+          "expect": {
+            "required_pq_level": 0,
+            "binding_expected": false
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 15,
+          "expect": {
+            "pins": {
+              "k": {
+                "level": 3,
+                "binding": true,
+                "last_suite": "0x11ec",
+                "last_refreshed": 5
+              }
+            }
+          }
+        },
+        {
+          "op": "query",
+          "peer": "k",
+          "time": 14,
+          "expect": {
+            "required_pq_level": 3,
+            "binding_expected": true
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 14,
+          "expect": {
+            "pins": {
+              "k": {
+                "level": 3,
+                "binding": true,
+                "last_suite": "0x11ec",
+                "last_refreshed": 5
+              }
+            }
+          }
+        },
+        {
+          "op": "reset",
+          "time": 16,
+          "peer": "k",
+          "expect": {
+            "events": [
+              {
+                "kind": "Reset",
+                "level": 3,
+                "binding": true,
+                "peer": "k",
+                "time": 16,
+                "suite": null,
+                "binding_verified": false
+              }
+            ]
+          }
+        },
+        {
+          "op": "reset",
+          "time": 16,
+          "peer": "k",
+          "expect": {
+            "events": []
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 16,
+          "expect": {
+            "pins": {}
+          }
+        }
+      ]
     }
   ]
 }
