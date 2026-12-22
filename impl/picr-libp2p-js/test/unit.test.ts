@@ -290,6 +290,50 @@ for (const [label, info] of [
   });
 }
 
+test("guard validates and retains a single read of each hook", () => {
+  let clocks = 0;
+  let mappers = 0;
+  const guard = new Guard(defaultPinPolicy(), {
+    get clock() {
+      clocks++;
+      return () => 123n;
+    },
+    get suiteMapper() {
+      mappers++;
+      return () => GROUP.X25519_MLKEM768;
+    },
+  });
+  guard.observeSecuredConnection("/noise", fakeSecured(fakePeer("peer")));
+  assert.deepEqual([clocks, mappers], [1, 1]);
+  assert.equal(guard.pin("peer")?.lastRefreshed, 123n);
+});
+
+test("queued findings are independent of the returned outcome", () => {
+  const guard = new Guard(defaultPinPolicy());
+  guard.setStaticPin("peer", 2);
+  const { events: [event] } = guard.observeSecuredConnection("/noise", fakeSecured(fakePeer("peer")));
+  assert.ok(event.kind.kind === "Finding" && event.kind.finding.kind === "BelowStaticPin");
+  event.kind.finding.pinned = 4;
+  event.kind.action = Action.Log;
+  assert.deepEqual(guard.drainEvents()[0].kind, {
+    kind: "Finding",
+    finding: { kind: "BelowStaticPin", pinned: 2, actual: 0 },
+    action: Action.Refuse,
+  });
+});
+
+test("queued reset is independent of the returned event", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 123n });
+  guard.restorePin("peer", { level: 3, binding: false, lastRefreshed: 123n });
+  const event = guard.reset("peer");
+  assert.ok(event?.kind.kind === "Reset");
+  event.peer = "redacted";
+  event.kind.level = 0;
+  const [queued] = guard.drainEvents();
+  assert.equal(queued.peer, "peer");
+  assert.deepEqual(queued.kind, { kind: "Reset", level: 3, binding: false });
+});
+
 test("bounded audit queue drops oldest events and counts them", () => {
   const guard = new Guard(defaultPinPolicy(), {
     auditCapacity: 1,
@@ -764,4 +808,7 @@ test("wrapper throws PicrRefusedError and aborts the secured stream on Refuse", 
   assert.equal(thrown.protocol, "/noise");
   assert.equal(weakStream.aborts.length, 1);
   assert.equal(weakStream.aborts[0], thrown);
+
+  thrown.outcome.events[0].peer = "redacted";
+  assert.equal(guard.drainEvents().at(-1)?.peer, "peer");
 });

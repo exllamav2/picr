@@ -120,17 +120,18 @@ export class Guard {
     }
     const auditCapacity = options.auditCapacity ?? DEFAULT_AUDIT_CAPACITY;
     validateAuditCapacity(auditCapacity);
-    if (options.suiteMapper != null && typeof options.suiteMapper !== "function") {
+    const { suiteMapper, clock } = options;
+    if (suiteMapper != null && typeof suiteMapper !== "function") {
       throw new TypeError("suiteMapper must be a function");
     }
-    if (options.clock != null && typeof options.clock !== "function") {
+    if (clock != null && typeof clock !== "function") {
       throw new TypeError("clock must be a function");
     }
 
     this.#store = new PinStore(policy);
     this.#registry = registry;
-    this.#suiteMapper = options.suiteMapper ?? defaultSuiteMapper;
-    this.#clock = options.clock ?? monotonicSystemClock();
+    this.#suiteMapper = suiteMapper ?? defaultSuiteMapper;
+    this.#clock = clock ?? monotonicSystemClock();
     this.#auditCapacity = auditCapacity;
   }
 
@@ -252,7 +253,12 @@ export class Guard {
         this.#events.shift();
         this.#droppedEvents += 1;
       }
-      this.#events.push(event);
+      // Outcomes and reset events belong to callers, including nested findings.
+      const { kind } = event;
+      this.#events.push({
+        ...event,
+        kind: kind.kind === "Finding" ? { ...kind, finding: { ...kind.finding } } : { ...kind },
+      });
     }
   }
 }
