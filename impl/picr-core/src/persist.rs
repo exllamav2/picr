@@ -463,7 +463,38 @@ fn snapshot_write_propagates_disk_full() {
     assert_eq!(err.kind(), io::ErrorKind::StorageFull);
 }
 
-fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+// File::drop discards delayed write errors. POSIX can report them at
+// close even when the preceding sync succeeded.
+#[cfg(unix)]
+fn close_snapshot(file: File) -> io::Result<()> {
+    use std::ffi::c_int;
+    use std::os::fd::IntoRawFd;
+
+    unsafe extern "C" {
+        fn close(fd: c_int) -> c_int;
+    }
+
+    let fd = file.into_raw_fd();
+    // SAFETY: into_raw_fd transfers ownership of this open descriptor.
+    // Close it exactly once. Even on EINTR, retrying could close a reused fd.
+    if unsafe { close(fd) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn close_snapshot(file: File) -> io::Result<()> {
+    drop(file);
+    Ok(())
+}
+
+fn write_atomic(
+    target: &Path,
+    bytes: &[u8],
+    close_file: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -477,7 +508,7 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         write_and_sync(&mut file, bytes)?;
-        drop(file);
+        close_file(file)?;
         fs::rename(&temp, target)?;
         // Best-effort directory durability. Some platforms cannot open
         // or fsync a directory with this API; the rename remains atomic.
@@ -490,6 +521,23 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn late_close_failure_preserves_prior_file_and_removes_temporary() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-close")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    fs::write(&path, b"previous").unwrap();
+    let result = write_atomic(&path, b"replacement", |file| {
+        close_snapshot(file)?;
+        Err(io::Error::other("delayed close failure"))
+    });
+    assert_eq!(result.unwrap_err().to_string(), "delayed close failure");
+    assert_eq!(fs::read(&path).unwrap(), b"previous");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
 }
 
 fn read_regular_file(path: &Path) -> Result<Vec<u8>, PinStoreLoadError> {
@@ -558,7 +606,10 @@ impl PinStore<String> {
     /// renamed over `path`. On Unix the temporary file is created mode
     /// 0600, so the renamed snapshot is owner-only even if it replaces an
     /// older file with a wider mode. A failure before or during the rename
-    /// removes the temporary file and leaves any prior snapshot untouched.
+    /// leaves any prior snapshot untouched and attempts to remove the
+    /// temporary file. Unix also checks the close result before renaming.
+    /// Elsewhere, the standard library does not expose a close result.
+    /// Parent directory sync after replacement is best effort.
     ///
     /// Encoding fails instead of writing a file this implementation could
     /// not load when a peer key exceeds [`MAX_KEY_BYTES`] or the encoded
@@ -566,7 +617,7 @@ impl PinStore<String> {
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let encoded = encode_snapshot(self)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        write_atomic(path.as_ref(), &encoded)
+        write_atomic(path.as_ref(), &encoded, close_snapshot)
     }
 
     /// Load a learned-pin snapshot from `path` into a fresh store.
