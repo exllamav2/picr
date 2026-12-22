@@ -158,16 +158,25 @@ def check_js_versions() -> None:
     package = root / "impl/picr-libp2p-js"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
     readme = (package / "README.md").read_text(encoding="utf-8")
-    versions = dict(re.findall(r"^\| `([^`\n]+)` \| ([^|\n]+) \|$", readme, re.M))
+    table = readme.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
+    versions = {}
+    label = "impl/picr-libp2p-js/README.md"
+    for name, version in re.findall(r"^\| `([^`\n]+)` \| ([^|\n]+) \|$", table, re.M):
+        if name in versions:
+            problems.append(f"{label}: duplicate version row for {name}")
+        versions[name] = version
+
     for section in ("dependencies", "devDependencies"):
         for name, version in manifest[section].items():
             if version.startswith("file:"):
-                continue
-            if versions.get(name) != version:
-                problems.append(
-                    f"impl/picr-libp2p-js/README.md: expected {name} {version} "
-                    f"from package.json, found {versions.get(name, 'no version row')}"
-                )
+                path = version.removeprefix("file:")
+                local = json.loads((package / path / "package.json").read_text(encoding="utf-8"))
+                version = f"local `{path}`, version {local['version']}"
+            actual = versions.pop(name, "no version row")
+            if actual != version:
+                problems.append(f"{label}: expected {name} {version} from package.json, found {actual}")
+    for name in versions:
+        problems.append(f"{label}: no dependency named {name} in package.json")
 
 
 def check_examples() -> None:

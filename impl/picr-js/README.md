@@ -9,6 +9,12 @@ The package has two entry points:
 - `picr-js` is the core: offers, negotiation, suites, and the in-memory pin store. The main entry imports no Node modules; `test/entry_points.test.ts` checks this.
 - `picr-js/persist` adds the file-backed snapshot helpers. It needs Node, because it imports `node:crypto`, `node:fs`, `node:path`, and `node:zlib` and uses the `Buffer` and `process` globals.
 
+For strict TypeScript checks of code that imports `picr-js/persist`,
+include `@types/node` in the consuming project's development dependencies
+and enable the `node` types. The main entry type-checks without them.
+The examples here ran on Node 26.13.1 and passed strict checking with
+TypeScript 7.0.2 and `@types/node` 26.6.12.
+
 Run the tests:
 
 ```sh
