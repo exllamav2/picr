@@ -102,9 +102,13 @@ class ConfigIntegerOutOfRange(ConfigError, ValueError):
     def __init__(
         self, field: str, value: int, maximum: int, type_name: str
     ) -> None:
+        # Decimal conversion of an unbounded integer can raise ValueError
+        # before the caller receives the typed configuration error.
+        bits = int.bit_length(value)
+        detail = int.__repr__(value) if bits <= 128 else f"a {bits}-bit integer"
         super().__init__(
             f"{field} must be in the {type_name} range 0 to {maximum}, "
-            f"got {value}"
+            f"got {detail}"
         )
         self.field = field
         self.value = value
@@ -117,7 +121,7 @@ class InvalidActionType(ConfigError, TypeError):
 
     def __init__(self, field: str, value: object) -> None:
         super().__init__(
-            f"{field} must be an Action member, got {value!r}"
+            f"{field} must be an Action member, got {type(value).__name__}"
         )
         self.field = field
         self.value = value

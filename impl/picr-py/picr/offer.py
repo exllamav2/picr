@@ -26,6 +26,7 @@ PICR_VERSION = 2
 # Upper bound on suites in one offer. Real deployments offer a handful;
 # the bound keeps decoding cheap and the length prefix unambiguous.
 MAX_SUITES = 64
+_MAX_OFFER_BYTES = 4 + 2 * MAX_SUITES
 
 
 class OfferError(Exception):
@@ -83,6 +84,10 @@ class Offer:
 
     @classmethod
     def new(cls, min_pq_level: int, suites: List[SuiteId]) -> "Offer":
+        """Each element is one suite ID. Pass a list of integers here.
+        A bytes iterable yields separate byte values. Use decode for an
+        encoded offer.
+        """
         return cls(
             picr_version=PICR_VERSION,
             min_pq_level=min_pq_level,
@@ -102,7 +107,7 @@ class Offer:
         return bytes(out)
 
     @classmethod
-    def decode(cls, buf: bytes) -> "Offer":
+    def decode(cls, buf: bytes | bytearray | memoryview) -> "Offer":
         """Strict decode followed by validate. A failure here is a
         present-but-malformed binding and aborts in every policy mode
         (R4)."""
@@ -110,7 +115,21 @@ class Offer:
             raise TypeError(
                 f"offer bytes must be bytes-like, got {type(buf).__name__}"
             )
-        buf = bytes(buf)
+        if type(buf) is not bytes:
+            # Keep one extra byte so the ordinary reader still distinguishes
+            # excess count from trailing data without copying a huge buffer.
+            with memoryview(buf) as view:
+                if view.nbytes <= _MAX_OFFER_BYTES:
+                    buf = view.tobytes()
+                elif view.c_contiguous:
+                    buf = view.cast("B")[: _MAX_OFFER_BYTES + 1].tobytes()
+                elif view.ndim == 1 and view.itemsize <= _MAX_OFFER_BYTES:
+                    limit = _MAX_OFFER_BYTES // view.itemsize + 1
+                    buf = view[:limit].tobytes()
+                else:
+                    # Noncontiguous multidimensional views cannot be cast
+                    # to bytes without materializing the entire buffer.
+                    raise TrailingBytes()
         r = _Reader(buf)
         picr_version = r.u16()
         min_pq_level = r.u8()
