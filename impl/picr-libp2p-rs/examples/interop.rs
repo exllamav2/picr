@@ -13,7 +13,7 @@ use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade}
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
-use libp2p::swarm::{DialError, SwarmEvent, dummy};
+use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
 use picr_libp2p::{PicrError, PicrHandle, SessionEvidence, noise_config, tls_config};
@@ -680,8 +680,35 @@ async fn listener_outcome(
                         error: None,
                     };
                 }
-                SwarmEvent::IncomingConnectionError { error, .. } => {
+                SwarmEvent::IncomingConnectionError { error, peer_id, .. } => {
                     last_error = format!("{error} {error:?}");
+                    let typed_refusal = picr_refusal_in_listen_error(&error);
+                    let Some(peer) = peer_id.or_else(|| {
+                        typed_refusal
+                            .as_ref()
+                            .map(|(refused_peer, _)| *refused_peer)
+                    }) else {
+                        continue;
+                    };
+                    let typed_protocol = typed_refusal
+                        .as_ref()
+                        .filter(|(refused_peer, _)| *refused_peer == peer)
+                        .map(|(_, protocol)| protocol.clone());
+                    let recorded = protocols.get(&peer);
+                    let refused = typed_protocol.is_some()
+                        || recorded.as_ref().is_some_and(|session| session.refused);
+                    if refused {
+                        return SessionOutcome {
+                            remote: Some(peer),
+                            security: typed_protocol.or_else(|| {
+                                recorded.as_ref().map(|session| session.protocol.clone())
+                            }),
+                            recorded_suite: recorded.and_then(|session| session.suite),
+                            connected: false,
+                            refused: true,
+                            error: Some(last_error.clone()),
+                        };
+                    }
                 }
                 _ => {}
             }
@@ -700,15 +727,12 @@ async fn listener_outcome(
 }
 
 fn write_registered_file(path: &str, outcome: &SessionOutcome) -> Result<(), String> {
-    let temporary = format!("{path}.tmp");
     let peer = outcome
         .remote
         .map(|peer| peer.to_string())
         .unwrap_or_default();
-    fs::write(&temporary, format!("{peer}\n"))
-        .map_err(|error| format!("write listener registration marker {temporary}: {error}"))?;
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("install listener registration marker {path}: {error}"))
+    write_file_atomic(path, format!("{peer}\n").as_bytes())
+        .map_err(|error| format!("write listener registration marker {path}: {error}"))
 }
 
 async fn wait_for_registered_file(path: &str) {
@@ -821,6 +845,13 @@ fn peer_from_addr(address: &Multiaddr) -> Option<PeerId> {
             None
         }
     })
+}
+
+fn picr_refusal_in_listen_error(error: &ListenError) -> Option<(PeerId, String)> {
+    let ListenError::Transport(TransportError::Other(error)) = error else {
+        return None;
+    };
+    find_picr_refusal(error)
 }
 
 fn picr_refusal_in_dial_error(error: &DialError) -> Option<(PeerId, String)> {
@@ -1065,6 +1096,50 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn listener_outcome_reports_picr_refusal() {
+        let listener_key = identity::Keypair::generate_ed25519();
+        let dialer_key = identity::Keypair::generate_ed25519();
+        let dialer_peer = dialer_key.public().to_peer_id();
+        let listener_handle = PicrHandle::new(PinPolicy::default()).expect("listener handle");
+        listener_handle
+            .set_static_pin(dialer_peer, 3)
+            .expect("static pin");
+        let listener_protocols = SecurityProtocols::new();
+        let mut listener = noise_swarm(listener_key, listener_handle, listener_protocols.clone())
+            .expect("listener swarm");
+        let listen = listen_addr(&mut listener, Duration::from_secs(2))
+            .await
+            .expect("listen address");
+        let listener_peer = *listener.local_peer_id();
+        let dial = listen.with(Protocol::P2p(listener_peer)).to_string();
+
+        let dialer_handle = PicrHandle::new(PinPolicy::default()).expect("dialer handle");
+        let dialer_protocols = SecurityProtocols::new();
+        let mut dialer =
+            noise_swarm(dialer_key, dialer_handle, dialer_protocols.clone()).expect("dialer swarm");
+        let listener_result_future = listener_outcome(
+            &mut listener,
+            Duration::from_millis(300),
+            &listener_protocols,
+        );
+        let dialer_result_future = dial_outcome(
+            &mut dialer,
+            Duration::from_secs(2),
+            &dial,
+            &dialer_protocols,
+            None,
+        );
+        let (listener_result, dialer_result) =
+            tokio::join!(listener_result_future, dialer_result_future);
+        let outcome = listener_result.expect("listener outcome");
+        assert!(outcome.refused, "listener outcome was not a refusal");
+        assert_eq!(outcome.remote, Some(dialer_peer));
+        assert!(!outcome.connected);
+        assert_eq!(outcome.security.as_deref(), Some("/noise"));
+        let _ = dialer_result;
+    }
+
     #[cfg(unix)]
     #[test]
     fn atomic_write_uses_private_unique_temp() {
@@ -1095,6 +1170,40 @@ mod tests {
             fs::read(&fixed_temporary).expect("fixed temporary contents"),
             b"leftover",
             "atomic write reused the fixed temporary sibling"
+        );
+
+        let registered = directory.join("registered");
+        let registered_temporary = directory.join("registered.tmp");
+        fs::write(&registered_temporary, b"leftover").expect("write registration temporary");
+        let mut permissions = registered_temporary
+            .metadata()
+            .expect("registration temporary metadata")
+            .permissions();
+        permissions.set_mode(0o644);
+        fs::set_permissions(&registered_temporary, permissions)
+            .expect("loosen registration temporary mode");
+        let outcome = SessionOutcome {
+            remote: Some(PeerId::random()),
+            security: None,
+            recorded_suite: None,
+            connected: true,
+            refused: false,
+            error: None,
+        };
+        let registered_string = registered.to_string_lossy().into_owned();
+        write_registered_file(&registered_string, &outcome).expect("write registration marker");
+        assert_eq!(
+            fs::metadata(&registered)
+                .expect("registration metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::read(&registered_temporary).expect("registration temporary contents"),
+            b"leftover",
+            "registration write reused the fixed temporary sibling"
         );
     }
 }
