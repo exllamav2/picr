@@ -433,6 +433,52 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNotNone(pin)
         self.assertEqual(pin.level, 3)
 
+    def test_tls_group_above_u16_is_reported_unknown_not_unobservable(self) -> None:
+        peer = "peer-tls-group-65536"
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            picr_tls_group=0x10000,
+            picr_identity_authenticated=True,
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        pin = picr.Pin(level=3, binding=False, last_refreshed=T0)
+        self.assertTrue(guard.restore_pin(peer, pin, T0))
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertRaises(DowngradeRefused) as refused:
+            run(wrapped.upgrade_security(object(), True, peer))
+        self.assertTrue(conn.closed)
+        self.assertIn(
+            picr.SuiteWeakened,
+            {
+                type(e.kind.finding)
+                for e in refused.exception.outcome.events
+                if isinstance(e.kind, picr.FindingEvent)
+            },
+        )
+        self.assertNotIn(
+            picr.TransportUnobserved,
+            {type(e.kind) for e in refused.exception.outcome.events},
+        )
+
+    def test_malformed_empty_offer_on_tls_aborts(self) -> None:
+        empty = picr.Offer(picr_version=2, min_pq_level=0, suites=[])
+        valid = picr.Offer.new(0, [X25519])
+        peer = "peer-tls-empty-offer"
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            picr_tls_group=X25519_MLKEM768,
+            picr_identity_authenticated=True,
+            picr_offers=(picr.Role.Initiator, empty, valid),
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertRaises(OfferVerificationFailed):
+            run(wrapped.upgrade_security(object(), True, peer))
+        self.assertTrue(conn.closed)
+        self.assertIsNone(guard.pin(peer, now=T0))
+
     def test_picr_offers_malformed_aborts(self) -> None:
         """Malformed picr_offers (wrong role values, wrong types,
         missing fields) is never coerced into a verified binding: it

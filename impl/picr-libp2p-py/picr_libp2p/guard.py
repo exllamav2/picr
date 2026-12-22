@@ -256,6 +256,7 @@ class DowngradeGuard:
         now: Optional[int] = None,
         tls_group: Optional[int] = None,
         group_capture: bool = False,
+        group_reported: bool = False,
     ) -> Outcome[str]:
         """Report one completed handshake, before application data.
 
@@ -269,9 +270,11 @@ class DowngradeGuard:
 
         group_capture is True when the host asserts a working per-session
         group capture and wants a missing group to fail closed (the QUIC
-        hook sets it only under require_group_capture). Then a per-session
-        protocol with no reported group is a reporting gap: it is a
-        reported but unknown suite (level 0), not unobservable. When False
+        hook sets it only under require_group_capture). group_reported is
+        True when the transport did report a group but the caller cannot
+        map it to a u16 codepoint. In either case a per-session protocol
+        with no usable group is a reporting gap: it is a reported but
+        unknown suite (level 0), not unobservable. When both are False
         (the default, as for TCP /tls/1.0.0), a missing group is treated
         as the transport not reporting one, so the session is unobservable.
 
@@ -292,6 +295,7 @@ class DowngradeGuard:
             and self.protocol_suites[protocol_id] is None
             and tls_group is None
             and not group_capture
+            and not group_reported
         )
         suite = (
             self.suite_for(protocol_id, tls_group)
