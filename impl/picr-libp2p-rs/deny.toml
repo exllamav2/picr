@@ -5,7 +5,8 @@
 # Same policy as impl/deny.toml, plus Zlib: foldhash (via fastbloom and
 # quinn-proto, through libp2p-quic) is Zlib-licensed, a permissive,
 # OSI-approved license.
-# No advisory ignores: snow and pqcrypto-kyber are not in this tree.
+# No advisory ignores. libp2p-noise uses snow, but only picr-demo enables
+# the use-pqcrypto-kyber1024 feature. This guard does not use pqcrypto-kyber.
 
 [licenses]
 allow = [
