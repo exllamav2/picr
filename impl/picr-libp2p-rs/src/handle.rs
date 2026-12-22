@@ -58,6 +58,7 @@ struct Shared {
     audit_capacity: usize,
     dropped_events: u64,
     stats: GuardStats,
+    last_applied_time: Time,
 }
 
 impl Shared {
@@ -74,6 +75,11 @@ impl Shared {
             self.dropped_events = self.dropped_events.saturating_add(1);
         }
         self.events.push_back(event);
+    }
+
+    fn apply_time(&mut self, sampled: Time) -> Time {
+        self.last_applied_time = self.last_applied_time.max(sampled);
+        self.last_applied_time
     }
 }
 
@@ -181,6 +187,7 @@ impl PicrHandle {
                 audit_capacity: DEFAULT_AUDIT_CAPACITY,
                 dropped_events: 0,
                 stats: GuardStats::default(),
+                last_applied_time: 0,
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
@@ -195,7 +202,18 @@ impl PicrHandle {
     /// no events. The queue is shared by every clone of this handle, so
     /// configure it before cloning or accept that all clones see it.
     pub fn with_audit_capacity(self, capacity: usize) -> Self {
-        lock(&self.shared).audit_capacity = capacity;
+        {
+            let mut shared = lock(&self.shared);
+            shared.audit_capacity = capacity;
+            let excess = shared.events.len().saturating_sub(capacity);
+            for _ in 0..excess {
+                shared.events.pop_front();
+            }
+            if excess != 0 {
+                let dropped = u64::try_from(excess).unwrap_or(u64::MAX);
+                shared.dropped_events = shared.dropped_events.saturating_add(dropped);
+            }
+        }
         self
     }
 
@@ -251,8 +269,9 @@ impl PicrHandle {
 
     /// Query the store before dialing, as in spec section 7.4.
     pub fn before_dial(&self, peer: &PeerId) -> DialAdvice {
-        let now = self.now();
-        let shared = lock(&self.shared);
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
         DialAdvice {
             required_pq_level: shared.store.required_pq_level(peer, now),
             binding_expected: shared.store.binding_expected(peer, now),
@@ -261,20 +280,26 @@ impl PicrHandle {
 
     /// The lowest PQ level this peer may run at without a level finding.
     pub fn required_pq_level(&self, peer: &PeerId) -> u8 {
-        let now = self.now();
-        lock(&self.shared).store.required_pq_level(peer, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.required_pq_level(peer, now)
     }
 
     /// Whether this peer is expected to bind its offer.
     pub fn binding_expected(&self, peer: &PeerId) -> bool {
-        let now = self.now();
-        lock(&self.shared).store.binding_expected(peer, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.binding_expected(peer, now)
     }
 
     /// The live pin for this peer, if any.
     pub fn pin(&self, peer: &PeerId) -> Option<Pin> {
-        let now = self.now();
-        lock(&self.shared).store.pin(peer, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.pin(peer, now)
     }
 
     /// Operator configuration: this peer must always run at least
@@ -286,8 +311,9 @@ impl PicrHandle {
     /// Forget everything learned about this peer. Static pins are
     /// configuration and are left alone.
     pub fn reset(&self, peer: &PeerId) -> Option<AuditEvent<PeerId>> {
-        let now = self.now();
+        let sampled = self.now();
         let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
         let event = shared.store.reset(peer, now);
         if let Some(event) = &event {
             shared.queue(event.clone());
@@ -330,8 +356,10 @@ impl PicrHandle {
     /// Restore one persisted pin. Restoration trusts the storage it
     /// reads from, as in spec section 7.5.
     pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
-        let now = self.now();
-        lock(&self.shared).store.restore(peer, pin, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.restore(peer, pin, now)
     }
 
     /// Resolve the suite for a protocol id and its secured stream.
@@ -359,10 +387,11 @@ impl PicrHandle {
     /// `TransportUnobserved` marker, but it never reads or writes the
     /// peer's learned record for it.
     pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
-        let session = picr_core::Session::unobservable(self.now());
+        let sampled = self.now();
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
             .expect("the QUIC handshake authenticated this peer");
         let mut shared = lock(&self.shared);
+        let session = picr_core::Session::unobservable(shared.apply_time(sampled));
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
@@ -391,10 +420,11 @@ impl PicrHandle {
         // PICR offers in those handshakes and does not surface a
         // verification result, so the session evidence is necessarily
         // unbound.
-        let session = Session::unbound(self.now(), suite);
+        let sampled = self.now();
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
             .expect("the inner libp2p security upgrade authenticated this peer");
         let mut shared = lock(&self.shared);
+        let session = Session::unbound(shared.apply_time(sampled), suite);
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
@@ -1472,5 +1502,46 @@ mod tests {
 
         let opted_out = handle.with_observe_unguarded_transports(false);
         assert!(!opted_out.observe_unguarded_transports());
+    }
+
+    #[test]
+    fn concurrent_clock_samples_must_be_monotone_in_store_order() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (sampled, started) = channel();
+        let (resume, paused) = channel();
+        let paused = Mutex::new(paused);
+        let ticks = AtomicU64::new(T0);
+        let handle = PicrHandle::new(PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        })
+        .unwrap()
+        .with_clock(move || {
+            // Each sample is strictly increasing. Simulate descheduling
+            // immediately after the first thread samples the wall clock.
+            let t = ticks.fetch_add(10, Ordering::SeqCst);
+            if t == T0 {
+                sampled.send(()).unwrap();
+                let _ = paused.lock().unwrap().recv_timeout(Duration::from_secs(2));
+            }
+            t
+        });
+        let peer = PeerId::random();
+        std::thread::scope(|scope| {
+            scope.spawn(|| handle.observe(&peer, HYBRID_NOISE, &NoEvidence));
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            handle.observe(&peer, "/future-security/1.0", &NoEvidence);
+            resume.send(()).unwrap();
+        });
+        let events = handle.drain_events();
+        let times: Vec<_> = events.iter().map(|event| event.time).collect();
+        assert!(times.is_sorted(), "store processed times {times:?}");
+        // In either serial order, a pin remaining in storage is still live
+        // at the time of the last observation.
+        for (_, pin) in handle.export_pins() {
+            assert!(pin.last_refreshed >= T0 + 10);
+        }
     }
 }
