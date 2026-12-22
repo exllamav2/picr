@@ -119,21 +119,112 @@ def run_snapshots(path):
         subprocess.run(command, cwd=IMPL / directory, env=env, check=True)
 
 
+def varint(value):
+    result = bytearray()
+    while value >= 128:
+        result.append(128 | (value & 127))
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+def field(number, data):
+    return varint(number << 3 | 2) + varint(len(data)) + data
+
+
+def noise(rng, cases):
+    """Build the two protobuf layers independently of either BP-T codec."""
+    decode = []
+    for index in range(cases):
+        count = 1 + index % 64
+        suites = rng.sample(range(65536), count)
+        floor = rng.randrange(6)
+        offer = dict(version=2, min_pq_level=floor,
+                     suites=[f"0x{suite:04x}" for suite in suites])
+        raw = struct.pack(f">HBB{count}H", 2, floor, count, *suites)
+        inner = field(100, raw)
+        canonical = field(4, inner)
+
+        def add(label, payload, outcome, **fields):
+            decode.append({
+                "name": f"generated-{index}-{label}",
+                "payload_hex": payload.hex(),
+                "expect": dict(outcome=outcome, **fields),
+            })
+
+        # An unknown sibling can contain bytes indistinguishable from a
+        # complete carrier. Only an offer inside field 4 counts.
+        number = rng.choice([101, (1 << 29) - 1, rng.randrange(101, 1 << 29)])
+        tag = number << 3
+        siblings = [
+            varint(tag) + varint(rng.getrandbits(64)),
+            varint(tag | 1) + rng.randbytes(8),
+            field(number, canonical),
+            varint(tag | 5) + rng.randbytes(4),
+        ]
+        rng.shuffle(siblings)
+        left, right = b"".join(siblings[:2]), b"".join(siblings[2:])
+        decorated = right + field(4, left + inner + right) + left
+        for label, payload in [("canonical", canonical), ("siblings", decorated)]:
+            add(label, payload, "present", offer=offer, canonical_hex=canonical.hex())
+        add("absent", left + field(4, right), "absent")
+
+        # Exercise length boundaries at both layers and errors after a
+        # complete first offer. A decoder cannot stop at the first match.
+        for label, payload, kind in [
+            ("duplicate-inner", field(4, inner + left + inner), "DuplicateOffer"),
+            ("duplicate-outer", decorated + canonical, "DuplicateOffer"),
+            ("short-outer", canonical[:-1], "LengthExceedsInput"),
+            ("short-inner", field(4, inner[:-1]), "LengthExceedsInput"),
+            ("long-length", left + b"\x22" + varint(U64_MAX), "LengthExceedsInput"),
+            ("short-varint", canonical + b"\x80", "TruncatedVarint"),
+            ("non-minimal", field(4, left + b"\xa2\x86\x00" + inner[2:]), "NonMinimalVarint"),
+            ("overflow", right + b"\x80" * 9 + b"\x02", "VarintOverflow"),
+        ]:
+            add(label, payload, "malformed", carrier_error={"kind": kind})
+        for label, bad, error in [
+            ("truncated", raw[:-1], {"kind": "Truncated"}),
+            ("trailing", raw + b"\x00", {"kind": "TrailingBytes"}),
+            ("floor", raw[:2] + b"\x06" + raw[3:], {"kind": "MinPqLevelOutOfRange", "level": 6}),
+            ("duplicate", raw[:3] + b"\x02" + raw[-2:] * 2,
+             {"kind": "DuplicateSuite", "suite": offer["suites"][-1]}),
+        ]:
+            add(label, field(4, left + field(100, bad)), "malformed",
+                carrier_error={"kind": "InvalidOffer"}, offer_error=error)
+    return {"decode": decode}
+
+
+def run_noise(path):
+    env = dict(os.environ, PICR_NOISE_CASES=str(path))
+    subprocess.run(
+        ["go", "test", "-count=1", "-run", "^TestSharedBPNoiseCarrierConformance$", "."],
+        cwd=IMPL / "picr-libp2p-go", env=env, check=True,
+    )
+    subprocess.run(
+        ["cargo", "test", "--lib", "bp_t_noise::tests::shared_decode_vectors_match_byte_for_byte"],
+        cwd=IMPL / "picr-libp2p-rs", env=env, check=True,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("codec", choices=["snapshots"])
+    parser.add_argument("codec", choices=["snapshots", "noise"])
     parser.add_argument("--seed", type=int, default=20261222)
     parser.add_argument("--cases", type=int, default=64)
     args = parser.parse_args()
     if args.cases < 1:
         parser.error("--cases must be positive")
-    data = snapshots(random.Random(args.seed), args.cases)
+    generate, run = {
+        "snapshots": (snapshots, run_snapshots),
+        "noise": (noise, run_noise),
+    }[args.codec]
+    data = generate(random.Random(args.seed), args.cases)
     counts = ", ".join(f"{len(group)} {key}" for key, group in data.items())
     print(f"seed {args.seed}, {counts}", flush=True)
     with tempfile.TemporaryDirectory(prefix="picr-codecs-") as work:
         path = Path(work).resolve() / "cases.json"
         path.write_text(json.dumps(data), encoding="utf-8")
-        run_snapshots(path)
+        run(path)
 
 
 if __name__ == "__main__":

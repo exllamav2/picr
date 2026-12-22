@@ -359,11 +359,17 @@ mod tests {
 
     #[test]
     fn shared_decode_vectors_match_byte_for_byte() {
-        let vector = shared_vector();
+        let mut vector = shared_vector();
         assert_eq!(vector["version"], 1);
         assert_eq!(vector["registry"], "standard");
-        let cases = vector["decode"].as_array().expect("decode cases");
+        let cases = vector["decode"].as_array_mut().expect("decode cases");
         assert!(!cases.is_empty());
+        if let Some(path) = std::env::var_os("PICR_NOISE_CASES") {
+            let mut extra: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let generated = extra["decode"].as_array_mut().expect("generated cases");
+            assert!(!generated.is_empty());
+            cases.append(generated);
+        }
         let mut names = std::collections::HashSet::new();
         for case in cases {
             let name = case["name"].as_str().expect("case name");
@@ -381,7 +387,9 @@ mod tests {
                             .as_str()
                             .expect("canonical hex"),
                     );
-                    assert_eq!(encode_offer_field(&offer), Ok(canonical), "{name}");
+                    let encoded = encode_offer_field(&offer).unwrap();
+                    assert_eq!(encoded, canonical, "{name}");
+                    assert_eq!(decode_offer_carrier(&encoded), Ok(Some(offer)), "{name}");
                 }
                 "absent" => assert_eq!(got, Ok(None), "{name}"),
                 "malformed" => {

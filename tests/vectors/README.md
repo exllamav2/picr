@@ -94,6 +94,15 @@ It is not part of normative draft v0.2. The top level has `version`, the
 registry selector `registry` (currently `"standard"`), and two arrays,
 `decode` and `verify`.
 
+`python3 tools/check_codec_properties.py noise` adds seeded carrier
+cases to both the Go and Rust decode tests. The default 64 offers cover
+every valid list length, including the one-byte and two-byte length
+prefix boundaries. The generator wraps the same values in canonical
+carriers and in payloads with unrelated siblings, then checks absent,
+duplicate, truncated and malformed variants. Use `--seed` and `--cases`
+to vary the run. These tests exercise the codecs locally, without a
+transport handshake.
+
 Each `decode` case has `name`, `payload_hex`, `comment`, and `expect`.
 `payload_hex` is the serialized Noise handshake payload fragment as
 lowercase hex, with no `0x` prefix. `expect.outcome` is one of:
