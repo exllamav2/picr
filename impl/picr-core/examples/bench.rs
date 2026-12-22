@@ -62,8 +62,12 @@ fn fill(st: &mut PinStore<Key>, n: usize, live: bool) {
         last_suite: Some(0x11ec),
     };
     for i in 0..n {
-        st.restore(key(i), pin, NOW);
+        assert!(
+            st.restore(key(i), pin, NOW),
+            "benchmark restore failed at {i}"
+        );
     }
+    assert_eq!(st.len(), n, "unexpected benchmark occupancy");
 }
 
 fn bench_store<F: FnMut(&mut PinStore<Key>)>(
@@ -170,8 +174,8 @@ fn observe_bench() {
     }
 }
 
-/// A full store runs an O(n) `purge` scan on every insert attempt. Each
-/// sample is one `observe`, not a batch.
+/// Compare the live-store fast path with a full stale-record purge.
+/// Each sample measures one observation.
 fn capacity_edge_bench() {
     let reg = SuiteRegistry::standard();
     let s = sess(&reg, group::X25519_MLKEM768, true);
