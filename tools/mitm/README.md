@@ -169,9 +169,9 @@ attacks with enforcement on, two TLS tamper proofs, two first-contact
 checks, and 20 classical-only controls. A successful run prints one
 `PASS strip-guard-off-...` line and one `PASS strip-guard-on-...` line in
 each direction, followed by explicit `PASS guard-contrast-...` lines.
-The runner passes a 30-second timeout to each helper. The build and
-the full matrix take longer than a single helper invocation. Neither
-the wrapper nor the CI job sets a ten-minute limit on the full run.
+The runner passes a 30-second timeout to each helper. This limit
+applies to one invocation. Allow extra time for the build and the
+remaining cases.
 
 Useful environment overrides for debugging:
 

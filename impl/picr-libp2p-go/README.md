@@ -119,7 +119,7 @@ Check the fallback when `Conn.As` fails. Starting with `8173e14`, the
 gater also recognizes `/quic`, `/quic-v1` and `/webtransport` in the
 remote multiaddr. The address identifies the transport, never its
 negotiated group. Without a quic-go connection the default mapper
-returns no measurement. The gater observes an unobservable session,
+returns no measurement. The gater marks the session unobservable,
 so a positive global floor can still refuse it. See
 `TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved`.
 

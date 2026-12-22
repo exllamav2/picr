@@ -91,21 +91,19 @@ The default pin policy refuses an observable, unbound session below an
 authenticated peer's live learned level (`on_weakened = Refuse`).
 A verified binding exempts the session from that comparison. The
 experimental [Go Noise profile](spec/bp-t-noise.md) can verify classical
-Noise without authenticating the earlier choice between TLS and Noise. Unknown-suite and binding-loss findings still
-log by default, and a measurement or migration deployment can explicitly
-opt back into log-only learned weakening with `on_weakened = Log`. Static
-pins and global floors always refuse sessions below the applicable floor.
+Noise without authenticating the earlier choice between TLS and Noise.
+A static pin or global floor still refuses a session below its level.
 
-The unknown-suite distinction matters. A suite value the transport
-reports, but the registry does not know, is measured level-0 evidence:
-against a live learned pin above level 0 it can produce `SuiteWeakened`
-and be refused. A missing result on a measurable path has the same
-effect. When a
-transport class cannot report a suite, an authenticated session instead
-emits `SuiteUnknown` and `TransportUnobserved`, global floors and static
-pins still apply, but the learned record is neither read nor written, so
-it cannot produce `SuiteWeakened`, clear a binding latch, refresh a pin,
-or trigger lazy expiry.
+The default action for both `SuiteUnknown` and `BindingLost` is `Log`.
+For measurement, a host can also choose `on_weakened = Log`.
+
+- An unknown suite id or a missing result on a measurable path counts
+  as level 0. For an authenticated peer with a live positive learned
+  pin, this also triggers `SuiteWeakened` and refusal by default.
+- If the transport class cannot report a suite, an authenticated
+  session emits `SuiteUnknown` and `TransportUnobserved`. Global and
+  static floors still apply. The store skips the learned record, so
+  this observation cannot trigger weakening, refresh or expiry.
 
 Before relying on either posture, read the trade-offs in
 `docs/threat-model.md`, `docs/design/learned-pin-default-enforcement.md`,

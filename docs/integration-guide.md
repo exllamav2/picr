@@ -26,9 +26,10 @@ PICR adds two calls to a transport's handshake path.
 - The binding check is per handshake. In Rust, call
   `verify_binding_as` when the result will become pin store evidence;
   `verify_as` remains for callers that need only the suite. Python calls
-  `verify_as`, Go calls `VerifyAs` and TypeScript calls `verifyAs`. The check runs after both peers' offers are
-  authenticated and before the first application byte in either
-  direction (spec §5). On the initiator it runs as soon as the
+  `verify_as`, Go calls `VerifyAs` and TypeScript calls `verifyAs`.
+  Use the local offer for this handshake and the authenticated remote
+  offer. Check before the first application byte in either direction
+  (spec §5). On the initiator it runs as soon as the
   responder's offer arrives, before the initiator sends anything it
   would regret (R3). On the responder it runs when the initiator's
   offer arrives. Any error aborts the session: a malformed offer, no
@@ -42,11 +43,10 @@ PICR adds two calls to a transport's handshake path.
   checks and touches no per-peer state. On `Refuse` the host closes
   the connection.
 
-**Only pass authenticated offers to the binding check.** `verify`,
-`verify_as` and `verify_binding_as` do not check where an offer came
-from; they accept any `Offer` value. The host MUST pass only the offers
-each peer sent inside the authenticated handshake transcript (spec §5,
-R1, and the binding profiles in §6). An offer read from an
+**Check where the offers came from.** `verify`, `verify_as` and
+`verify_binding_as` check selection. The host authenticates the remote
+offer and ensures that the local input matches what the profile binds
+into this handshake (spec §5 R1 and §6). An offer read from an
 unauthenticated source, such as plaintext before the channel is
 secured, makes the recomputed `expected` value meaningless, and a
 passing check then proves nothing about the negotiated suite.
