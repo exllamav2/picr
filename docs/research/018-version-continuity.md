@@ -181,6 +181,13 @@ legal progress. The run visited 37 strict states and 445 edges, then
 151 measurement states and 1,813 edges, counting reference history in
 the state. Both found `A31 → tick → tick → A21` after expiry.
 
+Review exposed a weakness in checking only whether the model emitted a
+version refusal. A controller that aborted every legitimate upgrade for
+a different reason could pass that test. The oracle now requires positive
+admission of every compatible transition. It also checks exact clock
+steps and preservation on blind paths independently of the version
+comparison.
+
 Only the decoder and projection call current code. The graph abstracts
 storage failure on first insert, excludes stale purges by other peers,
 and assumes successful persistence, a fixed relation and serialized

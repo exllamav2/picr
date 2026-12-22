@@ -139,16 +139,35 @@ def search(strict):
                 # Independent relation as the set of permitted successors.
                 allowed = set(MODES).intersection(*(SUCCESSORS[h] for h in active))
                 if strict:
-                    assert (result == "refuse-version") == (a not in allowed), trace
-                if s.mark and s.age < AGE and not extends(a, s.mark):
+                    if a in allowed:
+                        assert result in ("bind", "post-expiry"), trace
+                    else:
+                        assert result == "refuse-version", trace
+                if active and a not in SUCCESSORS[s.mark]:
                     assert result == ("refuse-version" if strict else "log-version"), trace
+                else:
+                    historical = s.mark is not None and not active and a not in SUCCESSORS[s.mark]
+                    assert result == ("post-expiry" if historical else "bind"), trace
+                    assert after.mark == a, trace
                 if result == "post-expiry" and a.family == s.mark.family and a.wire < s.mark.wire:
                     witness.setdefault("expiry", trace)
                 if (not strict and result == "bind" and a not in allowed
                         and all(h.family == a.family for h in active)):
                     witness.setdefault("monitor limit", trace)
-            if strict and a in ("blind", "unbound", "full-new"):
-                assert result.startswith("refuse"), trace
+            if a == "tick":
+                assert result == "time" and after.mark == s.mark, trace
+                assert after.age == ((1, 2, 2)[s.age] if history else 0), trace
+            if a == "reset":
+                assert result == "reset" and after == EMPTY, trace
+            if a == "blind":
+                assert result == ("refuse-path" if strict else "unobserved"), trace
+                assert after == s, trace
+            if a == "full-new":
+                assert result == ("refuse-full" if strict else "log-full") and after == s, trace
+            if a == "unbound":
+                assert result == ("refuse-absent" if strict else "lost" if active else "absent"), trace
+                if not strict:
+                    assert after.age == 0, trace
             if a in ("bad", "unauth", "floor-fail"):
                 assert result == "abort", trace
             if result.startswith("refuse") or result == "abort":
@@ -160,7 +179,9 @@ def search(strict):
                 updated = active | {a}
                 assert after.mark in updated and after.age == 0, trace
                 if active:
-                    assert extends(after.mark, s.mark), trace
+                    assert after.mark in SUCCESSORS[s.mark], trace
+                if result == "log-version":
+                    assert after.mark == s.mark, trace
             elif a == "unbound":
                 assert not strict and after.mark == (s.mark if active else None), trace
                 updated = active

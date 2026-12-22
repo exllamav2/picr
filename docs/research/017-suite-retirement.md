@@ -140,8 +140,14 @@ A repeated withdrawn observation under unchanged v2 policy is accepted
 with no events and advances time from 0 to 1. This is missing policy
 expressiveness, not a registry or authentication bug.
 
-The run checked 3,780 nonempty filtered offer pairs including role and
-floor choices, then 1,890 admission transitions, 492 accepted. It varied
+A first prototype used registry membership minus the withdrawn ids.
+Adding an unreviewed but already registered choice made the offer test
+fail. The corrected gate intersects registry support with a frozen
+reviewed set, then removes denied entries at both offer and admission.
+The unreviewed label is an arbitrary local test condition.
+
+The run checked 69,120 nonempty filtered offer pairs including role and
+floor choices, then 2,142 admission transitions, 492 accepted. It varied
 static floors, live and exactly expired pins, missing and inconsistent
 trails, both binding states, unknown and unobservable inputs. An independent
 allow table checks both refusal and the availability of permitted

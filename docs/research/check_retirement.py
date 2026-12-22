@@ -11,6 +11,8 @@ from picr.suite import SuiteInfo, SuiteRegistry, group
 # Two synthetic uses of a withdrawn component. No claim about real groups.
 OLD, OTHER, NEW, TOP, LOWER = range(0xFE00, 0xFE05)
 CLASSICAL = group.X25519
+UNREVIEWED = group.MLKEM768  # registry support alone cannot authorize use
+REVIEWED = {OLD, OTHER, NEW, TOP, LOWER, CLASSICAL}
 DENIED = {OLD, OTHER}
 REG = SuiteRegistry.standard_with([
     (OLD, SuiteInfo.hybrid(3)), (OTHER, SuiteInfo.pq_only(5)),
@@ -29,9 +31,14 @@ def store_with(pin=None, static=0):
     return store
 
 
+def enabled(suite):
+    # Freeze the reviewed set during the incident even if the registry grows.
+    return suite in REVIEWED and suite not in DENIED and REG.pq_level(suite) is not None
+
+
 def admit(store, s):
     """Proposed hard gate for an affected path. All sessions here authenticated."""
-    if s.suite is None or s.suite in DENIED or REG.pq_level(s.suite) is None:
+    if not enabled(s.suite):
         return False
     if REG.pq_level(s.suite) < store.required_pq_level(PEER, s.time):
         return False
@@ -83,11 +90,11 @@ def witnesses():
 def offer_matrix():
     # One updated endpoint filters its own offer. Both roles, all nonempty
     # ordered subsets and independently chosen floors, including no overlap.
-    ids = (OLD, NEW, CLASSICAL)
-    lists = [p for size in range(1, 4) for p in permutations(ids, size)]
+    ids = (OLD, NEW, CLASSICAL, UNREVIEWED)
+    lists = [p for size in range(1, len(ids) + 1) for p in permutations(ids, size)]
     count = 0
     for a, b, fa, fb, local_first in product(lists, lists, (0, 3, 5), (0, 3, 5), (False, True)):
-        filtered = [x for x in a if x not in DENIED]
+        filtered = [x for x in a if enabled(x)]
         if not filtered:
             continue  # local configuration blocks the path before encoding
         local, remote = Offer.new(fa, filtered), Offer.new(fb, list(b))
@@ -98,7 +105,7 @@ def offer_matrix():
             chosen = expected(i, r, REG)
         except NoMutualSuite:
             chosen = None
-        assert chosen == answer and chosen not in DENIED
+        assert chosen == answer and chosen not in DENIED and chosen != UNREVIEWED
         count += 1
     print("Filtered offer pairs including role and floor choices:", count)
 
@@ -112,7 +119,7 @@ def admission_matrix():
         if level or binding
     ]
     inputs = [(x, b, False) for x, b in product(
-        (OLD, OTHER, NEW, TOP, LOWER, CLASSICAL), (False, True)
+        (OLD, OTHER, NEW, TOP, LOWER, CLASSICAL, UNREVIEWED), (False, True)
     )] + [(0xFFFF, False, False), (None, False, False), (None, False, True)]
     count = accepted = 0
     for pin, static, t, (x, bound, blind) in product(pins, (0, 3, 5), (1, AGE), inputs):
