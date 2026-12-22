@@ -499,3 +499,34 @@ fn serialized_observe_and_save_share_one_capacity_slot() {
     assert_eq!(pins["peer-a"], pin_map(&seed_store(9, 0))["peer-a"]);
     assert_eq!(pins[winner].level, 5);
 }
+
+#[test]
+fn reload_enforces_clamped_pin_under_current_policy() {
+    use picr_core::{AuthenticatedPeer, Session, SuiteRegistry, Verdict};
+    let dir = TestDir::new();
+    let path = dir.path().join("pins");
+    let name = "peer-a".to_owned();
+    let mut original = seed_store(100, 90);
+    original.set_static_pin(name.clone(), 5).unwrap();
+    assert_eq!(original.required_pq_level(&name, 100), 5);
+    original.save_to_file(&path).unwrap();
+
+    let config = PinPolicy {
+        max_age: 10,
+        ..policy(10)
+    };
+    let report = PinStore::load_from_file_with_report(path, config, 50).unwrap();
+    assert_eq!(report.clamped_records, 2);
+    let mut store = report.store;
+    assert_eq!(store.required_pq_level(&name, 59), 3);
+    assert!(store.binding_expected(&name, 59));
+    let before = store.pin(&name, 59).unwrap();
+    assert_eq!(before.last_refreshed, 50);
+    let peer = AuthenticatedPeer::authenticate_with(&name, |_| true).unwrap();
+    let session = Session::unbound(59, Some(group::X25519));
+    let out = store.observe(&peer, &session, &SuiteRegistry::standard());
+    assert_eq!(out.verdict, Verdict::Refuse);
+    assert_eq!(store.pin(&name, 59), Some(before));
+    assert_eq!(store.required_pq_level(&name, 60), 0);
+    assert!(!store.binding_expected(&name, 60));
+}

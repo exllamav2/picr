@@ -502,3 +502,38 @@ func TestFailedStatStopsBeforeOpen(t *testing.T) {
 		t.Fatalf("stat error lost: %v", err)
 	}
 }
+
+func TestReloadEnforcesClampedPinUnderCurrentPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	original := seedSnapshotStore(t, 100, 90)
+	if err := original.SetStaticPin("peer-a", 5); err != nil {
+		t.Fatal(err)
+	}
+	if original.RequiredPQLevel("peer-a", 100) != 5 {
+		t.Fatal("missing static pin before save")
+	}
+	if err := SavePinStore(path, original); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := LoadPinStoreWithReport(path, regressionPolicy(10, 10), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := report.Store
+	if report.ClampedRecords != 2 || store.RequiredPQLevel("peer-a", 59) != 3 || !store.BindingExpected("peer-a", 59) {
+		t.Fatalf("expected only the clamped learned pin after reload: %+v", report)
+	}
+	before := store.Pins()
+	if before["peer-a"].LastRefreshed != 50 {
+		t.Fatalf("expected clamped timestamp: %+v", before)
+	}
+	session := regressionSession(59, suitePointer(GroupX25519), true, false)
+	if out := store.Observe("peer-a", session, StandardRegistry()); out.Verdict != VerdictRefuse {
+		t.Fatalf("accepted downgrade after reload: %+v", out)
+	}
+	requireSameSnapshotPins(t, store.Pins(), before)
+	if store.RequiredPQLevel("peer-a", 60) != 0 || store.BindingExpected("peer-a", 60) {
+		t.Fatal("pin should expire at the current policy boundary")
+	}
+}

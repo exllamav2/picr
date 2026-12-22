@@ -21,6 +21,7 @@ import {
   PinSnapshotTooLargeError,
   PinSnapshotUnsupportedVersionError,
   loadPinStore,
+  loadPinStoreWithReport,
   savePinStore,
 } from "../src/persist.ts";
 
@@ -610,4 +611,29 @@ test("overriding export cannot publish duplicate snapshot keys", (t) => {
   assert.equal(store.restore("peer", pin, 1n), true);
   savePinStore(target, store);
   assert.deepEqual(loadPinStore(target, defaultPinPolicy(), 1n).pin("peer", 1n), pin);
+});
+
+test("reload enforces clamped pin under current policy", (t) => {
+  const target = path.join(tempDir(t), "pins");
+  const original = seedStore(100n, 90n);
+  original.setStaticPin("peer-a", 5);
+  assert.equal(original.requiredPqLevel("peer-a", 100n), 5);
+  savePinStore(target, original);
+  original.clearStaticPin("peer-a");
+  assert.equal(original.requiredPqLevel("peer-a", 100n), 3);
+
+  const policy = { ...snapshotPolicy(10), maxAge: 10n };
+  const { store, clampedRecords } = loadPinStoreWithReport(target, policy, 50n);
+  assert.equal(clampedRecords, 2);
+  assert.equal(store.requiredPqLevel("peer-a", 59n), 3);
+  assert.equal(store.bindingExpected("peer-a", 59n), true);
+  const before = store.pin("peer-a", 59n);
+  assert.equal(before?.lastRefreshed, 50n);
+  const out = store.observe("peer-a", {
+    time: 59n, suite: GROUP.X25519, identityAuthenticated: true, bindingVerified: false,
+  }, standardRegistry());
+  assert.equal(out.verdict, Verdict.Refuse);
+  assert.deepEqual(store.pin("peer-a", 59n), before);
+  assert.equal(store.requiredPqLevel("peer-a", 60n), 0);
+  assert.equal(store.bindingExpected("peer-a", 60n), false);
 });
