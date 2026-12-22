@@ -18,7 +18,7 @@ this profile, and transport carriage remains Go-only.
 
 Scope: the Noise XX pattern, as used by the `/noise` transport
 (id 0x001d, draft-v0.2 §3). It does not cover TLS, QUIC, WebTransport
-or WebRTC. Draft-v0.2 §6 says a BP-T profile for TLS must define how
+or WebRTC. Draft-v0.2 §5 says a BP-T profile for TLS must define how
 `expected` is computed; that is out of scope here.
 
 ## 1. Sources
@@ -39,7 +39,7 @@ from the notes, not checked against libp2p code.
   prefix: `docs/research/004-libp2p-transcript-binding.md` §4.1 and
   §4.3.
 - Absent and malformed binding rules: `spec/draft-v0.2.md` §5 (R3, R4)
-  and §7.2 (rules 1, 2 and the findings table).
+  and §§7.2–7.3 (store rules and findings).
 - Go implementation: `impl/picr-libp2p-go/bind_codec.go` (carrier and
   decode), `bind_transport.go` (early-data handler and placement),
   `bind.go` (verify) and `bind_verify_test.go` (strip, tamper and
@@ -213,7 +213,12 @@ against the same actual suite.
 
 ## 6. Absent and malformed states
 
-Two states are distinct and must not be merged.
+Distinguish an absent carrier, a malformed carrier, a valid offer that
+fails verification and a verified exchange. This requires a receiver
+that can inspect field 100. A decoder that discards it cannot tell
+whether the sender omitted the field and cannot implement this check.
+The integrity claim covers the selected Noise handshake only. It
+does not authenticate earlier transport selection.
 
 **`BindingAbsent` (named policy state).** The remote handshake payload
 has no `picr_offer` in `NoiseExtensions`, or has no `extensions` field

@@ -49,15 +49,16 @@ guidance.
 
 ## 1. Scope
 
-PICR specifies how two peers negotiate a cryptographic suite, and how
-an ecosystem migrates suites over time. Two goals: an active network
-adversary cannot alter a bound offer without the handshake aborting,
-and a downgrade against a peer that has run stronger cryptography with
-us before is at least detected. Neither goal covers first contact
-(§9). It is a framework in the Noise sense: a record
-format, a verification invariant, per-transport binding profiles, and
-per-peer downgrade detection state. It is not a wire protocol for any
-single transport.
+PICR defines an offer, a check on the selected suite, binding
+profiles and a per-peer pin store. The offer check applies even on
+first contact when a profile authenticates both offers. It detects a
+selection inconsistent with them. Without a binding, that check cannot
+tell what the peer could have offered.
+
+A learned floor requires prior evidence. By default the store refuses
+an authenticated, observable, unbound session below a live learned
+level (§7). Operator floors can apply from first contact. Section 9
+describes the limits of each mechanism.
 
 Non-goals unchanged from v0: no new primitives, no TLS internals, no
 PKI.
@@ -84,12 +85,13 @@ PICR separates three properties that earlier drafts blended (following
 - **B. No-substitution (optimality)**: the negotiated suite is the
   best mutually supported one under the initiator's declared
   preference order, subject to both sides' minimum PQ levels.
-- **C. No-regression**: a peer cannot be walked back to weaker
-  cryptography over time. Achieved only by cross-session state, which
-  in v0.2 is the pin store of §7.
+- **C. No-regression** is the cross-session goal. The pin store
+  detects specified losses of evidence across handshakes. Its
+  comparisons depend on authentication, observability, binding and
+  expiry (§§7 and 9).
 
-Properties A and B are per-handshake; C is inherently cross-session
-and is the part no prior formal framework covers (005 §5).
+A and B concern a single handshake. The distinction from C is
+discussed in research note 005 §5.
 
 Design principles that still hold:
 
@@ -167,8 +169,10 @@ The normative libp2p mapping is:
 | `/noise-mlkem768-hfs/0.1.0` | 0x11ec | X25519 plus ML-KEM-768, level 3 |
 | `/tls/1.0.0` | negotiated TLS group | the group the TLS stack reports |
 
-For `/tls/1.0.0`, the suite is whatever TLS group the TLS stack reports
-it negotiated; if the stack cannot report one, there is no suite. The
+For `/tls/1.0.0`, use the group negotiated by the completed session.
+A recognized name can map to a codepoint outside the local registry.
+Only the registry gives that codepoint a level. For a missing report,
+distinguish a measurement gap from an unobservable path (§7.2 rule 8). The
 PQ Noise protocol is a draft in libp2p/specs PR #727 and its name may
 change. It maps to 0x11ec even though its construction is Noise HFS,
 not TLS.
@@ -199,13 +203,12 @@ confidentiality of recorded traffic. `hybrid` is recorded for audit; it
 does not participate in `expected` or in any floor (see Q1 in §11 for
 why a same-level hybrid to PQ-only move is currently invisible).
 
-There is no rank policy and no policy id. Preference is expressed only
-by the order of a peer's offer (§4), so two peers can never disagree
-about how strong a suite is; they can only disagree about which
-mutually acceptable suite they prefer, and the initiator's order
-decides that (§5).
+There is no rank policy or policy id. Offer order expresses preference
+and the initiator's order decides among mutually acceptable suites (§5).
 
-Every deployment that talks to another must agree on the table. A
+Deployments must agree on the table. In particular the attributes of
+a shared id have the same meaning at both peers. Registry revisions
+can differ in coverage, as in N4 (§10.3). A
 registry is a set of `(SuiteId, SuiteInfo)` pairs;
 `SuiteRegistry::try_new` returns `RegistryError` (`DuplicateSuite` or
 `LevelAboveMax`) for a duplicate id or a `pq_level` above 5. An id the
@@ -221,8 +224,7 @@ PicrOffer {
   picr_version : u16          // MUST be 2 in this version of PICR
   min_pq_level : u8           // 0 to 5
   suites       : [SuiteId]    // u16 ids, preference order, most
-                              // preferred first; never sorted by
-                              // strength
+                              // preferred first; codec preserves order
 }
 ```
 
@@ -277,13 +279,9 @@ travels inside the authenticated offer; a separately transported floor
 is the Terrapin shape (§6, BP-T note). It is directional per D5: each
 side declares its own minimum.
 
-Freshness is not a field. v0.1 carried a `nonce` and a
-`policy_epoch`; both are gone. An offer is fresh because the binding
-profile puts it inside an authenticated, session-unique transcript.
-A replayed offer is a replayed transcript, which the transport's own
-replay defence already covers; a nonce inside the offer added nothing
-the handshake does not already give, and the replay cache it required
-was a state exhaustion target.
+The same offer bytes can occur in different sessions. Freshness comes
+from the authenticated context in §6. The offer itself carries neither
+the `nonce` nor the `policy_epoch` from v0.1.
 
 ## 5. The recompute-and-compare predicate
 
@@ -384,15 +382,13 @@ Two notes on usage:
   second, because the initiator's order decides the selection. Callers
   SHOULD use `verify_as(role, local, remote, actual, reg)`, which puts
   `local` and `remote` in the right order for the caller's role.
-  Passing `(mine, theirs)` to `verify` on both sides makes the two
-  peers compute `expected` over different offer pairs, which aborts
-  honest handshakes.
-- Cases like E3 and N4 in §10, where an offer contains an id the other
-  side's registry does not know, exercise `expected`'s skip rule.
-  They are robustness cases for nonconformant or newer peers. A
-  conformant host's own offer contains only suites its own registry
-  knows (`check_own_offer`), so a conformant peer never produces them
-  on its own behalf.
+  Passing `(mine, theirs)` on both sides can change the result. For
+  example, swapping the roles in N2 selects 0x0301 instead of 0x11ec.
+- Each sender needs to know the ids in its own offer. The receiver can
+  encounter an unfamiliar id, as in E3 and N4. In N4 only the initiator
+  offers 0x9999. Both peers can select 0x11ec even if only the initiator
+  knows 0x9999. The mutual unknown-id cases in `nego.json` separately
+  exercise defensive handling of inconsistent inputs.
 
 ## 6. Binding profiles
 
@@ -428,13 +424,16 @@ PICR does not specify one wire encoding. It specifies the invariant
 v0's pattern P4 (hash commitments) is dropped: it adds no class beyond
 these three (005 §6.1).
 
-Under every profile, freshness of an offer comes from the transcript
-or bulletin window it is bound into, never from fields inside the
-offer itself. An offer that verifies under BP-T in session N and is
-replayed into session N+1 fails because the transcript differs; the
-same is not automatically true under BP-C, where the restatement
-inside the channel is what binds it, and MUST be checked per
-transport.
+An authenticated BP-T message from a previous session does not verify
+against the new transcript. The same offer encoded again and freshly
+authenticated can verify. For BP-C the restatement in the channel
+binds the offers and MUST be checked per transport. BP-P freshness
+depends on the bulletin window.
+
+*Profile design note.* Interoperability needs concrete roles, framing,
+limits, authentication inputs, timing for R3 and failure handling.
+BP-P also needs a serial scope, validity boundaries and persistent
+ordering across restarts. The sketches here leave those details open.
 
 ## 7. The pin store
 
@@ -509,6 +508,13 @@ PinPolicy {
 `PinStore::new` validates the policy and returns `ConfigError` for a
 `global_min_pq_level` above 5, a zero `max_age`, or a zero `capacity`.
 `set_static_pin` returns an error for a level above 5.
+
+*Implementation note.* A policy uses valid `Log` or `Refuse` actions.
+In Go a zero action in a policy literal is unset and fails validation.
+Capacity counts learned records, including stale ones. A valid static
+setting replaces just that peer's configured floor. A failed setting
+leaves it unchanged. Use one stable representation of the identity and
+scope for queries, observation, configuration and persistence.
 
 Refusing `SuiteWeakened` by default is deliberate. Detection-only would
 let the stripped connection succeed even when the audit event is seen.
@@ -744,8 +750,9 @@ Before connecting, a dialer that wants prevention can ask:
   its offers. A dialer can skip transports that cannot carry the
   binding.
 
-`pin(peer, now)` returns the live pin or nothing; an expired record
-reads as absent.
+`pin(peer, now)` returns the live pin or nothing. An expired record
+reads as absent. `binding_expected` is true exactly when the live
+record has `binding` set.
 
 *Implementation note on time.* The four ports use unsigned 64-bit
 whole seconds. A day is 86,400 seconds. At `max(0, now − last_refreshed)
@@ -769,7 +776,13 @@ to the supplied time. It also rejects a record for a new peer when the
 store is already at capacity. Replacing an existing peer's record does
 not increase occupancy and is not rejected for capacity.
 
-*Implementation note.* The optional [PICRPINS v1 snapshot
+*Implementation note.* A successful individual restore replaces the
+whole record silently. A rejected restore leaves the store unchanged.
+The implementations isolate pin state from later changes to imported
+or exported values. Serialize iteration with other calls (§7.6) and
+process the audit event returned by a successful `reset`.
+
+The optional [PICRPINS v1 snapshot
 format](../tests/vectors/README.md#pin_snapshotjson) stores records
 with string keys. File readers clamp future timestamps to the supplied
 time and count the changes before restoring a new store. Direct
@@ -883,28 +896,26 @@ What PICR claims:
   `pq_level`.** An authenticated, observable unbound session below
   a live learned level produces `SuiteWeakened` and is refused by default; a bound,
   verified session below the learned pin is the peers' honest choice
-  and is not a weakening finding. Not every weakening is a finding: a
-  move between two suites at the same level is no finding (Q1), but the
-  `SuiteChanged` event records it in the audit trail so the strip is at
-  least visible where it used to pass silently. The post-expiry findings
+  and produces no weakening finding. A change within a level does
+  not trigger `SuiteWeakened`. The post-expiry findings
   are best effort because a capacity purge can remove the expired record
   first, leaving only the purge's `Expired` event.
 - **Detection where evidence is less specific.** Unknown-suite and
   binding-loss findings log by default. Additional prevention is
-  explicit: static pins (operator configuration, apply from first
-  contact, always refuse), `Refuse` actions on those individual
-  findings, and a dialer that sets its offer's `min_pq_level` to
-  `required_pq_level` so the handshake itself cannot settle lower.
+  available through static pins and `Refuse` actions on those
+  individual findings. Static pins refuse applicable violations even
+  on first contact. Using `required_pq_level` as the offer's minimum
+  constrains a verified exchange.
 - **Per-handshake correctness.** `verify` catches any session where
   the transport negotiated something other than what both
   authenticated offers imply, before application data.
 
 What PICR does not claim:
 
-- **Nothing at first contact.** An attacker present at every
-  connection between two peers since the beginning is
-  indistinguishable from a weak peer. This is the HSTS preload
-  problem; static pins are the answer for peers that matter.
+- **Learning before first contact.** Without prior evidence, the
+  learned store cannot distinguish stripping from an honest peer
+  that never offered stronger cryptography. A binding check and
+  operator floors can still apply (§1).
 - **No post-quantum identity.** Identity is only as strong as the
   transport's authentication. libp2p peer IDs are classical
   signatures today, so a future quantum attacker could impersonate a
@@ -920,12 +931,12 @@ What PICR does not claim:
   `pq_level`, not in fine-grained strength. An unbound, measured move from a live level 5
   pin to a level 1 suite is caught; a move between two suites at
   the same level, including hybrid to PQ-only at that level, is not
-  refused or flagged as a finding (Q1). `last_suite` and the
-  `SuiteChanged` event make such a move audible instead: an audit
-  signal, not a guarantee. Any accepted session at the pin's level
-  can write `last_suite` just as it can write `level`, so an attacker
-  who can run an at-level session can rewrite it; the difference is
-  that the change now shows up in the audit trail. The same applies
+  refused or flagged as a weakening finding (Q1). On a qualifying
+  refresh, `SuiteChanged` records a change between two recorded ids.
+  A refusal, a session without evidence or the first suite adopted
+  after restoring an absent `last_suite` produces no such event.
+  An attacker who can run a qualifying session can influence the
+  trail. The same applies
   to storage: `last_suite` is not used to accept or refuse a session,
   so a forged value on restore can mint or suppress `SuiteChanged`
   audit entries but cannot itself change the verdict (§7.5).
@@ -936,10 +947,10 @@ Known weaknesses:
   for `max_age` lets the pin expire. Default refusal makes the attack
   visible while the pin is live, but after expiry the applicable
   post-expiry findings are log-only. Other policy checks still apply.
-- **Filling the store.** libp2p identities are free. Any
-  authenticated, observable session that is evidence (PQ level 1 or
-  above, or bound) creates a record, and a bound classical session
-  creates a binding-only record. An attacker who completes such
+- **Filling the store.** A new authenticated peer gets a record
+  only on accepted evidence and only if space remains after any
+  capacity purge. A verified classical session can create a
+  binding-only record. An attacker who completes such
   sessions under many identities can fill the store and keep new
   honest peers from being pinned. Live
   pins are never evicted, so existing protection is kept. An
@@ -965,7 +976,8 @@ Known weaknesses:
 
 ## 10. Test vectors
 
-The tables in this section are normative. The same cases, plus pin
+The tables in §§10.1–10.3 are normative. Section 10.4 indexes cases
+from the previous draft. The same v0.2 cases, plus pin
 store sequences (`pin.json`) and the standard table of §3
 (`standard_registry.json`), are exported as language neutral JSON in
 `tests/vectors/`. A conforming implementation should run all of them.
@@ -975,6 +987,10 @@ reference), `impl/picr-py` (Python), `impl/picr-go` (Go) and
 store, negotiation and offer decode cases recorded from the Rust code
 through the Python, Go and TypeScript ports. If the JSON and this text ever disagree, this text wins
 and the JSON is a bug.
+
+The [vector index](../tests/vectors/README.md) also covers separate
+compatibility tests for file snapshots and the experimental Noise
+carrier. The ClientHello and multistream fixtures test the harness.
 
 ### 10.1 Offer encodings
 

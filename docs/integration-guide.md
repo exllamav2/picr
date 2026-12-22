@@ -369,8 +369,8 @@ Common mistakes, each a real failure mode:
 - **Calling `verify` with own offer first on the responder.**
   `verify` takes `(initiator, responder)` on both sides, because the
   initiator's order decides the selection. Passing `(mine, theirs)` on
-  both sides makes the two peers compute different `expected` values
-  and abort honest handshakes (spec §5). Use the role-aware functions in §1.
+  both sides can give the peers different `expected` values and
+  abort an honest handshake (spec §5). Use the role-aware functions in §1.
 - **Reporting unauthenticated sessions as authenticated.** In Rust,
   do not construct `AuthenticatedPeer` unless the transport identity
   check passed; use `observe_unauthenticated` otherwise. In Python,
