@@ -1,8 +1,8 @@
 # Internal-note tidy plan
 
-Date: 2026-12-14  
-Status: current inventory and disposition plan. This document does not
-rewrite Git history and does not by itself delete or move anything.
+This inventory describes the tree on 2026-12-14, before the
+[alpha release](release-checklist.md). It records which notes were
+kept or removed at that point.
 
 ## Purpose
 

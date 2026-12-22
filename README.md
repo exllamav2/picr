@@ -19,35 +19,28 @@
 
 ## The problem
 
-While a network moves to post-quantum crypto, some peers support hybrid
-key exchange and some don't. Most protocols outside TLS pick the suite in
-plaintext before the handshake. An attacker in the middle can delete the
-hybrid option, both sides fall back to classical, and neither notices.
-The traffic can be recorded now and decrypted later.
+In libp2p, a dialer can propose TLS and then fall back to Noise.
+An attacker can reject the TLS proposal in plaintext before the security
+handshake. The peers then authenticate over classical Noise, even if
+both could have run hybrid TLS. Neither handshake authenticates the
+earlier protocol selection.
 
 ## The idea
 
-Two parts:
+1. **Check the handshake.** When a binding profile exists, each peer
+   authenticates its offer, verifies the other peer's offer and recomputes
+   the expected suite. A mismatch aborts the handshake before application
+   data. Both sides must actually use the profile for this check to work.
+2. **Remember the peer.** A host can learn a floor from an authenticated
+   peer's measured suite and record whether it has verified an offer
+   binding. By default a later observable, unbound session below a live
+   floor is refused. Losing a binding is logged. An unobservable session
+   skips the learned record. A verified binding can allow a lower suite.
 
-1. **Check each handshake.** Both peers put their offered suites inside the
-   authenticated handshake, recompute what should have been negotiated, and
-   abort before any application data if it differs. This catches tampering
-   with the offer list.
-2. **Remember each peer.** A stripped offer looks exactly like an honest
-   peer that never upgraded, so no single handshake can tell them apart.
-   So each node remembers, for each authenticated peer, the highest
-   post-quantum level it has actually run with that peer and whether the
-   peer has ever bound its offer into the handshake. A later session that
-   comes in below either is flagged. This is HSTS style pinning applied
-   to key exchange, with expiry, an operator reset and an audit trail. An
-   unbound session below a live learned pin is refused by default; a
-   measurement-first migration can explicitly choose log-only learned
-   weakening, and operators can pin important peers ahead of time. First
-   contact stays unprotected; nothing fixes that.
-
-The cross-session pin is the only part that spans handshakes: property C of
-the spec (no regression over time) rests on it, and the pin store is
-described in `spec/draft-v0.2.md` §7.
+Learned pins cannot protect first contact. For a minimum that must hold
+even on first contact or on a bound session, set a static pin for the
+authenticated peer or a global floor. The [draft](spec/draft-v0.2.md)
+describes the pin store in §7, including expiry, reset and audit events.
 
 ## Prerequisites
 
@@ -55,7 +48,7 @@ Each component needs the version its own manifest declares:
 
 - **Rust 1.88 or newer**, with Cargo, for `impl/picr-core`, `impl/picr-demo`
   and `impl/picr-libp2p-rs` (`rust-version = "1.88"` in each `Cargo.toml`).
-  The `picr-core` tests and examples use let chains, which need Rust 1.88
+  The `picr-core` library, tests and examples use let chains, which need Rust 1.88
   with edition 2024.
 - **Go 1.26.0 or newer** for `impl/picr-libp2p-go` (`go 1.26.0` in its
   `go.mod`), and **Go 1.22 or newer** for `impl/picr-go` (`go 1.22` in its
@@ -68,18 +61,24 @@ Each component needs the version its own manifest declares:
 - **Python 3.11 or newer** for `impl/picr-py` and `impl/picr-libp2p-py`
   (`requires-python = ">=3.11"` in each `pyproject.toml`).
 
-`tools/mitm/reproduce.sh` needs Go (it builds `impl/picr-libp2p-go`), Cargo
-with Rust 1.88 or newer (it builds the `interop` example of
-`impl/picr-libp2p-rs`), and `python3`, which `tools/mitm/run.sh` invokes
-without a pinned version (`tools/interop/README.md` says Python 3.10 or
-newer).
+The Noise demo needs a C compiler for its round-3 Kyber dependency.
+See [the demo limits](impl/picr-demo/README.md#honest-limits) and
+[dependency disclosure](SECURITY.md#known-dependency-disclosure).
+For `tools/mitm/reproduce.sh` use a POSIX shell, `mktemp`, Go 1.26.0+,
+Rust 1.88+ with Cargo, Python 3.10+ as `python3`, a native C toolchain
+and loopback TCP. The first build needs access to uncached dependencies.
 
 ## See it
 
-```
+From the repository root, run these commands in a subshell.
+
+```sh
+(
+set -e
 cd impl
 cargo run -p picr-demo     # in-process strip attack on a real hybrid Noise handshake
 cargo test -p picr-core    # conformance vectors
+)
 ```
 
 The demo runs a suite strip against a real hybrid Noise handshake: on
@@ -90,23 +89,29 @@ posture). Its README lists the limits.
 
 ## Status
 
-Early research. A spec draft, a small Rust core with no dependencies,
-ports of it in Python, Go and TypeScript that agree with it on shared
-vectors and random traces, a bounded exhaustive model check, and a
-demo. Prototype guards wrap real rust-libp2p, go-libp2p, py-libp2p and
-js-libp2p stacks, and an interop harness runs the Go and Rust guards
-against each other over real TLS. Version 0.2 was redesigned after
-several rounds of adversarial review; note 011 explains what changed
-and why, including the known weaknesses. No independent outside review
-yet, no formal verification, no stack carries PICR offers yet (so no
-guard can report a verified binding), no production use. Expect the
-design to change.
+PICR is research software. The Rust reference core and its Python, Go
+and TypeScript ports run shared conformance vectors and differential
+traces. Rust also has a bounded model check. There has been no
+independent security review.
+
+The stock libp2p integrations use cross-session pins. The experimental
+[Go Noise constructor](impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
+also carries and verifies offers between participating peers. The
+[Rust codec](impl/picr-libp2p-rs/README.md#experimental-bp-t-noise-codec)
+checks the same bytes without changing the stock handshake. Neither
+provides a binding for TLS or for the choice between TLS and Noise.
+
+To run the four [integration examples](docs/integration-guide.md#run-the-examples)
+against this checkout, run `tools/check_docs.sh --examples` from the root.
+The examples use simulated handshake results. The loopback proof below
+uses real connections.
 
 Local package metadata is aligned on the logical `0.2.0-alpha`
 pre-release. Ecosystem spellings differ only where the tooling requires
 or canonicalizes them: Go module versions carry the required leading
 `v`, and Python artifacts use the PEP 440 canonical spelling `0.2.0a0`.
-The 0.2.0-alpha source release is distributed through GitHub Releases.
+This branch includes later changes under `Unreleased` in the
+[changelog](CHANGELOG.md#unreleased). The 0.2.0-alpha source release is distributed through GitHub Releases.
 Nothing is published to crates.io, npm, or PyPI.
 
 | Path | What |
@@ -124,11 +129,11 @@ Nothing is published to crates.io, npm, or PyPI.
 | `impl/picr-go` | Go port of the core (standard library only), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-js` | TypeScript port of the core (no dependencies, Node 26 runs it directly), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
-| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later classical Noise session to it is refused. |
-| `impl/picr-libp2p-js` | Prototype js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. |
-| `impl/picr-libp2p-py` | Prototype py-libp2p downgrade guard on top of `picr-py`, and what py-libp2p would need for it to be real. |
-| `tests/vectors/` | Language neutral JSON test vectors every implementation runs. |
-| `tools/interop/` | Runs the Go and Rust guards against each other over real TLS: both pin X25519MLKEM768, then both refuse a Noise downgrade. |
+| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later unbound classical Noise session is refused by default while the pin is live. |
+| `impl/picr-libp2p-js` | Experimental js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. |
+| `impl/picr-libp2p-py` | Wraps the py-libp2p security upgrader and observes QUIC through a separate swarm hook. |
+| `tests/vectors/` | Shared JSON vectors for the cores, guard mappers and experimental Noise codecs. |
+| `tools/interop/` | Exercises all six directions between Go, Rust and JavaScript, including Noise downgrades after hybrid TLS. Node 26 listeners cannot measure the TLS group. |
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
@@ -136,23 +141,27 @@ Nothing is published to crates.io, npm, or PyPI.
 
 ## Verifying a release
 
-GitHub release assets are built from the tagged source tree. In the
-commands below, `<v>` is the version without the leading `v` (for example,
-`0.2.0-alpha` for tag `v0.2.0-alpha`). Download the tarball, checksum,
-and Sigstore bundle into an empty directory, then verify the checksum,
-provenance, and signature:
+Download the source tarball, checksum and Sigstore bundle from the
+same release into an empty directory. With `sha256sum`, GitHub CLI
+(`gh`) and `cosign` installed, run the following in that directory.
+Set `version` to the release number without the tag's leading `v`.
 
 ```sh
-sha256sum --check picr-<v>.tar.gz.sha256
-gh attestation verify picr-<v>.tar.gz -R exllamav2/picr
+version=0.2.0-alpha
+archive="picr-$version.tar.gz"
+sha256sum --check "$archive.sha256"
+gh attestation verify "$archive" -R exllamav2/picr
 cosign verify-blob \
-  --bundle picr-<v>.tar.gz.sigstore.json \
-  --certificate-identity https://github.com/exllamav2/picr/.github/workflows/release.yml@refs/tags/v<v> \
+  --bundle "$archive.sigstore.json" \
+  --certificate-identity "https://github.com/exllamav2/picr/.github/workflows/release.yml@refs/tags/v$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  picr-<v>.tar.gz
+  "$archive"
 ```
 
-For a local rebuild comparison, build from a fresh clone. `git archive`
+For a local rebuild comparison, use a fresh clone checked out at the
+release tag. Run `tools/release/build.sh "$version"` from the root and
+compare `dist/$archive` with the verified download. The script archives
+`HEAD`. The version argument only sets the output name and prefix. `git archive`
 output depends on the clone's attributes state, and `tools/release/build.sh`
 refuses to build when `.git/info/attributes` is non-empty.
 
@@ -178,31 +187,19 @@ proxy logs and machine-readable assertions are written under
 `tools/mitm/out/`; details and threat-model limits are in
 [`tools/mitm/README.md`](tools/mitm/README.md).
 
-## Background
+## Scope
 
-The primitives are not the hard part: ML-KEM and ML-DSA ship in OpenSSL
-3.5, AWS-LC, BoringSSL and liboqs. The hard part is two endpoints on
-different software versions agreeing on what to use without an attacker
-quietly downgrading them. This has bitten TLS (version rollback), SSH
-(Terrapin, CVE-2023-48795) and custom P2P stacks. TLS 1.3 solved it for
-itself and MLS for groups, but most other protocols have nothing.
-
-| Layer | State |
-|---|---|
-| PQ primitives | Commoditised. OpenSSL 3.5, AWS-LC, BoringSSL, rustls, liboqs. |
-| TLS suite negotiation | Solved inside TLS 1.3 (transcript binding plus the `DOWNGRD` sentinel). |
-| Hybrid TLS key exchange | Deploying. X25519MLKEM768 is negotiated by about 44% of responding Tranco top 1M sites ([Helme, June 2026](https://scotthelme.co.uk/top-1-million-analysis-june-2026-the-state-of-crypto/)). |
-| Group messaging | Solved in MLS (capabilities plus creator picks best). |
-| Negotiation and migration for other transports | Open. This is what PICR is about. |
-
-The open question we care most about: whether this generalises across
-transports, or whether every transport needs its own surgery, in which
-case PICR becomes a checklist rather than a protocol.
+TLS protects the handshake it runs. If negotiation falls back to Noise
+before TLS starts, TLS has no transcript to check. PICR can compare
+the result with an earlier session only when both observations use
+the same authenticated peer key. See the
+[threat model](docs/threat-model.md) for transport coverage and limits.
 
 ## About
 
 Started in December 2026. Corrections
-and attacks on the design are welcome; open an issue.
+and design feedback are welcome. Report suspected vulnerabilities
+[privately](SECURITY.md#reporting).
 
 ## License
 

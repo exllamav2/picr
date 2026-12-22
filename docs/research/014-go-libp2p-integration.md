@@ -1,5 +1,10 @@
 # go-libp2p integration: hook points and a first PR
 
+This note sketches an earlier design. See the
+[Go guard](../../impl/picr-libp2p-go/README.md) for the implemented
+constructors and QUIC gater. The experimental Noise constructor uses
+field 100. Its verification is limited to Noise.
+
 Date: 2026-12-11. Based on a read of libp2p/go-libp2p `main` at
 `070481b48e0cd5c02039f94c2b255e0713f589ef` (shallow clone). Pinned
 dependency versions from `go.mod`: github.com/flynn/noise v1.1.0,

@@ -6,8 +6,9 @@ PICR is early research software, not a supported production security
 product. This policy describes the December 2026 prototype state. The
 specification is still a draft, the libp2p integrations are prototypes,
 no independent outside security review has happened, and no upstream
-libp2p stack currently carries PICR offers. Do not deploy this as the
-only protection for production traffic.
+libp2p stack currently carries PICR offers by default. The experimental
+Go Noise constructor adds carriage between participating peers. Do not
+deploy this as the only protection for production traffic.
 
 The implementation-current security model is documented in
 [docs/threat-model.md](docs/threat-model.md). That file states what the
@@ -75,8 +76,8 @@ than new vulnerabilities by themselves:
 - pin-storage tampering, non-monotone host clocks, endpoint compromise,
   traffic analysis, and cryptographic primitive breaks;
 - documented audit delivery limits, including loss when a bounded audit
-  queue is full or growth of the Rust prototype queue when a host never
-  drains it;
+  queue is full in the Go, Rust and JavaScript guards, and reliance on
+  host logging in Python;
 - the documented availability trade-off of learned-pin refusal, whether
   left at the default or further tightened by an operator;
 - vulnerabilities in upstream libp2p, TLS, QUIC, Node, Python, Go, or
@@ -86,21 +87,23 @@ than new vulnerabilities by themselves:
 
 ## Operational warning
 
-The default pin policy refuses a live pinned-peer suite weakening
-(`on_weakened = Refuse`). Unknown-suite and binding-loss findings still
-log by default, and a measurement or migration deployment can explicitly
-opt back into log-only learned weakening with `on_weakened = Log`. Static
-pins and nonzero global floors always refuse.
+The default pin policy refuses an observable, unbound session below an
+authenticated peer's live learned level (`on_weakened = Refuse`).
+A verified binding exempts the session from that comparison. The
+experimental [Go Noise profile](spec/bp-t-noise.md) can verify classical
+Noise without authenticating the earlier choice between TLS and Noise.
+A static pin or global floor still refuses a session below its level.
 
-The unknown-suite distinction matters. A suite value the transport
-reports, but the registry does not know, is measured level-0 evidence:
-against a live learned pin it can produce `SuiteWeakened` and can be
-refused when learned weakening is enforced. An unreported suite in the
-transport-unobservable sense is not a weakening measurement: the session
-emits `SuiteUnknown` and `TransportUnobserved`, global floors and static
-pins still apply, but the learned record is neither read nor written, so
-it cannot produce `SuiteWeakened`, clear a binding latch, refresh a pin,
-or trigger lazy expiry.
+The default action for both `SuiteUnknown` and `BindingLost` is `Log`.
+For measurement, a host can also choose `on_weakened = Log`.
+
+- An unknown suite id or a missing result on a measurable path counts
+  as level 0. For an authenticated peer with a live positive learned
+  pin, this also triggers `SuiteWeakened` and refusal by default.
+- If the transport class cannot report a suite, an authenticated
+  session emits `SuiteUnknown` and `TransportUnobserved`. Global and
+  static floors still apply. The store skips the learned record, so
+  this observation cannot trigger weakening, refresh or expiry.
 
 Before relying on either posture, read the trade-offs in
 `docs/threat-model.md`, `docs/design/learned-pin-default-enforcement.md`,
@@ -112,12 +115,25 @@ drain audit events, and ensure every enabled transport is actually
 observed; otherwise the effective protection is weaker than the API
 shape suggests.
 
+The snapshot CRC detects accidental damage. It provides no authenticity
+or rollback protection. Use a trusted directory and one writer per path.
+[Snapshot handling](docs/ADOPTION.md#file-backed-pin-persistence) covers
+links, load failures and recovery.
+
 ## Known dependency disclosure
 
-`RUSTSEC-2024-0381` affects the `pqcrypto-kyber` dependency pulled in by
-`snow` when `picr-demo` enables its round-3 Kyber1024 feature. That
-dependency is confined to the demonstration binary: the demo uses round-3
-Kyber1024 only as an illustrative hybrid primitive, does not claim it is
-FIPS 203 ML-KEM, and the core libraries and libp2p guards do not depend
-on that feature. This is disclosed here rather than hidden; users of the
-core or guard packages do not need the demo-only dependency.
+The December 2026 lockfiles contain four crates that RustSec lists as
+unmaintained. The advisories name no patched versions.
+
+- `picr-demo` enables round-3 Kyber1024 in `snow`. This brings in
+  [pqcrypto-kyber 0.8.1](https://rustsec.org/advisories/RUSTSEC-2024-0381.html),
+  [pqcrypto-traits 0.3.5](https://rustsec.org/advisories/RUSTSEC-2026-0162.html)
+  and [pqcrypto-internals 0.2.11](https://rustsec.org/advisories/RUSTSEC-2026-0163.html).
+  Only the demo enables this feature. Round-3 Kyber differs from FIPS 203 ML-KEM.
+- On Linux the Rust guard pulls in
+  [paste 1.0.15](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
+  through `netlink-packet-core` and `if-watch` in the libp2p TCP and QUIC
+  dependencies.
+
+These advisories concern maintenance. They identify no specific exploit
+in PICR.

@@ -14,15 +14,16 @@ PICR has two separate mechanisms:
 1. **Per-handshake verification.** If the transport carries both peers'
    offers inside its authenticated transcript, each side recomputes the
    expected suite and aborts when the negotiated suite does not match.
-   Stock libp2p Noise/TLS does not carry PICR offers yet, so the current
-   libp2p guards cannot use this half.
+   Stock libp2p Noise/TLS carries no PICR offers. Go has an experimental
+   [Noise binding](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
+   that does not cover a prior choice between TLS and Noise.
 2. **Cross-session evidence pinning.** After an authenticated session,
    the host records positive evidence about the suite that actually ran.
    Positive evidence means a registry-known suite at PQ level 1 or above,
    or a verified offer binding.
-   A later unbound session below that learned post-quantum level is
-   `SuiteWeakened`; loss of a previously verified offer binding is
-   `BindingLost`. This half works in the current prototypes, but only for
+   For a live record, a later observable unbound session below the
+   learned level emits `SuiteWeakened`. If the record requires a
+   binding it also emits `BindingLost`. This half works in the current prototypes, but only for
    transports that reach the guard and can report evidence.
 
 The operational claim is **detect-on-change with trust on first use**.
@@ -41,10 +42,8 @@ install the gater if QUIC v1 or WebTransport is enabled:
 ```go
 // Fragment inside host construction; pass nil instead of applicationGater
 // when the application has no connection gater of its own.
-policy := picr.DefaultPinPolicy()
-// The default already refuses a pinned peer that weakens. For a
-// measurement-first migration, explicitly opt out:
-// policy.OnWeakened = picr.ActionLog
+// Start by measuring. Use picr.EnforcePolicy() to refuse weakening.
+policy := picr.ReportOnlyPolicy()
 guard, err := picrlibp2p.NewGuard(policy)
 if err != nil {
 	return err
@@ -82,7 +81,7 @@ Use `impl/picr-libp2p-rs` when the host uses rust-libp2p TCP-style
 Noise/TLS. Create one `PicrHandle`, clone it into the wrapped TLS and
 Noise constructors, and query it before dialing. The exact builder pattern
 is in [../impl/picr-libp2p-rs/README.md](../impl/picr-libp2p-rs/README.md).
-QUIC is different: the optional QUIC hook can only report sessions as
+QUIC needs `quic_transport`. This hook observes by default and reports sessions as
 unobservable because quinn exposes no stable negotiated-group API. That is
 useful for global/static refusal policy, but it is not positive suite
 evidence and does not refresh learned pins.
@@ -99,9 +98,10 @@ boundary:
    dialed address;
 3. report the suite that actually ran, never the strongest configured or
    offered suite;
-4. set binding evidence only if the handshake really carried and verified
-   both offers; otherwise report the session as unbound;
-5. serialize pin-store calls if the selected port requires it;
+4. abort on malformed offers or failed verification. Record a binding
+   only after both authenticated offers verify. Treat allowed absence
+   as unbound;
+5. serialize calls on the store and process the audit events;
 6. close the connection on `Refuse` before consensus, block-sync,
    mempool, or other application traffic uses it; and
 7. treat every transport path that cannot perform those steps as
@@ -113,7 +113,7 @@ For a direct Go integration, `picr.NewPinStore[K]`,
 identity string. If a system has several transports with genuinely
 different cryptographic capabilities, consider including the transport in
 `K`; the libp2p prototypes intentionally key by peer alone so an attacker
-cannot escape a pin by moving to a weaker transport.
+cannot escape a pin by moving to a weaker observable, unbound transport.
 
 If the transport is classical-only today, the integration is
 instrumentation, not downgrade protection: unbound level-0 sessions are
@@ -162,13 +162,26 @@ A conservative adoption sequence is:
 ## File-backed pin persistence
 
 The Rust, Go, TypeScript, and Python cores use the same PICRPINS v1 binary
-snapshot format for stores keyed by identity strings. Saving is crash-safe:
-the snapshot is written to a unique temporary file in the target directory
-with mode 0600, flushed and fsynced, then atomically renamed over the old
-snapshot. The rename replaces the target itself: if the target path is a
-symlink, the symlink is replaced rather than the file it points to. Because
-the new temporary file is mode 0600, that owner-only mode also replaces any
-wider mode on the old snapshot.
+snapshot format for stores keyed by identity strings. The libp2p guards
+do not save or reload snapshots automatically. Export their learned
+records, use a consistent text encoding of each peer ID and check every
+restore result. In Go use `peer.ID.String()` and `peer.Decode`. Converting
+raw binary IDs with `string(id)` can produce invalid UTF-8.
+
+Use one serialized writer per path, including across processes. A later
+save replaces the entire snapshot and can undo another writer's changes.
+Keep the parent directory private and stable. Loads follow symlinks.
+A dangling link can look like a missing file. Saving replaces the last
+path component, including a symlink, without updating its referent.
+Use a regular file at a fixed path.
+
+On a local filesystem with atomic replacement, readers see the old or
+the new complete snapshot. The writer creates a temporary sibling with
+mode 0600 on Unix, flushes and syncs it, then renames it into place.
+Syncing the directory is best effort. A power loss can lose the rename,
+and a crash or failed cleanup can leave temporary files. Never promote
+them automatically. The checksum cannot authenticate a file or detect
+rollback to an older valid snapshot.
 
 In TypeScript, import the snapshot helpers and their error classes from
 `picr-js/persist`. They need Node's file system modules; the main `picr-js`
@@ -195,9 +208,10 @@ number of clamped records (`clamped_records` in Rust and Python,
 count means the host clock or the snapshot source deserves investigation;
 the clamp preserves pin protection while avoiding a startup failure.
 
-The canonical validation kinds are shared by all four implementations;
-`tests/vectors/pin_snapshot.json` exercises its negative-case kinds
-byte-for-byte:
+The following table covers load failures across the four ports.
+[Shared snapshot vectors](../tests/vectors/pin_snapshot.json) exercise
+the byte-level subset listed in `canonical_error_kinds`. The individual
+port tests also cover filesystem and capacity errors.
 
 | Kind | Meaning |
 | --- | --- |
@@ -226,103 +240,71 @@ The language-specific load surface is:
 | non-regular file | `PinStoreLoadError::NotRegularFile` | `ErrPinSnapshotNotRegularFile` | `PinSnapshotNotRegularFileError` | `PinSnapshotNotRegularFileError` |
 | oversize input | `PinStoreLoadError::TooLarge` | `ErrPinSnapshotTooLarge` | `PinSnapshotTooLargeError` | `PinSnapshotTooLargeError` |
 | unsupported version | `PinStoreLoadError::UnsupportedVersion` | `ErrPinSnapshotUnsupportedVersion` | `PinSnapshotUnsupportedVersionError` | `PinSnapshotUnsupportedVersionError` |
-| corrupt structural input | `PinStoreLoadError::Corrupt { reason }` | `PinSnapshotCorruptError.Reason` | `PinSnapshotCorruptError.reason` | `PinSnapshotCorruptError.reason` |
+| corrupt structural input | `PinStoreLoadError::Corrupt { reason, .. }` | `PinSnapshotCorruptError.Reason` | `PinSnapshotCorruptError.reason` | `PinSnapshotCorruptError.reason` |
 
 Rust exposes encode-cap failures as typed `PinStoreEncodeError` values inside
-its `io::Result` save API. TypeScript and Python use `PinSnapshotEncodeError`
-with `reason` equal to `key_too_long` or `too_large`. Go deliberately keeps
-its smaller save-error surface: an overlong key is a `PinSnapshotCorruptError`
+its `io::Result` save API. For these size limits TypeScript and Python
+use `PinSnapshotEncodeError` with `reason` equal to `key_too_long` or
+`too_large`. In Go an overlong key is a `PinSnapshotCorruptError`
 with reason `key_too_long`, while encoded output over the cap is
 `ErrPinSnapshotTooLarge`.
 
-Corrupt snapshots must not be silently propagated as an ordinary startup
-failure. In every language, quarantine the bad file beside the original as
-`*.corrupt-<unix_ts>`, emit the host's operator alert, and start with an
-empty learned-pin store. In TypeScript the validation cases to quarantine are
-`PinSnapshotCorruptError`, `PinSnapshotUnsupportedVersionError`, and
-`PinSnapshotTooLargeError`; in Python they are the same class names. Ordinary
-I/O errors, invalid policy, and non-regular-file configuration errors should
-remain startup/configuration failures rather than being mistaken for a
-corrupt snapshot. The same applies to the reason `count_over_capacity`: the
-file is intact but holds more records than the configured capacity, for
-example after an operator lowered it. Quarantining it would discard every
-learned pin, so stop and raise the capacity instead. Rust shape:
+### Recovery after a failed load
+
+Initialize an empty store only on a known first start or after an
+explicit operator reset. On a normal restart, stop on **any** load
+error, including a missing file. Leave the original intact and alert
+the operator. This also prevents an automatic restart from overwriting
+the file after a failed attempt to quarantine it.
+
+- For `count_over_capacity` check the configured capacity. A lower limit
+  can reject a valid snapshot. Restore the previous limit and retry.
+- For an unsupported version or an oversized file, check the producing
+  software and its limits before treating the file as damaged.
+- For I/O, path or policy failures, correct the configuration and retry.
+- For confirmed damage, stop all writers. Preserve the original in a
+  new private directory before restoring a trusted backup. If creating
+  the directory or moving the file fails, stop. Keep any existing
+  quarantine copy. Do not claim a successful move until it succeeds.
+
+These restart fragments use the host's path and current time. Propagate
+errors to the operator. They intentionally have no empty-store fallback.
+Drop the explicit save if no observations changed the store.
+
+Rust (inside a function returning `Result<(), Box<dyn std::error::Error>>`,
+with `path: &Path`, `now: u64` and a host alert function):
 
 ```rust
-let policy = PinPolicy::default();
-let mut pins = match PinStore::<String>::load_from_file_with_report(path, policy.clone(), now) {
-    Ok(report) => {
-        if report.clamped_records != 0 {
-            alert_operator(&format!(
-                "clamped {} future pin timestamps",
-                report.clamped_records
-            ));
-        }
-        report.store
-    }
-    Err(PinStoreLoadError::NotFound { .. }) => PinStore::new(policy)?,
-    Err(err) => {
-        if matches!(
-            &err,
-            PinStoreLoadError::Io { .. }
-                | PinStoreLoadError::NotRegularFile { .. }
-                | PinStoreLoadError::InvalidPolicy(_)
-                | PinStoreLoadError::Corrupt {
-                    reason: "count_over_capacity",
-                    ..
-                }
-        ) {
-            return Err(err.into());
-        }
-        let quarantine = PathBuf::from(format!("{}.corrupt-{now}", path.display()));
-        let _ = fs::rename(path, &quarantine);
-        alert_operator(&format!(
-            "pin snapshot failed validation ({err}); quarantined as {} and starting empty",
-            quarantine.display()
-        ));
-        PinStore::new(policy)?
-    }
-};
-// After observing sessions:
+let policy = picr_core::PinPolicy::default();
+let report = picr_core::PinStore::<String>::load_from_file_with_report(path, policy, now)?;
+if report.clamped_records != 0 {
+    alert_operator(&format!("clamped {} future pin timestamps", report.clamped_records));
+}
+let pins = report.store;
+// Process observations under the store lock, then commit the new state.
 pins.save_to_file(path)?;
 ```
 
-Go shape:
+Go (inside a function returning `error`, with `path string`, `policy
+picr.PinPolicy`, `now uint64` and a host alert function):
 
 ```go
-var store *picr.PinStore[string]
 report, err := picr.LoadPinStoreWithReport(path, policy, now)
-var corrupt *picr.PinSnapshotCorruptError
-if errors.As(err, &corrupt) && corrupt.Reason == "count_over_capacity" {
-	return err // intact file, capacity set too low
-}
-if errors.Is(err, fs.ErrNotExist) {
-	store, err = picr.NewPinStore[string](policy)
-} else if errors.Is(err, picr.ErrPinSnapshotCorrupt) ||
-	errors.Is(err, picr.ErrPinSnapshotUnsupportedVersion) ||
-	errors.Is(err, picr.ErrPinSnapshotTooLarge) {
-	quarantine := path + ".corrupt-" + strconv.FormatUint(now, 10)
-	_ = os.Rename(path, quarantine)
-	alertOperator(fmt.Sprintf(
-		"pin snapshot failed validation (%v); quarantined as %s and starting empty",
-		err, quarantine,
-	))
-	store, err = picr.NewPinStore[string](policy)
-} else if err == nil {
-	if report.ClampedRecords != 0 {
-		alertOperator(fmt.Sprintf("clamped %d future pin timestamps", report.ClampedRecords))
-	}
-	store = report.Store
-}
 if err != nil {
+	return fmt.Errorf("cannot restore learned pins: %w", err)
+}
+if report.ClampedRecords != 0 {
+	alertOperator(fmt.Sprintf("clamped %d future pin timestamps", report.ClampedRecords))
+}
+store := report.Store
+// Process observations and save under the same store mutex.
+if err := picr.SavePinStore(path, store); err != nil {
 	return err
 }
-// After observing sessions, while holding the store mutex:
-err = picr.SavePinStore(path, store)
 ```
 
-Starting empty opens a downgrade window: until the first fresh observation
-is written, a peer that had a stronger learned pin can be accepted at a
+Starting empty opens a downgrade window: until fresh positive evidence
+is learned, a peer that had a stronger learned pin can be accepted at a
 weaker level under learned-pin policy. Treat the quarantine alert as a
 security-relevant incident and prefer operator review before reconnecting
 high-value peers.
@@ -333,21 +315,21 @@ does not move backwards across restarts.
 
 ## Rolling back a fleet change
 
-A fleet-wide change to the reported group can look like a downgrade to the
-pins. For example, `GODEBUG=tlsmlkem=0` on Go hosts disables the default
-hybrid groups (see [the integration guide](integration-guide.md), section
-6). Hosts that already pinned a hybrid level then see classical sessions as
-weakened. Under the default `on_weakened = Refuse`, each host whose store
+For example, `GODEBUG=tlsmlkem=0` disables hybrid groups in Go's
+default TLS curve list on the tested Go 1.27.4 toolchain. The
+[loopback controls](../tools/mitm/README.md#cases) use this setting.
+A later unbound classical session with a live hybrid pin now looks
+like a downgrade. Under the default `on_weakened = Refuse`, each host whose store
 holds such a pin refuses those sessions, and refused sessions do not refresh
 the pin. Without intervention the refusals last until each pin expires,
-which is up to `max_age` (180 days by default) after its last accepted
-session.
+which is up to `max_age` (180 days by default) after its last
+refreshing session. A lower accepted session does not refresh the pin.
 
 Recover in this order:
 
 1. Revert the group setting (for example, remove `GODEBUG=tlsmlkem=0`) and
-   roll the hosts back. Accepted hybrid sessions clear the refusals and
-   refresh the pins.
+   roll the hosts back. An accepted session at or above the live
+   learned level refreshes the pin.
 2. If the classical setting must stay for now, set `on_weakened = Log` on
    the affected hosts while the fleet converges, and restore `Refuse`
    afterwards. Log mode records `SuiteWeakened` instead of refusing.
@@ -396,10 +378,10 @@ With the integration wired correctly:
 
 - a verified binding mismatch aborts the handshake before application
   data;
-- a later authenticated unbound session below a live learned level emits
+- a later authenticated, observable unbound session below a live learned level emits
   `SuiteWeakened` and is refused by default unless the host explicitly
   selects the log-only measurement posture;
-- loss of verified binding emits `BindingLost`;
+- an observable unbound session against a live binding pin emits `BindingLost`;
 - unknown or unreported suites emit `SuiteUnknown` and never create
   positive learned evidence;
 - static pins and global floors refuse below their configured level;
@@ -416,7 +398,8 @@ With the integration wired correctly:
 - verified-binding protection in stock libp2p today, because no stock
   transport carries PICR offers;
 - post-quantum peer identity or protection against endpoint compromise;
-- a distinction between two suites at the same coarse PQ level;
+- a weakening finding for two suites at the same coarse PQ level
+  (a refresh can still log `SuiteChanged`);
 - protection against forged pin storage, clock manipulation, or audit loss;
 - availability under a strict refusal policy; or
 - wire-input elimination on QUIC-family transports—refusal happens before

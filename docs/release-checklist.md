@@ -1,14 +1,18 @@
 # 0.2.0-alpha release checklist
 
-Status: owner checklist for the 0.2.0-alpha source release.
+The source release is tagged `v0.2.0-alpha`. The tags
+`impl/picr-go/v0.2.0-alpha` and `impl/picr-libp2p-go/v0.2.0-alpha`
+point to the same commit, `a91e7be`. The rehearsal below used an
+earlier tree. For checks on the released files see
+[Verifying a release](../README.md#verifying-a-release).
 
 ## Local preparation completed
 
 - The changelog has one curated `0.2.0-alpha` entry covering the
   default-block learned-pin posture, registry version 2, unobservable
   sessions, guard-mapping conformance, active MITM demonstration,
-  verification layers, documentation, and known alpha limits. There is no
-  separate `Unreleased` section for alpha content.
+  verification layers, documentation, and known alpha limits. Later
+  changes go under `Unreleased`.
 - Package metadata is aligned on one project label, `0.2.0-alpha`, with
   only ecosystem-required spelling differences:
   - Rust crates: `0.2.0-alpha`
@@ -39,10 +43,8 @@ Status: owner checklist for the 0.2.0-alpha source release.
   render/metadata audit rendered all 9 package READMEs successfully and
   passed. Registry web rendering still cannot be validated without an
   upload.
-- The owner-only decision list is in
-  [docs/alpha-decisions-for-owner.md](alpha-decisions-for-owner.md). It
-  contains exactly the three decisions listed below and records a
-  recommendation plus reasoning for each without deciding them.
+- [Alpha decisions](alpha-decisions-for-owner.md) records the advice
+  given before release.
 
 ## Source-release tarball (local build only)
 
@@ -64,8 +66,8 @@ Build and verify steps:
    rehearsed.
 2. Run `tools/release/build.sh v0.2.0-alpha`.
 3. Run it again and compare checksums to confirm byte-identical output:
-   `sha256sum dist/picr-0.2.0-alpha.tar.gz > /tmp/a`, rebuild, then
-   `sha256sum -c /tmp/a`.
+   copy `dist/picr-0.2.0-alpha.tar.gz.sha256` to `dist/first.sha256`,
+   rebuild, then run `(cd dist && sha256sum --check first.sha256)`.
 4. Confirm the archive has no build or cache artifacts:
    `tar tzf dist/picr-0.2.0-alpha.tar.gz` must not list `node_modules/`,
    `/target/`, `__pycache__`, or `egg-info`.
@@ -101,62 +103,23 @@ Only `contents: read` is granted at the top level. The job alone holds
 The owner reviews the draft and publishes it by hand at gate G5. Gate G4
 (creating the tag) also remains with the owner.
 
-## Dependency wiring resolved as far as possible without publication
+## Package dependencies
 
-This is the exact local-only resolution state. It does not publish or
-reserve anything.
+This was a source release. The local packaging probes below tested
+dependency ordering, without uploading packages.
 
-- **Rust:** source manifests are in publishable shape. `picr-demo` and
-  `picr-libp2p` use `path` plus `version = "0.2.0-alpha"` dependencies on
-  `picr-core`; Cargo rewrites such path dependencies into registry
-  dependencies in normalized packaged manifests. A disposable,
-  file-backed Cargo registry probe was built from the locally packaged
-  `picr-core-0.2.0-alpha.crate`. In that probe only, dependent manifests
-  were rewritten to use the local registry; those rewritten manifests
-  were not committed. Full `cargo package --registry picr-local`
-  verification then passed for `picr-core`, `picr-demo`, and
-  `picr-libp2p`, with the dependent builds downloading and compiling
-  `picr-core v0.2.0-alpha` from the local registry. This validates the
-  version requirement and dependency-order mechanics. The package and
-  dependency manifest files used by that probe are unchanged at the
-  current verification input head, although implementation contents have
-  since advanced. What remains is real registry ordering: after
-  `picr-core` is actually published, the dependent crates must be
-  packaged again normally against the chosen real registry.
-- **Python:** `picr-libp2p` declares `picr==0.2.0a0`, and a locally built
-  wheel contains `Requires-Dist: picr==0.2.0a0`. Tests continue to import
-  the sibling source tree because the core artifact is not yet published.
-  What remains is publish ordering: make `picr` available before
-  publishing or installing the guard from a registry.
-- **Go:** the guard's `require` records
-  `github.com/exllamav2/picr/impl/picr-go v0.2.0-alpha`. Its local
-  `replace` is intentional development wiring and is ignored when the
-  guard is used as a dependency. A disposable consumer probe confirmed
-  that behavior: resolution of the unpublished core failed without a
-  consumer-side local replacement and succeeded after that replacement.
-  Therefore the `replace` is not a consumer-facing publication blocker.
-  What remains is tagging if Go module resolution is wanted: normal Go
-  resolution needs module-prefixed tags.
-- **npm/TypeScript:** `picr-libp2p-js` still uses
-  `"picr-js": "file:../picr-js"`. That is correct for fresh local
-  `npm ci` before `picr-js` exists, but it is not publishable wiring.
-  An npm `overrides` probe failed because npm does not override a direct
-  dependency in this shape (`EOVERRIDE`). No non-invasive package.json
-  form was found that both keeps fresh local `npm ci` working and is
-  already publish-ready. What remains is a real release action: rewrite
-  the dependency to `picr-js` version `0.2.0-alpha` and regenerate the
-  lock/artifact during publication, after `picr-js` exists, or adopt a
-  workspace-based release flow as part of the release process.
-
-## Reddux review decisions required before publication
-
-The detailed recommendations and reasoning are in
-[docs/alpha-decisions-for-owner.md](alpha-decisions-for-owner.md). The
-checklist state is:
-
-- [ ] Whether to publish package artifacts.
-- [ ] Whether and how to make the repository public.
-- [ ] Whether the default-block learned-pin posture stays.
+- All three Rust manifests set `publish = false`. The demo and guard
+  depend on `picr-core` by path and version. Cargo drops the path in a
+  packaged manifest.
+- Python's `picr-libp2p` requires `picr==0.2.0a0`. Local tests import the
+  sibling source.
+- The Go guard requires `github.com/exllamav2/picr/impl/picr-go v0.2.0-alpha`.
+  Its local `replace` applies when building the guard as the main module.
+  A separate consumer uses the tagged dependency unless it supplies its
+  own override.
+- Both npm packages set `"private": true`. The guard uses the local
+  dependency `"picr-js": "file:../picr-js"`. The release rehearsal tried
+  an npm override for this direct dependency and got `EOVERRIDE`.
 
 Read-only public name probes on 2026-12-14 returned not-found for npm
 `picr-js`/`picr-libp2p-js` and PyPI `picr`/`picr-libp2p`, and no
@@ -165,10 +128,11 @@ not reserve names and the state can change.
 
 ## Release blockers if registry publication is desired later
 
-- [ ] Resolve the npm dependency shape during an actual publication
-      process as described above. This is the one remaining dependency
-      wiring shape that cannot be made simultaneously local-installable
-      and publish-ready before the core npm package exists.
+- [ ] Review which packages to release. Remove the publication blocks
+      only for those packages. For npm, replace the local dependency
+      with the released core version and regenerate the lockfile and
+      artifact.
+
 - [ ] Publish or otherwise make core artifacts available before guard
       artifacts where a registry applies: Rust `picr-core` before the
       dependent crates, Python `picr` before `picr-libp2p`, and npm
@@ -195,23 +159,10 @@ not reserve names and the state can change.
       intended for any future push. This checklist does not authorize
       touching `main` or pushing `night-2026-12-11`.
 
-## External actions intentionally left to Reddux
+## Local rehearsal on 2026-12-14
 
-- [ ] Push any branch, change repository visibility, or otherwise make
-      the source visible outside this machine.
-- [ ] Open, review, merge, or close any pull request.
-- [ ] Create or sign any tag.
-- [ ] Create a GitHub release or upload release artifacts.
-- [ ] Publish or yank crates, npm packages, PyPI packages, or Go module
-      versions.
-- [ ] Announce the alpha or coordinate it with downstream/upstream
-      projects.
-
-## Verification evidence from the current local independent rehearsal
-
-This evidence is local release-rehearsal evidence only. It does not
-replace Reddux review and does not authorize a push, tag, release,
-publication, or repository visibility change.
+The following results apply to the rehearsal commit. Repeat these checks
+on the chosen release commit.
 
 ### Exact input head and sequencing
 
@@ -345,13 +296,3 @@ disposable checkout at probe head
 This validates dependency-order mechanics locally. It does not eliminate
 the real publication-order step: the chosen real registry must contain
 `picr-core` before dependent crates can resolve normally.
-
-### Exact remaining wiring remainder
-
-The only unresolved dependency-shape rewrite is npm: `picr-libp2p-js`
-must not be published with `"picr-js": "file:../picr-js"`; an actual npm
-release process must rewrite it to `0.2.0-alpha` after `picr-js` exists
-and regenerate the lock/artifact. Rust, Python, and Go need core-first
-availability or tags, but their source wiring is correct for that
-ordering. These are publication-order caveats, not artifact content
-safety failures.

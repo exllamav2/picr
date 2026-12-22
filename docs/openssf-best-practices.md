@@ -1,15 +1,9 @@
 # OpenSSF Best Practices: passing-level answers for PICR
 
-Status: working answers for the 0.2.0-alpha source release, checked
-against `main`. Every "Met" below cites a file in this repository that was
-checked by reading it. Items marked **Pending** need an action by the
-repository owner. Nothing here has been submitted to bestpractices.dev.
-Criterion wording should be re-checked against the current OpenSSF criteria
-before submission; the ids below are the ones this document uses.
-
-Legend: **Met** = supported by files on `main`; **Partial** = some of the
-criterion is supported; **Pending** = needs owner action; **Not met** = no
-supporting evidence on `main`.
+These are working answers for the source alpha. The assessment uses the
+repository and the owner's earlier confirmation of GitHub settings.
+Recheck the criteria, repository visibility, private reporting and hosted
+analysis results before submission.
 
 ## Summary
 
@@ -18,11 +12,11 @@ supporting evidence on `main`.
 | repo_public | Met | The GitHub repository is public at `https://github.com/exllamav2/picr`. |
 | vulnerability_report_private | Met | GitHub private vulnerability reporting is enabled (owner confirmed); `SECURITY.md` links it. |
 | vulnerability_report_response | Met | `SECURITY.md` sets 14-day acknowledgement and 90-day response targets. |
-| static_analysis | Met | Linters, cargo-deny and govulncheck (CI `supply-chain` job) and CodeQL run in CI on `main`, and the results have been reviewed. |
+| static_analysis | Met | CI configures Clippy, go vet, cargo-deny, govulncheck and CodeQL. |
 | test_policy | Met | The "new behaviour needs a test" rule is in `CONTRIBUTING.md`. |
 | release_notes | Met (for source-only alpha) | Curated `0.2.0-alpha` entry; no registry uploads. |
 | repo_track | Met | Changes are tracked in git. |
-| version_unique | Partial | One alpha label is used, but no tag exists. |
+| version_unique | Met | One source tag and two Go module tags identify the same commit. |
 | license_location | Met | `LICENSE` at the repository root. |
 | test | Met | Automated suites for every port. |
 | test_invocation | Met | Standard tool commands are documented. |
@@ -35,9 +29,7 @@ supporting evidence on `main`.
 Status: **Met**.
 
 - The repository is public at https://github.com/exllamav2/picr.
-- The public URL is not in [README.md](../README.md), which has no
-  repository link. [SECURITY.md](../SECURITY.md) links
-  `https://github.com/exllamav2/picr/security/advisories/new`.
+- [SECURITY.md](../SECURITY.md) links the reporting channel.
 
 ## repo_track
 
@@ -81,13 +73,11 @@ report contains and what is in and out of scope. Its channel depends on
 
 Status: **Met**.
 
-Analyzers in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+The [CI workflow](../.github/workflows/ci.yml) includes these checks.
 
-- Rust: `cargo fmt --all -- --check` (line 71), `cargo clippy --workspace
-  --all-targets -- -D warnings` (line 72), and the same fmt and clippy
-  checks in the `libp2p-rs` job (lines 206-207).
-- Go: `gofmt -l` and `go vet ./...` in the `go` job (lines 116-117) and the
-  `libp2p-go` job (lines 144-145).
+- `check` and `libp2p-rs` run Rust formatting and Clippy for all targets
+  with `-D warnings`.
+- `go` and `libp2p-go` run `gofmt -l` and `go vet ./...`.
 - Supply chain, in the `supply-chain` job: `cargo deny check` for the
   `impl/` Rust workspace (advisories, bans, licenses, sources; config in
   [`impl/deny.toml`](../impl/deny.toml)) and for the separate
@@ -101,25 +91,23 @@ Security-focused analysis: CodeQL runs for Go, JavaScript/TypeScript,
 Python and Rust in [`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml)
 on pushes and pull requests to `main` and weekly.
 
-These jobs run on `main`, and the owner has reviewed the current CodeQL
-and supply-chain results.
-
 ## test
 
 Status: **Met**.
 
 Automated tests exist for every port:
 
-| Area | Command | Evidence |
+| Area | Command | CI job |
 |---|---|---|
-| Rust core | `cargo test --workspace` | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) line 73 |
-| Go core | `go test ./...` | ci.yml line 119 |
-| JavaScript core | `node --test` | ci.yml line 132 |
-| Python core and libp2p guard | `python -m unittest discover -s tests -v` | ci.yml lines 103-104 |
-| Go libp2p guard | `go test -race ./...` | ci.yml line 147 |
-| JavaScript libp2p guard | `node --test` | ci.yml line 161 |
-| Differential traces | `../tools/difftest.sh 20 200` | ci.yml line 84 |
-| MITM and interop | `tools/interop/run.sh`, `tools/mitm/run.sh` | ci.yml lines 187-188 |
+| Rust core | `cargo test --workspace` | `check` |
+| Rust libp2p guard | `cargo test` | `libp2p-rs` |
+| Go core | `go test ./...` | `go` |
+| JavaScript core | `node --test` | `js` |
+| Python core and libp2p guard | `python -m unittest discover -s tests -v` | `python` |
+| Go libp2p guard | `go test -race ./...` | `libp2p-go` |
+| JavaScript libp2p guard | `node --test` | `libp2p-js` |
+| Differential traces and snapshots | `../tools/difftest.sh 20 200`, `../tools/check_pin_snapshot_parity.sh` | `check` |
+| MITM and interop | `tools/interop/run.sh`, `tools/mitm/run.sh` | `interop` |
 
 Test layers and the invariants they check are described in
 [docs/testing.md](testing.md).
@@ -134,7 +122,7 @@ Status: **Met**. The standard tool commands are shown in
 ## test_continuous_integration
 
 Status: **Met**. [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-runs on `push` and `pull_request` to `main` (lines 3-7) and runs the test
+runs on `push` and `pull_request` to `main` and runs the test
 commands listed under `test`.
 
 ## test_policy
@@ -153,22 +141,19 @@ Status: **Met**.
 
 Status: **Partial**.
 
-- Rust core and Rust libp2p guard: clippy warnings are errors
-  (`-D warnings`) in CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-  lines 72 and 211).
-- Go core and Go libp2p guard: `go vet` runs in CI (lines 118 and 146).
-- Python and JavaScript: no linter runs in CI. The libp2p JavaScript job
-  runs `npx tsc -p tsconfig.json --noEmit` (ci.yml line 160), which is a
-  type check of that guard only.
+- Both Rust jobs treat Clippy warnings as errors.
+- Both Go jobs run `go vet`.
+- CI has no Python or JavaScript linter. The `libp2p-js` job checks
+  types with `npx tsc -p tsconfig.json --noEmit`.
 
 ## dynamic_analysis
 
 Status: **Partial**.
 
 - Go native fuzzing of `FuzzDecodeOffer` runs in CI for 30 seconds
-  (ci.yml line 120). The target is in
-  [`impl/picr-go/fuzz_test.go`](../impl/picr-go/fuzz_test.go) line 10.
-- The Go libp2p guard runs under the race detector (ci.yml line 147).
+  in the `go` job. The target is in
+  [`impl/picr-go/fuzz_test.go`](../impl/picr-go/fuzz_test.go).
+- The Go libp2p guard runs under the race detector in `libp2p-go`.
 - Rust: [`impl/picr-core/tests/pin_fuzz.rs`](../impl/picr-core/tests/pin_fuzz.rs)
   drives randomized operation sequences. These are generated property
   tests, not coverage-guided fuzzing, and this document does not count
@@ -191,18 +176,14 @@ Status: **Met for the source-only alpha; no registry uploads**.
   "Known alpha limits" section, and the version-naming rules in the entry's
   opening paragraph.
 - The entry identifies the alpha as source-only: no crates.io, PyPI or npm
-  uploads. The external release actions are listed for the owner in
-  [docs/release-checklist.md](release-checklist.md).
-- Needed before publication: the owner tags and publishes the alpha, and
-  the release notes are attached to that release.
+  uploads. The [release workflow](../.github/workflows/release.yml)
+  prepares a draft on a `v*` tag. The owner publishes it separately.
 
 ## version_unique
 
-Status: **Partial**. The project uses one alpha label, `0.2.0-alpha`, with
-ecosystem spellings documented in the version-naming paragraph of the
-`0.2.0-alpha` entry in [CHANGELOG.md](../CHANGELOG.md) and in
-[docs/release-checklist.md](release-checklist.md). The release version is
-the git tag `v0.2.0-alpha`.
+Status: **Met**. The [release checklist](release-checklist.md) lists
+the source and Go module tags for `a91e7be`. The changelog documents
+the Python spelling `0.2.0a0`.
 
 ## Not answered in this document
 
@@ -217,14 +198,3 @@ limited to documentation evidence that was checked against files:
   independent outside security review
   ([SECURITY.md](../SECURITY.md) "Status"; [README.md](../README.md)
   "Status").
-
-## Pending items, in one list
-
-1. Owner: tag and publish the alpha, attaching release notes
-   (`release_notes`, `version_unique`). The repository has the release
-   tooling: [`tools/release/build.sh`](../tools/release/build.sh) builds a
-   deterministic source tarball,
-   [`.github/workflows/release.yml`](../.github/workflows/release.yml)
-   runs on a pushed `v*` tag, and
-   [docs/release-checklist.md](release-checklist.md) lists the steps.
-   Tagging and publishing remain owner actions.

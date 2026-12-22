@@ -22,6 +22,20 @@ A green implementation is not one that merely accepts the expected
 sessions. Refusals, audit ordering, exact event metadata, deletion
 effects, and persistence effects are all part of the oracle.
 
+## Quick checks from the repository root
+
+- `tools/check_docs.sh` checks local documentation links and the
+  JavaScript guard's dependency table. Add `--examples` to compile or run
+  the four [integration examples](integration-guide.md) with Rust, Go,
+  Python and Node 26.
+- `python3 tools/check_registry_parity.py` compares all four source
+  registries with the shared table. `python3 tools/gen_iana_snapshot.py
+  --check` checks MLKEM coverage against the saved IANA snapshot offline.
+- `tools/check_pin_snapshot_parity.sh` compares the four writers and all
+  sixteen writer/reader pairs with the same snapshot fixture.
+- `tools/difftest.sh` replays Rust traces. Set `PICR_REQUIRE_ALL_REPLAYS=1`
+  to require Go and Node as well as Python.
+
 ## Pin-store persistence invariants
 
 The fixed adversarial vectors and the generative harness pin these
@@ -160,7 +174,7 @@ analysis is useful when reviewing coverage:
 
 ## 2026-12-14 coverage-hardening audit
 
-Verification input head:
+The following counts and mutation results are historical. The checks ran at
 `d0a3db5c53b9fde8ed2eb409f2950b16556f2fa8`. The audit compared the
 claims in `docs/threat-model.md`, this document, and the libp2p adapter
 documentation with the tests then present in Rust, Go, Python,

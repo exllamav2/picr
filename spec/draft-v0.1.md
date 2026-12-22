@@ -1,6 +1,6 @@
 # PICR Specification, draft v0.1
 
-**Status: working draft. Supersedes draft-v0.md. Design decisions here
+**Superseded by [draft v0.2](draft-v0.2.md). This draft replaced draft-v0.md. Design decisions here
 are backed by the analyses in `docs/research/` 003 to 009; unresolved
 items are marked `[OPEN]` and listed in §11.**
 

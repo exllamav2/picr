@@ -2,9 +2,10 @@
 
 Language neutral test vectors for PICR. The core vectors are exported
 from spec draft v0.2 section 10, and the Python, Go and TypeScript ports
-run the same cases. `impl/picr-core/tests/json_vectors.rs` checks every
-core case here against the Rust reference code, so the JSON cannot drift
-from `impl/picr-core/src`. The guard mapping oracle is shared by the
+run the same core cases. In Rust, `json_vectors.rs` checks the offer,
+negotiation, registry and pin cases. `pin_adversarial.rs` and
+`persist_vectors.rs` cover adversarial sequences and file snapshots.
+The guard mapping oracle is shared by the
 four libp2p guard prototypes.
 
 These vectors cover the offer record and the pin store: encoding,
@@ -31,8 +32,7 @@ from each core's source with simple regular expressions and compares
 `hybrid` with this file. On any disagreement it prints a unified diff and
 exits 1. Run `python3 tools/check_registry_parity.py` from the repository
 root; pass a directory as an argument to check a scratch copy. The
-script is not wired into `tools/check_docs.sh`, which only checks
-documentation links. Its unit test is
+script runs separately from `tools/check_docs.sh`. Its unit test is
 `tools/test_check_registry_parity.py`, run with
 `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
@@ -137,8 +137,10 @@ object; runners ignore it when comparing behavior.
 ## pin.json
 
 Pin store vectors have a top level `registry` array and a `cases`
-array. The registry uses the standard suite table plus private use
-suite `0xfe00`. Each case has `name`, `comment`, `policy`,
+array. Use the exact registry embedded in each of `pin.json` and
+`pin_adversarial.json`. It has eleven standard suites and private
+suite `0xfe00`. Substituting the current standard table would add
+`0x11e9`, `0x11ea`, `0x11ee` and `0x11ef`. Each case has `name`, `comment`, `policy`,
 `static_pins`, and `steps`. Cases added for an implementation
 experiment may also carry `provenance`, an object with `kind` and
 `source`. `kind` uses the guard-mapping vocabulary: `observed` means
@@ -241,7 +243,35 @@ invariants these cases protect are summarized in
 
 ## pin_snapshot.json
 
-PICRPINS v1 file-snapshot vectors. `positive` cases contain exact complete
+This optional PICRPINS v1 format stores all learned records, including
+stale records. Policy and static pins are supplied separately. Integers
+are unsigned and little-endian.
+
+| Field | Encoding |
+|---|---|
+| Magic | eight ASCII bytes `PICRPINS` |
+| Version | u32, value 1 |
+| Record count | u64 |
+| Records | exactly that many entries in the order below |
+| Checksum | u32 IEEE CRC-32 of all preceding bytes |
+
+Each record starts with a u64 key length in bytes, then the key in
+strict UTF-8. Next come the level (u8), binding (u8, 0 or 1), refresh
+time (u64 seconds) and a suite tag (u8, 0 or 1). Only tag 1 is followed
+by a u16 `last_suite`. Sort keys in strictly increasing unsigned byte
+order. Preserve an initial U+FEFF and do no Unicode normalization.
+The empty key is valid. The maximum key length is 1024 bytes.
+
+A file is 24 to 67,108,864 bytes including the checksum. Check the
+checksum before parsing. Each record needs at least 19 bytes, so a
+count above `floor((size − 24) / 19)` cannot fit. Check that bound
+before the configured capacity. Reject incomplete records, invalid
+flags, invalid levels, a level of zero without a binding, duplicate
+or unordered keys and trailing bytes. File loads clamp future times
+to `now` and report the count. The checksum cannot detect malicious
+replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+
+**Vectors.** `positive` cases contain exact complete
 snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
 `now`, `capacity`, and exact expected decoded `records`. Runners must also
 re-encode those records and compare the exact bytes. `negative` cases

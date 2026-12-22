@@ -3,6 +3,15 @@
 Curated design history and implementation evidence for PICR. Numbers
 reflect the order in which the notes were written, not importance.
 
+These notes record the sources and proposals at the dates shown. Code
+sketches, upstream line numbers and claims about open proposals refer
+to those revisions. For the implemented defaults, wire rules and
+transport coverage use the [current draft](../../spec/draft-v0.2.md),
+[guide](../integration-guide.md) and [threat model](../threat-model.md).
+In particular, the v0.1 migration state machine has been replaced by
+the pin store. A transport that cannot report its suite is unobservable.
+It does not trigger learned weakening.
+
 ## Start here
 
 - `gap-analysis.md`: the market landscape, the unsolved negotiation and

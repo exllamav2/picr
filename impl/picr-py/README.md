@@ -15,10 +15,10 @@ cd impl/picr-py
 python3 -m unittest discover -s tests -v
 ```
 
-The tests replay every case in `tests/vectors/` at the repo root
+The tests replay the shared core cases in `tests/vectors/` at the repo root
 (`tests/vectors/offer.json`, `tests/vectors/registry.json`,
 `tests/vectors/nego.json`, `tests/vectors/pin.json`,
-`tests/vectors/pin_adversarial.json`, and
+`tests/vectors/pin_adversarial.json`, `tests/vectors/pin_snapshot.json`, and
 `tests/vectors/standard_registry.json`, the same files the Rust crate
 is checked against), plus handwritten ports of the important Rust
 regression tests.
@@ -42,15 +42,20 @@ object cannot change store behavior.
 
 ## File-backed persistence
 
+Use one writer per path in a private, stable directory. Loads follow
+symlinks. Saves replace the link itself. Atomic replacement needs
+filesystem support. Directory sync is best effort and interrupted
+saves can leave temporary files. The example assumes a missing file
+means first use. If a snapshot is expected, stop on missing or invalid
+input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+
 `save_pin_store` and `load_pin_store` persist the learned records of a
 `PinStore[str]`. The format is the PICRPINS v1 deterministic binary snapshot
 shared byte-for-byte with the Rust, Go, and TypeScript cores. Saving writes a
 unique mode-0600 temporary file in the target directory, flushes and fsyncs
 it, then atomically renames it over the target with `os.replace`; the
-directory is fsynced best-effort where the platform supports it. The rename
-replaces a symlink target itself, and the new 0600 mode replaces any wider
-old mode. A failed save removes its temporary file and does not clobber a
-prior valid snapshot.
+directory is fsynced best-effort where the platform supports it. On Unix the new
+file replaces any wider old mode.
 
 Loading inspects the open file handle, rejects non-regular files and inputs
 over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before
@@ -63,6 +68,8 @@ errors expose the shared canonical lowercase `reason` strings such as
 `checksum_mismatch` and `unsorted`. A missing path raises the usual
 `FileNotFoundError`. Records refreshed in the future are clamped to `now`;
 use `load_pin_store_with_report` when the `clamped_records` count is needed.
+
+Run from `impl/picr-py` so Python can import the local source.
 
 ```python
 import picr

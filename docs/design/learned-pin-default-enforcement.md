@@ -14,15 +14,14 @@ This decision is intentionally narrow:
 
 - it applies only to `SuiteWeakened`: positive prior evidence exists for
   the same authenticated peer, the pin is live, and the current session
-  is lower and unbound;
+  is observable, lower and unbound;
 - it does not apply to first contact, because there is no pin yet;
 - it does not apply to a bound, verified session below the pin, because
   authenticated offers make that the peers' honest choice rather than a
   downgrade finding;
 - `on_unknown_suite` and `on_binding_lost` still default to `Log`;
 - post-expiry findings remain best-effort audit and are always log-only;
-- static pins and nonzero global floors already always refuse and are
-  unchanged.
+- violations of static pins or the global floor always refuse.
 
 ## Why the default is blocking
 
@@ -31,9 +30,10 @@ This decision is intentionally narrow:
    when `SuiteWeakened` is emitted. If the audit event is dropped,
    unread, or only written to a local log nobody monitors, the practical
    protection is close to zero.
-2. **The evidence is specific.** `SuiteWeakened` is not a measurement
-   failure or a first-contact guess. It requires positive prior evidence
-   from the same authenticated peer and a weaker unbound session. That is
+2. **The evidence is specific.** `SuiteWeakened` requires a live positive
+   pin and an observable, unbound session below it. This includes a
+   missing or unknown result on a measurable path. An unobservable
+   transport class skips the learned comparison. That is
    exactly the regression the cross-session half of PICR exists to catch.
 3. **Silent fallback is the wrong secure default.** Once a peer has
    demonstrated a stronger key-exchange posture, the safe default is the
@@ -73,7 +73,7 @@ The guard behavior remains transport-specific:
 
 | Implementation | Exact behavior for pinned weakening | Measurement opt-out |
 |---|---|---|
-| Rust core / rust-libp2p | `PinPolicy::default().on_weakened` is `Action::Refuse`; the core verdict is `Verdict::Refuse`. Covered TCP-style Noise/TLS wrappers refuse after transport authentication and before muxer or application use. The optional QUIC hook still reports sessions as unobservable: it can enforce global/static/unknown policy, but it cannot create or refresh positive learned-pin evidence. | `PinPolicy { on_weakened: Action::Log, ..PinPolicy::default() }` |
+| Rust core / rust-libp2p | `PinPolicy::default().on_weakened` is `Action::Refuse`; the core verdict is `Verdict::Refuse`. Covered TCP-style Noise/TLS wrappers refuse after transport authentication and before muxer or application use. The QUIC hook observes sessions as unobservable by default. It can enforce global/static/unknown policy, but it cannot create or refresh positive learned-pin evidence. | `PinPolicy { on_weakened: Action::Log, ..PinPolicy::default() }` |
 | Go core / go-libp2p | `DefaultPinPolicy().OnWeakened` is `ActionRefuse`; the core verdict is `VerdictRefuse`. Covered TCP-style Noise/TLS returns a `RefusedError` and closes the secured connection before muxer use. The gater refuses covered QUIC v1/WebTransport sessions before normal swarm registration or stream dispatch. QUIC-family packets already on the wire cannot be undone. | `policy := picr.DefaultPinPolicy(); policy.OnWeakened = picr.ActionLog` |
 | TypeScript core / js-libp2p | `defaultPinPolicy().onWeakened` is `Action.Refuse`; the core verdict is `Refuse`. The connection-encrypter wrapper aborts the secured stream and throws `PicrRefusedError` before application use. Node 26 server-side TLS cannot report the negotiated group (`getEphemeralKeyInfo()` returns `null` on every server socket), so those sessions are unobservable and neither read nor write learned pins; unknown-suite handling remains `Log` by default. | `{ ...defaultPinPolicy(), onWeakened: Action.Log }` |
 | Python core / py-libp2p | `PinPolicy().on_weakened` is `Action.Refuse`; the core verdict is `Verdict.Refuse`. `GuardedUpgrader` closes the connection and raises `DowngradeRefused` before normal application use. Stdlib Python TLS cannot report the negotiated group, so TLS sessions are unobservable rather than positive evidence; the prototype QUIC path can report positive evidence when its private aioquic capture works. | `PinPolicy(on_weakened=Action.Log)` |
@@ -111,23 +111,24 @@ configured `Log` and `Refuse` policies. Guard-protocol mapping vectors
 are orthogonal to this policy change because they map negotiated protocol
 evidence to suites; they are still part of the validation matrix.
 
-### Learned pin over QUIC, then TCP fallback (Go core)
+### Learned pin over QUIC, then TCP fallback (Go guard)
 
 `TestQUICPinThenTCP` in `impl/picr-libp2p-go/quic_fallback_test.go`
-(milestone PICR-06, threat T4) learns a hybrid pin over real QUIC
+(cross-transport fallback) learns a hybrid pin over real QUIC
 (`X25519MLKEM768`, 0x11ec, pin level 3), closes that session, and dials
 the same peer identity over TCP. Each subtest learns its own pin, and the
 TCP listener uses a fresh guard so that only the dialer's decision is
-under test. The default-refuse policy is kept in all subtests.
+under test. The first two dialers use the default policy. The third opts into logging.
 
 | Subtest | Transport | Expected | Observed |
 |---|---|---|---|
-| `NoiseOnlyRefused` | TCP + `/noise` (classical X25519, 0x001d), default policy (`ActionRefuse`) | refused: dial error unwraps to `ErrRefused`; `SuiteWeakened{Pinned: 3, Actual: 0}` with `Refuse` | refused as expected: `picr pin store refused session ... negotiated as /noise: picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)`; gater saw 0x001d; pin still level 3 |
+| `NoiseOnlyRefused` | TCP + `/noise` (classical X25519, 0x001d), default policy (`ActionRefuse`) | refused: dial error unwraps to `ErrRefused`; `SuiteWeakened{Pinned: 3, Actual: 0}` with `Refuse` | refused as expected: `picr pin store refused session ... negotiated as /noise: picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)`; TCP wrapper recorded 0x001d; pin still level 3 |
 | `TLSHybridAccepted` | TCP + `/tls/1.0.0` negotiating X25519MLKEM768 (0x11ec) | accepted; no `SuiteWeakened` finding; pin still level 3 | accepted as expected; wrapper observed 0x11ec; no `SuiteWeakened` event; pin still level 3 |
 | `ReportOnlyAcceptsAndLogs` | TCP + `/noise`, dialer policy `OnWeakened = ActionLog` | accepted; `SuiteWeakened{Pinned: 3, Actual: 0}` logged with `Log`; pin still level 3 | accepted as expected; `SuiteWeakened{Pinned:3 Actual:0}` with `Log` logged; pin still level 3 |
 
-Observation: a TLS session that matches the pinned level raises no audit
-event, because the pin watermark does not move. The suite that ran is
+Observation: the TLS session here repeats the same suite without a
+binding change or finding, so it raises no event. Another suite at the
+same level could produce `SuiteChanged`. The suite that ran is
 therefore read from a recording suite mapper in the test, not from the
 audit log.
 
