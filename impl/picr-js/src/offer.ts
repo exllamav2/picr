@@ -193,7 +193,9 @@ export function decodeOffer(buf: Uint8Array): Offer {
   for (let index = 0; index < count; index++) {
     suites.push(reader.u16());
   }
-  if (reader.pos !== buf.length) {
+  // An own length property can shadow the array length, but numeric
+  // element access on a genuine typed array uses its actual bounds.
+  if (buf[reader.pos] !== undefined) {
     throw new OfferTrailingBytesError();
   }
   const offer: Offer = { picrVersion, minPqLevel, suites };

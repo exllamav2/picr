@@ -6,6 +6,7 @@ import {
   Action,
   GlobalMinAboveMaxError,
   InvalidActionError,
+  OfferTrailingBytesError,
   PinStore,
   RegistryDuplicateSuiteError,
   RegistryLevelAboveMaxError,
@@ -111,6 +112,12 @@ test("offer decoding recognizes Uint8Array across realms without trusting toStri
     Object.defineProperty(input, Symbol.toStringTag, { value: "Uint8Array" });
     assert.throws(() => decodeOffer(input as unknown as Uint8Array), TypeError);
   }
+});
+
+test("a shadowed byte array length cannot hide trailing offer data", () => {
+  const bytes = Uint8Array.of(0, 2, 0, 1, 0, CLASSICAL, 0);
+  Object.defineProperty(bytes, "length", { value: 6 });
+  assert.throws(() => decodeOffer(bytes), OfferTrailingBytesError);
 });
 
 test("replay timestamps cannot be rounded by decimal or exponent notation", () => {
