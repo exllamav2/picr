@@ -3,6 +3,7 @@ package picr
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io/fs"
 	"os"
@@ -360,6 +361,57 @@ func TestPinSnapshotInvalidUTF8PreservesPreviousFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireSameSnapshotPins(t, loaded.Pins(), seedSnapshotStore(t, 100, 90).Pins())
+}
+
+func TestPinSnapshotSizeLimitIncludesChecksumAndAllowsExactFit(t *testing.T) {
+	// PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
+	// record before the key and optional suite. Fill the last key to fit.
+	const budget = int(MaxPinSnapshotBytes) - 24
+	const width = int(MaxPinSnapshotKeyBytes)
+	const full = budget / (width + 19)
+	tail := strings.Repeat("z", budget%(width+19)-19)
+	path := filepath.Join(t.TempDir(), "pins.bin")
+	pin := Pin{Level: 3, LastRefreshed: 100}
+	policy := snapshotTestPolicy(full + 1)
+	store, err := NewPinStore[string](policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < full; i++ {
+		if !store.Restore(fmt.Sprintf("%0*d", width, i), pin, 100) {
+			t.Fatalf("restore record %d", i)
+		}
+	}
+	if !store.Restore(tail, pin, 100) {
+		t.Fatal("restore final record")
+	}
+	if err := SavePinStore(path, store); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != MaxPinSnapshotBytes {
+		t.Fatalf("exact fit: info=%v, err=%v", info, err)
+	}
+
+	// Adding the suite fits the body, but puts the CRC two bytes over.
+	suite := GroupX25519MLKEM768
+	larger := pin
+	larger.LastSuite = &suite
+	if !store.Restore(tail, larger, 100) {
+		t.Fatal("replace final record")
+	}
+	err = SavePinStore(path, store)
+	var tooLarge *PinSnapshotTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != MaxPinSnapshotBytes+2 {
+		t.Fatalf("save error = %v, want size %d", err, MaxPinSnapshotBytes+2)
+	}
+	loaded, err := LoadPinStore(path, policy, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := loaded.Pin(tail, 100); !ok || got != pin || loaded.Len() != full+1 {
+		t.Fatalf("previous snapshot changed: final pin=%+v, count=%d", got, loaded.Len())
+	}
 }
 
 func TestPinSnapshotOverlongKeyRejectedOnEncode(t *testing.T) {

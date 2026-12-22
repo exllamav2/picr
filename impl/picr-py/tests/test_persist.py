@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 import zlib
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -219,6 +220,33 @@ class PinSnapshotTests(unittest.TestCase):
             picr.load_pin_store(path, snapshot_policy(10), 200)
         self.assertEqual(caught.exception.reason, "too_large")
         self.assertEqual(caught.exception.path, str(path))
+
+    def test_snapshot_size_limit_includes_checksum_and_allows_exact_fit(self) -> None:
+        # PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
+        # record before the key and optional suite. Fill the last key to fit.
+        width = picr.MAX_KEY_BYTES
+        full, remainder = divmod(picr.MAX_SNAPSHOT_BYTES - 24, width + 19)
+        tail = "z" * (remainder - 19)
+        path = Path(self.tempdir()) / "pins.bin"
+        policy = snapshot_policy(full + 1)
+        store = picr.PinStore(policy)
+        pin = picr.Pin(level=3, binding=False, last_refreshed=100)
+        for i in range(full):
+            self.assertTrue(store.restore(str(i).zfill(width), pin, 100))
+        self.assertTrue(store.restore(tail, pin, 100))
+        picr.save_pin_store(path, store)
+        self.assertEqual(path.stat().st_size, picr.MAX_SNAPSHOT_BYTES)
+
+        # Adding the suite fits the body, but puts the CRC two bytes over.
+        larger = replace(pin, last_suite=picr.group.X25519_MLKEM768)
+        self.assertTrue(store.restore(tail, larger, 100))
+        with self.assertRaises(picr.PinSnapshotEncodeError) as caught:
+            picr.save_pin_store(path, store)
+        self.assertEqual(caught.exception.reason, "too_large")
+        del store
+        loaded = picr.load_pin_store(path, policy, 100)
+        self.assertEqual(len(loaded), full + 1)
+        self.assertEqual(loaded.pin(tail, 100), pin)
 
     def test_overlong_peer_key_is_rejected_on_encode_without_creating_file(self) -> None:
         directory = self.tempdir()
