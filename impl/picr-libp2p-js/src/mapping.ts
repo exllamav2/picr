@@ -23,7 +23,7 @@ export type SuiteMapper = (
   secured: SecuredConnection<unknown>,
 ) => SuiteId | null | UnobservableSuite;
 
-export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<string, SuiteId>([
+const tlsGroups = new Map<string, SuiteId>([
   ["ffdhe2048", 0x0100],
   ["ffdhe3072", 0x0101],
   ["ffdhe4096", 0x0102],
@@ -66,6 +66,9 @@ export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map<str
   ["mlkem1024x448", 0x11ef],
 ]);
 
+// ReadonlyMap only restricts typed callers. Keep the mapper's lookup private.
+export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map(tlsGroups);
+
 interface EphemeralKeyInfoLike {
   name?: unknown;
   type?: unknown;
@@ -81,7 +84,7 @@ export function tlsGroupNameToSuite(name: unknown): SuiteId | null {
   if (typeof name !== "string") {
     return null;
   }
-  return TLS_GROUP_NAME_TO_SUITE.get(name) ?? null;
+  return tlsGroups.get(name) ?? null;
 }
 
 function asTLSSocket(value: unknown): TLSSocketLike | null {
@@ -102,7 +105,7 @@ const FFDHE_BY_SIZE: ReadonlyMap<number, SuiteId> = new Map<number, SuiteId>([
 
 /** A numeric group report is a 16-bit TLS group codepoint, used as the suite. */
 function tlsGroupNumberToSuite(value: number): SuiteId | null {
-  return Number.isInteger(value) && value >= 0 && value <= 0xffff ? value : null;
+  return Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 0xffff ? value : null;
 }
 
 /**
@@ -138,31 +141,33 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
   }
 
   // Not in Node 26; used if a later runtime adds it.
-  if (typeof socket.getNegotiatedGroup === "function") {
-    let negotiated: unknown;
-    try {
-      negotiated = socket.getNegotiatedGroup();
-    } catch {
-      negotiated = undefined;
+  let negotiated: unknown;
+  try {
+    const getGroup = socket.getNegotiatedGroup;
+    if (typeof getGroup === "function") {
+      negotiated = getGroup.call(socket);
     }
-    if (typeof negotiated === "string") {
-      return tlsGroupNameToSuite(negotiated);
-    }
-    if (typeof negotiated === "number") {
-      return tlsGroupNumberToSuite(negotiated);
-    }
-    // Any other reported value (object, boolean, ...) is still a report.
-    if (negotiated !== undefined && negotiated !== null) {
-      return null;
-    }
+  } catch {
+    // Try the older reporting API when this method is unavailable.
+  }
+  if (typeof negotiated === "string") {
+    return tlsGroupNameToSuite(negotiated);
+  }
+  if (typeof negotiated === "number") {
+    return tlsGroupNumberToSuite(negotiated);
+  }
+  // Any other reported value (object, boolean, ...) is still a report.
+  if (negotiated !== undefined && negotiated !== null) {
+    return null;
   }
 
-  if (typeof socket.getEphemeralKeyInfo !== "function") {
-    return UNOBSERVABLE;
-  }
-  let info: unknown;
+  let info: EphemeralKeyInfoLike | null | undefined;
   try {
-    info = socket.getEphemeralKeyInfo();
+    const getInfo = socket.getEphemeralKeyInfo;
+    if (typeof getInfo !== "function") {
+      return UNOBSERVABLE;
+    }
+    info = getInfo.call(socket);
   } catch {
     return UNOBSERVABLE;
   }
@@ -173,12 +178,13 @@ export function tlsGroupSuite(secured: SecuredConnection<unknown>): SuiteId | nu
     return null;
   }
   try {
-    const report = info as { name?: unknown; type?: unknown; size?: unknown };
-    if (typeof report.name === "string") {
-      return tlsGroupNameToSuite(report.name);
+    const name = info.name;
+    if (typeof name === "string") {
+      return tlsGroupNameToSuite(name);
     }
-    if (report.type === "DH" && typeof report.size === "number") {
-      return FFDHE_BY_SIZE.get(report.size) ?? null;
+    if (info.type === "DH") {
+      const size = info.size;
+      return typeof size === "number" ? FFDHE_BY_SIZE.get(size) ?? null : null;
     }
     return null;
   } catch {
