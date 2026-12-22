@@ -129,6 +129,37 @@ def exported(store: picr.PinStore[str]) -> list[tuple[str, picr.Pin]]:
 
 
 class PinSnapshotTests(unittest.TestCase):
+    def test_peer_keys_use_str_contents(self) -> None:
+        class Peer(str):
+            def encode(self, encoding="utf-8", errors="strict"):
+                return self.lower().encode(encoding, errors)
+
+        path = Path(self.tempdir()) / "pins"
+        store = picr.PinStore(snapshot_policy(2))
+        self.assertTrue(store.restore(Peer("Peer"), picr.Pin(3, False, 7), 7))
+        self.assertTrue(store.restore("peer", picr.Pin(1, False, 7), 7))
+        picr.save_pin_store(path, store)
+        loaded = picr.load_pin_store(path, snapshot_policy(2), 7)
+        self.assertEqual(loaded.pin("Peer", 7).level, 3)
+        self.assertEqual(loaded.pin("peer", 7).level, 1)
+
+    def test_duplicate_wire_keys_do_not_replace_prior_file(self) -> None:
+        class IdentityKey(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                return self is other
+
+        path = Path(self.tempdir()) / "pins"
+        path.write_bytes(REFERENCE_SNAPSHOT)
+        store = picr.PinStore(snapshot_policy(2))
+        for level in (3, 1):
+            self.assertTrue(store.restore(IdentityKey("peer"), picr.Pin(level, False, 7), 7))
+        self.assertEqual(len(store), 2)
+        with self.assertRaises(picr.PinSnapshotEncodeError):
+            picr.save_pin_store(path, store)
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
     def tempdir(self) -> str:
         directory = tempfile.mkdtemp(prefix="picr-py-persist-")
 

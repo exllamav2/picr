@@ -575,3 +575,39 @@ test("event loop callers share one capacity slot across observe and save", async
   assert.deepEqual(saved.pin("peer-a", 10n), seed.pin("peer-a", 10n));
   assert.equal(saved.pin(won[1].peer, 10n)?.level, 5);
 });
+
+test("save rejects a path that aliases the replacement character", (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "peer-\ufffd");
+  savePinStore(target, seedStore(1n, 2n));
+  const before = fs.readFileSync(target);
+  assert.throws(
+    () => savePinStore(path.join(dir, "peer-\ud800"), new PinStore(defaultPinPolicy())),
+    /well-formed Unicode/,
+  );
+  assert.deepEqual(fs.readFileSync(target), before);
+});
+
+test("load rejects a path that aliases the replacement character", (t) => {
+  const dir = tempDir(t);
+  savePinStore(path.join(dir, "peer-\ufffd"), seedStore(1n, 2n));
+  assert.throws(
+    () => loadPinStore(path.join(dir, "peer-\ud800"), defaultPinPolicy(), 2n),
+    /well-formed Unicode/,
+  );
+});
+
+test("overriding export cannot publish duplicate snapshot keys", (t) => {
+  class Repeated extends PinStore {
+    override export(): Array<[string, Pin]> {
+      const records = super.export();
+      return [...records, ...records];
+    }
+  }
+  const target = path.join(tempDir(t), "pins");
+  const store = new Repeated(defaultPinPolicy());
+  const pin = { level: 3, binding: true, lastRefreshed: 1n, lastSuite: null };
+  assert.equal(store.restore("peer", pin, 1n), true);
+  savePinStore(target, store);
+  assert.deepEqual(loadPinStore(target, defaultPinPolicy(), 1n).pin("peer", 1n), pin);
+});

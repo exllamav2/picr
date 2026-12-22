@@ -128,10 +128,19 @@ export interface PinStoreLoadReport {
   clampedRecords: number;
 }
 
+function requireSnapshotPath(value: string): void {
+  requireString("path", value);
+  // Node replaces lone surrogates with U+FFFD when converting paths to UTF-8.
+  if (!value.isWellFormed()) {
+    throw new TypeError("path must be well-formed Unicode");
+  }
+}
+
 function encodeSnapshot(pathName: string, store: PinStore): Buffer {
   // export() already orders valid strings by Unicode scalar value, which
   // is UTF-8 byte order. Check the total before allocating the wire bytes.
-  const records = store.export();
+  // Read the store's own records even if a subclass overrides export().
+  const records = PinStore.prototype.export.call(store);
   let size = MIN_SNAPSHOT_LEN;
   for (const [peer, pin] of records) {
     if (!peer.isWellFormed()) {
@@ -451,7 +460,7 @@ function readCappedRegularFile(target: string): Buffer {
  * `PinStore` call while `savePinStore` reads the records.
  */
 export function savePinStore(targetPath: string, store: PinStore): void {
-  requireString("path", targetPath);
+  requireSnapshotPath(targetPath);
   if (!(store instanceof PinStore)) {
     throw new TypeError("store must be a PinStore");
   }
@@ -475,7 +484,7 @@ export function loadPinStoreWithReport(
   policy: PinPolicy,
   now: Time,
 ): PinStoreLoadReport {
-  requireString("path", targetPath);
+  requireSnapshotPath(targetPath);
   const fixedPolicy = copyPolicy(policy);
   validatePinPolicy(fixedPolicy);
   requireU64("now", now);

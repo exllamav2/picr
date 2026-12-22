@@ -137,7 +137,7 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
         if not isinstance(peer, str):
             raise PinSnapshotEncodeError(path, "peer key is not a string")
         try:
-            key = peer.encode("utf-8")
+            key = str.encode(peer, "utf-8")
         except UnicodeEncodeError as exc:
             raise PinSnapshotEncodeError(
                 path, "peer key is not valid UTF-8"
@@ -149,6 +149,10 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             raise PinSnapshotEncodeError(path, "too_large")
         entries.append((key, pin))
     entries.sort(key=lambda entry: entry[0])
+    # Distinct str subclass instances can compare unequal with identical text.
+    for i in range(1, len(entries)):
+        if entries[i - 1][0] == entries[i][0]:
+            raise PinSnapshotEncodeError(path, "duplicate peer key")
 
     out = bytearray()
     out += MAGIC
