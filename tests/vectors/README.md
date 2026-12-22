@@ -2,9 +2,10 @@
 
 Language neutral test vectors for PICR. The core vectors are exported
 from spec draft v0.2 section 10, and the Python, Go and TypeScript ports
-run the same cases. `impl/picr-core/tests/json_vectors.rs` checks every
-core case here against the Rust reference code, so the JSON cannot drift
-from `impl/picr-core/src`. The guard mapping oracle is shared by the
+run the same core cases. In Rust, `json_vectors.rs` checks the offer,
+negotiation, registry and pin cases. `pin_adversarial.rs` and
+`persist_vectors.rs` cover adversarial sequences and file snapshots.
+The guard mapping oracle is shared by the
 four libp2p guard prototypes.
 
 These vectors cover the offer record and the pin store: encoding,
@@ -137,8 +138,10 @@ object; runners ignore it when comparing behavior.
 ## pin.json
 
 Pin store vectors have a top level `registry` array and a `cases`
-array. The registry uses the standard suite table plus private use
-suite `0xfe00`. Each case has `name`, `comment`, `policy`,
+array. Use the exact registry embedded in each of `pin.json` and
+`pin_adversarial.json`. It has eleven standard suites and private
+suite `0xfe00`. Substituting the current standard table would add
+`0x11e9`, `0x11ea`, `0x11ee` and `0x11ef`. Each case has `name`, `comment`, `policy`,
 `static_pins`, and `steps`. Cases added for an implementation
 experiment may also carry `provenance`, an object with `kind` and
 `source`. `kind` uses the guard-mapping vocabulary: `observed` means

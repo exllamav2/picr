@@ -1,7 +1,7 @@
 # tests/
 
-The tests live next to the code in `impl/picr-core/tests/` and run with
-`cargo test -p picr-core` from `impl/`.
+Each port keeps its tests beside its implementation. Run the Rust core
+suite with `cargo test -p picr-core` from `impl/`.
 
 - `impl/picr-core/tests/vectors.rs`: conformance cases. Offer
   encodings and every decode error, `expected` and `verify`, and each
@@ -34,7 +34,10 @@ negotiation (`expected` and `verify`), the pin store, and the standard
 suite table, so other implementations can run them; the Python port
 in `impl/picr-py`, the Go port in `impl/picr-go` and the TypeScript
 port in `impl/picr-js` do. `impl/picr-core/tests/json_vectors.rs`
-checks every case against the Rust code so the files cannot drift.
+checks the main tables. `pin_adversarial.rs` and `persist_vectors.rs`
+run the adversarial pin and PICRPINS cases. All four guards check
+`guard_mapping.json`. Go and Rust check the experimental Noise codec
+against `bp_t_noise.json`.
 The same directory also contains test-only MITM decoder oracles for
 multistream frames and TLS ClientHello rewrite inputs; those are harness
 contracts, not PICR core wire formats, and are run by

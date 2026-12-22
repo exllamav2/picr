@@ -221,18 +221,21 @@ peer (draft-v0.2 R4), so the host:
 - does not abort inside the handshake (`bindEDH.Received` returns nil);
 - records the session with `binding_verified` false;
 - applies the draft-v0.2 §7.2 rules for an unbound session. Those rules
-  can still refuse the session, in two cases:
+  include two learned-pin checks:
   - `BindingLost` (log by default, refuse under `OnBindingLost` =
     `Refuse`) when the pin recorded a verified binding;
   - `SuiteWeakened` (refuse under the default `OnWeakened` = `Refuse`)
     when the session is below the pin level. A `/noise` session is
-    level 0, so any learned pin at level 1 or above refuses it.
+    level 0, so a live learned pin above level 0 refuses it by default.
 - makes the state visible in its own log or audit entry. Silence is
   not allowed (R4).
 
-So an absent offer never aborts by itself. It is refused only through
-these findings, applied by the pin store after the handshake
-(`transport.go`).
+Absence alone does not abort the handshake. A global floor or an
+authenticated peer's static pin can also refuse the classical suite.
+The Go handler keeps the absence state internally. Its public queue
+records pin-store events, so on first contact an unbound classical
+session may leave no event. A host that needs the explicit absence
+record must also log it at the handshake boundary.
 
 **Why an on-path attacker cannot produce `BindingAbsent`.** The
 `picr_offer` sits inside the Noise payload, which the AEAD protects
@@ -258,6 +261,24 @@ one `NoiseExtensions` or across several field-4 entries, is malformed.
 The handshake aborts. The offer is not taken as last-value-wins
 (`DecodeOfferCarrier` in `bind_codec.go`).
 
+### Standalone codec behavior
+
+The Go and Rust vector runners inspect the full payload. Both codecs
+walk fields in order, including every field-4 body. They accept field
+numbers 1 through 536870911 and wire types 0, 1, 2 and 5 (varint,
+eight bytes, length-delimited and four bytes). Tags, lengths and
+varint values use the shortest unsigned base-128 representation of
+a u64. A tenth byte above 1 overflows. The readers reject groups,
+truncation, overflow, nonminimal varints and lengths beyond the
+enclosing field, including for siblings they otherwise ignore.
+
+Only field 100 directly inside field 4 counts. Both are length-delimited.
+The first framing error or duplicate stops the scan before offer decoding.
+No occurrence means absent. One empty occurrence is a malformed offer.
+A standalone canonical fragment contains one field 4 around one field
+100. A 132-byte offer takes 139 bytes with these wrappers. This bound
+does not include other payload fields.
+
 ## 7. Hex transcripts
 
 Both transcripts were written by hand from the encoding in §5. The
@@ -275,7 +296,13 @@ The transcripts show only the extension bytes. A real
 The first two bytes of each fragment are the tag and length of
 `extensions`.
 
-### T1: both offers present (happy path)
+### T1: both offers present
+
+These are two valid **codec** inputs. Together they fail negotiation
+with `NoMutualSuite`. The only common suite is X25519 (level 0), below
+the responder's minimum of 3. An initiator enforcing §5.1 stops after
+message 2, so message 3 below is a separate encoding example. For a
+successful handshake see `initiator_honest_x25519` in the shared vectors.
 
 - Responder offer (message 2): `picr_version` 2, `min_pq_level` 3,
   suites `[0x11ec, 0x001d]`.
@@ -322,13 +349,12 @@ Suite levels and hybrid flags are from the standard table in
 
 ### T2: initiator omits the field (`BindingAbsent`)
 
-Message 2 is the same 13-byte fragment as in T1.
+Message 2 is the same 13-byte fragment as in T1. This is also a
+codec example, independent of the initiator’s verification outcome.
 
-Message 3 contributes no bytes: the initiator sends no `extensions`
-field carrying `picr_offer`. The responder records `BindingAbsent`
-(§6) for the initiator and does not abort. The responder's own
-offer still went out in message 2, so the initiator has the
-responder's offer and can apply the same rule to its own side.
+Message 3 contributes no extension bytes. A responder receiving this
+payload records `BindingAbsent` for the initiator and follows §6. That
+decision says nothing about the initiator's own verification.
 
 ### Malformed example (not a breakdown)
 
@@ -338,9 +364,14 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
 
 ## 8. Limits of this draft
 
+- A verified X25519-only exchange says nothing about an earlier TLS
+  proposal. It can pass below a learned hybrid TLS level because
+  draft-v0.2 §7.2 exempts verified bindings from `SuiteWeakened`.
+  The global floor and static pins still apply.
+
 - No BP-C fallback. A peer that does not carry the field is handled
   only by the absent-state rules of §6.
-- No TLS or QUIC binding. draft-v0.2 §6 requires a TLS BP-T profile
+- No TLS or QUIC binding. draft-v0.2 §5 requires a TLS BP-T profile
   to define `expected` separately; this draft does not.
 - EXPERIMENTAL. End-to-end carriage is Go only: only
   `impl/picr-libp2p-go` places and verifies the field inside a real
@@ -348,20 +379,15 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   and verifier, but no upstream hook with which to use them. The
   upstream stacks carry no PICR field (`docs/integration-guide.md`,
   Noise rows).
-- Unknown-field interop. The carrier (§2) needs the receiver to keep
-  field 100. Research `picr-research-bpt-rust-js` reads the upstream
-  sources; none is vendored here, so these citations are not checked
-  against this repository.
-  - js-libp2p (`@libp2p/noise`): the proto decoder skips unknown fields
-    and keeps none (`proto/payload.ts:47-69`, `:213-216`). The encoder
-    writes only tags 1 and 2 (`proto/payload.ts:21-33`). A BP-T peer's
-    offer is therefore read as absent (§6). The Noise encrypter does
-    return `remoteExtensions` to its caller (`noise.ts:98`, `:151`), so
-    a codec patch of about ten lines that encodes and decodes field 100
-    would be enough. Whether the upgrader keeps `remoteExtensions` after
-    `secureOutbound` or `secureInbound` returns is not verified. 015 §3
-    reports that it drops them (upgrader.ts:297-301), but that is not
-    checked against js-libp2p source here.
+- The Go `bindEDH.Received` hook sees parsed extensions. It wraps
+  the retained unknown bytes in a new field 4 before decoding.
+  It cannot validate the original outer framing or discarded fields.
+  Full-payload codec tests do not establish that live hook's coverage.
+- Unknown-field interop depends on the receiver retaining field 100.
+  - js-libp2p (`@libp2p/noise`) skips unknown fields in its
+    `proto/payload.ts` decoder. `remoteExtensions` reaches the wrapper
+    but not the final connection. Preserving the field alone would
+    still leave the initiator checking too late, after message 3.
   - rust-libp2p (`libp2p-noise` 0.47.0): prost drops unknown fields
     (`src/io/framed.rs:134-139`; prost `encoding.rs:166`), so field 100
     is lost on decode. The crate exposes no accessor for remote
@@ -374,7 +400,7 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
     a caller, but it cannot obtain those bytes at the right time from
     the stock crate. Rust transport integration stays out of scope
     until one exists.
-  - Go (`impl/picr-libp2p-go/bind_transport.go:79`, `:100`) is the
+  - Go (`bindEDH.Send` and `bindEDH.Received` in `impl/picr-libp2p-go/bind_transport.go`) is the
     implementation in this repository that carries field 100.
 - No test here runs a BP-T peer against a stock Noise peer. The Go
   tests in `bind_transport_test.go` run stock and BP-T pairs in
