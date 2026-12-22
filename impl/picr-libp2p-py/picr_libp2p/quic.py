@@ -26,7 +26,6 @@ session whose handshake ran without the capture is refused outright.
 from __future__ import annotations
 
 import functools
-import inspect
 import logging
 import math
 import operator
@@ -37,6 +36,7 @@ from typing import Any, Optional
 from picr import Outcome, Verdict
 from picr._validation import require_bool
 
+from ._cleanup import close_best_effort
 from .guard import DowngradeGuard
 
 logger = logging.getLogger(__name__)
@@ -247,12 +247,7 @@ def observe_connection(
 
 
 async def close_connection(connection: Any) -> None:
-    close = getattr(connection, "close", None)
-    if not callable(close):
-        return
-    result = close()
-    if inspect.isawaitable(result):
-        await result
+    await close_best_effort(connection)
 
 
 async def enforce_connection(

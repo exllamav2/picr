@@ -65,6 +65,7 @@ import picr
 from picr import Offer, Outcome, Role, Verdict
 from picr._validation import require_bool
 
+from ._cleanup import close_best_effort
 from .guard import DowngradeGuard
 from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
@@ -180,7 +181,7 @@ class GuardedUpgrader:
         try:
             self._observe(secure_conn)
         except BaseException:
-            await secure_conn.close()
+            await close_best_effort(secure_conn)
             raise
         return secure_conn
 
@@ -190,9 +191,15 @@ class GuardedUpgrader:
     def _observe(self, secure_conn: Any) -> Outcome[str]:
         protocol_id = getattr(secure_conn, "negotiated_security_protocol", None)
         remote_peer = secure_conn.get_remote_peer()
+        if remote_peer is None:
+            raise ValueError(
+                "security transport returned no remote peer identity"
+            )
         peer_str = str(remote_peer)
 
-        authenticated = self._identity_authenticated(secure_conn, protocol_id)
+        authenticated = self._identity_authenticated(
+            secure_conn, protocol_id, remote_peer
+        )
 
         binding_verified = getattr(secure_conn, "picr_binding_verified", False)
         if not isinstance(binding_verified, bool):
@@ -249,7 +256,7 @@ class GuardedUpgrader:
         return outcome
 
     def _identity_authenticated(
-        self, secure_conn: Any, protocol_id: Optional[str]
+        self, secure_conn: Any, protocol_id: Optional[str], remote_peer: Any
     ) -> bool:
         """Derive the identity assertion from the transport's own
         verification result (spec section 7.6).
@@ -269,10 +276,12 @@ class GuardedUpgrader:
             protocol_id == "/tls/1.0.0"
             and protocol_id not in self._authenticating
         ):
-            return self._tls_peer_authenticated(secure_conn)
+            return self._tls_peer_authenticated(secure_conn, remote_peer)
         return protocol_id in self._authenticating
 
-    def _tls_peer_authenticated(self, secure_conn: Any) -> bool:
+    def _tls_peer_authenticated(
+        self, secure_conn: Any, remote_peer: Any
+    ) -> bool:
         """Whether a /tls/1.0.0 session authenticated get_remote_peer().
 
         py-libp2p proves the peer ID only through a peer certificate
@@ -359,7 +368,7 @@ class GuardedUpgrader:
             # get_remote_peer() returns a libp2p ID in real sessions;
             # comparing string forms also matches any other peer-id
             # shaped object with the same rendering.
-            return str(derived_peer) == str(secure_conn.get_remote_peer())
+            return str(derived_peer) == str(remote_peer)
         except Exception:
             return False
 

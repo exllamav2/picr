@@ -282,6 +282,90 @@ class QuicObservationTest(unittest.TestCase):
         self.assertTrue(conn.closed)
         self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
 
+    def test_close_failure_does_not_mask_refusal(self) -> None:
+        class BrokenQuic(FakeQuicConnection):
+            async def close(self):
+                raise OSError("already disconnected")
+
+        conn = BrokenQuic()
+        guard = DowngradeGuard(
+            policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+        )
+        with self.assertRaises(DowngradeRefused):
+            run(enforce_connection(conn, guard, DowngradeRefused))
+
+    def test_cancelled_close_cleanup_still_finishes(self) -> None:
+        async def scenario():
+            conn = FakeQuicConnection()
+            guard = DowngradeGuard(
+                policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+            )
+            entered = asyncio.Event()
+
+            async def close():
+                entered.set()
+                await asyncio.sleep(0)
+                conn.closed = True
+
+            conn.close = close
+            task = asyncio.create_task(
+                enforce_connection(conn, guard, DowngradeRefused)
+            )
+            await entered.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            self.assertTrue(conn.closed)
+
+        run(scenario())
+
+    def test_trio_cancelled_close_cleanup_still_finishes(self) -> None:
+        try:
+            import trio
+        except ImportError:
+            self.skipTest("trio not installed")
+
+        class TcpConn:
+            def __init__(self):
+                self.negotiated_security_protocol = "/noise"
+                self.closed = False
+
+            def get_remote_peer(self):
+                return "peer-trio"
+
+            async def close(self):
+                await trio.lowlevel.checkpoint()
+                self.closed = True
+
+        class Upgrader:
+            def __init__(self, conn):
+                self.conn = conn
+
+            async def upgrade_security(self, raw_conn, is_initiator, peer_id=None):
+                return self.conn
+
+        async def scenario(path):
+            guard = DowngradeGuard(
+                policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+            )
+            conn = TcpConn() if path == "tcp" else FakeQuicConnection()
+            try:
+                with trio.CancelScope() as scope:
+                    scope.cancel()
+                    if path == "tcp":
+                        await adapter_module.GuardedUpgrader(
+                            Upgrader(conn), guard
+                        ).upgrade_security(object(), True, "peer-trio")
+                    else:
+                        await enforce_connection(conn, guard, DowngradeRefused)
+            except DowngradeRefused:
+                pass
+            self.assertTrue(conn.closed)
+
+        trio.run(scenario, "tcp")
+        trio.run(scenario, "quic")
+
     def test_refusal_closes_before_add_conn(self) -> None:
         conn = FakeQuicConnection(group=X25519)
         network = FakeSwarm()
