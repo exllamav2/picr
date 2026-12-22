@@ -388,6 +388,8 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 		}
 	}
 	var done atomic.Bool
+	firstRead := make(chan struct{})
+	readerDone := make(chan struct{})
 	var writers sync.WaitGroup
 	for index := 0; index < 4; index++ {
 		writers.Add(1)
@@ -402,14 +404,21 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 					report(err)
 					return
 				}
+				// Keep one writer active until a complete file was read.
+				if index == 0 && round == 0 {
+					select {
+					case <-firstRead:
+					case <-readerDone:
+						return
+					}
+				}
 			}
 		}(index)
 	}
 
-	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
-		for !done.Load() {
+		for reads := 0; !done.Load(); reads++ {
 			loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
 			if err != nil {
 				report(err)
@@ -419,6 +428,9 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 			if !sameSnapshotPins(pins, firstPins) && !sameSnapshotPins(pins, secondPins) {
 				report(errors.New("reader observed a torn snapshot"))
 				return
+			}
+			if reads == 0 {
+				close(firstRead)
 			}
 		}
 	}()

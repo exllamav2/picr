@@ -169,55 +169,54 @@ fn corrupt_truncated_and_malformed_snapshots_are_rejected() {
         );
     }
 
+    let mut unchecked = valid.clone();
+    unchecked[34] ^= 1;
+    fs::write(&path, &unchecked).unwrap();
+    assert!(matches!(
+        load_error(&path, 10),
+        PinStoreLoadError::Corrupt {
+            reason: "checksum_mismatch",
+            ..
+        }
+    ));
+
     let cases: Vec<CorruptionCase> = vec![
-        ("bad magic", Box::new(|bytes| bytes[0] ^= 1)),
-        (
-            "invalid utf8 key",
-            Box::new(|bytes| {
-                bytes[28] = 0xff;
-            }),
-        ),
-        (
-            "nonboolean binding",
-            Box::new(|bytes| {
-                bytes[35] = 2;
-            }),
-        ),
-        (
-            "invalid suite tag",
-            Box::new(|bytes| {
-                bytes[44] = 9;
-            }),
-        ),
-        (
-            "pin level above maximum",
-            Box::new(|bytes| {
-                bytes[34] = 6;
-            }),
-        ),
+        ("bad_magic", Box::new(|bytes| bytes[0] ^= 1)),
+        ("invalid_utf8", Box::new(|bytes| bytes[28] = 0xff)),
+        ("binding_not_boolean", Box::new(|bytes| bytes[35] = 2)),
+        ("invalid_suite_tag", Box::new(|bytes| bytes[44] = 9)),
+        ("level_above_maximum", Box::new(|bytes| bytes[34] = 6)),
     ];
-    for (name, corrupt) in cases {
+    for (expected, corrupt) in cases {
         let mut bytes = valid.clone();
         corrupt(&mut bytes);
+        replace_crc(&mut bytes);
         fs::write(&path, bytes).unwrap();
-        assert!(
-            matches!(load_error(&path, 10), PinStoreLoadError::Corrupt { .. }),
-            "{name} was accepted"
-        );
+        match load_error(&path, 10) {
+            PinStoreLoadError::Corrupt { reason, .. } => assert_eq!(reason, expected),
+            other => panic!("expected {expected}, got {other:?}"),
+        }
     }
 
     let mut trailing = valid.clone();
-    trailing.push(0);
+    trailing.insert(trailing.len() - 4, 0);
+    replace_crc(&mut trailing);
     fs::write(&path, trailing).unwrap();
     assert!(matches!(
         load_error(&path, 10),
-        PinStoreLoadError::Corrupt { .. }
+        PinStoreLoadError::Corrupt {
+            reason: "trailing_bytes",
+            ..
+        }
     ));
 
     fs::write(&path, &valid).unwrap();
     assert!(matches!(
         load_error(&path, 1),
-        PinStoreLoadError::Corrupt { .. }
+        PinStoreLoadError::Corrupt {
+            reason: "count_over_capacity",
+            ..
+        }
     ));
 }
 
@@ -396,8 +395,12 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
     let second_pins = pin_map(&second);
     let done = Arc::new(AtomicBool::new(false));
 
+    // Hold one writer between saves until the reader has verified a file.
+    let (read, wait) = std::sync::mpsc::channel();
+    let mut wait = Some(wait);
     let mut writers = Vec::new();
     for index in 0..4 {
+        let wait = wait.take();
         let path = Arc::clone(&path);
         let first = Arc::clone(&first);
         let second = Arc::clone(&second);
@@ -409,6 +412,11 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
                     &second
                 };
                 store.save_to_file(path.as_ref()).unwrap();
+                if round == 0
+                    && let Some(rx) = &wait
+                {
+                    rx.recv().unwrap();
+                }
             }
         }));
     }
@@ -417,6 +425,7 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
         let path = Arc::clone(&path);
         let done = Arc::clone(&done);
         thread::spawn(move || {
+            let mut reads = 0;
             while !done.load(Ordering::Acquire) {
                 let loaded =
                     PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
@@ -425,7 +434,12 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
                     pins == first_pins || pins == second_pins,
                     "reader observed a torn snapshot"
                 );
+                reads += 1;
+                if reads == 1 {
+                    read.send(()).unwrap();
+                }
             }
+            reads
         })
     };
 
@@ -433,7 +447,7 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
         writer.join().unwrap();
     }
     done.store(true, Ordering::Release);
-    reader.join().unwrap();
+    assert!(reader.join().unwrap() > 0);
 
     let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
     assert!(pin_map(&loaded) == pin_map(&first) || pin_map(&loaded) == pin_map(&second));
