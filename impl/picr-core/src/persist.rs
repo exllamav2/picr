@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::pin::{ConfigError, Pin, PinPolicy, PinStore, Time};
 use crate::suite::MAX_PQ_LEVEL;
@@ -452,6 +452,9 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = parent_dir(target);
     let (mut file, temp) = create_temp_file(target)?;
     let result = (|| {
+        // Creation mode is filtered by umask, which can also mask owner bits.
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;
         file.flush()?;
         file.sync_all()?;

@@ -296,6 +296,9 @@ def _write_atomic(target: str, data: bytes) -> None:
     if not base:
         raise ValueError("pin snapshot path has no file name")
 
+    # mkstemp applies abspath, which collapses symlink/.. lexically.
+    # Resolve only the parent so replace still replaces a final symlink.
+    directory = os.path.realpath(directory, strict=True)
     fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{base}.tmp-")
     try:
         # mkstemp already creates the file owner-only. os.fchmod is missing

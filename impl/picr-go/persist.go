@@ -280,17 +280,28 @@ func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[s
 }
 
 func writePinSnapshotAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
+	// Split leaves symlink/.. intact so the OS resolves the same parent
+	// for temporary creation, rename and directory sync.
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
 	file, err := os.CreateTemp(dir, "."+base+".tmp-*")
 	if err != nil {
 		return err
 	}
 	temp := file.Name()
+	renamed := false
 	defer func() {
-		_ = file.Close()
-		_ = os.Remove(temp)
+		if !renamed {
+			_ = file.Close()
+			_ = os.Remove(temp)
+		}
 	}()
+	// CreateTemp's mode is filtered by umask, including the owner bits.
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
 
 	writer := bufio.NewWriter(file)
 	if _, err := writer.Write(data); err != nil {
@@ -308,6 +319,8 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 	if err := os.Rename(temp, path); err != nil {
 		return err
 	}
+
+	renamed = true
 
 	// Best-effort directory durability. Opening or syncing a directory is
 	// not portable, but where supported it covers the rename itself.

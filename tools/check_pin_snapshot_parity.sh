@@ -274,3 +274,5 @@ fi
 
 echo "pin snapshot parity: 20/20 outputs identical"
 echo "sha256: $reference (matches seven-record-mixed vector)"
+
+python3 "$ROOT/tools/check_pin_snapshot_files.py" "$WORK"

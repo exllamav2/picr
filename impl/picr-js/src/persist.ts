@@ -336,10 +336,9 @@ function tempPath(target: string): string {
   const base = path.basename(target);
   tempCounter += 1;
   const random = randomBytes(8).toString("hex");
-  return path.join(
-    directory,
-    `.${base}.tmp-${process.pid}-${Date.now().toString(36)}-${tempCounter}-${random}`,
-  );
+  // path.join would collapse symlink/.. before the OS resolved the link.
+  const prefix = directory.endsWith(path.sep) ? directory : directory + path.sep;
+  return `${prefix}.${base}.tmp-${process.pid}-${Date.now().toString(36)}-${tempCounter}-${random}`;
 }
 
 function createTempFile(target: string): { file: number; temp: string } {
