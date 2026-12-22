@@ -259,6 +259,16 @@ strings such as `bad_magic`, `checksum_mismatch`, `unsorted`,
 `key_too_long`, and `invalid_utf8`; duplicate keys are a form of
 `unsorted` because valid files must be strictly ascending.
 
+Run `python3 tools/check_codec_properties.py snapshots` from the root
+to supplement these cases with generated stores. The default seed is
+20261222 and the default count is 64. Use `--seed` and `--cases` to
+replay a different run. The generator computes the bytes independently
+with Python's `struct` and `zlib`. All four tests insert records in
+reverse key order, compare the exact file, then reload it and check
+every field. Each store also yields a load with a lower clock and 16
+negative cases, including a capacity limit below the record count,
+invalid fields in the final record, and both stale and recomputed CRCs.
+
 ## guard_mapping.json
 
 Shared conformance oracle for the libp2p guard prototypes. It is not a

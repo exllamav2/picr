@@ -85,6 +85,7 @@ jobs:
         env:
           PICR_REQUIRE_ALL_REPLAYS: "1"
       - run: ../tools/check_pin_snapshot_parity.sh
+      - run: python3 ../tools/check_codec_properties.py snapshots
       - run: cargo test -p picr-core -- --ignored --list
 
   python:

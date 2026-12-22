@@ -13,11 +13,21 @@ fn vector_path() -> PathBuf {
 
 fn vectors() -> Value {
     let path = vector_path();
-    serde_json::from_str(
+    let mut vectors: Value = serde_json::from_str(
         &fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display())),
     )
-    .unwrap_or_else(|err| panic!("invalid JSON in {}: {err}", path.display()))
+    .unwrap_or_else(|err| panic!("invalid JSON in {}: {err}", path.display()));
+    vectors["clamps"] = Value::Array(vec![vectors["clamp"].take()]);
+    if let Some(path) = std::env::var_os("PICR_SNAPSHOT_CASES") {
+        let mut extra: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        for group in ["positive", "negative", "clamps"] {
+            let cases = extra[group].as_array_mut().unwrap();
+            assert!(!cases.is_empty(), "empty generated {group}");
+            vectors[group].as_array_mut().unwrap().append(cases);
+        }
+    }
+    vectors
 }
 
 fn hex_bytes(text: &str) -> Vec<u8> {
@@ -86,7 +96,6 @@ fn expected_map(records: &[Value]) -> BTreeMap<String, Pin> {
 fn temp_file(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("picr-core-vector-{}-{}", std::process::id(), name));
-    let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
     dir.join("pins.bin")
 }
@@ -102,7 +111,7 @@ fn error_kind(err: &PinStoreLoadError) -> &str {
 #[test]
 fn pin_snapshot_positive_vectors_round_trip_exactly() {
     let vectors = vectors();
-    for case in vectors["positive"].as_array().unwrap() {
+    for (index, case) in vectors["positive"].as_array().unwrap().iter().enumerate() {
         let name = case["name"].as_str().unwrap();
         let now = u64_field(case, "now");
         let capacity = case["capacity"].as_u64().unwrap() as usize;
@@ -111,14 +120,14 @@ fn pin_snapshot_positive_vectors_round_trip_exactly() {
         let records = case["records"].as_array().unwrap();
 
         let mut written = PinStore::new(policy(capacity)).unwrap();
-        for record in records {
+        for record in records.iter().rev() {
             let peer = record["peer"].as_str().unwrap().to_string();
             assert!(
                 written.restore(peer, vector_pin(record), now),
                 "{name}: expected vector record was rejected"
             );
         }
-        let path = temp_file(&format!("positive-{name}"));
+        let path = temp_file(&format!("positive-{index}"));
         written.save_to_file(&path).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
@@ -141,11 +150,12 @@ fn pin_snapshot_positive_vectors_round_trip_exactly() {
 #[test]
 fn pin_snapshot_negative_vectors_have_canonical_error_kinds() {
     let vectors = vectors();
-    for case in vectors["negative"].as_array().unwrap() {
+    for (index, case) in vectors["negative"].as_array().unwrap().iter().enumerate() {
         let name = case["name"].as_str().unwrap();
-        let path = temp_file(&format!("negative-{name}"));
+        let path = temp_file(&format!("negative-{index}"));
+        let capacity = case["capacity"].as_u64().unwrap_or(100_000) as usize;
         fs::write(&path, hex_bytes(case["hex"].as_str().unwrap())).unwrap();
-        let err = match PinStore::<String>::load_from_file(&path, policy(100_000), 200) {
+        let err = match PinStore::<String>::load_from_file(&path, policy(capacity), 200) {
             Ok(_) => panic!("{name}: negative vector unexpectedly loaded"),
             Err(err) => err,
         };
@@ -161,21 +171,29 @@ fn pin_snapshot_negative_vectors_have_canonical_error_kinds() {
 #[test]
 fn pin_snapshot_clamp_vector_clamps_and_reports_future_timestamps() {
     let vectors = vectors();
-    let case = &vectors["clamp"];
+    for case in vectors["clamps"].as_array().unwrap() {
+        check_clamp(case);
+    }
+}
+
+fn check_clamp(case: &Value) {
+    let name = case["name"].as_str().unwrap();
     let now = u64_field(case, "now");
     let capacity = case["capacity"].as_u64().unwrap() as usize;
     let path = temp_file("clamp");
     fs::write(&path, hex_bytes(case["hex"].as_str().unwrap())).unwrap();
 
     let report = PinStore::<String>::load_from_file_with_report(&path, policy(capacity), now)
-        .unwrap_or_else(|err| panic!("clamp vector load failed: {err}"));
+        .unwrap_or_else(|err| panic!("{name}: clamp vector load failed: {err}"));
     assert_eq!(
         report.clamped_records,
-        case["clamped_records"].as_u64().unwrap() as usize
+        case["clamped_records"].as_u64().unwrap() as usize,
+        "{name}"
     );
     assert_eq!(
         pin_map(&report.store),
-        expected_map(case["records"].as_array().unwrap())
+        expected_map(case["records"].as_array().unwrap()),
+        "{name}"
     );
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }

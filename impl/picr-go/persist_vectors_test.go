@@ -2,9 +2,11 @@ package picr
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -31,6 +33,31 @@ type pinSnapshotVectors struct {
 	Positive []pinSnapshotVectorCase `json:"positive"`
 	Negative []pinSnapshotVectorCase `json:"negative"`
 	Clamp    pinSnapshotVectorCase   `json:"clamp"`
+	Clamps   []pinSnapshotVectorCase `json:"clamps"`
+}
+
+func snapshotVectors(t *testing.T) pinSnapshotVectors {
+	t.Helper()
+	var vectors pinSnapshotVectors
+	loadVectorJSON(t, "pin_snapshot.json", &vectors)
+	vectors.Clamps = []pinSnapshotVectorCase{vectors.Clamp}
+	if path := os.Getenv("PICR_SNAPSHOT_CASES"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var extra pinSnapshotVectors
+		if err := json.Unmarshal(data, &extra); err != nil {
+			t.Fatal(err)
+		}
+		if len(extra.Positive) == 0 || len(extra.Negative) == 0 || len(extra.Clamps) == 0 {
+			t.Fatal("empty generated snapshot group")
+		}
+		vectors.Positive = append(vectors.Positive, extra.Positive...)
+		vectors.Negative = append(vectors.Negative, extra.Negative...)
+		vectors.Clamps = append(vectors.Clamps, extra.Clamps...)
+	}
+	return vectors
 }
 
 func parseVectorTime(t *testing.T, value string) Time {
@@ -91,8 +118,7 @@ func writeVectorSnapshot(t *testing.T, caseHex string) string {
 }
 
 func TestPinSnapshotPositiveVectorsRoundTripExactly(t *testing.T) {
-	var vectors pinSnapshotVectors
-	loadVectorJSON(t, "pin_snapshot.json", &vectors)
+	vectors := snapshotVectors(t)
 	for _, testCase := range vectors.Positive {
 		t.Run(testCase.Name, func(t *testing.T) {
 			now := parseVectorTime(t, testCase.Now)
@@ -100,7 +126,9 @@ func TestPinSnapshotPositiveVectorsRoundTripExactly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, record := range testCase.Records {
+			records := slices.Clone(testCase.Records)
+			slices.Reverse(records)
+			for _, record := range records {
 				if !store.Restore(record.Peer, vectorPin(t, record), now) {
 					t.Fatalf("expected vector record for %q was rejected", record.Peer)
 				}
@@ -130,12 +158,15 @@ func TestPinSnapshotPositiveVectorsRoundTripExactly(t *testing.T) {
 }
 
 func TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds(t *testing.T) {
-	var vectors pinSnapshotVectors
-	loadVectorJSON(t, "pin_snapshot.json", &vectors)
+	vectors := snapshotVectors(t)
 	for _, testCase := range vectors.Negative {
 		t.Run(testCase.Name, func(t *testing.T) {
 			path := writeVectorSnapshot(t, testCase.Hex)
-			_, err := LoadPinStore(path, snapshotTestPolicy(100000), 200)
+			capacity := testCase.Capacity
+			if capacity == 0 {
+				capacity = 100000
+			}
+			_, err := LoadPinStore(path, snapshotTestPolicy(capacity), 200)
 			if err == nil {
 				t.Fatal("negative vector unexpectedly loaded")
 			}
@@ -147,16 +178,17 @@ func TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds(t *testing.T) {
 }
 
 func TestPinSnapshotClampVectorClampsAndReportsFutureTimestamps(t *testing.T) {
-	var vectors pinSnapshotVectors
-	loadVectorJSON(t, "pin_snapshot.json", &vectors)
-	testCase := vectors.Clamp
-	path := writeVectorSnapshot(t, testCase.Hex)
-	report, err := LoadPinStoreWithReport(path, snapshotTestPolicy(testCase.Capacity), parseVectorTime(t, testCase.Now))
-	if err != nil {
-		t.Fatal(err)
+	for _, testCase := range snapshotVectors(t).Clamps {
+		t.Run(testCase.Name, func(t *testing.T) {
+			path := writeVectorSnapshot(t, testCase.Hex)
+			report, err := LoadPinStoreWithReport(path, snapshotTestPolicy(testCase.Capacity), parseVectorTime(t, testCase.Now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.ClampedRecords != testCase.ClampedRecords {
+				t.Fatalf("clamped records = %d, want %d", report.ClampedRecords, testCase.ClampedRecords)
+			}
+			requireVectorPins(t, report.Store, testCase.Records)
+		})
 	}
-	if report.ClampedRecords != testCase.ClampedRecords {
-		t.Fatalf("clamped records = %d, want %d", report.ClampedRecords, testCase.ClampedRecords)
-	}
-	requireVectorPins(t, report.Store, testCase.Records)
 }
