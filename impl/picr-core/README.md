@@ -15,7 +15,7 @@ The crate provides:
   `verify_binding_as`;
 - the per-peer learned-pin store, its refusal policy, findings, audit
   events, capacity rules, expiry, persistence export, restore checks, and
-  crash-safe file snapshots;
+  atomic file snapshots;
 - typed peer-authentication evidence so unauthenticated transport input
   cannot accidentally read or write per-peer pins.
 
@@ -28,24 +28,32 @@ changelog for the current release state.
 The integration boundary is deliberately small:
 
 1. Encode and transport local offers according to a binding profile.
-2. After the authenticated handshake, verify the pair with
+2. As soon as both offers are available, verify the pair with
    `verify_binding` or `verify_binding_as`.
-3. Construct `Session::bound` only from that verified token; otherwise
-   use `Session::unbound`.
+3. Construct `Session::bound` only from that verified token. Abort on failure.
+   Use `Session::unbound` for allowed absence and `Session::unobservable`
+   for a transport class that cannot report the suite.
 4. Authenticate the peer identity with `AuthenticatedPeer` and pass the
    session to `PinStore::observe` before application data.
-5. Enforce the returned verdict and persist or emit the audit events.
+5. Process audit events, then close on `Verdict::Refuse`.
 
 See `MIGRATION.md` for the typed-evidence migration notes and the
 repository `docs/integration-guide.md` for transport integration rules.
 
 ## File-backed persistence
 
+Use one writer per path in a private, stable directory. Loads follow
+symlinks. Saves replace the link itself. Atomic replacement needs
+filesystem support. Directory sync is best effort and interrupted
+saves can leave temporary files. The example assumes a missing file
+means first use. If a snapshot is expected, stop on missing or invalid
+input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+
 `PinStore<String>` can save and load the learned-pin snapshot with
 `save_to_file`, `PinStore::<String>::load_from_file`, and
 `PinStore::<String>::load_from_file_with_report`. The PICRPINS v1 format is
 versioned, deterministic, checksummed with a little-endian IEEE CRC-32
-trailer, and shared with the Go port. Saving writes a unique temporary file
+trailer, and shared with Go, Python and TypeScript. Saving writes a unique temporary file
 in the target directory with mode 0600 on Unix, flushes and fsyncs it, then
 atomically renames it over the target; the rename replaces a symlink itself
 and the new 0600 mode replaces the old file mode. Loading checks the open
@@ -57,6 +65,8 @@ malformed, wrong-version, over-capacity, or impossible records are
 rejected. Future `last_refreshed` timestamps are clamped to `now`; the
 report form returns the clamped record count.
 
+Inside a function returning `Result<(), Box<dyn std::error::Error>>`:
+
 ```rust
 use picr_core::{PinPolicy, PinStore, PinStoreLoadError};
 
@@ -64,7 +74,7 @@ let path = "picr-pins.bin";
 let now = 1_764_000_000; // host clock, seconds
 let policy = PinPolicy::default();
 
-let mut restored = match PinStore::<String>::load_from_file(path, policy.clone(), now) {
+let restored = match PinStore::<String>::load_from_file(path, policy.clone(), now) {
     Ok(pins) => pins,
     Err(PinStoreLoadError::NotFound { .. }) => PinStore::<String>::new(policy)?,
     Err(err) => return Err(err.into()),

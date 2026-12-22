@@ -11,7 +11,7 @@ Status: prototype. It has had no independent security review.
 This crate is a standalone Cargo workspace. It depends on
 `impl/picr-core` by path and on the crates.io `libp2p` crate. It is not a
 member of the workspace in `impl/Cargo.toml`, so the main workspace and
-its CI do not build libp2p.
+its `check` job do not build libp2p. CI tests this crate separately.
 
 ## What it does
 
@@ -99,7 +99,10 @@ non-canonical lengths.
 ## Use
 
 The wrapped upgrades can be installed per security arm. The two clones
-share one pin store.
+share one pin store. Use these fragments inside a Tokio runtime, in
+a function returning `Result<(), Box<dyn std::error::Error>>`. Supply
+your network behaviour as `my_behaviour`, or use
+`let my_behaviour = libp2p::swarm::dummy::Behaviour;` to try the builder.
 
 ```rust
 use libp2p::{SwarmBuilder, tcp, yamux};
@@ -237,7 +240,7 @@ safely.
 Consequences:
 
 - No session observed by this wrapper can set the binding latch. Unless
-  the host restores a binding pin written by some future implementation,
+  the host restores a binding pin from another integration,
   `binding_expected` remains false and `BindingLost` cannot occur.
 - An attacker who would strip only the binding extension is
   indistinguishable from the current honest network.
@@ -331,15 +334,13 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
 Run inside this directory:
 
 ```sh
-export CARGO_TARGET_DIR=/tmp/picr-libp2p-rs-target
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Setting `CARGO_TARGET_DIR` outside the repository keeps build artifacts
-out of the source tree. `Cargo.lock` is the only artifact of that kind
-intended to remain in this directory.
+Cargo uses the ignored `target/` directory by default. To put artifacts
+elsewhere, set `CARGO_TARGET_DIR` to a private build directory.
 
 Test coverage:
 

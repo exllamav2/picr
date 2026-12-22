@@ -6,7 +6,7 @@ crate remains the reference implementation.
 The protocol state machines are pure logic: no cryptography, no network
 I/O, and no dependencies outside the Go standard library. The package
 provides the suite registry, the canonical offer encoding, the
-negotiation check, the per-peer pin store, and crash-safe file snapshots
+negotiation check, the per-peer pin store, and atomic file snapshots
 for string-keyed stores. It is intended for Go hosts such as go-libp2p,
 where `crypto/tls` can already negotiate X25519MLKEM768 by default.
 
@@ -26,10 +26,17 @@ string-like key such as `peer.ID` is recommended.
 
 ## File-backed persistence
 
+Use one writer per path in a private, stable directory. Loads follow
+symlinks. Saves replace the link itself. Atomic replacement needs
+filesystem support. Directory sync is best effort and interrupted
+saves can leave temporary files. The example assumes a missing file
+means first use. If a snapshot is expected, stop on missing or invalid
+input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+
 `SavePinStore`, `LoadPinStore`, and `LoadPinStoreWithReport` persist the
 learned records of a `PinStore[string]`. The PICRPINS v1 format is
 versioned, deterministic, checksummed with a little-endian IEEE CRC-32
-trailer, and shared with the Rust core. Saving writes a unique mode-0600
+trailer, and shared with Rust, Python and TypeScript. Saving writes a unique mode-0600
 temporary file in the target directory, flushes and fsyncs it, then
 atomically renames it over the target; the rename replaces a symlink itself
 and the new 0600 mode replaces the old file mode. Loading checks the open
@@ -40,6 +47,11 @@ path matches `errors.Is(err, fs.ErrNotExist)`; corrupt, truncated,
 malformed, wrong-version, over-capacity, or impossible records are rejected
 with typed snapshot errors. Future `LastRefreshed` timestamps are clamped
 to `now`; the report form returns the clamped record count.
+
+Use this fragment inside a function returning `error`, importing `errors`,
+`io/fs` and `github.com/exllamav2/picr/impl/picr-go` as `picr`.
+For libp2p use `id.String()` as the snapshot key. Raw `peer.ID` bytes
+may not be valid UTF-8.
 
 ```go
 policy := picr.DefaultPinPolicy()
@@ -76,7 +88,8 @@ go test ./...
 
 The tests run every case in the shared files `tests/vectors/offer.json`,
 `tests/vectors/nego.json`, `tests/vectors/pin.json`,
-`tests/vectors/pin_adversarial.json`, `tests/vectors/registry.json`, and
+`tests/vectors/pin_adversarial.json`, `tests/vectors/pin_snapshot.json`,
+`tests/vectors/registry.json`, and
 `tests/vectors/standard_registry.json`. They also include regression
 tests and a fuzz test for offer decoding.
 
