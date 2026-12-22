@@ -439,3 +439,63 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
     assert!(pin_map(&loaded) == pin_map(&first) || pin_map(&loaded) == pin_map(&second));
     assert_no_temp_files(dir.path());
 }
+
+#[test]
+fn serialized_observe_and_save_share_one_capacity_slot() {
+    use picr_core::{AuthenticatedPeer, EventKind, Session, SuiteRegistry, Verdict};
+    use std::sync::{Barrier, Mutex};
+
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let config = PinPolicy {
+        max_age: 10,
+        ..policy(2)
+    };
+    let mut store = PinStore::new(config.clone()).unwrap();
+    for (peer, pin) in seed_store(9, 0).iter() {
+        assert!(store.restore(peer.clone(), *pin, 10));
+    }
+
+    // Host serialization covers both the cross-peer purge and the save.
+    let store = Mutex::new(store);
+    let ready = Barrier::new(2);
+    let reg = SuiteRegistry::standard();
+    let observe = |name: &str| {
+        let peer = AuthenticatedPeer::authenticate_with(&name.to_owned(), |_| true).unwrap();
+        ready.wait();
+        let mut locked = store.lock().unwrap();
+        let out = locked.observe(&peer, &Session::unbound(10, Some(group::MLKEM1024)), &reg);
+        assert_eq!(out.verdict, Verdict::Accept);
+        locked.save_to_file(&path).unwrap();
+        out.events
+    };
+    let (left, right) = thread::scope(|scope| {
+        let first = scope.spawn(|| observe("left"));
+        let second = observe("right");
+        (first.join().unwrap(), second)
+    });
+    let (winner, won, lost) = if left.len() == 2 {
+        ("left", left, right)
+    } else {
+        ("right", right, left)
+    };
+    assert_eq!(won.len(), 2);
+    assert_eq!(won[0].peer, "peer-b");
+    assert_eq!(
+        won[0].kind,
+        EventKind::Expired {
+            level: 1,
+            binding: false
+        }
+    );
+    assert_eq!(won[1].kind, EventKind::Raised { from: 0, to: 5 });
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].kind, EventKind::StoreFull);
+
+    let saved = PinStore::<String>::load_from_file(&path, config, 10).unwrap();
+    let pins = pin_map(&saved);
+    assert_eq!(pins, pin_map(&store.into_inner().unwrap()));
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins["peer-a"], pin_map(&seed_store(9, 0))["peer-a"]);
+    assert_eq!(pins[winner].level, 5);
+}

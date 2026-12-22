@@ -441,3 +441,54 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 	}
 	requireNoSnapshotTempFiles(t, dir)
 }
+
+func TestSerializedObserveAndSaveShareOneCapacitySlot(t *testing.T) {
+	policy := regressionPolicy(2, 10)
+	store, err := NewPinStore[string](policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := seedSnapshotStore(t, 9, 0).Pins()
+	for peer, pin := range seed {
+		if !store.Restore(peer, pin, 10) {
+			t.Fatal("restore", peer)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "pins.bin")
+	start := make(chan struct{})
+	results := make(chan Outcome[string], 2)
+	var mu sync.Mutex
+	for _, peer := range []string{"left", "right"} {
+		go func(name string) {
+			<-start
+			// One host lock covers both peers, including the snapshot.
+			mu.Lock()
+			s := regressionSession(10, suitePointer(GroupMLKEM1024), true, false)
+			out := store.Observe(name, s, StandardRegistry())
+			if err := SavePinStore(path, store); err != nil {
+				t.Error(err)
+			}
+			mu.Unlock()
+			results <- out
+		}(peer)
+	}
+	close(start)
+	won, lost := <-results, <-results
+	if len(lost.Events) == 2 {
+		won, lost = lost, won
+	}
+	if won.Verdict != VerdictAccept || len(won.Events) != 2 || won.Events[0].Peer != "peer-b" ||
+		won.Events[0].Kind != (Expired{Level: 1}) || won.Events[1].Kind != (Raised{To: 5}) ||
+		lost.Verdict != VerdictAccept || len(lost.Events) != 1 || lost.Events[0].Kind != (StoreFull{}) {
+		t.Fatalf("unexpected capacity outcomes: %+v, %+v", won, lost)
+	}
+	saved, err := LoadPinStore(path, policy, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Pin{"peer-a": seed["peer-a"], won.Events[1].Peer: {
+		Level: 5, LastRefreshed: 10, LastSuite: suitePointer(GroupMLKEM1024),
+	}}
+	requireSameSnapshotPins(t, store.Pins(), want)
+	requireSameSnapshotPins(t, saved.Pins(), want)
+}

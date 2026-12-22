@@ -1,8 +1,8 @@
 """Atomic file-backed pin snapshot tests."""
 
 import errno
-import os
 import json
+import os
 import shutil
 import stat
 import struct
@@ -12,8 +12,9 @@ import tempfile
 import threading
 import unittest
 import zlib
-from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -480,6 +481,38 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         self.assertLess(data.index("\uffff".encode()), data.index("😀".encode()))
         loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
         self.assertEqual(exported(loaded), exported(store))
+
+    def test_serialized_observe_and_save_share_one_capacity_slot(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        policy = picr.PinPolicy(capacity=2, max_age=10)
+        store = picr.PinStore(policy)
+        seed = seed_store(9, 0)
+        for peer, pin in seed.iter():
+            self.assertTrue(store.restore(peer, pin, 10))
+        ready = threading.Barrier(2, timeout=10)
+        lock = threading.Lock()
+        registry = picr.SuiteRegistry.standard()
+
+        def observe(peer):
+            ready.wait()
+            # The host holds one lock across both the purge and the save.
+            with lock:
+                session = picr.Session(10, True, picr.group.MLKEM1024, False)
+                out = store.observe(peer, session, registry)
+                self.assertEqual(out.verdict, picr.Verdict.Accept)
+                picr.save_pin_store(path, store)
+                return out.events
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            won, lost = sorted(pool.map(observe, ["left", "right"]), key=len, reverse=True)
+        self.assertEqual(won[0].peer, "peer-b")
+        self.assertEqual([ev.kind for ev in won], [picr.Expired(1, False), picr.Raised(0, 5)])
+        self.assertEqual([ev.kind for ev in lost], [picr.StoreFull()])
+        saved = picr.load_pin_store(path, policy, 10)
+        self.assertEqual(exported(saved), exported(store))
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved.pin("peer-a", 10), seed.pin("peer-a", 10))
+        self.assertEqual(saved.pin(won[1].peer, 10).level, 5)
 
     def test_concurrent_save_and_load_never_observes_torn_snapshot(self) -> None:
         directory = self.tempdir()

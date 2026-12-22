@@ -8,7 +8,7 @@ import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { crc32 } from "node:zlib";
 
-import { GROUP, PinStore, defaultPinPolicy } from "../src/index.ts";
+import { GROUP, PinStore, defaultPinPolicy, standardRegistry, Verdict } from "../src/index.ts";
 import type { Pin, PinPolicy } from "../src/index.ts";
 import {
   MAX_KEY_BYTES,
@@ -544,3 +544,34 @@ for (const [operation, code] of [["writeFileSync", "ENOSPC"], ["fsyncSync", "EIO
     requireNoTempFiles(dir);
   });
 }
+
+test("event loop callers share one capacity slot across observe and save", async (t) => {
+  const file = path.join(tempDir(t), "pins");
+  const policy = { ...snapshotPolicy(2), maxAge: 10n };
+  const store = new PinStore(policy);
+  const seed = seedStore(9n, 0n);
+  for (const [name, pin] of seed.export()) assert.ok(store.restore(name, pin, 10n));
+
+  const reg = standardRegistry();
+  const results = await Promise.all(["left", "right"].map(async (peer) => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // No await between observing and saving this shared store.
+    const out = store.observe(peer, {
+      time: 10n, suite: GROUP.MLKEM1024, identityAuthenticated: true, bindingVerified: false,
+    }, reg);
+    assert.equal(out.verdict, Verdict.Accept);
+    savePinStore(file, store);
+    return out.events;
+  }));
+  const [won, lost] = results.sort((a, b) => b.length - a.length);
+  assert.deepEqual(won.map(e => e.kind), [
+    { kind: "Expired", level: 1, binding: false }, { kind: "Raised", from: 0, to: 5 },
+  ]);
+  assert.equal(won[0].peer, "peer-b");
+  assert.deepEqual(lost.map(e => e.kind), [{ kind: "StoreFull" }]);
+  const saved = loadPinStore(file, policy, 10n);
+  assert.deepEqual(saved.export(), store.export());
+  assert.equal(saved.len(), 2);
+  assert.deepEqual(saved.pin("peer-a", 10n), seed.pin("peer-a", 10n));
+  assert.equal(saved.pin(won[1].peer, 10n)?.level, 5);
+});
