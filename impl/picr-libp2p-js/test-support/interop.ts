@@ -1,4 +1,14 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fchmodSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { TLSSocket } from "node:tls";
 import { parseArgs } from "node:util";
 
@@ -9,13 +19,13 @@ import type { Connection, Libp2p, PrivateKey } from "@libp2p/interface";
 import { multiaddr } from "@multiformats/multiaddr";
 import type { Multiaddr } from "@multiformats/multiaddr";
 import { createLibp2p } from "libp2p";
-import { Action, GROUP, defaultPinPolicy } from "picr-js";
-import type { AuditEvent, Pin } from "picr-js";
+import { Action, defaultPinPolicy } from "picr-js";
+import type { AuditEvent, Pin, SuiteId } from "picr-js";
 
-import { Guard, guardedNoise, guardedTls } from "../src/index.ts";
+import { Guard, UNOBSERVABLE, defaultSuiteMapper, guardedNoise, guardedTls } from "../src/index.ts";
+import type { SuiteMapper } from "../src/index.ts";
 
 const PINS_HEADER = "picr-pins-v1";
-const NOISE_PROTOCOL = "/noise";
 
 interface Config {
   role: "listener" | "dialer";
@@ -35,6 +45,17 @@ interface SessionOutcome {
   connected: boolean;
   refused: boolean;
   error?: string;
+}
+
+interface RecordedObservation {
+  peer: string;
+  protocol: string;
+  suite: SuiteId | null | typeof UNOBSERVABLE;
+}
+
+interface ObservationRecorder {
+  entries: RecordedObservation[];
+  suiteMapper: SuiteMapper;
 }
 
 function fail(message: string): never {
@@ -111,9 +132,28 @@ function parseConfig(): Config {
 }
 
 function writeFileAtomic(path: string, data: Uint8Array | string, mode = 0o600): void {
-  const temporary = `${path}.tmp`;
-  writeFileSync(temporary, data, { mode });
-  renameSync(temporary, path);
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  let fd: number | undefined;
+  try {
+    fd = openSync(temporary, "wx", mode);
+    fchmodSync(fd, mode);
+    writeFileSync(fd, data);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(temporary, path);
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+      }
+    }
+    try {
+      unlinkSync(temporary);
+    } catch {
+    }
+    throw error;
+  }
 }
 
 async function loadOrCreateKey(path: string): Promise<PrivateKey> {
@@ -180,6 +220,28 @@ function exportPins(path: string | undefined, guard: Guard): void {
 
 function printLine(record: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(record)}\n`);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function printError(error: unknown): void {
+  printLine({
+    type: "error",
+    implementation: "js",
+    error: errorMessage(error),
+  });
+}
+
+function exportPinsOrReport(path: string | undefined, guard: Guard): boolean {
+  try {
+    exportPins(path, guard);
+    return true;
+  } catch (error) {
+    printError(error);
+    return false;
+  }
 }
 
 function printReady(node: Libp2p, config: Config): void {
@@ -333,17 +395,41 @@ function refusalProtocol(error: unknown): string | null {
   return null;
 }
 
-function observedSuite(events: AuditEvent[], remotePeer: string, security: string | null): number | null {
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event.peer === remotePeer && event.suite !== null) {
-      return event.suite;
+function makeObservationRecorder(): ObservationRecorder {
+  const entries: RecordedObservation[] = [];
+  return {
+    entries,
+    suiteMapper: (protocol, secured) => {
+      const suite = defaultSuiteMapper(protocol, secured);
+      entries.push({
+        peer: secured.remotePeer.toString(),
+        protocol,
+        suite,
+      });
+      return suite;
+    },
+  };
+}
+
+function latestObservation(
+  entries: readonly RecordedObservation[],
+  peer?: string,
+): RecordedObservation | undefined {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index];
+    if (peer === undefined || entry.peer === peer) {
+      return entry;
     }
   }
-  if (security === NOISE_PROTOCOL) {
-    return GROUP.X25519;
+  return undefined;
+}
+
+function recordedSuite(entries: readonly RecordedObservation[], remotePeer: string): number | null {
+  const observation = latestObservation(entries, remotePeer);
+  if (observation === undefined || observation.suite === UNOBSERVABLE) {
+    return null;
   }
-  return null;
+  return observation.suite;
 }
 
 /**
@@ -361,12 +447,13 @@ function printOutcome(
   guard: Guard,
   config: Config,
   outcome: SessionOutcome,
+  observations: readonly RecordedObservation[],
 ): void {
   const events = guard.drainEvents();
   for (const event of events) {
     printLine(auditLine(event));
   }
-  const suite = observedSuite(events, outcome.remotePeer, outcome.security);
+  const suite = recordedSuite(observations, outcome.remotePeer);
   const pin = outcome.remotePeer === "" ? null : guard.pin(outcome.remotePeer);
   printLine({
     type: "summary",
@@ -388,13 +475,12 @@ function printOutcome(
     },
     ...(outcome.error === undefined ? {} : { error: outcome.error }),
   });
-  exportPins(config.pinsFile, guard);
 }
 
-function makeGuard(config: Config): Guard {
+function makeGuard(config: Config, suiteMapper: SuiteMapper): Guard {
   const policy = defaultPinPolicy();
   policy.onWeakened = config.onWeakened === "refuse" ? Action.Refuse : Action.Log;
-  return new Guard(policy);
+  return new Guard(policy, { suiteMapper });
 }
 
 async function makeNode(key: PrivateKey, guard: Guard, config: Config): Promise<Libp2p> {
@@ -425,98 +511,109 @@ async function stopNode(node: Libp2p): Promise<void> {
   }
 }
 
-async function runListener(node: Libp2p, guard: Guard, config: Config): Promise<number> {
+async function runListener(
+  node: Libp2p,
+  guard: Guard,
+  config: Config,
+  observations: readonly RecordedObservation[],
+): Promise<number> {
   await waitFor(
-    () => findRemoteConnection(node) !== undefined,
+    () => findRemoteConnection(node) !== undefined || guard.stats().refused > 0,
     "listener timed out waiting for a connection",
     config.timeoutMs,
   );
   const connection = findRemoteConnection(node);
-  if (connection === undefined) {
-    fail("listener connection disappeared before its outcome was read");
-  }
-  const remotePeer = connection.remotePeer.toString();
-  if (config.registeredFile !== undefined) {
-    writeFileAtomic(config.registeredFile, `${remotePeer}\n`);
-  }
-  printOutcome(node, guard, config, {
-    remotePeer,
-    security: connection.encryption ?? null,
-    connected: true,
-    refused: false,
-  });
-  return 0;
-}
-
-async function runDialer(node: Libp2p, guard: Guard, config: Config): Promise<number> {
-  const address = multiaddr(config.dial ?? "");
-  const remotePeer = remotePeerFromAddress(address);
-  if (config.staticPinLevel !== undefined) {
-    guard.setStaticPin(remotePeer, config.staticPinLevel);
-  }
-
-  try {
-    const connection = await node.dial(address, {
-      signal: AbortSignal.timeout(config.timeoutMs),
-    });
+  if (connection !== undefined) {
+    const remotePeer = connection.remotePeer.toString();
     if (config.registeredFile !== undefined) {
-      await waitForFile(config.registeredFile, config.timeoutMs);
+      writeFileAtomic(config.registeredFile, `${remotePeer}\n`);
     }
     printOutcome(node, guard, config, {
       remotePeer,
       security: connection.encryption ?? null,
       connected: true,
       refused: false,
-    });
-    return 0;
-  } catch (error) {
-    const events = guard.drainEvents();
-    const refused = events.some((event) =>
-      event.peer === remotePeer &&
-      event.kind.kind === "Finding" &&
-      event.kind.action === Action.Refuse
-    );
-    for (const event of events) {
-      printLine(auditLine(event));
-    }
-    const security = refusalProtocol(error);
-    const suite = observedSuite(events, remotePeer, security);
-    const pin = guard.pin(remotePeer);
-    printLine({
-      type: "summary",
-      implementation: "js",
-      role: config.role,
-      mode: config.mode,
-      peer: node.peerId.toString(),
-      remote_peer: remotePeer,
-      connected: false,
-      refused,
-      security,
-      observed_suite: suite,
-      observed_suite_hex: suite === null ? "" : `0x${suite.toString(16).padStart(4, "0")}`,
-      pin: pin === null ? null : {
-        level: pin.level,
-        binding: pin.binding,
-        last_refreshed: Number(pin.lastRefreshed),
-      },
-      error: error instanceof Error ? error.message : String(error),
-    });
-    exportPins(config.pinsFile, guard);
-    return refused ? 2 : 0;
+    }, observations);
+    return exportPinsOrReport(config.pinsFile, guard) ? 0 : 1;
   }
+
+  const observation = latestObservation(observations);
+  if (observation === undefined) {
+    fail("listener refused a connection before observing it");
+  }
+  printOutcome(node, guard, config, {
+    remotePeer: observation.peer,
+    security: observation.protocol,
+    connected: false,
+    refused: true,
+  }, observations);
+  return exportPinsOrReport(config.pinsFile, guard) ? 2 : 1;
+}
+
+async function runDialer(
+  node: Libp2p,
+  guard: Guard,
+  config: Config,
+  observations: readonly RecordedObservation[],
+): Promise<number> {
+  const address = multiaddr(config.dial ?? "");
+  const remotePeer = remotePeerFromAddress(address);
+  if (config.staticPinLevel !== undefined) {
+    guard.setStaticPin(remotePeer, config.staticPinLevel);
+  }
+
+  let connection: Connection | undefined;
+  let dialError: unknown;
+  try {
+    connection = await node.dial(address, {
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+  } catch (error) {
+    dialError = error;
+  }
+
+  let outcome: SessionOutcome;
+  if (connection !== undefined) {
+    if (config.registeredFile !== undefined) {
+      await waitForFile(config.registeredFile, config.timeoutMs);
+    }
+    outcome = {
+      remotePeer,
+      security: connection.encryption ?? null,
+      connected: true,
+      refused: false,
+    };
+  } else {
+    const observation = latestObservation(observations, remotePeer);
+    outcome = {
+      remotePeer,
+      security: observation?.protocol ?? refusalProtocol(dialError),
+      connected: false,
+      refused: guard.stats().refused > 0,
+      error: errorMessage(dialError),
+    };
+  }
+
+  printOutcome(node, guard, config, outcome, observations);
+  const exported = exportPinsOrReport(config.pinsFile, guard);
+  if (!exported) {
+    return 1;
+  }
+  return outcome.refused ? 2 : 0;
 }
 
 async function main(): Promise<number> {
   const config = parseConfig();
   const key = await loadOrCreateKey(config.keyFile);
-  const guard = makeGuard(config);
+  const recorder = makeObservationRecorder();
+  const guard = makeGuard(config, recorder.suiteMapper);
   restorePins(config.pinsFile, guard);
   const node = await makeNode(key, guard, config);
   try {
     printReady(node, config);
     return config.role === "listener"
-      ? await runListener(node, guard, config)
-      : await runDialer(node, guard, config);
+      ? await runListener(node, guard, config, recorder.entries)
+      : await runDialer(node, guard, config, recorder.entries);
   } finally {
     await stopNode(node);
   }
@@ -525,10 +622,6 @@ async function main(): Promise<number> {
 main().then((code) => {
   process.exitCode = code;
 }).catch((error) => {
-  printLine({
-    type: "error",
-    implementation: "js",
-    error: error instanceof Error ? error.message : String(error),
-  });
+  printError(error);
   process.exitCode = 1;
 });
