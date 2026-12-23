@@ -683,3 +683,15 @@ test("reload enforces clamped pin under current policy", (t) => {
   assert.equal(store.requiredPqLevel("peer-a", 60n), 0);
   assert.equal(store.bindingExpected("peer-a", 60n), false);
 });
+
+test("a bare file name stages in the working directory", (t) => {
+  const directory = tempDir(t);
+  const previous = process.cwd();
+  process.chdir(directory);
+  try {
+    savePinStore("pins.bin", seedStore(100n, 90n));
+  } finally {
+    process.chdir(previous);
+  }
+  assert.deepEqual(fs.readdirSync(directory), ["pins.bin"]);
+});

@@ -646,6 +646,16 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
             raise AssertionError(f"writer failed: {errors[0]!r}")
         require_no_temp_files(self, directory)
 
+    def test_bare_file_name_stages_in_working_directory(self) -> None:
+        directory = Path(self.tempdir())
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(directory)
+        with patch.object(tempfile, "tempdir", str(directory / "missing")):
+            picr.save_pin_store("pins.bin", seed_store(100, 90))
+        self.assertTrue((directory / "pins.bin").is_file())
+        require_no_temp_files(self, directory)
+
 
 if __name__ == "__main__":
     unittest.main()

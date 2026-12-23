@@ -541,6 +541,13 @@ fn late_close_failure_preserves_prior_file_and_removes_temporary() {
 }
 
 #[test]
+fn bare_file_name_stages_in_working_directory() {
+    assert_eq!(parent_dir(Path::new("pins.bin")), Path::new("."));
+    let temp = temp_path(Path::new("pins.bin")).unwrap();
+    assert_eq!(temp.parent(), Some(Path::new(".")));
+}
+
+#[test]
 fn failed_stat_stops_before_open() {
     // Opening "." would produce a different error on any platform.
     let result = read_regular_file(Path::new("."), |_| Err(io::Error::other("stat failed")));

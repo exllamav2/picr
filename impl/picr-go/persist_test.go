@@ -240,6 +240,36 @@ func TestPinSnapshotFailedSavePreservesExistingSnapshot(t *testing.T) {
 	requireNoSnapshotTempFiles(t, dir)
 }
 
+func TestPinSnapshotBareFileNameStagesInWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// A temporary file in the system directory could not be renamed across
+	// file systems, so the save must not depend on that directory.
+	missing := filepath.Join(dir, "missing")
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, missing)
+	}
+
+	if err := SavePinStore("pins.bin", seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pins.bin")); err != nil {
+		t.Fatal(err)
+	}
+	requireNoSnapshotTempFiles(t, dir)
+}
+
 func TestPinSnapshotFailedRenameCleansTempFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pins.bin")
