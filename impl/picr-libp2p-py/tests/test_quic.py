@@ -962,6 +962,18 @@ class QuicObservationTest(unittest.TestCase):
         warning.assert_not_called()
         self.assertFalse(plain.closed)
 
+    def test_clock_is_sampled_before_observation_lock(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        lock_states = []
+
+        def clock() -> int:
+            lock_states.append(quic_module._observed_lock.locked())
+            return T0
+
+        guard = DowngradeGuard(clock=clock)
+        run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertEqual(lock_states, [False])
+
     def test_memo_is_keyed_by_guard_object_not_id(self) -> None:
         # Simulate an id() collision between two guards. Keyed by id, the
         # second guard would read the first guard's memoized outcome and
