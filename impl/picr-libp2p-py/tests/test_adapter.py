@@ -184,6 +184,34 @@ class AdapterTest(unittest.TestCase):
         upgrader = FakeUpgrader(conn)
         return GuardedUpgrader(upgrader, guard), upgrader
 
+    def test_nested_same_guard_returns_existing_wrapper(self) -> None:
+        conn = FakeSecureConn(NOISE, "peer-nested")
+        guard = DowngradeGuard(clock=lambda: T0)
+        inner = GuardedUpgrader(FakeUpgrader(conn), guard)
+
+        outer = GuardedUpgrader(inner, guard)
+
+        self.assertIs(outer, inner)
+        run(outer.upgrade_security(object(), True, "peer-nested"))
+        self.assertEqual(guard.stats().accepted, 1)
+
+    def test_nested_different_guard_rejected(self) -> None:
+        conn = FakeSecureConn(NOISE, "peer-nested")
+        inner = GuardedUpgrader(FakeUpgrader(conn), DowngradeGuard())
+
+        with self.assertRaises(ValueError):
+            GuardedUpgrader(inner, DowngradeGuard())
+
+    def test_nested_different_authenticating_set_rejected(self) -> None:
+        conn = FakeSecureConn(NOISE, "peer-nested")
+        guard = DowngradeGuard()
+        inner = GuardedUpgrader(FakeUpgrader(conn), guard)
+
+        with self.assertRaises(ValueError):
+            GuardedUpgrader(
+                inner, guard, authenticating=frozenset({"/noise"})
+            )
+
     def test_accept_returns_conn(self) -> None:
         conn = FakeSecureConn(NOISE, "peer-ok")
         guard = DowngradeGuard(clock=lambda: T0)
