@@ -104,6 +104,19 @@ func TestBindingAbsentFirstContactIsAudited(t *testing.T) {
 	}
 }
 
+func TestSessionsWithoutBindingLeaveNoBindingAbsentEvent(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	guard.observe(newFakeSecureConn(peerID), noise.ID)
+	guard.observeQUIC(&fakeNetConn{remote: peerID})
+	if stats := guard.Stats(); stats.Accepted != 2 {
+		t.Fatalf("stats %+v; want 2 accepted sessions", stats)
+	}
+	if events := guard.DrainTransportEvents(); len(events) != 0 {
+		t.Fatalf("transports without PICR offers reported %+v", events)
+	}
+}
+
 func TestTransportAuditQueueDropsOldestEvents(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(1))
 	first := randomPeerID(t)
