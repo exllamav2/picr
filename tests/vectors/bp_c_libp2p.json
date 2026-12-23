@@ -1,0 +1,917 @@
+{
+  "version": 1,
+  "messages": [
+    {
+      "name": "dialer_tls_noise",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "hex": "312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "comment": "the default list of the guards"
+    },
+    {
+      "name": "listener_tls_noise",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "hex": "332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "comment": "the same list sent by a listener"
+    },
+    {
+      "name": "order_is_kept",
+      "role": "dialer",
+      "protocols": [
+        "/noise",
+        "/tls/1.0.0"
+      ],
+      "hex": "312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652c2f746c732f312e302e300a",
+      "comment": "the order is the sender's preference"
+    },
+    {
+      "name": "single_protocol",
+      "role": "dialer",
+      "protocols": [
+        "/noise"
+      ],
+      "hex": "262f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973650a",
+      "comment": "a list with one entry"
+    },
+    {
+      "name": "hybrid_noise",
+      "role": "listener",
+      "protocols": [
+        "/noise-mlkem768-hfs/0.2.0",
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "hex": "4d2f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973652d6d6c6b656d3736382d6866732f302e322e302c2f746c732f312e302e302c2f6e6f6973650a",
+      "comment": "protocol ids that share a prefix"
+    },
+    {
+      "name": "shortest_protocol",
+      "role": "dialer",
+      "protocols": [
+        "/a"
+      ],
+      "hex": "222f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f610a",
+      "comment": "a slash and one character"
+    },
+    {
+      "name": "all_other_characters",
+      "role": "dialer",
+      "protocols": [
+        "/!\"#$%&'()*+-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+      ],
+      "hex": "7e2f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f2122232425262728292a2b2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e0a",
+      "comment": "every allowed character, including the colon"
+    },
+    {
+      "name": "one_byte_length_maximum",
+      "role": "dialer",
+      "protocols": [
+        "/noise",
+        "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "hex": "7f2f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652c2f7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a",
+      "comment": "127 bytes, the largest one-byte length"
+    },
+    {
+      "name": "two_byte_length_minimum",
+      "role": "listener",
+      "protocols": [
+        "/noise",
+        "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "hex": "80012f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973652c2f78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a",
+      "comment": "128 bytes, the smallest two-byte length"
+    },
+    {
+      "name": "largest_message",
+      "role": "dialer",
+      "protocols": [
+        "/noise",
+        "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "hex": "80082f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652c2f7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a",
+      "comment": "1024 bytes including the line feed"
+    }
+  ],
+  "malformed_messages": [
+    {
+      "name": "empty_list",
+      "role": "dialer",
+      "hex": "202f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a0a",
+      "comment": "the list needs at least one protocol"
+    },
+    {
+      "name": "no_role",
+      "role": "dialer",
+      "hex": "2a2f706963722f6e65676f74696174696f6e2f302e312e303a2f746c732f312e302e302c2f6e6f6973650a",
+      "comment": "the role is missing"
+    },
+    {
+      "name": "no_list",
+      "role": "dialer",
+      "hex": "1f2f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65720a",
+      "comment": "the second colon is missing"
+    },
+    {
+      "name": "unknown_role",
+      "role": "dialer",
+      "hex": "262f706963722f6e65676f74696174696f6e2f302e312e303a7365727665723a2f6e6f6973650a",
+      "comment": "a role that does not exist"
+    },
+    {
+      "name": "role_in_upper_case",
+      "role": "dialer",
+      "hex": "262f706963722f6e65676f74696174696f6e2f302e312e303a4469616c65723a2f6e6f6973650a",
+      "comment": "roles are lower case"
+    },
+    {
+      "name": "own_role",
+      "role": "dialer",
+      "hex": "282f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973650a",
+      "comment": "a listener receives a message with its own role"
+    },
+    {
+      "name": "own_role_at_dialer",
+      "role": "listener",
+      "hex": "262f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973650a",
+      "comment": "a dialer receives a message with its own role"
+    },
+    {
+      "name": "leading_comma",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2c2f6e6f6973650a",
+      "comment": "an empty first entry"
+    },
+    {
+      "name": "trailing_comma",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652c0a",
+      "comment": "an empty last entry"
+    },
+    {
+      "name": "double_comma",
+      "role": "dialer",
+      "hex": "322f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2c2f6e6f6973650a",
+      "comment": "an empty entry in the middle"
+    },
+    {
+      "name": "no_slash",
+      "role": "dialer",
+      "hex": "252f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a6e6f6973650a",
+      "comment": "a protocol id starts with a slash"
+    },
+    {
+      "name": "only_a_slash",
+      "role": "dialer",
+      "hex": "212f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f0a",
+      "comment": "a protocol id has a name after the slash"
+    },
+    {
+      "name": "space_after_comma",
+      "role": "dialer",
+      "hex": "322f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c202f6e6f6973650a",
+      "comment": "a space is not allowed"
+    },
+    {
+      "name": "space_inside",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f206973650a",
+      "comment": "a space is not allowed"
+    },
+    {
+      "name": "tab",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f096973650a",
+      "comment": "a control character is not allowed"
+    },
+    {
+      "name": "nul",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f697365000a",
+      "comment": "a control character is not allowed"
+    },
+    {
+      "name": "carriage_return",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973650d0a",
+      "comment": "a carriage return before the line feed"
+    },
+    {
+      "name": "line_feed_inside",
+      "role": "dialer",
+      "hex": "312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e300a2f6e6f6973650a",
+      "comment": "one line feed, at the end"
+    },
+    {
+      "name": "two_line_feeds",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973650a0a",
+      "comment": "one line feed, at the end"
+    },
+    {
+      "name": "delete_character",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973657f0a",
+      "comment": "0x7f is not printable"
+    },
+    {
+      "name": "byte_above_ascii",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f697365ff0a",
+      "comment": "a byte that is not ASCII and not valid UTF-8"
+    },
+    {
+      "name": "letter_above_ascii",
+      "role": "dialer",
+      "hex": "272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6fc3af73650a",
+      "comment": "a UTF-8 letter that is not ASCII"
+    },
+    {
+      "name": "listed_twice",
+      "role": "dialer",
+      "hex": "382f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652c2f746c732f312e302e302c2f6e6f6973650a",
+      "comment": "a protocol may appear once"
+    }
+  ],
+  "malformed_frames": [
+    {
+      "name": "empty_frame",
+      "hex": "00",
+      "comment": "length zero"
+    },
+    {
+      "name": "length_not_shortest",
+      "hex": "83006e610a",
+      "comment": "length 3 written with two bytes"
+    },
+    {
+      "name": "length_above_limit",
+      "hex": "81082f6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610a",
+      "comment": "1025 bytes, one above the limit"
+    },
+    {
+      "name": "length_with_three_bytes",
+      "hex": "808001",
+      "comment": "no valid length needs three bytes"
+    },
+    {
+      "name": "no_line_feed",
+      "hex": "026e61",
+      "comment": "the frame has no line feed at its end"
+    }
+  ],
+  "check": [
+    {
+      "name": "both_tls",
+      "dialer": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "result": {
+        "ok": "/tls/1.0.0"
+      },
+      "comment": "the undisturbed result"
+    },
+    {
+      "name": "tls_removed",
+      "dialer": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/tls/1.0.0"
+        }
+      },
+      "comment": "the attack: TLS was refused in plaintext"
+    },
+    {
+      "name": "dialer_order_decides",
+      "dialer": [
+        "/noise",
+        "/tls/1.0.0"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "result": {
+        "ok": "/noise"
+      },
+      "comment": "order decides, not strength"
+    },
+    {
+      "name": "upgrade_is_a_mismatch_too",
+      "dialer": [
+        "/noise",
+        "/tls/1.0.0"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/noise"
+        }
+      },
+      "comment": "a stronger result that the lists do not select"
+    },
+    {
+      "name": "listener_without_tls",
+      "dialer": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "listener": [
+        "/noise"
+      ],
+      "ran": "/noise",
+      "result": {
+        "ok": "/noise"
+      },
+      "comment": "an honest classical listener"
+    },
+    {
+      "name": "dialer_without_tls",
+      "dialer": [
+        "/noise"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "result": {
+        "ok": "/noise"
+      },
+      "comment": "an honest classical dialer"
+    },
+    {
+      "name": "listener_order_has_no_effect",
+      "dialer": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "listener": [
+        "/noise",
+        "/tls/1.0.0"
+      ],
+      "ran": "/tls/1.0.0",
+      "result": {
+        "ok": "/tls/1.0.0"
+      },
+      "comment": "only the dialer's order counts"
+    },
+    {
+      "name": "hybrid_noise_first",
+      "dialer": [
+        "/noise-mlkem768-hfs/0.2.0",
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise-mlkem768-hfs/0.2.0"
+      ],
+      "ran": "/noise-mlkem768-hfs/0.2.0",
+      "result": {
+        "ok": "/noise-mlkem768-hfs/0.2.0"
+      },
+      "comment": "three protocols"
+    },
+    {
+      "name": "hybrid_noise_removed",
+      "dialer": [
+        "/noise-mlkem768-hfs/0.2.0",
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise-mlkem768-hfs/0.2.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/noise-mlkem768-hfs/0.2.0"
+        }
+      },
+      "comment": "a fallback to TLS is a mismatch as well"
+    },
+    {
+      "name": "no_common_protocol",
+      "dialer": [
+        "/tls/1.0.0"
+      ],
+      "listener": [
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "result": {
+        "error": {
+          "kind": "NoCommonProtocol"
+        }
+      },
+      "comment": "lists that cannot lead to a connection"
+    },
+    {
+      "name": "ran_is_not_in_the_dialers_list",
+      "dialer": [
+        "/tls/1.0.0"
+      ],
+      "listener": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/tls/1.0.0"
+        }
+      },
+      "comment": "a list that does not describe the host"
+    },
+    {
+      "name": "ran_is_not_in_the_listeners_list",
+      "dialer": [
+        "/noise",
+        "/tls/1.0.0"
+      ],
+      "listener": [
+        "/tls/1.0.0"
+      ],
+      "ran": "/noise",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/tls/1.0.0"
+        }
+      },
+      "comment": "a list that does not describe the peer"
+    },
+    {
+      "name": "ids_are_compared_exactly",
+      "dialer": [
+        "/tls/1.0.0",
+        "/tls/1.0"
+      ],
+      "listener": [
+        "/tls/1.0"
+      ],
+      "ran": "/tls/1.0.0",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/tls/1.0"
+        }
+      },
+      "comment": "an id that is a prefix of another one"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "dialer_verified",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": "verified",
+      "comment": "both peers run the check"
+    },
+    {
+      "name": "listener_verified",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": "verified",
+      "comment": "both peers run the check"
+    },
+    {
+      "name": "dialer_mismatch",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "receive": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/tls/1.0.0"
+        }
+      },
+      "comment": "TLS was removed in plaintext"
+    },
+    {
+      "name": "listener_mismatch",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "receive": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Mismatch",
+          "expected": "/tls/1.0.0"
+        }
+      },
+      "comment": "the listener sends its list before it closes"
+    },
+    {
+      "name": "dialer_no_common_protocol",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a3b2f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973652d6d6c6b656d3736382d6866732f302e322e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "NoCommonProtocol"
+        }
+      },
+      "comment": "the listener's list has nothing in common"
+    },
+    {
+      "name": "listener_no_common_protocol",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a392f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652d6d6c6b656d3736382d6866732f302e322e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "NoCommonProtocol"
+        }
+      },
+      "comment": "the dialer's list has nothing in common"
+    },
+    {
+      "name": "dialer_absent",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/noise",
+      "receive": "132f6d756c746973747265616d2f312e302e300a036e610a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": "absent",
+      "comment": "the listener does not know the message",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "0d2f79616d75782f312e302e300a",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a"
+      }
+    },
+    {
+      "name": "listener_absent",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a",
+      "result": "absent",
+      "comment": "the dialer proposes its muxer",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "6d757865722064617461",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a6d757865722064617461"
+      }
+    },
+    {
+      "name": "listener_absent_second_muxer",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a0d2f6d706c65782f362e372e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a",
+      "result": "absent",
+      "comment": "the first proposed muxer is not supported",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a036e610a0d2f79616d75782f312e302e300a",
+        "channel_write": "036e610a0d2f79616d75782f312e302e300a",
+        "channel_read": "0d2f79616d75782f312e302e300a",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f6d706c65782f362e372e300a0d2f79616d75782f312e302e300a"
+      }
+    },
+    {
+      "name": "listener_other_version_then_this",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e322e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a036e610a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": "verified",
+      "comment": "a later version falls back to this one"
+    },
+    {
+      "name": "listener_other_version_then_muxer",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a182f706963722f6e65676f74696174696f6e2f302e322e300a0d2f79616d75782f312e302e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a036e610a",
+      "result": "absent",
+      "comment": "a later version that knows no other one",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a"
+      }
+    },
+    {
+      "name": "listener_version_without_colon",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a182f706963722f6e65676f74696174696f6e2f302e312e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a036e610a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": "verified",
+      "comment": "the version ends with a colon, so this is another version"
+    },
+    {
+      "name": "dialer_other_version",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a2c2f706963722f6e65676f74696174696f6e2f302e322e303a6c697374656e65723a2f746c732f312e302e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Unexpected"
+        }
+      },
+      "comment": "a listener never answers with another version"
+    },
+    {
+      "name": "dialer_gets_its_message_back",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Malformed"
+        }
+      },
+      "comment": "an echo carries the wrong role"
+    },
+    {
+      "name": "dialer_gets_a_malformed_message",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a292f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973652c0a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Malformed"
+        }
+      },
+      "comment": "an empty entry"
+    },
+    {
+      "name": "listener_gets_a_malformed_message",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a272f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f6e6f6973652c0a",
+      "send": "132f6d756c746973747265616d2f312e302e300a",
+      "result": {
+        "error": {
+          "kind": "Malformed"
+        }
+      },
+      "comment": "the listener does not answer"
+    },
+    {
+      "name": "dialer_gets_a_muxer",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Unexpected"
+        }
+      },
+      "comment": "the listener accepts something that was not proposed"
+    },
+    {
+      "name": "dialer_gets_no_header",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "036e610a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Unexpected"
+        }
+      },
+      "comment": "the answer comes without a header"
+    },
+    {
+      "name": "listener_gets_no_header",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "send": "",
+      "result": {
+        "error": {
+          "kind": "Unexpected"
+        }
+      },
+      "comment": "the message comes without a header"
+    },
+    {
+      "name": "dialer_gets_a_bad_frame",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a00",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Unexpected"
+        }
+      },
+      "comment": "an empty frame"
+    },
+    {
+      "name": "listener_gets_a_bad_frame",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a8108",
+      "send": "132f6d756c746973747265616d2f312e302e300a",
+      "result": {
+        "error": {
+          "kind": "Unexpected"
+        }
+      },
+      "comment": "a length above the limit"
+    },
+    {
+      "name": "dialer_connection_ends",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Closed"
+        }
+      },
+      "comment": "the connection ends before the answer"
+    },
+    {
+      "name": "dialer_connection_ends_in_a_frame",
+      "role": "dialer",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f697365",
+      "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
+      "result": {
+        "error": {
+          "kind": "Closed"
+        }
+      },
+      "comment": "the connection ends inside the answer"
+    },
+    {
+      "name": "listener_connection_ends",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "",
+      "send": "",
+      "result": {
+        "error": {
+          "kind": "Closed"
+        }
+      },
+      "comment": "the connection ends before the header"
+    },
+    {
+      "name": "listener_connection_ends_in_a_length",
+      "role": "listener",
+      "protocols": [
+        "/tls/1.0.0",
+        "/noise"
+      ],
+      "ran": "/tls/1.0.0",
+      "receive": "132f6d756c746973747265616d2f312e302e300a80",
+      "send": "132f6d756c746973747265616d2f312e302e300a",
+      "result": {
+        "error": {
+          "kind": "Closed"
+        }
+      },
+      "comment": "the connection ends inside a length"
+    }
+  ]
+}
