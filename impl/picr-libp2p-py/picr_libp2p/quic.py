@@ -37,7 +37,7 @@ import weakref
 from typing import Any, Optional
 
 from picr import Outcome, Verdict
-from picr._validation import require_bool
+from picr._validation import require_bool, require_u64
 
 from ._cleanup import close_best_effort
 from .guard import DowngradeGuard
@@ -417,102 +417,117 @@ async def enforce_connection(
     capture_at_handshake = _capture_participated(connection)
     log_observation = False
 
+    sampled = None
     try:
         # The synchronous cache-and-observe section is serialized. A
         # connection object is keyed by identity, not by any __eq__ it
-        # defines, and each cached result is a private snapshot.
-        with _observed_lock:
-            guard_memos = _observed_outcomes.get(connection)
-            cached = guard_memos.get(guard) if guard_memos is not None else None
+        # defines, and each cached result is a private snapshot. A fresh
+        # observation needs a clock sample, but the host clock is a
+        # callback and must not run while this lock is held. On a cache
+        # miss, release the lock, sample, and re-check the cache before
+        # observing so concurrent duplicate enforcement still observes once.
+        while True:
+            with _observed_lock:
+                guard_memos = _observed_outcomes.get(connection)
+                cached = (
+                    guard_memos.get(guard) if guard_memos is not None else None
+                )
 
-            if cached is not None:
-                peer_str = cached.peer_id
-                if require_group_capture and not cached.strict:
-                    if (
-                        cached.capture_at_handshake
-                        and cached.tls_group is not None
-                    ):
-                        # A recorded group is judged the same way in both
-                        # modes; only the strictness watermark changes.
-                        cached.strict = True
-                    elif not cached.capture_at_handshake:
+                if cached is not None:
+                    peer_str = cached.peer_id
+                    if require_group_capture and not cached.strict:
+                        if (
+                            cached.capture_at_handshake
+                            and cached.tls_group is not None
+                        ):
+                            # A recorded group is judged the same way in both
+                            # modes; only the strictness watermark changes.
+                            cached.strict = True
+                        elif not cached.capture_at_handshake:
+                            logger.warning(
+                                "refusing QUIC session with %s: group capture "
+                                "unavailable and require_group_capture is set",
+                                peer_str,
+                            )
+                            corrected = guard._unobservable_refusal(
+                                cached.peer_id,
+                                cached.authenticated,
+                                now=cached.time,
+                                superseded=cached.outcome,
+                            )
+                            cached.replace_outcome(corrected, strict=True)
+                            log_observation = True
+                        else:
+                            corrected = guard._observe_handshake_common(
+                                cached.peer_id,
+                                cached.protocol_id,
+                                cached.authenticated,
+                                False,
+                                now=cached.time,
+                                tls_group=cached.tls_group,
+                                group_capture=True,
+                                superseded=cached.outcome,
+                            )
+                            cached.replace_outcome(corrected, strict=True)
+                            log_observation = True
+                    outcome = _copy_outcome(cached.outcome)
+                    break
+
+                if sampled is not None:
+                    if require_group_capture and not capture_at_handshake:
                         logger.warning(
                             "refusing QUIC session with %s: group capture "
                             "unavailable and require_group_capture is set",
                             peer_str,
                         )
-                        corrected = guard._unobservable_refusal(
-                            cached.peer_id,
-                            cached.authenticated,
-                            now=cached.time,
-                            superseded=cached.outcome,
+                        fresh = guard._unobservable_refusal(
+                            peer_str, authenticated, now=sampled
                         )
-                        cached.replace_outcome(corrected, strict=True)
-                        log_observation = True
                     else:
-                        corrected = guard._observe_handshake_common(
-                            cached.peer_id,
-                            cached.protocol_id,
-                            cached.authenticated,
-                            False,
-                            now=cached.time,
-                            tls_group=cached.tls_group,
-                            group_capture=True,
-                            superseded=cached.outcome,
-                        )
-                        cached.replace_outcome(corrected, strict=True)
-                        log_observation = True
-                outcome = _copy_outcome(cached.outcome)
-            else:
-                if require_group_capture and not capture_at_handshake:
-                    logger.warning(
-                        "refusing QUIC session with %s: group capture "
-                        "unavailable and require_group_capture is set",
-                        peer_str,
-                    )
-                    fresh = guard._unobservable_refusal(
-                        peer_str, authenticated
-                    )
-                else:
-                    if (
-                        capture_at_handshake
-                        and not require_group_capture
-                        and group is None
-                    ):
-                        logger.warning(
-                            "QUIC session with %s recorded no TLS group "
-                            "although the capture is installed; judged "
-                            "unobservable (set require_group_capture=True "
-                            "to fail closed)",
+                        if (
+                            capture_at_handshake
+                            and not require_group_capture
+                            and group is None
+                        ):
+                            logger.warning(
+                                "QUIC session with %s recorded no TLS group "
+                                "although the capture is installed; judged "
+                                "unobservable (set require_group_capture=True "
+                                "to fail closed)",
+                                peer_str,
+                            )
+                        fresh = guard.after_handshake(
                             peer_str,
+                            protocol_id,
+                            authenticated,
+                            False,
+                            now=sampled,
+                            tls_group=group,
+                            group_capture=(
+                                capture_at_handshake and require_group_capture
+                            ),
                         )
-                    fresh = guard.after_handshake(
-                        peer_str,
-                        protocol_id,
-                        authenticated,
-                        False,
+                    log_observation = True
+                    memo = _CachedObservation(
+                        peer_id=peer_str,
+                        protocol_id=protocol_id,
+                        authenticated=authenticated,
                         tls_group=group,
-                        group_capture=(
-                            capture_at_handshake and require_group_capture
-                        ),
+                        capture_at_handshake=capture_at_handshake,
+                        strict=require_group_capture,
+                        outcome=fresh,
                     )
-                log_observation = True
-                memo = _CachedObservation(
-                    peer_id=peer_str,
-                    protocol_id=protocol_id,
-                    authenticated=authenticated,
-                    tls_group=group,
-                    capture_at_handshake=capture_at_handshake,
-                    strict=require_group_capture,
-                    outcome=fresh,
-                )
-                if guard_memos is None:
-                    guard_memos = _IdentityWeakKeyDict()
-                    if not _observed_outcomes.set(connection, guard_memos):
-                        guard_memos = None
-                if guard_memos is not None:
-                    guard_memos.set(guard, memo)
-                outcome = _copy_outcome(fresh)
+                    if guard_memos is None:
+                        guard_memos = _IdentityWeakKeyDict()
+                        if not _observed_outcomes.set(connection, guard_memos):
+                            guard_memos = None
+                    if guard_memos is not None:
+                        guard_memos.set(guard, memo)
+                    outcome = _copy_outcome(fresh)
+                    break
+
+            sampled = guard._clock()
+            require_u64("time", sampled)
     except BaseException:
         await close_connection(connection)
         raise
