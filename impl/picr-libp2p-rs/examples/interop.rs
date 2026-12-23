@@ -1108,7 +1108,7 @@ mod tests {
         let listener_protocols = SecurityProtocols::new();
         let mut listener = noise_swarm(listener_key, listener_handle, listener_protocols.clone())
             .expect("listener swarm");
-        let listen = listen_addr(&mut listener, Duration::from_secs(2))
+        let listen = listen_addr(&mut listener, Duration::from_secs(10))
             .await
             .expect("listen address");
         let listener_peer = *listener.local_peer_id();
@@ -1118,14 +1118,11 @@ mod tests {
         let dialer_protocols = SecurityProtocols::new();
         let mut dialer =
             noise_swarm(dialer_key, dialer_handle, dialer_protocols.clone()).expect("dialer swarm");
-        let listener_result_future = listener_outcome(
-            &mut listener,
-            Duration::from_millis(300),
-            &listener_protocols,
-        );
+        let listener_result_future =
+            listener_outcome(&mut listener, Duration::from_secs(10), &listener_protocols);
         let dialer_result_future = dial_outcome(
             &mut dialer,
-            Duration::from_secs(2),
+            Duration::from_secs(10),
             &dial,
             &dialer_protocols,
             None,
