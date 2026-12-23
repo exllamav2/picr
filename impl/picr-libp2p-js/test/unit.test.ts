@@ -297,6 +297,25 @@ test("pinned peer, outbound TLS with a throwing group getter: refused, not accep
   assert.equal(guard.pin(peer)?.level, 3);
 });
 
+test("dial queries match beforeDial", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const hybrid = fakePeer("hybrid");
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(hybrid));
+  const bound = fakePeer("bound");
+  const pin: Pin = { level: 0, binding: true, lastRefreshed: 1_000n, lastSuite: GROUP.X25519 };
+  assert.equal(guard.restorePin(bound, pin), true);
+
+  for (const [peer, requiredPqLevel, bindingExpected] of [
+    [fakePeer("unknown"), 0, false],
+    [hybrid, 3, false],
+    [bound, 0, true],
+  ] as const) {
+    assert.equal(guard.requiredPqLevel(peer), requiredPqLevel);
+    assert.equal(guard.bindingExpected(peer), bindingExpected);
+    assert.deepStrictEqual(guard.beforeDial(peer), { requiredPqLevel, bindingExpected });
+  }
+});
+
 test("pinned peer, inbound TLS without group, default policy: accepted", () => {
   let now = 1_000n;
   const guard = new Guard(defaultPinPolicy(), { clock: () => now });

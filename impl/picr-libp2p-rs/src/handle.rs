@@ -678,6 +678,33 @@ mod tests {
     }
 
     #[test]
+    fn dial_queries_match_before_dial() {
+        let handle = handle(PinPolicy::default());
+        let evidence = NoEvidence;
+        let unknown = PeerId::random();
+        let hybrid = PeerId::random();
+        handle.observe(&hybrid, HYBRID_NOISE, &evidence);
+        let bound = PeerId::random();
+        assert!(handle.restore_pin(
+            bound,
+            Pin {
+                level: 0,
+                binding: true,
+                last_refreshed: T0,
+                last_suite: Some(group::X25519),
+            }
+        ));
+
+        for (peer, level, binding) in [(unknown, 0, false), (hybrid, 3, false), (bound, 0, true)] {
+            assert_eq!(handle.required_pq_level(&peer), level);
+            assert_eq!(handle.binding_expected(&peer), binding);
+            let advice = handle.before_dial(&peer);
+            assert_eq!(advice.required_pq_level, level);
+            assert_eq!(advice.binding_expected, binding);
+        }
+    }
+
+    #[test]
     fn pin_export_restore_round_trip() {
         let original = handle(PinPolicy::default());
         let peer = PeerId::random();
