@@ -705,6 +705,36 @@ mod tests {
     }
 
     #[test]
+    fn reset_forgets_the_pin_and_queues_its_event() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        assert!(handle.reset(&peer).is_none());
+        handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        handle
+            .set_static_pin(peer, 1)
+            .expect("level 1 is a valid static pin");
+        handle.drain_events();
+
+        let event = handle.reset(&peer).expect("the pin existed");
+        assert_eq!(event.peer, peer);
+        assert_eq!(event.time, T0);
+        assert_eq!(
+            event.kind,
+            EventKind::Reset {
+                level: 3,
+                binding: false
+            }
+        );
+        assert_eq!(handle.drain_events(), vec![event]);
+        assert!(handle.pin(&peer).is_none());
+        assert_eq!(
+            handle.required_pq_level(&peer),
+            1,
+            "the static pin survives a reset"
+        );
+    }
+
+    #[test]
     fn pin_export_restore_round_trip() {
         let original = handle(PinPolicy::default());
         let peer = PeerId::random();
