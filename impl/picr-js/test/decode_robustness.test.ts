@@ -59,15 +59,9 @@ test("random decode inputs only produce offer errors and accepted inputs round t
       }
     }
 
+    let offer: ReturnType<typeof decodeOffer>;
     try {
-      const offer = decodeOffer(bytes);
-      accepted++;
-      const roundTrip = encodeOffer(offer);
-      assert.equal(
-        bytesEqual(roundTrip, bytes),
-        true,
-        `case ${index}: accepted input did not round trip: ${bytesToHex(bytes)}`,
-      );
+      offer = decodeOffer(bytes);
     } catch (error) {
       const errorName = error instanceof Error ? error.constructor.name : typeof error;
       assert.ok(
@@ -75,7 +69,15 @@ test("random decode inputs only produce offer errors and accepted inputs round t
         `case ${index}: decode threw ${errorName}, not an OfferError`,
       );
       rejected++;
+      continue;
     }
+    // Outside the try: an error while re-encoding is a failure, not a rejection.
+    accepted++;
+    assert.equal(
+      bytesEqual(encodeOffer(offer), bytes),
+      true,
+      `case ${index}: accepted input did not round trip: ${bytesToHex(bytes)}`,
+    );
   }
   assert.notEqual(accepted, 0, "random decode test accepted zero inputs");
   assert.notEqual(rejected, 0, "random decode test rejected zero inputs");

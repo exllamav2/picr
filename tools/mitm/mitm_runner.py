@@ -135,7 +135,7 @@ def helper_command(
     on_weakened=None,
 ):
     command = interop.command_for(
-        binary,
+        [binary],
         role,
         mode,
         key_file,

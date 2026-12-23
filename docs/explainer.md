@@ -12,7 +12,7 @@ libp2p picks its security protocol with multistream-select, in
 plaintext, before the handshake starts. The dialer proposes protocol
 ids one at a time, in its order of preference, and the listener
 answers `na` ("not available") until it accepts one. Only then does
-the authenticated handshake run. Today a dialer might propose
+the authenticated handshake run. A dialer implementing the draft could propose
 `/noise-mlkem768-hfs/0.1.0` (the draft post quantum Noise in PR 727)
 before plain `/noise`. An active man in the middle can answer `na` to
 the hybrid proposal on the listener's behalf. Both sides then fall
@@ -72,8 +72,8 @@ sequenceDiagram
     Note over A,B: with PICR: offers bound into the Noise transcript
     A->>B: Noise msg 1
     B->>A: msg 2 + responder offer (authenticated)
-    A->>B: msg 3 + initiator offer (authenticated)
     A->>A: verify_binding_as(Initiator, own offer, peer offer, actual)
+    A->>B: only on success, msg 3 + initiator offer (authenticated)
     B->>B: verify_binding_as(Responder, own offer, peer offer, actual)
     alt offers match what ran
         A->>B: application data
@@ -98,16 +98,17 @@ remembers two things that drive decisions, plus two bookkeeping fields.
   handshake, including one on a classical suite. A peer that once
   bound its offer and later shows up without it is the stripped
   extension case.
-- `last_refreshed`: when a session last met the pin's level. It only
+- `last_refreshed`: when accepted evidence last met or exceeded the level. It only
   moves forward.
 - `last_suite`: the suite of the session that last created or
   refreshed the pin. This is audit data, not a security fact.
 
 In Rust each completed session is typed evidence:
 `Session::bound(time, binding)` when the binding check passed,
-`Session::unbound(time, suite)` when it did not, or
+`Session::unbound(time, suite)` for an allowed handshake without a binding, or
 `Session::unobservable(time)` when the transport class cannot report
-what ran at all. `PinStore::observe` receives the peer identity in an
+what ran at all. A failed verification aborts before observation.
+`PinStore::observe` receives the peer identity in an
 `AuthenticatedPeer` token produced after transport authentication.
 `observe_unauthenticated` handles the remaining sessions, which read and
 write no per peer state. An unobservable session still counts as level 0
@@ -147,7 +148,8 @@ itself cannot settle lower.
 
 Pins are not forever. `max_age` (180 days by default) expires a pin
 that has not been refreshed. Expiry is lazy: the record is deleted the
-next time the peer is seen, or by a capacity purge.
+next time an authenticated, observable session is accepted for that
+peer, or by a capacity purge. Refusal leaves the record intact.
 `reset` is the audited per peer forget. `iter` and `restore` support
 persistence if protection should survive a restart.
 
@@ -159,11 +161,10 @@ This is early research, and the honest limits matter.
   connection since the beginning is indistinguishable from a weak
   peer. This is the HSTS preload problem; static pins are the answer
   for peers that matter.
-- **No upstream libp2p integration or offer carriage yet.** `picr-core`
-  is pure logic: no cryptography, no I/O, no sockets. It answers `verify`
-  and `observe`; the host transport does the rest. Prototype guards exist
-  for the four libp2p stacks below, but no stack carries PICR offers yet,
-  so they cannot produce a verified binding.
+- **Offer carriage is experimental.** Stock libp2p sessions carry no
+  PICR offer. Go's opt-in `BindNoiseConstructor` verifies offers inside
+  Noise. Rust provides a compatible codec without a transport hook.
+  Neither binds the earlier choice between TLS and Noise.
 - **No outside review yet.** The design went through several rounds
   of adversarial review (see note 011), but nothing independent has
   looked at it, there is no formal verification, and the design may
@@ -179,7 +180,7 @@ This is early research, and the honest limits matter.
 - **Decay is not prevented.** An attacker who keeps strong evidence from
   completing for `max_age` (180 days by default) lets the pin expire.
   After expiry, an unbound session below the old level is logged as
-  `PostExpiryBelowPrior` but is not refused.
+  `PostExpiryBelowPrior` if the stale record is still present. Other policy checks can still refuse.
 - **Identity is not post quantum.** libp2p peer IDs are classical
   signatures today. PICR protects key exchange against harvest now,
   decrypt later; it does not make identity post quantum.
@@ -205,9 +206,8 @@ the legacy path produces `SuiteWeakened` and `BindingLost` under an
 explicit log-only measurement posture; the same attack refused by the
 default `Action::Refuse` posture; a dialer putting
 `required_pq_level` into `min_pq_level` so the handshake itself
-aborts; a faulty peer whose bound offer names a different suite than
-it offers, which `verify` catches; bit flips and malformed offers dying
-in the transport or `Offer::decode`; a wrong static key producing
+aborts; a bit flip rejected by Noise; a faulty peer whose offer disagrees
+with the negotiated suite; a malformed offer rejected by `Offer::decode`; a wrong static key producing
 `Unauthenticated`; and
 a bound classical run that still pins `binding`, so a later legacy
 session reports `BindingLost`.

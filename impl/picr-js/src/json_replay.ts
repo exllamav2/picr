@@ -255,34 +255,13 @@ class JsonParser {
     } else {
       this.#fail("bad number");
     }
-    let integer = true;
-    if (this.#text[this.#pos] === ".") {
-      integer = false;
-      this.#pos++;
-      if (!(this.#text[this.#pos] >= "0" && this.#text[this.#pos] <= "9")) {
-        this.#fail("bad fraction");
-      }
-      while (this.#text[this.#pos] >= "0" && this.#text[this.#pos] <= "9") {
-        this.#pos++;
-      }
-    }
-    if (this.#text[this.#pos] === "e" || this.#text[this.#pos] === "E") {
-      integer = false;
-      this.#pos++;
-      if (this.#text[this.#pos] === "+" || this.#text[this.#pos] === "-") {
-        this.#pos++;
-      }
-      if (!(this.#text[this.#pos] >= "0" && this.#text[this.#pos] <= "9")) {
-        this.#fail("bad exponent");
-      }
-      while (this.#text[this.#pos] >= "0" && this.#text[this.#pos] <= "9") {
-        this.#pos++;
-      }
+    // Vector and trace fields are integers. A decimal or exponent parsed
+    // through Number can round to a different, apparently valid u64.
+    const suffix = this.#text[this.#pos];
+    if (suffix === "." || suffix === "e" || suffix === "E") {
+      this.#fail("expected an integer token");
     }
     const text = this.#text.slice(start, this.#pos);
-    if (!integer) {
-      return Number(text);
-    }
     const exact = BigInt(text);
     if (exact <= MAX_SAFE_BIGINT && exact >= MIN_SAFE_BIGINT) {
       return Number(exact);

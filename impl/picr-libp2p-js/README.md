@@ -14,7 +14,7 @@ The package uses `impl/picr-js` through the relative `file:../picr-js`
 dependency. That keeps local `npm ci` reproducible before `picr-js` is
 published; it is not publishable dependency wiring and must be rewritten
 to the registry version as part of any actual npm publication. The
-package uses erasable TypeScript syntax only, so Node 26 runs the `.ts`
+package uses erasable TypeScript syntax only, so Node 26.5.0 or newer runs the `.ts`
 files directly with type stripping. There is no build step.
 
 ## What it does
@@ -61,7 +61,7 @@ The default protocol mapping is:
 Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
 is the id named by the spec draft. The 0.2.0 and 0.3.0 implementation
 draft ids are unknown until the draft and id settle. Released
-`@libp2p/noise` 17.0.12 implements only classical X25519 Noise. Plain
+`@libp2p/noise` 17.0.13 implements only classical X25519 Noise. Plain
 `/noise` really is level 0 evidence and, because it is unbound, cannot
 create a learned pin.
 
@@ -73,6 +73,10 @@ must map to the same suite in production, and unlisted names map to null
 rather than failing the handshake by themselves.
 
 ## Use
+
+Run `npm ci --ignore-scripts` in `impl/picr-libp2p-js`. Save the first
+block there as `host.ts` and run `node host.ts`. This starts a loopback
+listener. Call `await node.stop()` when finished.
 
 Install one wrapped factory per security arm. Both factories can share
 one guard and therefore one pin store. Put TLS first when local policy
@@ -103,7 +107,8 @@ const node = await createLibp2p({
 });
 ```
 
-Before dialing, query the same guard:
+Before dialing, set `remotePeerId` to the destination peer ID and
+query the same guard:
 
 ```ts
 const advice = guard.beforeDial(remotePeerId);
@@ -142,8 +147,7 @@ private implementation detail, not a stable upstream API.
 The reader first feature-detects `socket.getNegotiatedGroup()`. When the
 method returns a string, that name is mapped to the IANA codepoint. When
 it returns a number, a value in 0..0xffff is the codepoint itself; any
-other number is an unknown suite (`null`, level 0). When the method is
-absent, the reader falls back to `socket.getEphemeralKeyInfo()`: a string
+other number is an unknown suite (`null`, level 0). If the method is absent, throws, or returns null or undefined, the reader falls back to `socket.getEphemeralKeyInfo()`: a string
 `name` is mapped to the IANA codepoint, and `{ type: "DH", size }` maps to
 the RFC 7919 finite-field codepoint for that size. The name mapping covers
 the names observed on Node 26, including `X25519MLKEM768` to `0x11ec`,
@@ -231,6 +235,14 @@ event must continuously drain the queue and choose a capacity that
 absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
+`guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
+`refused` session counts, one counter per finding kind, and
+`transportUnobserved`. Mutating the copy does not mutate the guard. Finding
+counters count finding events, so one session can increase several fields.
+Stats are independent of the bounded audit queue: they are never dropped
+with audit events and never change verdicts. They are aggregate
+observability, not a replacement for the detailed audit trail.
+
 ## What it cannot see or do
 
 These are protocol and upstream API limits, not implementation choices
@@ -247,7 +259,7 @@ therefore always reports `bindingVerified: false`.
 Consequences:
 
 - No session observed by this wrapper can set the binding latch. Unless
-  the host restores a binding pin written by some future implementation,
+  the host restores a binding pin from another integration,
   `bindingExpected` remains false and `BindingLost` cannot occur.
 - An attacker who strips only a future binding extension is
   indistinguishable from the current honest network.
@@ -345,9 +357,7 @@ event.
 ## Exact versions
 
 Research note 015 read js-libp2p `main` at commit
-`10bcfec23330f7ff2aaf92dbf1b137f4924ceab5`. The direct packages here are
-pinned to the versions named in that note where the note named them, and
-to the current compatible releases for the TCP transport and yamux muxer:
+`10bcfec23330f7ff2aaf92dbf1b137f4924ceab5`. The versions below come from this checkout.
 
 | Package or runtime | Version |
 |---|---|
@@ -355,18 +365,20 @@ to the current compatible releases for the TCP transport and yamux muxer:
 | OpenSSL used by that Node runtime | 4.1.1 |
 | `libp2p` | 3.5.6 |
 | `@libp2p/interface` | 3.4.0 |
-| `@libp2p/noise` | 17.0.12 |
+| `@libp2p/noise` | 17.0.13 |
 | `@libp2p/tls` | 3.1.17 |
-| `@libp2p/tcp` | 11.0.34 |
-| `@libp2p/yamux` | 8.0.12 |
+| `@libp2p/tcp` | 11.0.35 |
+| `@libp2p/yamux` | 8.0.13 |
 | `@libp2p/crypto` | 5.2.1 |
 | `@multiformats/multiaddr` | 13.0.3 |
+| `typescript` | 7.0.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
 and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
-`@libp2p/yamux`, `@libp2p/crypto`, and `@multiformats/multiaddr` are
-dev dependencies used by the integration tests.
+`@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
+the integration tests. The development dependency `typescript` runs the
+CI type check.
 
 Important exact versions in the committed `package-lock.json` include
 `@libp2p/multistream-select` 7.0.34, `@libp2p/utils` 7.4.7,

@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/picr-mitm-build.XXXXXX")
 GO_BIN="$BUILD_DIR/picr-interop-go"
 CARGO_MESSAGES="$BUILD_DIR/cargo-messages.jsonl"
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/picr-mitm-target}
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/impl/picr-libp2p-rs/target/interop}
 CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
 RUNS=${PICR_MITM_RUNS:-20}
 OUT_DIR=${PICR_MITM_OUT_DIR:-$ROOT/tools/mitm/out}

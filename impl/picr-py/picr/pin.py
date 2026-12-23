@@ -30,8 +30,8 @@ keys by (peer, transport).
 
 Host obligations (spec v0.2 section 7.6):
 
-* Serialize calls for the same peer. The store is not internally
-  synchronized.
+* Serialize all calls on one store. A capacity purge can remove
+  records for other peers, so per-peer locks are insufficient.
 * Supply a clock that does not go backwards, including across restarts.
   Backwards time is treated as no time passing.
 * Persist pins (see PinStore.iter and PinStore.restore) if protection
@@ -102,9 +102,13 @@ class ConfigIntegerOutOfRange(ConfigError, ValueError):
     def __init__(
         self, field: str, value: int, maximum: int, type_name: str
     ) -> None:
+        # Decimal conversion of an unbounded integer can raise ValueError
+        # before the caller receives the typed configuration error.
+        bits = int.bit_length(value)
+        detail = int.__repr__(value) if bits <= 128 else f"a {bits}-bit integer"
         super().__init__(
             f"{field} must be in the {type_name} range 0 to {maximum}, "
-            f"got {value}"
+            f"got {detail}"
         )
         self.field = field
         self.value = value
@@ -117,7 +121,7 @@ class InvalidActionType(ConfigError, TypeError):
 
     def __init__(self, field: str, value: object) -> None:
         super().__init__(
-            f"{field} must be an Action member, got {value!r}"
+            f"{field} must be an Action member, got {type(value).__name__}"
         )
         self.field = field
         self.value = value
@@ -452,9 +456,16 @@ def _flag(
     )
 
 
+class _PinRecords(Dict[K, Pin]):
+    """Keep the purge bound with the records shared by shallow copies."""
+
+    no_stale_before: Time = U64_MAX
+
+
 class PinStore(Generic[K]):
     """Per-peer learned-floor store. K is whatever identity the
-    transport authenticates (in libp2p, the peer ID)."""
+    transport authenticates (in libp2p, the peer ID). Shallow copies
+    share state and must use the same lock."""
 
     def __init__(self, policy: PinPolicy) -> None:
         if not isinstance(policy, PinPolicy):
@@ -464,9 +475,8 @@ class PinStore(Generic[K]):
         copied = replace(policy)
         copied.validate()
         self._policy = copied
-        self._pins: Dict[K, Pin] = {}
+        self._pins = _PinRecords[K]()
         self._static_pins: Dict[K, int] = {}
-        self._no_stale_before = U64_MAX
 
     def policy(self) -> PinPolicy:
         return replace(self._policy)
@@ -489,6 +499,10 @@ class PinStore(Generic[K]):
         """Process one completed handshake. Call before any application
         data is sent or accepted, and close the connection on
         Verdict.Refuse."""
+        # Use one validated snapshot even if the caller still holds a
+        # reference to the dataclass field dictionary.
+        s = Session(s.time, s.identity_authenticated, s.suite,
+                    s.binding_verified, s.unobservable)
         now = s.time
         out = Outcome(verdict=Verdict.Accept, events=[])
         known = reg.pq_level(s.suite) if s.suite is not None else None
@@ -535,8 +549,8 @@ class PinStore(Generic[K]):
 
         # Lazy expiry. A stale record is treated as absent for every
         # check below, and deleted only if this session is accepted, so
-        # a refused session changes nothing (rule 5 takes precedence
-        # over rule 6).
+        # a refused session changes nothing (rule 4 takes precedence
+        # over rule 5).
         record = self._pins.get(peer)
         stale = record is not None and _is_stale(self._policy, record, now)
         if record is not None:
@@ -612,8 +626,8 @@ class PinStore(Generic[K]):
                 last_refreshed=now,
                 last_suite=s.suite,
             )
-            self._no_stale_before = min(
-                self._no_stale_before, _stale_at(self._policy, fresh)
+            self._pins.no_stale_before = min(
+                self._pins.no_stale_before, _stale_at(self._policy, fresh)
             )
             self._pins[peer] = fresh
 
@@ -643,7 +657,7 @@ class PinStore(Generic[K]):
     def _purge(self, now: Time, events: List[AuditEvent[K]]) -> int:
         """Remove every stale record. Returns how many were removed.
 
-        _no_stale_before is a lower bound on the earliest time any
+        no_stale_before is a lower bound on the earliest time any
         record can be stale, so the scan is skipped while now is below
         it. The bound is conservative: inserts and restores only lower
         it, and refreshes and removals (resets, purges, records replaced
@@ -651,7 +665,7 @@ class PinStore(Generic[K]):
         it. It may therefore cause a scan that finds nothing, but must
         never skip a scan that would find a stale record.
         """
-        if now < self._no_stale_before:
+        if now < self._pins.no_stale_before:
             return 0
         stale: List[Tuple[K, Pin]] = []
         next_stale = U64_MAX
@@ -667,7 +681,7 @@ class PinStore(Generic[K]):
                 )
             )
             del self._pins[peer]
-        self._no_stale_before = next_stale
+        self._pins.no_stale_before = next_stale
         return len(stale)
 
     def reset(self, peer: K, now: Time) -> Optional[AuditEvent[K]]:
@@ -687,7 +701,7 @@ class PinStore(Generic[K]):
         p = self._pins.get(peer)
         if p is None or _is_stale(self._policy, p, now):
             return None
-        return p
+        return replace(p)
 
     def required_pq_level(self, peer: K, now: Time) -> int:
         """For the dialer, before connecting: the lowest PQ level this
@@ -716,7 +730,7 @@ class PinStore(Generic[K]):
 
     def iter(self) -> Iterator[Tuple[K, Pin]]:
         """All records, for persistence."""
-        return iter(self._pins.items())
+        return ((peer, replace(pin)) for peer, pin in self._pins.items())
 
     def restore(self, peer: K, pin: Pin, now: Time) -> bool:
         """Load a persisted record. Refuses a record observe() could
@@ -726,6 +740,8 @@ class PinStore(Generic[K]):
         it reads from: anyone who can write it can lower pins."""
         if not isinstance(pin, Pin):
             raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
+        # Frozen dataclasses can still share a mutable __dict__.
+        pin = Pin(pin.level, pin.binding, pin.last_refreshed, pin.last_suite)
         require_u8("pin.level", pin.level)
         require_bool("pin.binding", pin.binding)
         require_u64("pin.last_refreshed", pin.last_refreshed)
@@ -744,8 +760,8 @@ class PinStore(Generic[K]):
             and len(self._pins) >= self._policy.capacity
         ):
             return False
-        self._no_stale_before = min(
-            self._no_stale_before, _stale_at(self._policy, pin)
+        self._pins.no_stale_before = min(
+            self._pins.no_stale_before, _stale_at(self._policy, pin)
         )
         self._pins[peer] = pin
         return True

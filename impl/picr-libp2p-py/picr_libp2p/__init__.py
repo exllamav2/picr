@@ -17,6 +17,7 @@ from .guard import (
     DEFAULT_PROTOCOL_SUITES,
     DialAdvice,
     DowngradeGuard,
+    GuardStats,
 )
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "DialAdvice",
     "DowngradeGuard",
     "DowngradeRefused",
+    "GuardStats",
     "GuardedUpgrader",
     "OfferVerificationFailed",
     "install",

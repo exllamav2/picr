@@ -184,6 +184,43 @@
       "name": "D16_duplicate_suite_nonadjacent",
       "hex": "0002000311ec001d11ec",
       "error": { "kind": "DuplicateSuite", "suite": "0x11ec" }
+    },
+    {
+      "name": "D17_oversize_precedes_version",
+      "hex": "00010041",
+      "error": {
+        "kind": "TooManySuites",
+        "count": 65
+      }
+    },
+    {
+      "name": "D18_short_body_precedes_version",
+      "hex": "00010001",
+      "error": {
+        "kind": "Truncated"
+      }
+    },
+    {
+      "name": "D19_trailing_precedes_version",
+      "hex": "00010001001dff",
+      "error": {
+        "kind": "TrailingBytes"
+      }
+    },
+    {
+      "name": "D20_trailing_precedes_empty",
+      "hex": "00020000ff",
+      "error": {
+        "kind": "TrailingBytes"
+      }
+    },
+    {
+      "name": "D21_first_repeated_id_in_order",
+      "hex": "0002000411ec001d001d11ec",
+      "error": {
+        "kind": "DuplicateSuite",
+        "suite": "0x001d"
+      }
     }
   ]
 }

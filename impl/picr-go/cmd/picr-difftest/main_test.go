@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
@@ -68,5 +71,82 @@ func TestEventJSONTransportUnobserved(t *testing.T) {
 	}
 	if out["suite"] != nil {
 		t.Fatalf("suite = %v, want nil", out["suite"])
+	}
+}
+
+const replaySchemaControlTrace = `{
+  "registry": [{"id":"0x0202","pq_level":3,"hybrid":true}],
+  "cases": [{
+    "name":"schema-control",
+    "policy":{
+      "global_min_pq_level":0,
+      "on_weakened":"Log",
+      "on_binding_lost":"Log",
+      "on_unknown_suite":"Log",
+      "max_age":100,
+      "capacity":10
+    },
+    "static_pins":{"peer-a":3},
+    "steps":[]
+  }],
+  "nego": {
+    "expected": [{
+      "name":"expected-control",
+      "initiator":{"min_pq_level":0,"suites":["0x0202"]},
+      "responder":{"min_pq_level":0,"suites":["0x0202"]},
+      "result":{"ok":"0x0202"}
+    }],
+    "verify": [{
+      "name":"verify-control",
+      "initiator":{"min_pq_level":0,"suites":["0x0202"]},
+      "responder":{"min_pq_level":0,"suites":["0x0202"]},
+      "actual":"0x0202",
+      "result":{"ok":"0x0202"}
+    }]
+  },
+  "decode": [{
+    "hex":"000200010202",
+    "result":{"version":2,"min_pq_level":0,"suites":["0x0202"]}
+  }]
+}`
+
+func runReplaySchemaTrace(t *testing.T, raw string) error {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "trace.json")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := replay(path)
+	return err
+}
+
+func TestReplayRejectsNullStaticPinLevel(t *testing.T) {
+	if err := runReplaySchemaTrace(t, replaySchemaControlTrace); err != nil {
+		t.Fatalf("control trace rejected: %v", err)
+	}
+	malformed := strings.Replace(replaySchemaControlTrace, `"static_pins":{"peer-a":3}`, `"static_pins":{"peer-a":null}`, 1)
+	if err := runReplaySchemaTrace(t, malformed); err == nil {
+		t.Fatal("replay accepted a null static pin level")
+	}
+}
+
+func TestReplayRejectsCaseVariantFieldNames(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		old  string
+		new  string
+	}{
+		{"policy floor", `"global_min_pq_level"`, `"GLOBAL_MIN_PQ_LEVEL"`},
+		{"static pins", `"static_pins"`, `"STATIC_PINS"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			malformed := strings.Replace(replaySchemaControlTrace, testCase.old, testCase.new, 1)
+			if malformed == replaySchemaControlTrace {
+				t.Fatal("test fixture did not contain the field name")
+			}
+			if err := runReplaySchemaTrace(t, malformed); err == nil {
+				t.Fatalf("replay accepted case-variant field %s", testCase.new)
+			}
+		})
 	}
 }

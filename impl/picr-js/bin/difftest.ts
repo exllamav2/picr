@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import process from "node:process";
 
@@ -271,14 +272,16 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
       actual = { pins: exportPinsJson(store) };
     } else if (op === "export_restore") {
       const now = asU64(step.time, `${context} time`);
-      const exported = exportPinsJson(store);
+      const exported: { [key: string]: JsonValue } = Object.create(null);
       const migrated = new PinStore(makePolicy(pinCase.policy));
       for (const [peer, level] of Object.entries(staticPins)) {
         migrated.setStaticPin(peer, asNumber(level, `static pin for ${peer}`));
       }
 
       const restore: JsonValue[] = [];
-      for (const peer of Object.keys(exported).sort()) {
+      // Preserve the export order, including numeric and non-BMP peer names.
+      for (const [peer, pin] of store.export()) {
+        exported[peer] = pinToJson(pin);
         restore.push({
           peer,
           ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`), now),
@@ -345,22 +348,21 @@ function replayNegoCase(value: JsonValue, verifyMode: boolean, registry: SuiteRe
 function replayDecodeCase(index: number, value: JsonValue): void {
   const input = asObject(value, `decode case ${index}`);
   const bytes = hexToBytes(asString(input.hex, `decode case ${index} hex`));
-  let actual: JsonValue;
+  let offer: Offer;
   try {
-    const offer = decodeOffer(bytes);
-    actual = {
-      version: offer.picrVersion,
-      min_pq_level: offer.minPqLevel,
-      suites: offer.suites.map((suite) => suiteHex(suite)),
-    };
-    const roundTrip = encodeOffer(offer);
-    if (roundTrip.length !== bytes.length || !roundTrip.every((byte, offset) => byte === bytes[offset])) {
-      throw new Error(`decode case ${index}: accepted input does not round trip`);
-    }
+    offer = decodeOffer(bytes);
   } catch (error) {
-    actual = offerErrorToJson(error);
+    compareStep(input.result, offerErrorToJson(error), `decode case ${index}`);
+    return;
   }
-  compareStep(input.result, actual, `decode case ${index}`);
+  compareStep(input.result, {
+    version: offer.picrVersion,
+    min_pq_level: offer.minPqLevel,
+    suites: offer.suites.map((suite) => suiteHex(suite)),
+  }, `decode case ${index}`);
+  const encoded = encodeOffer(offer);
+  assert.deepEqual(encoded, bytes, `decode case ${index}: noncanonical bytes`);
+  assert.deepEqual(decodeOffer(encoded), offer, `decode case ${index}: offer changed`);
 }
 
 interface RunCounts {

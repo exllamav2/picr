@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"strings"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
@@ -74,14 +75,36 @@ type Transport struct {
 var _ sec.SecureTransport = (*Transport)(nil)
 
 // NewTransport wraps inner with guard. Both arguments must be non-nil.
+// Re-wrapping a transport for the same guard returns the existing wrapper
+// so one handshake is observed once; re-wrapping it for another guard is
+// rejected rather than silently changing the observation owner.
 func NewTransport(inner sec.SecureTransport, guard *Guard) (*Transport, error) {
-	if inner == nil {
+	if nilSecureTransport(inner) {
 		return nil, errors.New("picr secure transport must not be nil")
 	}
 	if guard == nil {
 		return nil, errors.New("picr guard must not be nil")
 	}
+	if wrapped, ok := inner.(*Transport); ok {
+		if wrapped.guard != guard {
+			return nil, errors.New("picr transport is already wrapped for a different guard")
+		}
+		return wrapped, nil
+	}
 	return &Transport{inner: inner, guard: guard}, nil
+}
+
+func nilSecureTransport(inner sec.SecureTransport) bool {
+	if inner == nil {
+		return true
+	}
+	value := reflect.ValueOf(inner)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 // Inner returns the wrapped transport.
@@ -130,13 +153,30 @@ type bindingReporter interface {
 	bindingVerified() bool
 }
 
+type validatedSuiteReporter interface {
+	validatedSuite() (picr.SuiteID, bool)
+}
+
+type bindingAbsentReporter interface {
+	bindingOfferAbsent() bool
+}
+
 func (t *Transport) observe(sconn sec.SecureConn) error {
 	peerID := sconn.RemotePeer()
 	verified := false
 	if reporter, ok := sconn.(bindingReporter); ok {
 		verified = reporter.bindingVerified()
 	}
-	outcome := t.guard.observeBinding(sconn, t.inner.ID(), verified)
+	var outcome picr.Outcome[peer.ID]
+	if reporter, ok := sconn.(validatedSuiteReporter); ok {
+		if suite, known := reporter.validatedSuite(); known {
+			outcome = t.guard.observeBindingSuite(sconn, t.inner.ID(), verified, suite, known)
+		} else {
+			outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
+		}
+	} else {
+		outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
+	}
 	if outcome.Verdict != picr.VerdictRefuse {
 		return nil
 	}
@@ -152,10 +192,50 @@ func (t *Transport) observe(sconn sec.SecureConn) error {
 // for the standard Noise and TLS transports.
 type SecurityConstructor func(protocol.ID, crypto.PrivKey, []tptu.StreamMuxer) (sec.SecureTransport, error)
 
+type constructorImplementation uint8
+
+const (
+	constructorNoise constructorImplementation = iota
+	constructorHybridNoise
+	constructorTLS
+)
+
+var constructorProtocolImplementations = map[protocol.ID]constructorImplementation{
+	noise.ID:                    constructorNoise,
+	"/noise-mlkem768-hfs/0.1.0": constructorHybridNoise,
+	"/noise-mlkem768-hfs/0.2.0": constructorHybridNoise,
+	"/noise-mlkem768-hfs/0.3.0": constructorHybridNoise,
+	libp2ptls.ID:                constructorTLS,
+}
+
+func validateConstructorProtocol(id protocol.ID, implementation constructorImplementation) error {
+	protocolImplementation, ok := constructorProtocolImplementations[id]
+	if !ok || protocolImplementation == implementation {
+		return nil
+	}
+	return fmt.Errorf("picr constructor for %v cannot implement known protocol %q", implementation, id)
+}
+
+func (i constructorImplementation) String() string {
+	switch i {
+	case constructorNoise:
+		return "Noise"
+	case constructorHybridNoise:
+		return "hybrid Noise"
+	case constructorTLS:
+		return "TLS"
+	default:
+		return "unknown"
+	}
+}
+
 // TLSConstructor returns a go-libp2p security constructor for TLS wrapped
 // by guard.
 func TLSConstructor(guard *Guard) SecurityConstructor {
 	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		if err := validateConstructorProtocol(id, constructorTLS); err != nil {
+			return nil, err
+		}
 		inner, err := libp2ptls.New(id, key, muxers)
 		if err != nil {
 			return nil, err
@@ -168,6 +248,9 @@ func TLSConstructor(guard *Guard) SecurityConstructor {
 // wrapped by guard.
 func NoiseConstructor(guard *Guard) SecurityConstructor {
 	return func(id protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		if err := validateConstructorProtocol(id, constructorNoise); err != nil {
+			return nil, err
+		}
 		inner, err := noise.New(id, key, muxers)
 		if err != nil {
 			return nil, err

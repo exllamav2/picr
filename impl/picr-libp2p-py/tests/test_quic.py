@@ -1,7 +1,9 @@
 """Unit tests for the QUIC observation hook."""
 
 import asyncio
+import gc
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -137,6 +139,11 @@ class CountingGuard(DowngradeGuard):
         return super().after_handshake(*args, **kwargs)
 
 
+def mark_capture_participated(conn) -> None:
+    """Mark a fake TLS context as having run inside the group capture."""
+    conn._quic.tls.picr_capture_participated = True
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -147,6 +154,11 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(negotiated_group(conn), X25519_MLKEM768)
         unreadable = FakeQuicConnection(group=None)
         self.assertIsNone(negotiated_group(unreadable))
+
+    def test_group_value_rejects_fractional_and_infinite_numbers(self) -> None:
+        for value in (4588.5, float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value):
+                self.assertIsNone(quic_module._group_value(value))
 
     def test_connection_shape_detection(self) -> None:
         self.assertTrue(is_quic_connection(FakeQuicConnection()))
@@ -169,6 +181,13 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
         self.assertIsNone(guard.pin("peer-quic", now=T0))
 
+    def test_missing_verification_flag_does_not_authenticate(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        del conn.is_peer_verified
+        guard = DowngradeGuard(clock=lambda: T0)
+        outcome = observe_connection(conn, guard)
+        self.assertIn(picr.Unauthenticated, event_kinds(outcome))
+        self.assertEqual(guard.export_pins(), ())
 
     def test_fallback_peer_id_does_not_authenticate(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
@@ -239,6 +258,7 @@ class QuicObservationTest(unittest.TestCase):
             )
             self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
             conn = FakeQuicConnection(group=None)
+            mark_capture_participated(conn)
             with self.assertLogs("picr_libp2p.quic", level="WARNING") as logs:
                 outcome = run(
                     enforce_connection(conn, guard, DowngradeRefused)
@@ -263,6 +283,7 @@ class QuicObservationTest(unittest.TestCase):
             )
             self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
             conn = FakeQuicConnection(group=None)
+            mark_capture_participated(conn)
             with self.assertRaises(DowngradeRefused) as refused:
                 run(
                     enforce_connection(
@@ -276,6 +297,306 @@ class QuicObservationTest(unittest.TestCase):
         self.assertIn(picr.SuiteWeakened, kinds)
         self.assertTrue(conn.closed)
         self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+
+    def test_capture_participation_is_recorded_on_tls_context(self) -> None:
+        modules = fake_aioquic_modules()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            conn = FakeQuicConnection(group=None)
+            conn._quic.tls = modules["aioquic.tls"].Context(X25519)
+            conn._quic.tls.handle_message(b"", None)
+            self.assertTrue(quic_module._install_aioquic_group_capture())
+
+            with self.assertRaises(DowngradeRefused):
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        self.assertTrue(conn.closed)
+
+    def test_captured_handshake_is_accepted_when_required(self) -> None:
+        modules = fake_aioquic_modules()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            self.assertTrue(quic_module._install_aioquic_group_capture())
+            conn = FakeQuicConnection(group=None)
+            conn._quic.tls = modules["aioquic.tls"].Context(X25519_MLKEM768)
+            conn._quic.tls.handle_message(b"", None)
+            outcome = run(
+                enforce_connection(
+                    conn, guard, DowngradeRefused, require_group_capture=True
+                )
+            )
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertFalse(conn.closed)
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+
+    def test_capture_is_not_marked_by_post_handshake_messages(self) -> None:
+        modules = fake_aioquic_modules()
+        with patch.dict(sys.modules, modules), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            self.assertTrue(quic_module._install_aioquic_group_capture())
+            context = modules["aioquic.tls"].Context(X25519)
+            context.state = SimpleNamespace(name="CLIENT_POST_HANDSHAKE")
+            context.handle_message(b"", None)
+            conn = FakeQuicConnection(group=None)
+            conn._quic.tls = context
+            self.assertFalse(quic_module._capture_participated(conn))
+
+    def test_strict_precapture_refusal_aligns_outcome_stats_and_audit(self) -> None:
+        conn = FakeQuicConnection(group=None)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", False):
+            with self.assertRaises(DowngradeRefused) as refused:
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        self.assertTrue(conn.closed)
+        self.assertEqual(refused.exception.outcome.verdict, picr.Verdict.Refuse)
+        self.assertIn(
+            picr.TransportUnobserved, event_kinds(refused.exception.outcome)
+        )
+        self.assertEqual(guard.stats().accepted, 0)
+        self.assertEqual(guard.stats().refused, 1)
+        self.assertEqual(guard.stats().transport_unobserved, 1)
+
+    def test_strict_precapture_ignores_untrusted_group_evidence(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch("picr_libp2p.quic._capture_installed", False):
+            with self.assertRaises(DowngradeRefused):
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        self.assertTrue(conn.closed)
+        self.assertEqual(guard.export_pins(), ())
+
+    def test_stricter_duplicate_reclassifies_without_double_counting(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        guard.restore_pin("peer-quic", picr.Pin(3, False, T0 - 1), now=T0 - 1)
+        conn = FakeQuicConnection(group=None)
+        mark_capture_participated(conn)
+
+        with patch("picr_libp2p.quic._capture_installed", True):
+            first = run(enforce_connection(conn, guard, DowngradeRefused))
+            self.assertEqual(first.verdict, picr.Verdict.Accept)
+            self.assertEqual(guard.stats().accepted, 1)
+
+            with self.assertRaises(DowngradeRefused) as refused:
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        kinds = {type(f) for f in findings(refused.exception.outcome)}
+        self.assertIn(picr.SuiteWeakened, kinds)
+        self.assertEqual(guard.stats().accepted, 0)
+        self.assertEqual(guard.stats().refused, 1)
+        self.assertEqual(guard.stats().suite_weakened, 1)
+        self.assertEqual(guard.stats().transport_unobserved, 0)
+
+    def test_stricter_duplicate_without_capture_counts_one_refusal(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        conn = FakeQuicConnection(group=None)
+        run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertEqual(guard.stats().accepted, 1)
+        for _ in range(2):
+            with self.assertRaises(DowngradeRefused):
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        self.assertEqual(guard.stats().accepted, 0)
+        self.assertEqual(guard.stats().refused, 1)
+        self.assertEqual(guard.stats().transport_unobserved, 1)
+
+    def test_memo_does_not_outlive_its_connection(self) -> None:
+        memos = quic_module._IdentityWeakKeyDict()
+        conn = FakeQuicConnection()
+        self.assertTrue(memos.set(conn, "outcome"))
+        self.assertEqual(memos.get(conn), "outcome")
+        del conn
+        gc.collect()
+        self.assertEqual(memos._data, {})
+
+    def test_distinct_equal_connections_do_not_share_memoization(self) -> None:
+        class ByPeer(FakeQuicConnection):
+            def __hash__(self):
+                return hash(self._peer)
+
+            def __eq__(self, other):
+                return isinstance(other, ByPeer) and self._peer == other._peer
+
+        guard = DowngradeGuard(clock=lambda: T0)
+        one = ByPeer()
+        two = ByPeer()
+        run(enforce_connection(one, guard, DowngradeRefused))
+        run(enforce_connection(two, guard, DowngradeRefused))
+        self.assertEqual(guard.stats().accepted, 2)
+
+    def test_memoized_outcomes_are_detached(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        conn = FakeQuicConnection()
+        first = run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertTrue(first.events)
+        first.events.clear()
+
+        second = run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertTrue(second.events)
+        self.assertEqual(guard.stats().accepted, 1)
+
+    def test_memoized_refusal_outcomes_are_detached(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        guard.set_static_pin("peer-quic", 5)
+        conn = FakeQuicConnection(group=X25519)
+        with self.assertRaises(DowngradeRefused) as first:
+            run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertTrue(first.exception.outcome.events)
+        first.exception.outcome.events.clear()
+
+        with self.assertRaises(DowngradeRefused) as second:
+            run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertTrue(second.exception.outcome.events)
+        self.assertEqual(guard.stats().refused, 1)
+
+    def test_close_failure_does_not_mask_refusal(self) -> None:
+        class BrokenQuic(FakeQuicConnection):
+            async def close(self):
+                raise OSError("already disconnected")
+
+        conn = BrokenQuic()
+        guard = DowngradeGuard(
+            policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+        )
+        with self.assertRaises(DowngradeRefused):
+            run(enforce_connection(conn, guard, DowngradeRefused))
+
+    def test_cancelled_close_cleanup_still_finishes(self) -> None:
+        async def scenario():
+            conn = FakeQuicConnection()
+            guard = DowngradeGuard(
+                policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+            )
+            entered = asyncio.Event()
+
+            async def close():
+                entered.set()
+                await asyncio.sleep(0)
+                conn.closed = True
+
+            conn.close = close
+            task = asyncio.create_task(
+                enforce_connection(conn, guard, DowngradeRefused)
+            )
+            await entered.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            self.assertTrue(conn.closed)
+
+        run(scenario())
+
+    def test_trio_cancelled_close_cleanup_still_finishes(self) -> None:
+        try:
+            import trio
+        except ImportError:
+            self.skipTest("trio not installed")
+
+        class TcpConn:
+            def __init__(self):
+                self.negotiated_security_protocol = "/noise"
+                self.closed = False
+
+            def get_remote_peer(self):
+                return "peer-trio"
+
+            async def close(self):
+                await trio.lowlevel.checkpoint()
+                self.closed = True
+
+        class Upgrader:
+            def __init__(self, conn):
+                self.conn = conn
+
+            async def upgrade_security(self, raw_conn, is_initiator, peer_id=None):
+                return self.conn
+
+        async def scenario(path):
+            guard = DowngradeGuard(
+                policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
+            )
+            conn = TcpConn() if path == "tcp" else FakeQuicConnection()
+            try:
+                with trio.CancelScope() as scope:
+                    scope.cancel()
+                    if path == "tcp":
+                        await adapter_module.GuardedUpgrader(
+                            Upgrader(conn), guard
+                        ).upgrade_security(object(), True, "peer-trio")
+                    else:
+                        await enforce_connection(conn, guard, DowngradeRefused)
+            except DowngradeRefused:
+                pass
+            self.assertTrue(conn.closed)
+
+        trio.run(scenario, "tcp")
+        trio.run(scenario, "quic")
+
+    def test_trio_close_problems_are_logged(self) -> None:
+        try:
+            import trio
+        except ImportError:
+            self.skipTest("trio not installed")
+
+        async def broken():
+            raise OSError("already disconnected")
+
+        for close, expected in (
+            (broken, "failed with OSError"),
+            (trio.sleep_forever, "close timed out"),
+        ):
+            with self.subTest(expected=expected):
+                conn = FakeQuicConnection()
+                conn.close = close
+                guard = DowngradeGuard(
+                    policy=picr.PinPolicy(global_min_pq_level=5),
+                    clock=lambda: T0,
+                )
+                with (
+                    patch("picr_libp2p._cleanup._CLOSE_TIMEOUT_SECONDS", 0.01),
+                    self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs,
+                    self.assertRaises(DowngradeRefused),
+                ):
+                    trio.run(enforce_connection, conn, guard, DowngradeRefused)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(expected, logs.output[0])
 
     def test_refusal_closes_before_add_conn(self) -> None:
         conn = FakeQuicConnection(group=X25519)
@@ -472,6 +793,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_require_group_capture_accepts_with_capture(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
+        mark_capture_participated(conn)
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             outcome = run(
@@ -588,6 +910,36 @@ class QuicObservationTest(unittest.TestCase):
         self.assertIs(network.upgrader, first_upgrader)
         self.assertIs(network.add_conn, hook)
 
+    def test_repeat_install_same_guard_observes_one_noise_session_once(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        class Secure:
+            negotiated_security_protocol = "/noise"
+
+            def __init__(self):
+                self.closed = False
+
+            def get_remote_peer(self):
+                return "peer-repeat"
+
+            async def close(self):
+                self.closed = True
+
+        conn = Secure()
+
+        class Upgrader:
+            async def upgrade_security(self, raw_conn, is_initiator, peer_id=None):
+                return conn
+
+        network.upgrader = Upgrader()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            adapter_module.install(network, guard)
+            adapter_module.install(network, guard)
+        run(network.upgrader.upgrade_security(object(), True, "peer-repeat"))
+        self.assertEqual(guard.stats().accepted, 1)
+        self.assertEqual(guard.stats().refused, 0)
+
     def test_install_repeat_same_guard_combines_settings(self) -> None:
         modules, Swarm = fake_libp2p_swarm_modules()
         network = type("Net", (FakeSwarm, Swarm), {})()
@@ -608,6 +960,30 @@ class QuicObservationTest(unittest.TestCase):
         ):
             run(scenario())
         self.assertTrue(conn.closed)
+
+    def test_install_require_group_capture_is_genuine_bool(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        network.upgrader = object()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            with self.assertRaises(TypeError):
+                adapter_module.install(
+                    network, guard, require_group_capture="false"
+                )
+
+    def test_enforce_require_group_capture_is_genuine_bool(self) -> None:
+        conn = FakeQuicConnection()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with self.assertRaises(TypeError):
+            run(
+                enforce_connection(
+                    conn,
+                    guard,
+                    DowngradeRefused,
+                    require_group_capture=1,
+                )
+            )
 
     def test_unrecognised_quic_type_warns_once_and_passes_by_default(
         self,
@@ -670,6 +1046,46 @@ class QuicObservationTest(unittest.TestCase):
             self.assertEqual(run(scenario()), "swarm-conn")
         warning.assert_not_called()
         self.assertFalse(plain.closed)
+
+    def test_clock_is_sampled_before_observation_lock(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        lock_states = []
+
+        def clock() -> int:
+            lock_states.append(quic_module._observed_lock.locked())
+            return T0
+
+        guard = DowngradeGuard(clock=clock)
+        run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertEqual(lock_states, [False])
+
+    def test_concurrent_duplicate_enforcement_observes_once(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        barrier = threading.Barrier(2)
+
+        def clock() -> int:
+            barrier.wait(30)
+            return T0
+
+        guard = CountingGuard(clock=clock)
+        errors = []
+
+        def enforce() -> None:
+            try:
+                run(enforce_connection(conn, guard, DowngradeRefused))
+            except BaseException as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=enforce) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(guard.calls, 1)
+        self.assertEqual(guard.stats().accepted, 1)
 
     def test_memo_is_keyed_by_guard_object_not_id(self) -> None:
         # Simulate an id() collision between two guards. Keyed by id, the

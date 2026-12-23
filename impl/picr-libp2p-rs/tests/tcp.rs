@@ -4,7 +4,16 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, tcp, yamux};
 use picr_core::{Action, EventKind, Finding, PinPolicy, group};
-use picr_libp2p::{PicrHandle, ProtocolSuite, default_protocol_suite, noise_config, tls_config};
+use picr_libp2p::{
+    GuardStats, PicrHandle, ProtocolSuite, default_protocol_suite, noise_config, tls_config,
+};
+
+/// `GuardStats` is non-exhaustive, so tests set fields on a default value.
+fn guard_stats(set: impl FnOnce(&mut GuardStats)) -> GuardStats {
+    let mut stats = GuardStats::default();
+    set(&mut stats);
+    stats
+}
 
 type TestSwarm = Swarm<dummy::Behaviour>;
 
@@ -124,8 +133,10 @@ async fn outgoing_error_while_driving(listener: &mut TestSwarm, dialer: &mut Tes
             tokio::select! {
                 _event = listener.select_next_some() => {}
                 event = dialer.select_next_some() => {
-                    if let SwarmEvent::OutgoingConnectionError { error, .. } = event {
-                        return format!("{error} {error:?}");
+                    match event {
+                        SwarmEvent::OutgoingConnectionError { error, .. } => return format!("{error} {error:?}"),
+                        SwarmEvent::ConnectionEstablished { .. } => panic!("dialer registered a downgraded connection"),
+                        _ => {}
                     }
                 }
             }
@@ -173,6 +184,18 @@ async fn real_plain_noise_connects_but_cannot_pin() {
     assert_eq!(
         listener_handle.before_dial(&dialer_peer).required_pq_level,
         0
+    );
+    assert_eq!(
+        listener_handle.stats(),
+        guard_stats(|stats| {
+            stats.accepted = 1;
+        })
+    );
+    assert_eq!(
+        dialer_handle.stats(),
+        guard_stats(|stats| {
+            stats.accepted = 1;
+        })
     );
 }
 
@@ -326,4 +349,56 @@ async fn real_tls_hybrid_pin_makes_later_plain_noise_refuse() {
         3
     );
     assert_weakened_refusal(&dialer_handle, &listener_peer);
+    assert_eq!(
+        dialer_handle.stats(),
+        guard_stats(|stats| {
+            stats.accepted = 1;
+            stats.refused = 1;
+            stats.suite_weakened = 1;
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_refuses_noise_before_registering_a_tls_pinned_dialer() {
+    let listener_key = identity::Keypair::generate_ed25519();
+    let dialer_key = identity::Keypair::generate_ed25519();
+    let dialer_peer = dialer_key.public().to_peer_id();
+    let handle = strict_handle();
+
+    {
+        let mut listener = tls_swarm(listener_key.clone(), handle.clone());
+        let mut dialer = tls_swarm(dialer_key.clone(), lenient_handle());
+        connect(&mut listener, &mut dialer).await;
+    }
+    let pin = handle
+        .pin(&dialer_peer)
+        .expect("listener learned a TLS pin");
+    assert_eq!(pin.level, 3);
+    handle.drain_events();
+
+    // Keep the same identities but give the dialer an empty store. Only
+    // the listener can refuse this handshake because of a learned pin.
+    let mut listener = noise_swarm(listener_key, handle.clone());
+    let mut dialer = noise_swarm(dialer_key, lenient_handle());
+    dialer
+        .dial(listen_addr(&mut listener).await)
+        .expect("dial listener");
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            tokio::select! {
+                _ = dialer.select_next_some() => {}
+                event = listener.select_next_some() => match event {
+                    SwarmEvent::IncomingConnectionError { .. } => break,
+                    SwarmEvent::ConnectionEstablished { .. } => panic!("listener registered a downgraded connection"),
+                    _ => {}
+                },
+            }
+        }
+    })
+    .await
+    .expect("listener did not reject the connection");
+    assert!(!listener.is_connected(&dialer_peer));
+    assert_weakened_refusal(&handle, &dialer_peer);
+    assert_eq!(handle.pin(&dialer_peer), Some(pin));
 }

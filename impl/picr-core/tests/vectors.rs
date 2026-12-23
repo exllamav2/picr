@@ -1380,3 +1380,19 @@ fn registry_check_own_offer_names_first_unknown_suite() {
         Err(UNKNOWN)
     );
 }
+
+#[test]
+fn standard_registry_forbids_repeats_and_hybrid_does_not_break_ties() {
+    assert_eq!(
+        SuiteRegistry::standard_with(vec![(group::X25519, SuiteInfo::classical())]).err(),
+        Some(RegistryError::DuplicateSuite(group::X25519))
+    );
+    let reg = SuiteRegistry::standard();
+    let pure = group::MLKEM768;
+    let hybrid = group::X25519_MLKEM768;
+    for (a, b) in [(pure, hybrid), (hybrid, pure)] {
+        let i = Offer::new(3, vec![a, b]);
+        let r = Offer::new(3, vec![b, a]);
+        assert_eq!(expected(&i, &r, &reg), Ok(a));
+    }
+}

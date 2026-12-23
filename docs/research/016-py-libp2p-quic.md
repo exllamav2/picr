@@ -188,9 +188,9 @@ not retroactively prevent the peer from sending bytes.
 The implementation in `impl/picr-libp2p-py/picr_libp2p/quic.py` uses
 these facts:
 
-- It wraps `Swarm.add_conn` when `picr_libp2p.adapter.install()` runs
-  and a QUIC transport is registered. One hook covers both directions at
-  the point where they converge.
+- `picr_libp2p.adapter.install()` wraps `Swarm.add_conn` even if no
+  QUIC transport is registered yet. The hook covers both directions
+  and later registrations.
 - It monkeypatches aioquic's `Context.handle_message`,
   `KeyExchange.complete`, and `KeyExchange.respond` once per process.
   The latter two are private implementation points. The patch records
@@ -203,9 +203,11 @@ these facts:
   v0.2 does not define QUIC mapping rows yet. `binding_verified` is
   always false because py-libp2p QUIC has no PICR offer carriage or
   binding profile.
-- If those private methods are absent, capture is absent and the
-  suite is reported as None, never as the offered group list. Other
-  changes to their behavior are unsupported prototype risk.
+- By default a missing capture or missing group makes a recognized
+  QUIC session unobservable. With `require_group_capture=True` the
+  adapter refuses sessions without capture. If capture ran but recorded
+  no group, the guard then evaluates unknown level-0 evidence instead.
+  See the [guard README](../../impl/picr-libp2p-py/README.md) for limits.
 
 This is enough for a prototype and for real loopback integration
 tests. It is not a production upstream design. The needed upstream

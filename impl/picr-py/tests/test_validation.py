@@ -36,6 +36,29 @@ def session(time: int = 0, suite: int = HYBRID) -> picr.Session:
 
 
 class PinPolicyValidationTests(unittest.TestCase):
+    def test_out_of_range_errors_keep_large_integers_without_formatting_them(self) -> None:
+        huge = 1 << 20000
+        for name in ("global_min_pq_level", "max_age", "capacity"):
+            with self.subTest(name=name):
+                with self.assertRaises(picr.ConfigIntegerOutOfRange) as cm:
+                    picr.PinPolicy(**{name: huge}).validate()
+                self.assertIs(cm.exception.value, huge)
+                self.assertLess(len(str(cm.exception)), 256)
+        store = picr.PinStore(picr.PinPolicy())
+        with self.assertRaises(picr.ConfigIntegerOutOfRange) as cm:
+            store.set_static_pin("p", huge)
+        self.assertIs(cm.exception.value, huge)
+
+    def test_invalid_action_does_not_format_caller_objects(self) -> None:
+        class ActionLike:
+            def __repr__(self):
+                raise AssertionError("unexpected repr")
+
+        bad = ActionLike()
+        with self.assertRaises(picr.InvalidActionType) as cm:
+            picr.PinPolicy(on_weakened=bad)
+        self.assertIs(cm.exception.value, bad)
+
     def test_integer_fields_reject_non_integers_and_bools(self) -> None:
         for field in ("global_min_pq_level", "max_age", "capacity"):
             for bad in (1.5, "1", None, True, False):
@@ -149,6 +172,23 @@ class PinPolicyValidationTests(unittest.TestCase):
 
 
 class OfferValidationTests(unittest.TestCase):
+    def test_decode_checks_input_size_before_copying(self) -> None:
+        class Oversized(bytearray):
+            def __bytes__(self):
+                raise AssertionError("copied oversized input")
+
+        buf = Oversized(4096)
+        for count, error in [(64, picr.TrailingBytes), (65, picr.TooManySuites)]:
+            buf[3] = count
+            buf[6] = count
+            for view in (buf, memoryview(buf), memoryview(buf)[::2]):
+                with self.assertRaises(error):
+                    picr.Offer.decode(view)
+        encoded = bytes.fromhex("00020001001d")
+        interleaved = bytearray(len(encoded) * 2)
+        interleaved[::2] = encoded
+        self.assertEqual(picr.Offer.decode(memoryview(interleaved)[::2]).encode(), encoded)
+
     def test_min_pq_level_rejects_non_integers_and_bools(self) -> None:
         for bad in (1.5, "1", None, True, False):
             with self.subTest(value=bad):

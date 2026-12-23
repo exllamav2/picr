@@ -1,6 +1,7 @@
 import {
   PinStore,
   SuiteRegistry,
+  Verdict,
   standardRegistry,
 } from "picr-js";
 import type {
@@ -22,6 +23,44 @@ export const DEFAULT_AUDIT_CAPACITY = 1024;
 export interface DialAdvice {
   requiredPqLevel: number;
   bindingExpected: boolean;
+}
+
+/**
+ * Session and finding counters observed by this guard.
+ *
+ * `accepted` and `refused` count sessions. Each finding field counts
+ * finding events, so one session can increase several fields.
+ * `transportUnobserved` counts sessions whose transport could not report a
+ * suite, whether they were accepted or refused; such a session never touches
+ * the learned record. Stats are not audit events and are never dropped;
+ * counting never changes a verdict.
+ */
+export interface GuardStats {
+  accepted: number;
+  refused: number;
+  belowGlobalFloor: number;
+  belowStaticPin: number;
+  suiteWeakened: number;
+  suiteUnknown: number;
+  bindingLost: number;
+  postExpiryBelowPrior: number;
+  postExpiryBindingLost: number;
+  transportUnobserved: number;
+}
+
+function zeroGuardStats(): GuardStats {
+  return {
+    accepted: 0,
+    refused: 0,
+    belowGlobalFloor: 0,
+    belowStaticPin: 0,
+    suiteWeakened: 0,
+    suiteUnknown: 0,
+    bindingLost: 0,
+    postExpiryBelowPrior: 0,
+    postExpiryBindingLost: 0,
+    transportUnobserved: 0,
+  };
 }
 
 export interface GuardOptions {
@@ -71,6 +110,7 @@ export class Guard {
   readonly #clock: () => Time;
   readonly #auditCapacity: number;
   readonly #events: AuditEvent[] = [];
+  readonly #stats: GuardStats = zeroGuardStats();
   #droppedEvents = 0;
 
   constructor(policy: PinPolicy, options: GuardOptions = {}) {
@@ -80,17 +120,18 @@ export class Guard {
     }
     const auditCapacity = options.auditCapacity ?? DEFAULT_AUDIT_CAPACITY;
     validateAuditCapacity(auditCapacity);
-    if (options.suiteMapper != null && typeof options.suiteMapper !== "function") {
+    const { suiteMapper, clock } = options;
+    if (suiteMapper != null && typeof suiteMapper !== "function") {
       throw new TypeError("suiteMapper must be a function");
     }
-    if (options.clock != null && typeof options.clock !== "function") {
+    if (clock != null && typeof clock !== "function") {
       throw new TypeError("clock must be a function");
     }
 
     this.#store = new PinStore(policy);
     this.#registry = registry;
-    this.#suiteMapper = options.suiteMapper ?? defaultSuiteMapper;
-    this.#clock = options.clock ?? monotonicSystemClock();
+    this.#suiteMapper = suiteMapper ?? defaultSuiteMapper;
+    this.#clock = clock ?? monotonicSystemClock();
     this.#auditCapacity = auditCapacity;
   }
 
@@ -143,6 +184,15 @@ export class Guard {
     return this.#droppedEvents;
   }
 
+  /**
+   * Return a fresh copy of the session and finding counters. Mutating the
+   * returned object does not mutate the guard, and counting never changes
+   * a verdict.
+   */
+  stats(): GuardStats {
+    return { ...this.#stats };
+  }
+
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
     const mapped = this.#suiteMapper(protocol, secured);
     const unobservable = mapped === UNOBSERVABLE;
@@ -155,8 +205,46 @@ export class Guard {
       unobservable,
     };
     const outcome = this.#store.observe(peerKey(secured.remotePeer), session, this.#registry);
+    this.#recordStats(outcome);
     this.#enqueue(outcome.events);
     return outcome;
+  }
+
+  #recordStats(outcome: Outcome): void {
+    if (outcome.verdict === Verdict.Refuse) {
+      this.#stats.refused += 1;
+    } else {
+      this.#stats.accepted += 1;
+    }
+    for (const event of outcome.events) {
+      if (event.kind.kind === "Finding") {
+        switch (event.kind.finding.kind) {
+          case "BelowGlobalFloor":
+            this.#stats.belowGlobalFloor += 1;
+            break;
+          case "BelowStaticPin":
+            this.#stats.belowStaticPin += 1;
+            break;
+          case "SuiteWeakened":
+            this.#stats.suiteWeakened += 1;
+            break;
+          case "SuiteUnknown":
+            this.#stats.suiteUnknown += 1;
+            break;
+          case "BindingLost":
+            this.#stats.bindingLost += 1;
+            break;
+          case "PostExpiryBelowPrior":
+            this.#stats.postExpiryBelowPrior += 1;
+            break;
+          case "PostExpiryBindingLost":
+            this.#stats.postExpiryBindingLost += 1;
+            break;
+        }
+      } else if (event.kind.kind === "TransportUnobserved") {
+        this.#stats.transportUnobserved += 1;
+      }
+    }
   }
 
   #enqueue(events: readonly AuditEvent[]): void {
@@ -165,7 +253,12 @@ export class Guard {
         this.#events.shift();
         this.#droppedEvents += 1;
       }
-      this.#events.push(event);
+      // Outcomes and reset events belong to callers, including nested findings.
+      const { kind } = event;
+      this.#events.push({
+        ...event,
+        kind: kind.kind === "Finding" ? { ...kind, finding: { ...kind.finding } } : { ...kind },
+      });
     }
   }
 }

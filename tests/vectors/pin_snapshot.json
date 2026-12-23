@@ -1,0 +1,376 @@
+{
+  "format": "PICRPINS",
+  "version": 1,
+  "checksum": "crc32-ieee-le",
+  "canonical_error_kinds": [
+    "bad_magic",
+    "unsupported_version",
+    "checksum_mismatch",
+    "truncated",
+    "trailing_bytes",
+    "unsorted",
+    "key_too_long",
+    "count_over_remaining",
+    "invalid_utf8",
+    "count_over_capacity",
+    "binding_not_boolean",
+    "invalid_suite_tag",
+    "level_above_maximum",
+    "no_evidence"
+  ],
+  "positive": [
+    {
+      "name": "seven-record-mixed",
+      "hex": "5049435250494e5301000000070000000000000000000000000000000300000000000000000001ec110b00000000000000313244334b6f6f576162630501e8030000000000000001000000000000005a0100070000000000000000010000000000000061010107000000000000000101000200000000000000c3a90001000000000000008001ffff0300000000000000efbd9e0200ffffffffffffffff0100000400000000000000f09f988004012a0000000000000001eb117e0b4994",
+      "now": "18446744073709551615",
+      "capacity": 16,
+      "records": [
+        {
+          "peer": "",
+          "level": 3,
+          "binding": false,
+          "last_refreshed": "0",
+          "last_suite": "0x11ec"
+        },
+        {
+          "peer": "12D3KooWabc",
+          "level": 5,
+          "binding": true,
+          "last_refreshed": "1000",
+          "last_suite": null
+        },
+        {
+          "peer": "Z",
+          "level": 1,
+          "binding": false,
+          "last_refreshed": "7",
+          "last_suite": null
+        },
+        {
+          "peer": "a",
+          "level": 1,
+          "binding": true,
+          "last_refreshed": "7",
+          "last_suite": "0x0001"
+        },
+        {
+          "peer": "é",
+          "level": 0,
+          "binding": true,
+          "last_refreshed": "9223372036854775808",
+          "last_suite": "0xffff"
+        },
+        {
+          "peer": "～",
+          "level": 2,
+          "binding": false,
+          "last_refreshed": "18446744073709551615",
+          "last_suite": "0x0000"
+        },
+        {
+          "peer": "😀",
+          "level": 4,
+          "binding": true,
+          "last_refreshed": "42",
+          "last_suite": "0x11eb"
+        }
+      ]
+    },
+    {
+      "name": "old-72-byte-reference",
+      "hex": "5049435250494e530100000002000000000000000600000000000000706565722d610301640000000000000001ec110600000000000000706565722d6201005a00000000000000003e79cf82",
+      "now": "200",
+      "capacity": 16,
+      "records": [
+        {
+          "peer": "peer-a",
+          "level": 3,
+          "binding": true,
+          "last_refreshed": "100",
+          "last_suite": "0x11ec"
+        },
+        {
+          "peer": "peer-b",
+          "level": 1,
+          "binding": false,
+          "last_refreshed": "90",
+          "last_suite": null
+        }
+      ]
+    },
+    {
+      "name": "empty-store",
+      "hex": "5049435250494e53010000000000000000000000d0319756",
+      "now": "0",
+      "capacity": 16,
+      "records": []
+    },
+    {
+      "name": "maximum-length-key",
+      "hex": "5049435250494e530100000001000000000000000004000000000000787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780101050000000000000000ef30e591",
+      "now": "5",
+      "capacity": 2,
+      "records": [
+        {
+          "peer": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "level": 1,
+          "binding": true,
+          "last_refreshed": "5",
+          "last_suite": null
+        }
+      ]
+    },
+    {
+      "name": "byte-order-mark-key",
+      "hex": "5049435250494e5301000000020000000000000001000000000000006103000100000000000000000400000000000000efbbbf610100010000000000000000477c4778",
+      "now": "5",
+      "capacity": 16,
+      "records": [
+        {
+          "peer": "a",
+          "level": 3,
+          "binding": false,
+          "last_refreshed": "1",
+          "last_suite": null
+        },
+        {
+          "peer": "\ufeffa",
+          "level": 1,
+          "binding": false,
+          "last_refreshed": "1",
+          "last_suite": null
+        }
+      ]
+    },
+    {
+      "name": "at-capacity-prefix-keys",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c80000000000000000020000000000000061000301c80000000000000001ec116ec45dd4",
+      "now": "200",
+      "capacity": 2,
+      "records": [
+        {
+          "peer": "a",
+          "level": 1,
+          "binding": false,
+          "last_refreshed": "200",
+          "last_suite": null
+        },
+        {
+          "peer": "a\u0000",
+          "level": 3,
+          "binding": true,
+          "last_refreshed": "200",
+          "last_suite": "0x11ec"
+        }
+      ]
+    }
+  ],
+  "negative": [
+    {
+      "name": "bad-magic",
+      "hex": "5149435250494e53010000000000000000000000960af033",
+      "error": "bad_magic",
+      "comment": "correct CRC over a body whose magic is wrong"
+    },
+    {
+      "name": "unknown-version",
+      "hex": "5049435250494e5363000000000000000000000047c3fe92",
+      "error": "unsupported_version",
+      "comment": "correct CRC over unsupported version 99"
+    },
+    {
+      "name": "crc-flip-in-level-byte",
+      "hex": "5049435250494e530100000002000000000000000600000000000000706565722d610201640000000000000001ec110600000000000000706565722d6201005a00000000000000003e79cf82",
+      "error": "checksum_mismatch",
+      "comment": "first record level bit flip with the original CRC trailer"
+    },
+    {
+      "name": "crc-flip-in-timestamp",
+      "hex": "5049435250494e530100000002000000000000000600000000000000706565722d610301650000000000000001ec110600000000000000706565722d6201005a00000000000000003e79cf82",
+      "error": "checksum_mismatch",
+      "comment": "first record timestamp bit flip with the original CRC trailer"
+    },
+    {
+      "name": "truncated-trailer",
+      "hex": "5049435250494e53010000000000000000000000d03197",
+      "error": "truncated",
+      "comment": "empty snapshot missing the final CRC byte"
+    },
+    {
+      "name": "trailing-byte",
+      "hex": "5049435250494e530100000000000000000000000068aa8754",
+      "error": "trailing_bytes",
+      "comment": "correct CRC over an otherwise empty snapshot with one byte after the records"
+    },
+    {
+      "name": "unsorted",
+      "hex": "5049435250494e5301000000020000000000000001000000000000006201010500000000000000000100000000000000610101050000000000000000546b1f34",
+      "error": "unsorted",
+      "comment": "correct CRC; canonical byte order violation"
+    },
+    {
+      "name": "duplicate",
+      "hex": "5049435250494e5301000000020000000000000001000000000000006101010500000000000000000100000000000000610101050000000000000000eb6300fd",
+      "error": "unsorted",
+      "comment": "correct CRC; canonical byte order violation"
+    },
+    {
+      "name": "duplicate-empty-key",
+      "hex": "5049435250494e5301000000020000000000000000000000000000000101050000000000000000000000000000000001010500000000000000008843a163",
+      "error": "unsorted",
+      "comment": "correct CRC; duplicate zero-length keys still violate strictly ascending order"
+    },
+    {
+      "name": "invalid-utf8",
+      "hex": "5049435250494e530100000001000000000000000100000000000000ff010105000000000000000027a0ebe9",
+      "error": "invalid_utf8",
+      "comment": "correct CRC over a non-UTF-8 peer key"
+    },
+    {
+      "name": "oversize-key",
+      "hex": "5049435250494e530100000001000000000000000104000000000000787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787801010500000000000000007b94ad29",
+      "error": "key_too_long",
+      "comment": "correct CRC over a 1025-byte peer key"
+    },
+    {
+      "name": "count-over-remaining-bytes",
+      "hex": "5049435250494e5301000000ffffffffffffffffa531f112",
+      "error": "count_over_remaining",
+      "comment": "correct CRC over a count that cannot fit in the remaining bytes"
+    },
+    {
+      "name": "non-boolean-binding",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620302c80000000000000000e0894b4d",
+      "error": "binding_not_boolean",
+      "comment": "valid first record and correct CRC, second record has binding byte 2"
+    },
+    {
+      "name": "unknown-suite-tag",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620301c80000000000000002cf537248",
+      "error": "invalid_suite_tag",
+      "comment": "valid first record and correct CRC, second record has suite tag 2 with no suite bytes"
+    },
+    {
+      "name": "excessive-level",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620601c80000000000000000a19e2bd7",
+      "error": "level_above_maximum",
+      "comment": "valid first record and correct CRC, second record has level 6"
+    },
+    {
+      "name": "missing-evidence",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620000c80000000000000000dc3f5cd0",
+      "error": "no_evidence",
+      "comment": "valid first record and correct CRC, second record has level 0 without a binding"
+    },
+    {
+      "name": "truncated-suite",
+      "hex": "5049435250494e530100000002000000000000000100000000000000610100c800000000000000000100000000000000620301c80000000000000001ec6fbf005b",
+      "error": "truncated",
+      "comment": "valid first record and correct CRC, second record has only one byte of the declared suite id"
+    },
+    {
+      "name": "count-includes-header",
+      "hex": "5049435250494e5301000000020000000000000000000000000000000300ffffffffffffffff00baa8b2f0",
+      "error": "count_over_remaining",
+      "comment": "two records claimed, room for only one even before applying capacity",
+      "capacity": 1
+    },
+    {
+      "name": "valid-over-capacity",
+      "hex": "5049435250494e5301000000020000000000000000000000000000000300ffffffffffffffff000100000000000000610300ffffffffffffffff0052c10415",
+      "error": "count_over_capacity",
+      "comment": "two complete records exceed a one-record policy",
+      "capacity": 1
+    },
+    {
+      "name": "invalid-binding",
+      "hex": "5049435250494e5301000000010000000000000000000000000000000302ffffffffffffffff004455d347",
+      "error": "binding_not_boolean",
+      "comment": "binding must be 0 or 1"
+    },
+    {
+      "name": "unknown-tag",
+      "hex": "5049435250494e5301000000010000000000000000000000000000000300ffffffffffffffff0255e428ad",
+      "error": "invalid_suite_tag",
+      "comment": "suite tag must be 0 or 1"
+    },
+    {
+      "name": "incomplete-suite",
+      "hex": "5049435250494e5301000000010000000000000000000000000000000300ffffffffffffffff0100d13183e2",
+      "error": "truncated",
+      "comment": "present suite has only its low byte"
+    },
+    {
+      "name": "invalid-level",
+      "hex": "5049435250494e5301000000010000000000000000000000000000000600ffffffffffffffff003b297132",
+      "error": "level_above_maximum",
+      "comment": "level 6 is outside the registry domain"
+    },
+    {
+      "name": "empty-evidence",
+      "hex": "5049435250494e5301000000010000000000000000000000000000000000ffffffffffffffff0078e3c4da",
+      "error": "no_evidence",
+      "comment": "unbound level zero cannot create a pin"
+    },
+    {
+      "name": "bad-final-record",
+      "hex": "5049435250494e5301000000020000000000000000000000000000000300ffffffffffffffff000100000000000000610000ffffffffffffffff0053a7e68c",
+      "error": "no_evidence",
+      "comment": "a valid first record cannot mask an impossible second record"
+    },
+    {
+      "name": "overlong-utf8",
+      "hex": "5049435250494e530100000001000000000000000200000000000000c0800300ffffffffffffffff0006b9fa49",
+      "error": "invalid_utf8",
+      "comment": "overlong encoding of a zero byte"
+    },
+    {
+      "name": "surrogate-utf8",
+      "hex": "5049435250494e530100000001000000000000000300000000000000eda0800300ffffffffffffffff00c0663819",
+      "error": "invalid_utf8",
+      "comment": "a surrogate is not a Unicode scalar value"
+    },
+    {
+      "name": "reversed-unicode-keys",
+      "hex": "5049435250494e530100000002000000000000000400000000000000f09080800300ffffffffffffffff000300000000000000ee80800300ffffffffffffffff007f8be8f4",
+      "error": "unsorted",
+      "comment": "U+10000 precedes U+E000 in UTF-16 but follows it in UTF-8"
+    },
+    {
+      "name": "wide-key-length",
+      "hex": "5049435250494e53010000000100000000000000ffffffffffffffff0300ffffffffffffffff00f14ffd4e",
+      "error": "key_too_long",
+      "comment": "key length does not fit a native signed integer"
+    }
+  ],
+  "clamp": {
+    "name": "future-timestamps-clamped",
+    "hex": "5049435250494e530100000003000000000000000900000000000000612d636c616d7065640101960000000000000001ec110900000000000000622d70726573656e7403006400000000000000000900000000000000632d636c616d7065640001ffffffffffffffff01ffff05e72bea",
+    "now": "100",
+    "capacity": 16,
+    "clamped_records": 2,
+    "records": [
+      {
+        "peer": "a-clamped",
+        "level": 1,
+        "binding": true,
+        "last_refreshed": "100",
+        "last_suite": "0x11ec"
+      },
+      {
+        "peer": "b-present",
+        "level": 3,
+        "binding": false,
+        "last_refreshed": "100",
+        "last_suite": null
+      },
+      {
+        "peer": "c-clamped",
+        "level": 0,
+        "binding": true,
+        "last_refreshed": "100",
+        "last_suite": "0xffff"
+      }
+    ]
+  }
+}

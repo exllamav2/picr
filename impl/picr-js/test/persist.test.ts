@@ -1,0 +1,697 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fsModule, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import { Worker } from "node:worker_threads";
+import { crc32 } from "node:zlib";
+
+import { GROUP, PinStore, defaultPinPolicy, standardRegistry, Verdict } from "../src/index.ts";
+import type { Pin, PinPolicy } from "../src/index.ts";
+import {
+  MAX_KEY_BYTES,
+  MAX_SNAPSHOT_BYTES,
+  PIN_SNAPSHOT_VERSION,
+  PinSnapshotCorruptError,
+  PinSnapshotEncodeError,
+  PinSnapshotNotFoundError,
+  PinSnapshotNotRegularFileError,
+  PinSnapshotTooLargeError,
+  PinSnapshotUnsupportedVersionError,
+  loadPinStore,
+  loadPinStoreWithReport,
+  savePinStore,
+} from "../src/persist.ts";
+
+const vectors = JSON.parse(fs.readFileSync(
+  new URL("../../../tests/vectors/pin_snapshot.json", import.meta.url),
+  "utf8",
+)) as {
+  positive: Array<{ name: string; hex: string }>;
+};
+const referenceVector = vectors.positive.find((entry) => entry.name === "old-72-byte-reference");
+if (referenceVector === undefined) {
+  throw new Error("old-72-byte-reference vector is missing");
+}
+const REFERENCE_SNAPSHOT = Buffer.from(referenceVector.hex, "hex");
+
+function withChecksum(body: Buffer): Buffer {
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32LE(crc32(body), 0);
+  return Buffer.concat([body, checksum]);
+}
+
+function bodyWithoutChecksum(snapshot: Buffer): Buffer {
+  return snapshot.subarray(0, snapshot.length - 4);
+}
+
+function rewriteChecksum(snapshot: Buffer): Buffer {
+  return withChecksum(bodyWithoutChecksum(snapshot));
+}
+
+function snapshotPolicy(capacity: number): PinPolicy {
+  return { ...defaultPinPolicy(), capacity };
+}
+
+function seedStore(refreshedA: bigint, refreshedB: bigint): PinStore {
+  const store = new PinStore(snapshotPolicy(10));
+  assert.equal(store.restore("peer-a", {
+    level: 3,
+    binding: true,
+    lastRefreshed: refreshedA,
+    lastSuite: GROUP.X25519_MLKEM768,
+  }, 200n), true);
+  assert.equal(store.restore("peer-b", {
+    level: 1,
+    binding: false,
+    lastRefreshed: refreshedB,
+    lastSuite: null,
+  }, 200n), true);
+  return store;
+}
+
+function tempDir(t: test.TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "picr-js-persist-"));
+  t.after(() => {
+    fs.chmodSync(dir, 0o700);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+function requireNoTempFiles(dir: string): void {
+  for (const entry of fs.readdirSync(dir)) {
+    assert.equal(entry.includes(".tmp-"), false, `leftover temporary file ${entry}`);
+  }
+}
+
+function writeSnapshot(pathName: string, data: Buffer): void {
+  fs.writeFileSync(pathName, data, { mode: 0o600 });
+}
+
+function corruptError(pathName: string, capacity = 10): PinSnapshotCorruptError {
+  try {
+    loadPinStore(pathName, snapshotPolicy(capacity), 200n);
+  } catch (error) {
+    assert.equal(error instanceof PinSnapshotCorruptError, true);
+    return error as PinSnapshotCorruptError;
+  }
+  assert.fail("corrupt snapshot unexpectedly loaded");
+}
+
+function u64(value: bigint): Buffer {
+  const out = Buffer.alloc(8);
+  out.writeBigUInt64LE(value, 0);
+  return out;
+}
+
+function recordBytes(
+  key: string | Buffer,
+  pin: { level: number; binding: number; refreshed: bigint; suiteTag?: number; suite?: number | null },
+): Buffer {
+  const keyBytes = typeof key === "string" ? Buffer.from(key, "utf8") : key;
+  const suiteTag = pin.suiteTag ?? (pin.suite === null || pin.suite === undefined ? 0 : 1);
+  const parts = [
+    u64(BigInt(keyBytes.length)),
+    keyBytes,
+    Buffer.from([pin.level, pin.binding]),
+    u64(pin.refreshed),
+    Buffer.from([suiteTag]),
+  ];
+  if (suiteTag === 1) {
+    const suite = Buffer.alloc(2);
+    suite.writeUInt16LE(pin.suite ?? 0, 0);
+    parts.push(suite);
+  }
+  return Buffer.concat(parts);
+}
+
+function snapshotBytes(records: Buffer[], count?: bigint): Buffer {
+  const version = Buffer.alloc(4);
+  version.writeUInt32LE(PIN_SNAPSHOT_VERSION, 0);
+  return withChecksum(Buffer.concat([
+    Buffer.from("PICRPINS", "ascii"),
+    version,
+    u64(count ?? BigInt(records.length)),
+    ...records,
+  ]));
+}
+
+function validRecordA(): Buffer {
+  return recordBytes("peer-a", { level: 3, binding: 1, refreshed: 100n, suite: GROUP.X25519_MLKEM768 });
+}
+
+function validRecordB(): Buffer {
+  return recordBytes("peer-b", { level: 1, binding: 0, refreshed: 90n, suite: null });
+}
+
+test("pin snapshot round trip matches the shared binary schema", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  const store = seedStore(100n, 90n);
+
+  savePinStore(pathName, store);
+  assert.deepEqual(fs.readFileSync(pathName), REFERENCE_SNAPSHOT);
+
+  const loaded = loadPinStore(pathName, snapshotPolicy(10), 200n);
+  assert.deepEqual(loaded.export(), store.export());
+  requireNoTempFiles(dir);
+});
+
+test("pin snapshot file is restrictive mode 0600 and overwrite replaces mode", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  savePinStore(pathName, seedStore(100n, 90n));
+  assert.equal(fs.statSync(pathName).mode & 0o777, 0o600);
+
+  fs.chmodSync(pathName, 0o644);
+  savePinStore(pathName, seedStore(150n, 140n));
+  assert.equal(fs.statSync(pathName).mode & 0o777, 0o600);
+});
+
+test("pin snapshot save replaces a symlink target itself", (t) => {
+  if (process.platform === "win32") {
+    t.skip("Unix symlink semantics are required");
+    return;
+  }
+  const dir = tempDir(t);
+  const elsewhere = path.join(dir, "elsewhere.bin");
+  const pathName = path.join(dir, "pins.bin");
+  fs.writeFileSync(elsewhere, "keep", { mode: 0o600 });
+  fs.symlinkSync(elsewhere, pathName);
+
+  savePinStore(pathName, seedStore(100n, 90n));
+  assert.equal(fs.lstatSync(pathName).isSymbolicLink(), false);
+  assert.equal(fs.statSync(pathName).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(elsewhere, "utf8"), "keep");
+});
+
+test("non-regular pin snapshot is rejected before reading", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  fs.mkdirSync(pathName);
+  assert.throws(
+    () => loadPinStore(pathName, snapshotPolicy(10), 200n),
+    (error: unknown) => error instanceof PinSnapshotNotRegularFileError &&
+      error.reason === "not_regular_file" &&
+      error.path === pathName,
+  );
+});
+
+test("FIFO pin snapshot path is rejected without blocking", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const pathName = path.join(tempDir(t), "pins.bin");
+  execFileSync("mkfifo", [pathName]);
+  // A blocked synchronous open cannot be interrupted in this process, so
+  // the load runs in a child that can be killed.
+  const mainUrl = new URL("../src/index.ts", import.meta.url).href;
+  const persistUrl = new URL("../src/persist.ts", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { defaultPinPolicy } from ${JSON.stringify(mainUrl)};
+    import { loadPinStore } from ${JSON.stringify(persistUrl)};
+    try {
+      loadPinStore(${JSON.stringify(pathName)}, defaultPinPolicy(), 200n);
+    } catch (error) {
+      console.log(error.name);
+    }
+  `], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  assert.equal(child.error, undefined, "loading a FIFO blocked");
+  assert.equal(child.stdout.trim(), "PinSnapshotNotRegularFileError", child.stderr);
+});
+
+test("oversize pin snapshot is rejected from open-handle metadata", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  fs.closeSync(fs.openSync(pathName, "w"));
+  fs.truncateSync(pathName, MAX_SNAPSHOT_BYTES + 1);
+  assert.throws(
+    () => loadPinStore(pathName, snapshotPolicy(10), 200n),
+    (error: unknown) => error instanceof PinSnapshotTooLargeError &&
+      error.reason === "too_large" &&
+      error.path === pathName,
+  );
+});
+
+test("snapshot size limit includes the checksum and allows an exact fit", (t) => {
+  // PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
+  // record before the key and optional suite. Fill the last key to fit.
+  const budget = MAX_SNAPSHOT_BYTES - 24;
+  const full = Math.floor(budget / (MAX_KEY_BYTES + 19));
+  const tail = "z".repeat(budget % (MAX_KEY_BYTES + 19) - 19);
+  const target = path.join(tempDir(t), "pins.bin");
+  const policy = snapshotPolicy(full + 1);
+  const store = new PinStore(policy);
+  const pin = { level: 3, binding: false, lastRefreshed: 100n, lastSuite: null };
+  for (let i = 0; i < full; i++) {
+    assert.equal(store.restore(String(i).padStart(MAX_KEY_BYTES, "0"), pin, 100n), true);
+  }
+  assert.equal(store.restore(tail, pin, 100n), true);
+  savePinStore(target, store);
+  assert.equal(fs.statSync(target).size, MAX_SNAPSHOT_BYTES);
+
+  // Adding the suite fits the body, but puts the CRC two bytes over.
+  assert.equal(store.restore(tail, { ...pin, lastSuite: GROUP.X25519_MLKEM768 }, 100n), true);
+  assert.throws(
+    () => savePinStore(target, store),
+    (error: unknown) => error instanceof PinSnapshotEncodeError && error.reason === "too_large",
+  );
+  const loaded = loadPinStore(target, policy, 100n);
+  assert.equal(loaded.len(), full + 1);
+  assert.deepEqual(loaded.pin(tail, 100n), pin);
+});
+
+test("overlong peer key is rejected on encode without creating a file", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  const store = new PinStore(snapshotPolicy(10));
+  assert.equal(store.restore("x".repeat(MAX_KEY_BYTES + 1), {
+    level: 1,
+    binding: false,
+    lastRefreshed: 100n,
+    lastSuite: null,
+  }, 200n), true);
+
+  assert.throws(
+    () => savePinStore(pathName, store),
+    (error: unknown) => error instanceof PinSnapshotEncodeError &&
+      error.reason === "key_too_long" &&
+      error.path === pathName,
+  );
+  assert.equal(fs.existsSync(pathName), false);
+});
+
+test("missing pin snapshot is a distinct not-found error", (t) => {
+  const pathName = path.join(tempDir(t), "missing.bin");
+  assert.throws(
+    () => loadPinStore(pathName, snapshotPolicy(10), 200n),
+    (error: unknown) => error instanceof PinSnapshotNotFoundError &&
+      error.code === "ENOENT" &&
+      error.path === pathName,
+  );
+});
+
+test("corrupt truncated malformed and adversarial snapshots are rejected", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  const valid = Buffer.from(REFERENCE_SNAPSHOT);
+
+  writeSnapshot(pathName, Buffer.from("not a pin snapshot", "utf8"));
+  corruptError(pathName);
+
+  for (let length = 0; length < valid.length; length++) {
+    writeSnapshot(pathName, valid.subarray(0, length));
+    corruptError(pathName);
+  }
+
+  const badMagic = Buffer.from(valid);
+  badMagic[0] ^= 1;
+  writeSnapshot(pathName, rewriteChecksum(badMagic));
+  assert.match(corruptError(pathName).reason, /bad_magic/);
+
+  writeSnapshot(pathName, withChecksum(Buffer.concat([bodyWithoutChecksum(valid), Buffer.from([0])])));
+  assert.match(corruptError(pathName).reason, /trailing/);
+
+  writeSnapshot(pathName, valid);
+  assert.match(corruptError(pathName, 1).reason, /capacity/);
+
+  const cases: Array<{ name: string; data: Buffer; reason: RegExp }> = [
+    {
+      name: "invalid utf8 key",
+      data: snapshotBytes([recordBytes(Buffer.from([0xff]), { level: 1, binding: 0, refreshed: 90n, suite: null })]),
+      reason: /invalid_utf8/,
+    },
+    {
+      name: "nonboolean binding",
+      data: snapshotBytes([recordBytes("peer-a", { level: 1, binding: 2, refreshed: 90n, suite: null })]),
+      reason: /binding_not_boolean/,
+    },
+    {
+      name: "invalid suite tag",
+      data: snapshotBytes([recordBytes("peer-a", { level: 1, binding: 0, refreshed: 90n, suite: null, suiteTag: 9 })]),
+      reason: /invalid_suite_tag/,
+    },
+    {
+      name: "level above maximum",
+      data: snapshotBytes([recordBytes("peer-a", { level: 6, binding: 0, refreshed: 90n, suite: null })]),
+      reason: /level_above_maximum/,
+    },
+    {
+      name: "pin without evidence",
+      data: snapshotBytes([recordBytes("peer-a", { level: 0, binding: 0, refreshed: 90n, suite: null })]),
+      reason: /no_evidence/,
+    },
+    {
+      name: "duplicate peer key",
+      data: snapshotBytes([validRecordA(), validRecordA()]),
+      reason: /unsorted/,
+    },
+    {
+      name: "count above input size",
+      data: snapshotBytes([validRecordA(), validRecordB()], 1_000_000n),
+      reason: /count/,
+    },
+  ];
+
+  for (const testCase of cases) {
+    writeSnapshot(pathName, testCase.data);
+    const error = corruptError(pathName);
+    assert.match(error.reason, testCase.reason, testCase.name);
+  }
+
+  const longKey = Buffer.from(valid);
+  longKey.writeBigUInt64LE(999n, 20);
+  writeSnapshot(pathName, rewriteChecksum(longKey));
+  assert.match(corruptError(pathName).reason, /truncated/);
+});
+
+test("wrong pin snapshot version is distinct", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  const invalid = Buffer.from(REFERENCE_SNAPSHOT);
+  invalid[8] = 99;
+  invalid[9] = 0;
+  invalid[10] = 0;
+  invalid[11] = 0;
+  writeSnapshot(pathName, rewriteChecksum(invalid));
+
+  assert.throws(
+    () => loadPinStore(pathName, snapshotPolicy(10), 200n),
+    (error: unknown) => error instanceof PinSnapshotUnsupportedVersionError &&
+      error.version === 99 &&
+      error.path === pathName,
+  );
+});
+
+test("invalid unicode peer key is rejected without touching an old snapshot", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  savePinStore(pathName, seedStore(100n, 90n));
+  const before = fs.readFileSync(pathName);
+
+  const invalid = seedStore(100n, 90n);
+  assert.equal(invalid.restore("\ud800", {
+    level: 1,
+    binding: false,
+    lastRefreshed: 95n,
+    lastSuite: null,
+  }, 200n), true);
+  assert.throws(
+    () => savePinStore(pathName, invalid),
+    (error: unknown) => error instanceof PinSnapshotEncodeError && /UTF-8/.test(error.message),
+  );
+  assert.deepEqual(fs.readFileSync(pathName), before);
+  requireNoTempFiles(dir);
+});
+
+test("failed save preserves existing snapshot and cleans temporary file", (t) => {
+  if (typeof process.geteuid === "function" && process.geteuid() === 0) {
+    t.skip("root can write in a read-only directory");
+    return;
+  }
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  savePinStore(pathName, seedStore(100n, 90n));
+  const before = fs.readFileSync(pathName);
+
+  fs.chmodSync(dir, 0o555);
+  assert.throws(() => savePinStore(pathName, seedStore(150n, 140n)));
+  fs.chmodSync(dir, 0o700);
+  assert.deepEqual(fs.readFileSync(pathName), before);
+  requireNoTempFiles(dir);
+});
+
+test("failed file sync preserves the previous snapshot and removes staging files", (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "pins.bin");
+  savePinStore(target, seedStore(100n, 90n));
+
+  const failure = new Error("sync failed");
+  const sync = t.mock.method(fsModule, "fsyncSync", () => { throw failure; });
+  try {
+    syncBuiltinESMExports();
+    assert.throws(() => savePinStore(target, seedStore(150n, 140n)), (error) => error === failure);
+  } finally {
+    sync.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(fs.readFileSync(target), REFERENCE_SNAPSHOT);
+  requireNoTempFiles(dir);
+});
+
+test("failed rename cleans temporary file and leaves target intact", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  fs.mkdirSync(pathName);
+  fs.writeFileSync(path.join(pathName, "occupied"), "keep");
+
+  assert.throws(() => savePinStore(pathName, seedStore(100n, 90n)));
+  assert.equal(fs.statSync(pathName).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(pathName, "occupied"), "utf8"), "keep");
+  requireNoTempFiles(dir);
+});
+
+test("successful overwrite atomically replaces an old snapshot", (t) => {
+  const dir = tempDir(t);
+  const pathName = path.join(dir, "pins.bin");
+  savePinStore(pathName, seedStore(100n, 90n));
+  const newer = seedStore(150n, 140n);
+  savePinStore(pathName, newer);
+
+  const loaded = loadPinStore(pathName, snapshotPolicy(10), 200n);
+  assert.deepEqual(loaded.export(), newer.export());
+  requireNoTempFiles(dir);
+});
+
+function pinsEqual(left: Array<[string, Pin]>, right: Array<[string, Pin]>): boolean {
+  try {
+    assert.deepEqual(left, right);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("concurrent save and load never observes a torn snapshot", async (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "pins.bin");
+  const firstPath = path.join(dir, "first.bin");
+  const secondPath = path.join(dir, "second.bin");
+  const first = seedStore(100n, 90n);
+  const second = seedStore(150n, 140n);
+  savePinStore(firstPath, first);
+  savePinStore(secondPath, second);
+  fs.copyFileSync(firstPath, target);
+
+  const mainUrl = new URL("../src/index.ts", import.meta.url).href;
+  const persistUrl = new URL("../src/persist.ts", import.meta.url).href;
+  const source = `
+    const { parentPort, workerData } = require("node:worker_threads");
+    (async () => {
+      const { defaultPinPolicy } = await import(workerData.mainUrl);
+      const { loadPinStore, savePinStore } = await import(workerData.persistUrl);
+      const store = loadPinStore(workerData.seedPath, defaultPinPolicy(), 200n);
+      for (let round = 0; round < 80; round++) {
+        savePinStore(workerData.targetPath, store);
+      }
+      parentPort.postMessage({ done: true });
+    })().catch((error) => {
+      parentPort.postMessage({ error: String(error && error.stack ? error.stack : error) });
+    });
+  `;
+  const workers = [firstPath, secondPath, firstPath, secondPath].map((seedPath) => new Worker(source, {
+    eval: true,
+    workerData: { mainUrl, persistUrl, seedPath, targetPath: target },
+  }));
+  let settled = false;
+  let failure: unknown = null;
+  const completion = Promise.all(workers.map((worker) => new Promise<void>((resolve, reject) => {
+    worker.once("message", (message: { done?: boolean; error?: string }) => {
+      if (message.error !== undefined) {
+        reject(new Error(message.error));
+      } else {
+        resolve();
+      }
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0) {
+        reject(new Error(`worker exited with code ${code}`));
+      }
+    });
+  }))).then(
+    () => { settled = true; },
+    (error: unknown) => { settled = true; failure = error; },
+  );
+
+  while (!settled) {
+    const loaded = loadPinStore(target, snapshotPolicy(10), 200n);
+    const exported = loaded.export();
+    assert.equal(
+      pinsEqual(exported, first.export()) || pinsEqual(exported, second.export()),
+      true,
+      "reader observed a torn snapshot",
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await completion;
+  if (failure !== null) {
+    throw failure;
+  }
+  requireNoTempFiles(dir);
+});
+
+test("loading uses one policy for the capacity check and the restored store", (t) => {
+  const target = path.join(tempDir(t), "pins");
+  savePinStore(target, seedStore(1n, 2n));
+  let reads = 0;
+  const policy = { ...defaultPinPolicy(), get capacity() { return ++reads <= 2 ? 1 : 2; } };
+  assert.throws(() => loadPinStore(target, policy, 2n),
+    (e: unknown) => e instanceof PinSnapshotCorruptError && e.reason === "count_over_capacity");
+  assert.equal(reads, 1);
+});
+
+// The implementation uses the named ESM exports. Keep them in sync with
+// the temporary changes to the built-in module, including on test failure.
+function mockFileMethod(t: test.TestContext, method: "readSync" | "writeFileSync" | "fsyncSync",
+                        replacement: (...args: any[]) => unknown): void {
+  const mock = t.mock.method(fsModule, method, replacement);
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test("short reads share bounded storage even when only a few bytes arrive", (t) => {
+  const file = path.join(tempDir(t), "pins");
+  writeSnapshot(file, REFERENCE_SNAPSHOT);
+  const read = fs.readSync;
+  const buffers = new Set<ArrayBufferLike>();
+  mockFileMethod(t, "readSync", (fd, buffer, offset, length, position) => {
+    buffers.add(buffer.buffer);
+    return read(fd, buffer, offset, Math.min(length, 3), position);
+  });
+  const loaded = loadPinStore(file, snapshotPolicy(10), 200n);
+  assert.deepEqual(loaded.export(), seedStore(100n, 90n).export());
+  assert.ok(buffers.size <= 2, `retained ${buffers.size} buffers for one tiny snapshot`);
+});
+
+for (const [operation, code] of [["writeFileSync", "ENOSPC"], ["fsyncSync", "EIO"]] as const) {
+  test(`${code} from ${operation} aborts before replacement and cleans the temporary file`, (t) => {
+    const dir = tempDir(t);
+    const target = path.join(dir, "pins");
+    writeSnapshot(target, REFERENCE_SNAPSHOT);
+    const failure = Object.assign(new Error(code), { code });
+    mockFileMethod(t, operation, () => { throw failure; });
+    assert.throws(() => savePinStore(target, seedStore(150n, 140n)), (error) => error === failure);
+    assert.deepEqual(fs.readFileSync(target), REFERENCE_SNAPSHOT);
+    requireNoTempFiles(dir);
+  });
+}
+
+test("event loop callers share one capacity slot across observe and save", async (t) => {
+  const file = path.join(tempDir(t), "pins");
+  const policy = { ...snapshotPolicy(2), maxAge: 10n };
+  const store = new PinStore(policy);
+  const seed = seedStore(9n, 0n);
+  for (const [name, pin] of seed.export()) assert.ok(store.restore(name, pin, 10n));
+
+  const reg = standardRegistry();
+  const results = await Promise.all(["left", "right"].map(async (peer) => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // No await between observing and saving this shared store.
+    const out = store.observe(peer, {
+      time: 10n, suite: GROUP.MLKEM1024, identityAuthenticated: true, bindingVerified: false,
+    }, reg);
+    assert.equal(out.verdict, Verdict.Accept);
+    savePinStore(file, store);
+    return out.events;
+  }));
+  const [won, lost] = results.sort((a, b) => b.length - a.length);
+  assert.deepEqual(won.map(e => e.kind), [
+    { kind: "Expired", level: 1, binding: false }, { kind: "Raised", from: 0, to: 5 },
+  ]);
+  assert.equal(won[0].peer, "peer-b");
+  assert.deepEqual(lost.map(e => e.kind), [{ kind: "StoreFull" }]);
+  const saved = loadPinStore(file, policy, 10n);
+  assert.deepEqual(saved.export(), store.export());
+  assert.equal(saved.len(), 2);
+  assert.deepEqual(saved.pin("peer-a", 10n), seed.pin("peer-a", 10n));
+  assert.equal(saved.pin(won[1].peer, 10n)?.level, 5);
+});
+
+test("save rejects a path that aliases the replacement character", (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "peer-\ufffd");
+  savePinStore(target, seedStore(1n, 2n));
+  const before = fs.readFileSync(target);
+  assert.throws(
+    () => savePinStore(path.join(dir, "peer-\ud800"), new PinStore(defaultPinPolicy())),
+    /well-formed Unicode/,
+  );
+  assert.deepEqual(fs.readFileSync(target), before);
+});
+
+test("load rejects a path that aliases the replacement character", (t) => {
+  const dir = tempDir(t);
+  savePinStore(path.join(dir, "peer-\ufffd"), seedStore(1n, 2n));
+  assert.throws(
+    () => loadPinStore(path.join(dir, "peer-\ud800"), defaultPinPolicy(), 2n),
+    /well-formed Unicode/,
+  );
+});
+
+test("overriding export cannot publish duplicate snapshot keys", (t) => {
+  class Repeated extends PinStore {
+    override export(): Array<[string, Pin]> {
+      const records = super.export();
+      return [...records, ...records];
+    }
+  }
+  const target = path.join(tempDir(t), "pins");
+  const store = new Repeated(defaultPinPolicy());
+  const pin = { level: 3, binding: true, lastRefreshed: 1n, lastSuite: null };
+  assert.equal(store.restore("peer", pin, 1n), true);
+  savePinStore(target, store);
+  assert.deepEqual(loadPinStore(target, defaultPinPolicy(), 1n).pin("peer", 1n), pin);
+});
+
+test("reload enforces clamped pin under current policy", (t) => {
+  const target = path.join(tempDir(t), "pins");
+  const original = seedStore(100n, 90n);
+  original.setStaticPin("peer-a", 5);
+  assert.equal(original.requiredPqLevel("peer-a", 100n), 5);
+  savePinStore(target, original);
+  original.clearStaticPin("peer-a");
+  assert.equal(original.requiredPqLevel("peer-a", 100n), 3);
+
+  const policy = { ...snapshotPolicy(10), maxAge: 10n };
+  const { store, clampedRecords } = loadPinStoreWithReport(target, policy, 50n);
+  assert.equal(clampedRecords, 2);
+  assert.equal(store.requiredPqLevel("peer-a", 59n), 3);
+  assert.equal(store.bindingExpected("peer-a", 59n), true);
+  const before = store.pin("peer-a", 59n);
+  assert.equal(before?.lastRefreshed, 50n);
+  const out = store.observe("peer-a", {
+    time: 59n, suite: GROUP.X25519, identityAuthenticated: true, bindingVerified: false,
+  }, standardRegistry());
+  assert.equal(out.verdict, Verdict.Refuse);
+  assert.deepEqual(store.pin("peer-a", 59n), before);
+  assert.equal(store.requiredPqLevel("peer-a", 60n), 0);
+  assert.equal(store.bindingExpected("peer-a", 60n), false);
+});
+
+test("a bare file name stages in the working directory", (t) => {
+  const directory = tempDir(t);
+  const previous = process.cwd();
+  process.chdir(directory);
+  try {
+    savePinStore("pins.bin", seedStore(100n, 90n));
+  } finally {
+    process.chdir(previous);
+  }
+  assert.deepEqual(fs.readdirSync(directory), ["pins.bin"]);
+});

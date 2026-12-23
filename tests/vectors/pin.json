@@ -2460,6 +2460,244 @@
           "peer-a": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" }
         } } }
       ]
+    },
+    {
+      "name": "strict_expiry_repeats_until_accepted",
+      "comment": "Global, static and learned checks accumulate. Refusal repeats stale audit until accepted evidence starts a new record.",
+      "policy": {"global_min_pq_level": 1, "on_weakened": "Refuse", "on_binding_lost": "Refuse", "on_unknown_suite": "Refuse", "max_age": 10, "capacity": 1},
+      "static_pins": {"p": 3},
+      "steps": [
+        {"op": "restore", "peer": "p", "time": 0, "pin": {"level": 5, "binding": true, "last_refreshed": 0, "last_suite": "0x0202"}, "expect": {"ok": true}},
+        {"op": "query", "peer": "p", "time": 9, "expect": {"required_pq_level": 5, "binding_expected": true}},
+        {
+          "op": "observe", "peer": "p",
+          "session": {"time": 9, "identity_authenticated": true, "suite": null, "binding_verified": false},
+          "expect": { "verdict": "Refuse", "events": [
+            {"peer": "p", "time": 9, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse"},
+            {"peer": "p", "time": 9, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 9, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 3, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 9, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 5, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 9, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Refuse"}
+          ] }
+        },
+        {"op": "query", "peer": "p", "time": 10, "expect": {"required_pq_level": 3, "binding_expected": false}},
+        {
+          "op": "observe", "peer": "p",
+          "session": {"time": 10, "identity_authenticated": true, "suite": null, "binding_verified": false},
+          "expect": { "verdict": "Refuse", "events": [
+            {"peer": "p", "time": 10, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse"},
+            {"peer": "p", "time": 10, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 10, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 3, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 10, "suite": null, "binding_verified": false, "kind": "Expired", "level": 5, "binding": true},
+            {"peer": "p", "time": 10, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 5, "actual": 0, "action": "Log"},
+            {"peer": "p", "time": 10, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log"}
+          ] }
+        },
+        {
+          "op": "observe", "peer": "p",
+          "session": {"time": 11, "identity_authenticated": true, "suite": null, "binding_verified": false},
+          "expect": { "verdict": "Refuse", "events": [
+            {"peer": "p", "time": 11, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse"},
+            {"peer": "p", "time": 11, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 11, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 3, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 11, "suite": null, "binding_verified": false, "kind": "Expired", "level": 5, "binding": true},
+            {"peer": "p", "time": 11, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 5, "actual": 0, "action": "Log"},
+            {"peer": "p", "time": 11, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log"}
+          ] }
+        },
+        {
+          "op": "observe", "peer": "p",
+          "session": {"time": 12, "identity_authenticated": true, "suite": null, "binding_verified": false, "unobservable": true},
+          "expect": { "verdict": "Refuse", "events": [
+            {"peer": "p", "time": 12, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse"},
+            {"peer": "p", "time": 12, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 12, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowStaticPin", "pinned": 3, "actual": 0, "action": "Refuse"},
+            {"peer": "p", "time": 12, "suite": null, "binding_verified": false, "kind": "TransportUnobserved"}
+          ] }
+        },
+        {"op": "check_pins", "time": 12, "expect": {"pins": {"p": {"level": 5, "binding": true, "last_refreshed": 0, "last_suite": "0x0202"}}}},
+        {
+          "op": "observe", "peer": "p",
+          "session": {"time": 13, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false},
+          "expect": { "verdict": "Accept", "events": [
+            {"peer": "p", "time": 13, "suite": "0x11ec", "binding_verified": false, "kind": "Expired", "level": 5, "binding": true},
+            {"peer": "p", "time": 13, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 5, "actual": 3, "action": "Log"},
+            {"peer": "p", "time": 13, "suite": "0x11ec", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBindingLost", "action": "Log"},
+            {"peer": "p", "time": 13, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3}
+          ] }
+        },
+        {"op": "query", "peer": "p", "time": 13, "expect": {"required_pq_level": 3, "binding_expected": false}},
+        {"op": "check_pins", "time": 13, "expect": {"pins": {"p": {"level": 3, "binding": false, "last_refreshed": 13, "last_suite": "0x11ec"}}}}
+      ]
+    },
+    {
+      "name": "capacity_at_max_time_keeps_unreachable_expiry",
+      "comment": "At u64 max a purge must recheck age. Only one of two saturated deadlines has actually arrived.",
+      "policy": {"global_min_pq_level": 1, "on_weakened": "Refuse", "on_binding_lost": "Refuse", "on_unknown_suite": "Refuse", "max_age": 10, "capacity": 2},
+      "static_pins": {},
+      "steps": [
+        {"op": "restore", "peer": "old", "time": 18446744073709551605, "pin": {"level": 5, "binding": true, "last_refreshed": 18446744073709551605, "last_suite": "0x0202"}, "expect": {"ok": true}},
+        {"op": "restore", "peer": "live", "time": 18446744073709551606, "pin": {"level": 5, "binding": true, "last_refreshed": 18446744073709551606, "last_suite": "0x0202"}, "expect": {"ok": true}},
+        {"op": "query", "peer": "old", "time": 18446744073709551614, "expect": {"required_pq_level": 5, "binding_expected": true}},
+        {"op": "query", "peer": "old", "time": 18446744073709551615, "expect": {"required_pq_level": 1, "binding_expected": false}},
+        {"op": "query", "peer": "live", "time": 18446744073709551615, "expect": {"required_pq_level": 5, "binding_expected": true}},
+        {
+          "op": "observe", "peer": "new",
+          "session": {"time": 18446744073709551615, "identity_authenticated": true, "suite": "0x0200", "binding_verified": false},
+          "expect": { "verdict": "Accept", "events": [
+            {"peer": "old", "time": 18446744073709551615, "suite": null, "binding_verified": false, "kind": "Expired", "level": 5, "binding": true},
+            {"peer": "new", "time": 18446744073709551615, "suite": "0x0200", "binding_verified": false, "kind": "Raised", "from": 0, "to": 1}
+          ] }
+        },
+        {
+          "op": "observe", "peer": "extra",
+          "session": {"time": 18446744073709551615, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false},
+          "expect": { "verdict": "Accept", "events": [
+            {"peer": "extra", "time": 18446744073709551615, "suite": "0x11ec", "binding_verified": false, "kind": "StoreFull"}
+          ] }
+        },
+        {"op": "check_pins", "time": 18446744073709551615, "expect": {"pins": {"live": {"level": 5, "binding": true, "last_refreshed": 18446744073709551606, "last_suite": "0x0202"}, "new": {"level": 1, "binding": false, "last_refreshed": 18446744073709551615, "last_suite": "0x0200"}}}}
+      ]
+    },
+    {
+      "name": "same_suite_latch_read_only_expiry_then_stale_reset",
+      "comment": "No suite change on the second call. Querying an expired record does not delete it. Reset audits the raw record exactly once.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 10,
+        "capacity": 1
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "observe",
+          "peer": "k",
+          "session": {
+            "time": 4,
+            "suite": "0x11ec",
+            "binding_verified": false,
+            "identity_authenticated": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "k",
+                "time": 4,
+                "suite": "0x11ec",
+                "binding_verified": false,
+                "kind": "Raised",
+                "from": 0,
+                "to": 3
+              }
+            ]
+          }
+        },
+        {
+          "op": "observe",
+          "peer": "k",
+          "session": {
+            "time": 5,
+            "suite": "0x11ec",
+            "binding_verified": true,
+            "identity_authenticated": true
+          },
+          "expect": {
+            "verdict": "Accept",
+            "events": [
+              {
+                "peer": "k",
+                "time": 5,
+                "suite": "0x11ec",
+                "binding_verified": true,
+                "kind": "BindingPinned"
+              }
+            ]
+          }
+        },
+        {
+          "op": "query",
+          "peer": "k",
+          "time": 15,
+          "expect": {
+            "required_pq_level": 0,
+            "binding_expected": false
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 15,
+          "expect": {
+            "pins": {
+              "k": {
+                "level": 3,
+                "binding": true,
+                "last_suite": "0x11ec",
+                "last_refreshed": 5
+              }
+            }
+          }
+        },
+        {
+          "op": "query",
+          "peer": "k",
+          "time": 14,
+          "expect": {
+            "required_pq_level": 3,
+            "binding_expected": true
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 14,
+          "expect": {
+            "pins": {
+              "k": {
+                "level": 3,
+                "binding": true,
+                "last_suite": "0x11ec",
+                "last_refreshed": 5
+              }
+            }
+          }
+        },
+        {
+          "op": "reset",
+          "time": 16,
+          "peer": "k",
+          "expect": {
+            "events": [
+              {
+                "kind": "Reset",
+                "level": 3,
+                "binding": true,
+                "peer": "k",
+                "time": 16,
+                "suite": null,
+                "binding_verified": false
+              }
+            ]
+          }
+        },
+        {
+          "op": "reset",
+          "time": 16,
+          "peer": "k",
+          "expect": {
+            "events": []
+          }
+        },
+        {
+          "op": "check_pins",
+          "time": 16,
+          "expect": {
+            "pins": {}
+          }
+        }
+      ]
     }
   ]
 }

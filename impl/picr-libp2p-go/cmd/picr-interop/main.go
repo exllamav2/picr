@@ -9,9 +9,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +45,7 @@ type config struct {
 	dial           string
 	registeredFile string
 	onWeakened     string
+	staticPinLevel int
 	timeout        time.Duration
 }
 
@@ -71,7 +74,7 @@ type auditLine struct {
 	Kind            string        `json:"kind"`
 	Finding         string        `json:"finding,omitempty"`
 	Action          string        `json:"action,omitempty"`
-	From            *uint8        `json:"from,omitempty"`
+	From            *uint16       `json:"from,omitempty"`
 	To              *uint8        `json:"to,omitempty"`
 	Floor           *uint8        `json:"floor,omitempty"`
 	Pinned          *uint8        `json:"pinned,omitempty"`
@@ -113,10 +116,16 @@ type observedSession struct {
 type sessionRecorder struct {
 	mu       sync.Mutex
 	sessions map[peer.ID]observedSession
+	// inboundRefusals carries guard refusals of inbound sessions. The
+	// swarm does not report those to the application.
+	inboundRefusals chan *picrlibp2p.RefusedError
 }
 
 func newSessionRecorder() *sessionRecorder {
-	return &sessionRecorder{sessions: make(map[peer.ID]observedSession)}
+	return &sessionRecorder{
+		sessions:        make(map[peer.ID]observedSession),
+		inboundRefusals: make(chan *picrlibp2p.RefusedError, 4),
+	}
 }
 
 func (r *sessionRecorder) record(peerID peer.ID, security protocol.ID, conn sec.SecureConn) {
@@ -149,6 +158,13 @@ func (t *recordingTransport) ID() protocol.ID {
 func (t *recordingTransport) SecureInbound(ctx context.Context, insecure net.Conn, remote peer.ID) (sec.SecureConn, error) {
 	conn, err := t.inner.SecureInbound(ctx, insecure, remote)
 	if err != nil {
+		var refusal *picrlibp2p.RefusedError
+		if errors.As(err, &refusal) {
+			select {
+			case t.recorder.inboundRefusals <- refusal:
+			default:
+			}
+		}
 		return nil, err
 	}
 	t.recorder.record(conn.RemotePeer(), t.inner.ID(), conn)
@@ -189,6 +205,9 @@ type sessionOutcome struct {
 
 func main() {
 	if err := run(); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		if errors.Is(err, errPicrRefused) {
 			os.Exit(2)
 		}
@@ -220,6 +239,19 @@ func run() error {
 	}
 	if err := restorePins(cfg.pinsFile, guard); err != nil {
 		return err
+	}
+	if cfg.staticPinLevel != 0 {
+		address, err := ma.NewMultiaddr(cfg.dial)
+		if err != nil {
+			return fmt.Errorf("parse dial multiaddr for static pin: %w", err)
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil {
+			return fmt.Errorf("dial multiaddr lacks a peer id for static pin: %w", err)
+		}
+		if err := guard.SetStaticPin(info.ID, uint8(cfg.staticPinLevel)); err != nil {
+			return fmt.Errorf("set static pin: %w", err)
+		}
 	}
 
 	recorder := newSessionRecorder()
@@ -254,7 +286,7 @@ func run() error {
 	defer cancel()
 	var outcome sessionOutcome
 	if cfg.role == "listener" {
-		outcome, err = waitForListenerOutcome(ctx, connected)
+		outcome, err = waitForListenerOutcome(ctx, connected, recorder.inboundRefusals)
 		if err == nil && outcome.connected && cfg.registeredFile != "" {
 			err = writeFileAtomic(cfg.registeredFile, []byte(outcome.remote.String()+"\n"), 0o600)
 			if err != nil {
@@ -277,16 +309,33 @@ func run() error {
 }
 
 func parseFlags() (config, error) {
+	return parseFlagArgs(os.Args[1:])
+}
+
+func parseFlagArgs(args []string) (config, error) {
 	var cfg config
-	flag.StringVar(&cfg.role, "role", "", "listener or dialer")
-	flag.StringVar(&cfg.mode, "mode", "tls", "tls, noise, or auto")
-	flag.StringVar(&cfg.keyFile, "key-file", "", "private key file")
-	flag.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
-	flag.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
-	flag.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
-	flag.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
-	flag.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
-	flag.Parse()
+	flags := flag.NewFlagSet("picr-interop", flag.ContinueOnError)
+	var usage bytes.Buffer
+	flags.SetOutput(&usage)
+	flags.StringVar(&cfg.role, "role", "", "listener or dialer")
+	flags.StringVar(&cfg.mode, "mode", "tls", "tls, noise, or auto")
+	flags.StringVar(&cfg.keyFile, "key-file", "", "private key file")
+	flags.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
+	flags.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
+	flags.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
+	flags.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
+	flags.IntVar(&cfg.staticPinLevel, "static-pin-level", 0, "required static pin level for the dialed peer")
+	flags.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
+	flags.Usage = func() {
+		fmt.Fprintln(&usage, "Usage of picr-interop:")
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = os.Stderr.Write(usage.Bytes())
+		}
+		return cfg, err
+	}
 
 	if cfg.role != "listener" && cfg.role != "dialer" {
 		return cfg, fmt.Errorf("role must be listener or dialer, got %q", cfg.role)
@@ -299,6 +348,12 @@ func parseFlags() (config, error) {
 	}
 	if cfg.role == "dialer" && cfg.dial == "" {
 		return cfg, errors.New("dialer requires -dial")
+	}
+	if cfg.staticPinLevel < 0 || cfg.staticPinLevel > int(picr.MaxPQLevel) {
+		return cfg, fmt.Errorf("static pin level must be between 0 and %d, got %d", picr.MaxPQLevel, cfg.staticPinLevel)
+	}
+	if cfg.staticPinLevel != 0 && cfg.role != "dialer" {
+		return cfg, errors.New("static pin level is supported for dialers")
 	}
 	if cfg.timeout <= 0 {
 		return cfg, fmt.Errorf("timeout must be positive, got %s", cfg.timeout)
@@ -339,11 +394,32 @@ func loadOrCreateKey(path string) (crypto.PrivKey, error) {
 }
 
 func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmp, bytes.NewReader(data)); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	keep = true
+	return nil
 }
 
 func restorePins(path string, guard *picrlibp2p.Guard) error {
@@ -359,16 +435,18 @@ func restorePins(path string, guard *picrlibp2p.Guard) error {
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	lineNumber := 0
+	sawHeader := false
 	for scanner.Scan() {
 		lineNumber++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
-		if lineNumber == 1 {
+		if !sawHeader {
 			if line != "picr-pins-v1" {
 				return fmt.Errorf("pins %s has unsupported header %q", path, line)
 			}
+			sawHeader = true
 			continue
 		}
 		fields := strings.Fields(line)
@@ -402,6 +480,9 @@ func restorePins(path string, guard *picrlibp2p.Guard) error {
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("scan pins %s: %w", path, err)
+	}
+	if !sawHeader {
+		return fmt.Errorf("pins %s has no picr-pins-v1 header", path)
 	}
 	return nil
 }
@@ -487,7 +568,7 @@ func printReady(h host.Host, cfg config) error {
 	return json.NewEncoder(os.Stdout).Encode(line)
 }
 
-func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice) (sessionOutcome, error) {
+func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, refusals <-chan *picrlibp2p.RefusedError) (sessionOutcome, error) {
 	select {
 	case notice := <-connected:
 		return sessionOutcome{
@@ -495,12 +576,19 @@ func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNoti
 			security:  observedSecurity(notice.security),
 			connected: true,
 		}, nil
+	case refusal := <-refusals:
+		return sessionOutcome{
+			remote:   refusal.Peer,
+			security: observedSecurity(refusal.Protocol),
+			refused:  true,
+			errText:  refusal.Error(),
+		}, nil
 	case <-ctx.Done():
 		return sessionOutcome{}, fmt.Errorf("listener timed out waiting for a connection: %w", ctx.Err())
 	}
 }
 
-func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Duration) {
+func waitForPeerClose(ctx context.Context, peerID peer.ID, disconnected <-chan peer.ID, limit time.Duration) {
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	for {
@@ -510,6 +598,8 @@ func waitForPeerClose(peerID peer.ID, disconnected <-chan peer.ID, limit time.Du
 				return
 			}
 		case <-timer.C:
+			return
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -577,7 +667,7 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 			return sessionOutcome{}, err
 		}
 	} else {
-		waitForPeerClose(info.ID, disconnected, 2*time.Second)
+		waitForPeerClose(ctx, info.ID, disconnected, 2*time.Second)
 	}
 	return outcome, nil
 }
@@ -678,10 +768,13 @@ func makeAuditLine(event picr.AuditEvent[peer.ID]) auditLine {
 		setFindingFields(&line, kind.Finding)
 	case picr.Raised:
 		line.Kind = "raised"
-		line.From = uint8Pointer(kind.From)
+		line.From = uint16Pointer(uint16(kind.From))
 		line.To = uint8Pointer(kind.To)
 	case picr.BindingPinned:
 		line.Kind = "binding_pinned"
+	case picr.SuiteChanged:
+		line.Kind = "suite_changed"
+		line.From = uint16Pointer(uint16(kind.From))
 	case picr.Expired:
 		line.Kind = "expired"
 		line.Level = uint8Pointer(kind.Level)
@@ -694,6 +787,8 @@ func makeAuditLine(event picr.AuditEvent[peer.ID]) auditLine {
 		line.Kind = "store_full"
 	case picr.Unauthenticated:
 		line.Kind = "unauthenticated"
+	case picr.TransportUnobserved:
+		line.Kind = "transport_unobserved"
 	default:
 		line.Kind = "unknown"
 	}
@@ -730,6 +825,10 @@ func setFindingFields(line *auditLine, finding picr.Finding) {
 }
 
 func uint8Pointer(value uint8) *uint8 {
+	return &value
+}
+
+func uint16Pointer(value uint16) *uint16 {
 	return &value
 }
 

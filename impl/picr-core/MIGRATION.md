@@ -84,9 +84,8 @@ the connection being observed. The types prevent accidentally writing
 the flags without running the checks; they do not prove freshness if a
 host deliberately reuses a token across connections.
 
-`PinStore::restore` is the one public path that writes a binding pin
-without a `VerifiedBinding`: it takes stored `Pin` records, including
-`binding: true`, as the host saved them. That is deliberate, since
+`PinStore::restore` and the snapshot loaders accept persisted
+`Pin` records with `binding: true` without a live `VerifiedBinding`. That is deliberate, since
 restore reloads state the store itself produced earlier, but it means
 the typed guarantee covers live observations only. Restore only records
 your own store exported, from storage you trust.

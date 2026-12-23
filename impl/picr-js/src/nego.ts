@@ -1,4 +1,4 @@
-import { OfferError, validateOffer } from "./offer.ts";
+import { OfferError, checkedOffer } from "./offer.ts";
 import type { Offer } from "./offer.ts";
 import { SuiteRegistry } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
@@ -83,7 +83,7 @@ function requireRegistry(registry: SuiteRegistry): void {
 export function expected(initiator: Offer, responder: Offer, registry: SuiteRegistry): SuiteId {
   requireRegistry(registry);
   try {
-    validateOffer(initiator);
+    initiator = checkedOffer(initiator);
   } catch (error) {
     if (error instanceof OfferError) {
       throw new InitiatorMalformedError(error);
@@ -91,7 +91,7 @@ export function expected(initiator: Offer, responder: Offer, registry: SuiteRegi
     throw error;
   }
   try {
-    validateOffer(responder);
+    responder = checkedOffer(responder);
   } catch (error) {
     if (error instanceof OfferError) {
       throw new ResponderMalformedError(error);

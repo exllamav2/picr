@@ -11,7 +11,7 @@ Status: prototype. It has had no independent security review.
 This crate is a standalone Cargo workspace. It depends on
 `impl/picr-core` by path and on the crates.io `libp2p` crate. It is not a
 member of the workspace in `impl/Cargo.toml`, so the main workspace and
-its CI do not build libp2p.
+its `check` job do not build libp2p. CI tests this crate separately.
 
 ## What it does
 
@@ -45,6 +45,7 @@ The shared `PicrHandle` exposes:
 - `pin(peer)`, `set_static_pin(peer, level)` and `reset(peer)`;
 - `drain_events()` for the audit trail, and `dropped_events()` for the
   number of events lost to overflow;
+- `stats()` for a `GuardStats` copy of session and finding counters; and
 - `export_pins()` and `restore_pin()` so a host can persist pins.
 
 The default protocol mapping is:
@@ -66,10 +67,42 @@ protocols and TLS group names must remain unknown. The vector also records
 whether a row is per-session observed evidence or an identifier/assertion
 mapping.
 
+## Experimental BP-T Noise codec
+
+The public `bp_t_noise` module implements the experimental offer-carrier
+byte format from `spec/bp-t-noise.md` without protobuf codegen or any new
+dependency:
+
+- `encode_offer_field` produces the exact standalone field-4 fragment
+  carrying one valid offer;
+- `decode_offer_carrier` parses serialized Noise handshake payload bytes,
+  ignores unrelated protobuf sibling fields, returns `Ok(None)` for the
+  spec's absent-carrier state, and rejects wrong wire types, duplicates,
+  non-canonical varints, truncation, groups, invalid field numbers and
+  invalid offers;
+- `verify_offer_as` runs the role-aware draft-v0.2 section 5 check and
+  returns picr-core's `VerifiedBinding` evidence token on success.
+
+The module is byte compatibility only. It does not decrypt Noise payloads,
+extract extension bytes from rust-libp2p, install a send hook, or enforce
+the message-2/message-3 timing. Those steps need the upstream libp2p-noise
+changes described in the specification. Until then the stock transport
+integration below still observes every Noise session as unbound; callers
+must not treat manual use of this codec as a completed BP-T transport.
+
+The shared oracle is `../../tests/vectors/bp_t_noise.json`. The unit tests
+run every valid, absent, malformed and verify case in that file, including
+the specification's T1/T2 transcripts, maximum-size offers, unknown
+sibling protobuf fields, duplicate fields, bad wire types and oversized or
+non-canonical lengths.
+
 ## Use
 
 The wrapped upgrades can be installed per security arm. The two clones
-share one pin store.
+share one pin store. Use these fragments inside a Tokio runtime, in
+a function returning `Result<(), Box<dyn std::error::Error>>`. Supply
+your network behaviour as `my_behaviour`, or use
+`let my_behaviour = libp2p::swarm::dummy::Behaviour;` to try the builder.
 
 ```rust
 use libp2p::{SwarmBuilder, tcp, yamux};
@@ -159,8 +192,10 @@ TCP builder stage when a host enables both. Wrap only the QUIC transport;
 do not wrap a combined transport containing TCP, or TCP sessions would be
 observed twice.
 
-quinn 0.11 has no stable public accessor for the negotiated key-exchange
-group, and libp2p-quic does not expose the inner quinn connection. This
+libp2p-quic 0.14 does not expose the inner quinn connection after
+authentication. quinn 0.11's handshake-data type can carry the negotiated
+key-exchange group only behind its private `__rustls-post-quantum-test`
+feature, so there is no supported public accessor for it here. This
 observer therefore never infers a suite from configuration or from the
 offered group list. With the setting on it reports every QUIC session as
 `Session::unobservable`, exactly once per endpoint. That is a policy
@@ -196,12 +231,16 @@ Current rust-libp2p Noise does not carry a PICR offer in
 `NoiseHandshakePayload`, does not run `verify_binding_as` inside the XX
 message sequence, and does not surface a verification result or the
 remote Noise extensions. TLS has no PICR BP-T or BP-C profile either.
-Therefore this wrapper always uses `Session::unbound`.
+Therefore this wrapper always uses `Session::unbound`. The
+`bp_t_noise` module described above implements the experimental byte codec
+and verifier, but the stock rust-libp2p API never supplies the
+authenticated bytes at the required point, so the wrapper cannot use them
+safely.
 
 Consequences:
 
 - No session observed by this wrapper can set the binding latch. Unless
-  the host restores a binding pin written by some future implementation,
+  the host restores a binding pin from another integration,
   `binding_expected` remains false and `BindingLost` cannot occur.
 - An attacker who would strip only the binding extension is
   indistinguishable from the current honest network.
@@ -270,8 +309,14 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
   is dropped, and `dropped_events()` counts every loss since the handle was
   created, so a host that never drains cannot grow memory without bound and
   can detect the loss. Drain at least as often as your session rate
-  requires. This crate does not choose a serialization format or storage
-  medium.
+  requires. `PicrHandle::stats()` is independent of that queue: its
+  `GuardStats` copy counts accepted and refused sessions plus each finding
+  kind and `transport_unobserved`, is never dropped with audit events, and
+  never changes verdicts. Finding fields count events, so one session can
+  increase several fields. The copy is taken under the guard lock, so all
+  fields describe the same observed sessions. Stats are aggregate
+  observability, not a replacement for the detailed audit trail. This crate
+  does not choose a serialization format or storage medium.
 - The default clock clamps backward movement within this process, but no
   in-process clock can prove monotonic time across restarts. A host that
   persists pins must provide a clock meeting spec section 7.6.
@@ -289,21 +334,20 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
 Run inside this directory:
 
 ```sh
-export CARGO_TARGET_DIR=/tmp/picr-libp2p-rs-target
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Setting `CARGO_TARGET_DIR` outside the repository keeps build artifacts
-out of the source tree. `Cargo.lock` is the only artifact of that kind
-intended to remain in this directory.
+Cargo uses the ignored `target/` directory by default. To put artifacts
+elsewhere, set `CARGO_TARGET_DIR` to a private build directory.
 
 Test coverage:
 
 | Test | What is real | What is simulated |
 |---|---|---|
 | `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
+| `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
@@ -312,12 +356,28 @@ Test coverage:
 | `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default handles connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
 | `opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts with the opt-out connect despite a static pin, and both audit queues stay empty | Rule 8 is disabled on QUIC by the explicit opt-out |
+| `quic_session_is_unobservable_and_later_tcp_noise_is_not_a_downgrade` | Real QUIC followed by real TCP/Noise for the same peer identity; QUIC emits `SuiteUnknown` plus `TransportUnobserved`, creates no pin, and therefore cannot make the later Noise session a learned-pin downgrade | Nothing |
+| `quic_fallback_after_hybrid_tls_pin_is_unobservable_and_preserves_pin` | Real TCP/TLS creates a level 3 pin, then real QUIC connects as unobservable evidence without reading, refreshing, weakening, or erasing that pin | Nothing |
+| `tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin, a later real TCP/Noise session is refused before registration, and the pin stays at level 3 | Nothing |
+| `tcp_tls_fallback_after_hybrid_pin_is_accepted_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin and a later real TCP/TLS session meeting that floor is accepted without `SuiteWeakened` | Nothing |
+| `report_only_tcp_noise_fallback_is_accepted_logged_and_preserves_pin` | Real TCP/TLS evidence followed by real TCP/Noise under `PinPolicy::report_only`; the weakened session is accepted, the finding is logged, and the pin stays at level 3 | Nothing |
 
 The Noise test with simulated mapping exists because the requested
 Noise-only strong-to-weak sequence cannot be real in this release: there
 is no hybrid Noise implementation for the strong first session. The TLS
 test is included precisely because it exercises the same floor without
 simulated evidence.
+
+The Go guard can test the exact QUIC-learned-pin to TCP fallback sequence
+because go-libp2p exposes the QUIC TLS key-exchange group. Rust cannot
+reproduce that first half through supported upstream APIs: libp2p-quic 0.14
+hides the inner quinn connection, and quinn 0.11 exposes the group only
+behind a private test-only feature. The fallback tests therefore split the
+result honestly. One test proves that Rust QUIC remains unobservable and
+creates no pin; another proves that QUIC after a learned pin neither reads
+nor writes that pin. The remaining tests exercise the same pin-store
+fallback transitions using real TCP/TLS X25519MLKEM768 evidence. They are
+real-transport analogues, not a claim that Rust observed a QUIC suite.
 
 ## Exact versions
 

@@ -1,22 +1,29 @@
 #!/bin/sh
-# Check relative links in the repository's documentation.
+# Check local documentation and optionally run the four integration examples.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export PICR_DOCS_ROOT="$ROOT"
 
-python3 - <<'PY'
+python3 - "$@" <<'PY'
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.parse
 from pathlib import Path
 
 root = Path(os.environ["PICR_DOCS_ROOT"]).resolve()
 
 
+if sys.argv[1:] not in ([], ["--examples"]):
+    sys.exit("usage: tools/check_docs.sh [--examples]")
+
+
 def scoped_files() -> list[Path]:
-    ignored = {".git", "node_modules", "target", "venv"}
+    ignored = {".git", "node_modules", "target", "venv", ".venv"}
     return sorted(
         path
         for path in root.rglob("*.md")
@@ -146,11 +153,73 @@ for markdown in scoped_files():
         for match in html_attribute.finditer(line):
             check_target(markdown, line_number, match.group(1), "html")
 
+
+def check_js_versions() -> None:
+    package = root / "impl/picr-libp2p-js"
+    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    readme = (package / "README.md").read_text(encoding="utf-8")
+    table = readme.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
+    versions = {}
+    label = "impl/picr-libp2p-js/README.md"
+    for name, version in re.findall(r"^\| `([^`\n]+)` \| ([^|\n]+) \|$", table, re.M):
+        if name in versions:
+            problems.append(f"{label}: duplicate version row for {name}")
+        versions[name] = version
+
+    for section in ("dependencies", "devDependencies"):
+        for name, version in manifest[section].items():
+            if version.startswith("file:"):
+                path = version.removeprefix("file:")
+                local = json.loads((package / path / "package.json").read_text(encoding="utf-8"))
+                version = f"local `{path}`, version {local['version']}"
+            actual = versions.pop(name, "no version row")
+            if actual != version:
+                problems.append(f"{label}: expected {name} {version} from package.json, found {actual}")
+    for name in versions:
+        problems.append(f"{label}: no dependency named {name} in package.json")
+
+
+def check_examples() -> None:
+    """Run the guide verbatim against the checkout, without installing packages."""
+    guide = (root / "docs/integration-guide.md").read_text(encoding="utf-8")
+    impl = root / "impl"
+
+    def example(language: str) -> str:
+        blocks = re.findall(rf"^```{language}\n(.*?)^```$", guide, re.M | re.S)
+        if len(blocks) != 1:
+            sys.exit(f"docs/integration-guide.md: expected one {language} example")
+        return blocks[0]
+
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        rust = work / "main.rs"
+        rust.write_text(example("rust"), encoding="utf-8")
+        library = work / "libpicr_core.rlib"
+        subprocess.run(["rustc", "--edition=2024", "--crate-name=picr_core",
+                        "--crate-type=lib", impl / "picr-core/src/lib.rs", "-o", library],
+                       check=True, cwd=work)
+        subprocess.run(["rustc", "--edition=2024", rust, "--extern", f"picr_core={library}",
+                        "-o", work / "example"], check=True, cwd=work)
+        subprocess.run([work / "example"], check=True, cwd=work)
+        go = work / "main.go"
+        go.write_text(example("go"), encoding="utf-8")
+        subprocess.run(["go", "run", go], check=True, cwd=impl / "picr-go")
+        subprocess.run([sys.executable, "-B", "-"], input=example("python"),
+                       text=True, check=True, cwd=impl / "picr-py")
+        subprocess.run(["node", "--input-type=module-typescript"], input=example("ts"),
+                       text=True, check=True, cwd=impl / "picr-js")
+    print("integration examples passed in Rust, Go, Python and TypeScript")
+
+
+check_js_versions()
+
 if problems:
-    print("documentation link check failed:", file=sys.stderr)
+    print("documentation check failed:", file=sys.stderr)
     for problem in problems:
         print(f"  {problem}", file=sys.stderr)
     sys.exit(1)
 
 print(f"documentation link check passed: {checked} relative links across {len(scoped_files())} files")
+if sys.argv[1:]:
+    check_examples()
 PY

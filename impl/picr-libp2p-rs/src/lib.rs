@@ -11,6 +11,7 @@
 //! per-handshake PICR check needs upstream libp2p-noise changes and is
 //! deliberately not emulated here.
 
+pub mod bp_t_noise;
 mod evidence;
 mod handle;
 mod quic;
@@ -20,7 +21,8 @@ pub use picr_core;
 
 pub use evidence::SessionEvidence;
 pub use handle::{
-    DEFAULT_AUDIT_CAPACITY, DialAdvice, PicrHandle, ProtocolSuite, default_protocol_suite,
+    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardStats, PicrHandle, ProtocolSuite,
+    default_protocol_suite,
 };
 pub use quic::{QuicOutput, QuicTransportError, quic_transport};
 pub use upgrade::{PicrError, PicrSecurity, noise_config, tls_config};

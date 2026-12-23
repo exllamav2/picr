@@ -245,6 +245,10 @@ struct Config {
     /// this behind a flag so a caller can still generate the legacy
     /// observable-only corpus for comparison.
     unobservable: bool,
+    /// Run additional checks without changing the legacy seeded corpus.
+    properties: bool,
+    /// Override the random sequence length for longer runs.
+    steps: Option<usize>,
 }
 
 fn suite_hex(id: SuiteId) -> String {
@@ -1468,7 +1472,10 @@ fn edge_case(seed: u64, index: usize, ordinal: usize) -> CaseSpec {
     }
 }
 
-fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> CaseSpec {
+fn random_case(rng: &mut Rng, config: &Config, index: usize) -> CaseSpec {
+    let Config {
+        seed, unobservable, ..
+    } = *config;
     let peer_count = 2 + rng.usize_below(3);
     let peers = (0..peer_count)
         .map(|i| format!("peer-{i}"))
@@ -1502,7 +1509,7 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> Ca
         }
     }
 
-    let step_count = 5 + rng.usize_below(26);
+    let step_count = config.steps.unwrap_or_else(|| 5 + rng.usize_below(26));
     let ops = op_sequence(rng, step_count);
     let mut now = match time_mode {
         TimeMode::NearMax => u64::MAX - rng.below(1_000_000),
@@ -1567,20 +1574,34 @@ fn random_case(rng: &mut Rng, seed: u64, index: usize, unobservable: bool) -> Ca
     }
 }
 
-fn generated_case_json(
-    rng: &mut Rng,
-    seed: u64,
-    index: usize,
-    reg: &SuiteRegistry,
-    unobservable: bool,
-) -> Value {
-    let spec = if unobservable && index == 0 {
-        unobservable_binding_case(seed, index)
+fn generated_case_json(rng: &mut Rng, config: &Config, index: usize, reg: &SuiteRegistry) -> Value {
+    let mut spec = if config.unobservable && index == 0 {
+        unobservable_binding_case(config.seed, index)
     } else if index % 5 == 4 {
-        edge_case(seed, index, index / 5)
+        edge_case(config.seed, index, index / 5)
     } else {
-        random_case(rng, seed, index, unobservable)
+        random_case(rng, config, index)
     };
+    if config.properties {
+        // Check even the last operation and otherwise invisible changes
+        // that a later reset, expiry or overwrite could conceal.
+        let mut steps = Vec::new();
+        for step in spec.steps {
+            let check = match &step {
+                StepSpec::Observe { session, .. } => Some(session.time),
+                StepSpec::Reset { time, .. }
+                | StepSpec::Restore { time, .. }
+                | StepSpec::Query { time, .. } => Some(*time),
+                // Both already compare the complete stored map.
+                StepSpec::CheckPins { .. } | StepSpec::ExportRestore { .. } => None,
+            };
+            steps.push(step);
+            if let Some(time) = check {
+                steps.push(StepSpec::CheckPins { time });
+            }
+        }
+        spec.steps = steps;
+    }
     let outcomes = simulate_case(&spec, reg);
     case_json(&spec, &outcomes)
 }
@@ -1654,11 +1675,18 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn decode_result_json(bytes: &[u8]) -> Value {
     match Offer::decode(bytes) {
-        Ok(offer) => json!({
-            "version": offer.picr_version,
-            "min_pq_level": offer.min_pq_level,
-            "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
-        }),
+        Ok(offer) => {
+            assert_eq!(
+                offer.encode().unwrap(),
+                bytes,
+                "noncanonical offer accepted"
+            );
+            json!({
+                "version": offer.picr_version,
+                "min_pq_level": offer.min_pq_level,
+                "suites": offer.suites.iter().map(|suite| suite_hex(*suite)).collect::<Vec<_>>(),
+            })
+        }
         Err(error) => offer_error_json(&error),
     }
 }
@@ -1817,7 +1845,7 @@ fn min_pq_level_decode_bytes(rng: &mut Rng, level: u8) -> Vec<u8> {
     bytes
 }
 
-fn generate_decode(rng: &mut Rng, count: usize) -> Value {
+fn generate_decode(rng: &mut Rng, count: usize, properties: bool) -> Value {
     let mut cases = Vec::with_capacity(count);
     for index in 0..count {
         let (bytes, mutation) = match index % 18 {
@@ -1841,6 +1869,17 @@ fn generate_decode(rng: &mut Rng, count: usize) -> Value {
             _ => (min_pq_level_decode_bytes(rng, 255), "min_pq_level_255"),
         };
         cases.push(decode_case_json(&bytes, mutation));
+    }
+    // Append after the mutations so enabling these checks consumes no
+    // randomness from the earlier cases. Exercise every legal list length.
+    if properties {
+        for index in 0..count {
+            let suites = random_unique_suites(rng, 1 + index % MAX_SUITES);
+            let offer = Offer::new(rng.below(6) as u8, suites);
+            let bytes = offer.encode().expect("generated offer must encode");
+            assert_eq!(Offer::decode(&bytes), Ok(offer), "round trip {index}");
+            cases.push(decode_case_json(&bytes, "round_trip"));
+        }
     }
     Value::Array(cases)
 }
@@ -2016,13 +2055,15 @@ fn generate_nego(rng: &mut Rng, count: usize, seed: u64, reg: &SuiteRegistry) ->
 }
 
 fn usage() -> &'static str {
-    "usage: gen_traces --seed N --cases M [--unobservable]"
+    "usage: gen_traces --seed N --cases M [--unobservable] [--properties] [--steps N]"
 }
 
 fn parse_args() -> Result<Config, String> {
     let mut seed = None;
     let mut cases = None;
     let mut unobservable = false;
+    let mut properties = false;
+    let mut steps = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
@@ -2044,6 +2085,15 @@ fn parse_args() -> Result<Config, String> {
             );
         } else if arg == "--unobservable" {
             unobservable = true;
+        } else if arg == "--properties" {
+            properties = true;
+        } else if arg == "--steps" {
+            // op_sequence starts with one of each of the six operations.
+            let count = args.next().and_then(|s| s.parse::<usize>().ok());
+            if !matches!(count, Some(6..)) {
+                return Err("--steps needs an integer of at least 6".to_string());
+            }
+            steps = count;
         } else if arg == "--cases" {
             let value = args
                 .next()
@@ -2072,6 +2122,8 @@ fn parse_args() -> Result<Config, String> {
         seed,
         cases,
         unobservable,
+        properties,
+        steps,
     })
 }
 
@@ -2081,16 +2133,10 @@ fn try_main() -> Result<(), String> {
     let mut rng = Rng::new(config.seed);
     let mut cases = Vec::with_capacity(config.cases);
     for index in 0..config.cases {
-        cases.push(generated_case_json(
-            &mut rng,
-            config.seed,
-            index,
-            &registry,
-            config.unobservable,
-        ));
+        cases.push(generated_case_json(&mut rng, &config, index, &registry));
     }
     let nego = generate_nego(&mut rng, config.cases, config.seed, &registry);
-    let decode = generate_decode(&mut rng, config.cases);
+    let decode = generate_decode(&mut rng, config.cases, config.properties);
     let document = json!({
         "registry": registry_json(),
         "cases": cases,
@@ -2101,7 +2147,7 @@ fn try_main() -> Result<(), String> {
     let mut out = io::BufWriter::new(stdout.lock());
     serde_json::to_writer(&mut out, &document).map_err(|e| format!("cannot write JSON: {e}"))?;
     writeln!(&mut out).map_err(|e| format!("cannot write newline: {e}"))?;
-    Ok(())
+    out.flush().map_err(|e| format!("cannot flush JSON: {e}"))
 }
 
 fn main() {

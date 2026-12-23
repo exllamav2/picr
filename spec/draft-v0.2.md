@@ -49,15 +49,16 @@ guidance.
 
 ## 1. Scope
 
-PICR specifies how two peers negotiate a cryptographic suite, and how
-an ecosystem migrates suites over time. Two goals: an active network
-adversary cannot alter a bound offer without the handshake aborting,
-and a downgrade against a peer that has run stronger cryptography with
-us before is at least detected. Neither goal covers first contact
-(§9). It is a framework in the Noise sense: a record
-format, a verification invariant, per-transport binding profiles, and
-per-peer downgrade detection state. It is not a wire protocol for any
-single transport.
+PICR defines an offer, a check on the selected suite, binding
+profiles and a per-peer pin store. The offer check applies even on
+first contact when a profile authenticates both offers. It detects a
+selection inconsistent with them. Without a binding, that check cannot
+tell what the peer could have offered.
+
+A learned floor requires prior evidence. By default the store refuses
+an authenticated, observable, unbound session below a live learned
+level (§7). Operator floors can apply from first contact. Section 9
+describes the limits of each mechanism.
 
 Non-goals unchanged from v0: no new primitives, no TLS internals, no
 PKI.
@@ -84,12 +85,13 @@ PICR separates three properties that earlier drafts blended (following
 - **B. No-substitution (optimality)**: the negotiated suite is the
   best mutually supported one under the initiator's declared
   preference order, subject to both sides' minimum PQ levels.
-- **C. No-regression**: a peer cannot be walked back to weaker
-  cryptography over time. Achieved only by cross-session state, which
-  in v0.2 is the pin store of §7.
+- **C. No-regression** is the cross-session goal. The pin store
+  detects specified losses of evidence across handshakes. Its
+  comparisons depend on authentication, observability, binding and
+  expiry (§§7 and 9).
 
-Properties A and B are per-handshake; C is inherently cross-session
-and is the part no prior formal framework covers (005 §5).
+A and B concern a single handshake. The distinction from C is
+discussed in research note 005 §5.
 
 Design principles that still hold:
 
@@ -150,6 +152,10 @@ implementation, at `STANDARD_REGISTRY_VERSION = 2`:
 | 0x11ee | curvesm2_mlkem768 | 3 | yes |
 | 0x11ef | mlkem1024_x448 | 5 | yes |
 
+The names are labels. The protocol uses the numeric codepoint,
+`pq_level` and `hybrid`. For the display spellings in the tests see
+[standard_registry.json](../tests/vectors/standard_registry.json).
+
 The 0x11eb, 0x11ec and 0x11ed rows are the IANA registrations of
 SecP256r1MLKEM768, X25519MLKEM768 and SecP384r1MLKEM1024 made by
 RFC 10024. The 0x11e9, 0x11ea, 0x11ee and 0x11ef rows cite individual
@@ -163,8 +169,10 @@ The normative libp2p mapping is:
 | `/noise-mlkem768-hfs/0.1.0` | 0x11ec | X25519 plus ML-KEM-768, level 3 |
 | `/tls/1.0.0` | negotiated TLS group | the group the TLS stack reports |
 
-For `/tls/1.0.0`, the suite is whatever TLS group the TLS stack reports
-it negotiated; if the stack cannot report one, there is no suite. The
+For `/tls/1.0.0`, use the group negotiated by the completed session.
+A recognized name can map to a codepoint outside the local registry.
+Only the registry gives that codepoint a level. For a missing report,
+distinguish a measurement gap from an unobservable path (§7.2 rule 8). The
 PQ Noise protocol is a draft in libp2p/specs PR #727 and its name may
 change. It maps to 0x11ec even though its construction is Noise HFS,
 not TLS.
@@ -174,7 +182,8 @@ Normative rules:
 - Entries are never changed or removed, only added. `pq_level` is the
   NIST security category of the suite's post-quantum key exchange
   component; 0 means the suite has no PQ component (classical only).
-  The version number is bumped whenever an entry is added.
+  Adding entries to the standard table increments the registry version.
+  This does not change `picr_version`.
 - The private use range 0xfe00 to 0xfeff is reserved for experiments
   that have no assigned codepoint. Private use entries MUST NOT be
   used between organisations.
@@ -188,20 +197,18 @@ Normative rules:
   describes (§5).
 
 `pq_level` is the attribute that floors and pins are expressed in. It
-describes the key exchange only, not symmetric strength. It is what
-decides whether recorded traffic survives a future quantum attacker:
-level 0 means it does not, levels 1 to 5 map to the NIST
-post-quantum security categories. `hybrid` is recorded for audit; it
+describes the key exchange only, not symmetric strength. Level 0 means no PQ component. Levels 1 to 5 map to NIST
+post-quantum security categories. The level alone does not guarantee
+confidentiality of recorded traffic. `hybrid` is recorded for audit; it
 does not participate in `expected` or in any floor (see Q1 in §11 for
 why a same-level hybrid to PQ-only move is currently invisible).
 
-There is no rank policy and no policy id. Preference is expressed only
-by the order of a peer's offer (§4), so two peers can never disagree
-about how strong a suite is; they can only disagree about which
-mutually acceptable suite they prefer, and the initiator's order
-decides that (§5).
+There is no rank policy or policy id. Offer order expresses preference
+and the initiator's order decides among mutually acceptable suites (§5).
 
-Every deployment that talks to another must agree on the table. A
+Deployments must agree on the table. In particular the attributes of
+a shared id have the same meaning at both peers. Registry revisions
+can differ in coverage, as in N4 (§10.3). A
 registry is a set of `(SuiteId, SuiteInfo)` pairs;
 `SuiteRegistry::try_new` returns `RegistryError` (`DuplicateSuite` or
 `LevelAboveMax`) for a duplicate id or a `pq_level` above 5. An id the
@@ -217,8 +224,7 @@ PicrOffer {
   picr_version : u16          // MUST be 2 in this version of PICR
   min_pq_level : u8           // 0 to 5
   suites       : [SuiteId]    // u16 ids, preference order, most
-                              // preferred first; never sorted by
-                              // strength
+                              // preferred first; codec preserves order
 }
 ```
 
@@ -259,18 +265,23 @@ Encoding requirements:
 - There is no required sort order beyond preference: the list order
   IS the preference order, and any permutation is a different offer.
 
+*Implementation note on diagnostic order.* A valid encoding takes
+6 to 132 bytes. The reference decoder checks for a complete four-byte
+header, then a count no greater than 64, then exactly `4 + 2 × count`
+bytes. Missing bytes give `Truncated` and extra bytes give
+`TrailingBytes`. Thus `00 01 00 41` gives `TooManySuites(65)` even
+though its version is also wrong. Structural validation checks version,
+floor, empty list, upper count bound and duplicate ids in that order.
+It reports the first repeat encountered while scanning the list.
+
 `min_pq_level` is the floor, restated in the unit §3 defines. It
 travels inside the authenticated offer; a separately transported floor
 is the Terrapin shape (§6, BP-T note). It is directional per D5: each
 side declares its own minimum.
 
-Freshness is not a field. v0.1 carried a `nonce` and a
-`policy_epoch`; both are gone. An offer is fresh because the binding
-profile puts it inside an authenticated, session-unique transcript.
-A replayed offer is a replayed transcript, which the transport's own
-replay defence already covers; a nonce inside the offer added nothing
-the handshake does not already give, and the replay cache it required
-was a state exhaustion target.
+The same offer bytes can occur in different sessions. Freshness comes
+from the authenticated context in §6. The offer itself carries neither
+the `nonce` nor the `policy_epoch` from v0.1.
 
 ## 5. The recompute-and-compare predicate
 
@@ -294,6 +305,11 @@ verify(I, R, actual, reg):
     e = expected(I, R, reg)        // NO_SUITE or malformed: abort
     actual == e  or  abort before first application data
 ```
+
+*Implementation note.* The reference checks the initiator's offer
+before the responder's (`InitiatorMalformed`, `ResponderMalformed`).
+`NO_SUITE` denotes failure, not a suite id. `NoMutualSuite` takes
+precedence over comparing the result with the actual suite.
 
 Normative requirements:
 
@@ -350,21 +366,29 @@ application byte in either direction. A `NO_SUITE` result, a
 malformed offer, or a mismatch between `expected` and the suite the
 transport reports MUST abort the session.
 
+*How the implementations handle R4.* The check above is for a
+binding exchange. A profile defines which negotiation the offers
+describe. For R2 the inputs are the actual ordered choices, fixed
+before selection. They cannot be inferred from the selected suite.
+An absent binding, when policy permits continuing, skips `verify`
+and reaches §7 unbound. A failed verification never takes that path.
+For a verified exchange, observation uses the same authenticated peer,
+suite and registry interpretation. Both paths process the audit events
+and enforce the verdict before application data.
+
 Two notes on usage:
 
 - `verify` takes the initiator's offer first and the responder's
   second, because the initiator's order decides the selection. Callers
   SHOULD use `verify_as(role, local, remote, actual, reg)`, which puts
   `local` and `remote` in the right order for the caller's role.
-  Passing `(mine, theirs)` to `verify` on both sides makes the two
-  peers compute `expected` over different offer pairs, which aborts
-  honest handshakes.
-- Cases like E3 and N4 in §10, where an offer contains an id the other
-  side's registry does not know, exercise `expected`'s skip rule.
-  They are robustness cases for nonconformant or newer peers. A
-  conformant host's own offer contains only suites its own registry
-  knows (`check_own_offer`), so a conformant peer never produces them
-  on its own behalf.
+  Passing `(mine, theirs)` on both sides can change the result. For
+  example, swapping the roles in N2 selects 0x0301 instead of 0x11ec.
+- Each sender needs to know the ids in its own offer. The receiver can
+  encounter an unfamiliar id, as in E3 and N4. In N4 only the initiator
+  offers 0x9999. Both peers can select 0x11ec even if only the initiator
+  knows 0x9999. The mutual unknown-id cases in `nego.json` separately
+  exercise defensive handling of inconsistent inputs.
 
 ## 6. Binding profiles
 
@@ -374,8 +398,8 @@ PICR does not specify one wire encoding. It specifies the invariant
 - **BP-T (transcript-covered)**: transports with extensible
   authenticated handshake payloads (Noise `NoiseExtensions`, TLS
   extensions, QUIC transport parameters). The offer rides inside;
-  stripping breaks the transcript. Reference: libp2p noiseHFS design
-  (004 §4), the only existing implementation of this profile.
+  stripping breaks the transcript. See the libp2p noiseHFS design (004 §4) and the
+  separate [experimental Noise profile](bp-t-noise.md).
 - **BP-C (post-hoc confirm)**: transports where the offer cannot ride
   in the handshake. Offers are exchanged in plaintext first; then,
   inside the authenticated channel and before first application data,
@@ -400,13 +424,16 @@ PICR does not specify one wire encoding. It specifies the invariant
 v0's pattern P4 (hash commitments) is dropped: it adds no class beyond
 these three (005 §6.1).
 
-Under every profile, freshness of an offer comes from the transcript
-or bulletin window it is bound into, never from fields inside the
-offer itself. An offer that verifies under BP-T in session N and is
-replayed into session N+1 fails because the transcript differs; the
-same is not automatically true under BP-C, where the restatement
-inside the channel is what binds it, and MUST be checked per
-transport.
+An authenticated BP-T message from a previous session does not verify
+against the new transcript. The same offer encoded again and freshly
+authenticated can verify. For BP-C the restatement in the channel
+binds the offers and MUST be checked per transport. BP-P freshness
+depends on the bulletin window.
+
+*Profile design note.* Interoperability needs concrete roles, framing,
+limits, authentication inputs, timing for R3 and failure handling.
+BP-P also needs a serial scope, validity boundaries and persistent
+ordering across restarts. The sketches here leave those details open.
 
 ## 7. The pin store
 
@@ -482,15 +509,23 @@ PinPolicy {
 `global_min_pq_level` above 5, a zero `max_age`, or a zero `capacity`.
 `set_static_pin` returns an error for a level above 5.
 
+*Implementation note.* A policy uses valid `Log` or `Refuse` actions.
+In Go a zero action in a policy literal is unset and fails validation.
+Capacity counts learned records, including stale ones. A valid static
+setting replaces just that peer's configured floor. A failed setting
+leaves it unchanged. Use one stable representation of the identity and
+scope for queries, observation, configuration and persistence.
+
 Refusing `SuiteWeakened` by default is deliberate. Detection-only would
 let the stripped connection succeed even when the audit event is seen.
 The cost is real: before offer binding is ubiquitous, an honest rollback
 or a heterogeneous transport rollout can be indistinguishable from a
 strip and will be refused. Hosts running a measurement-first migration
 explicitly set `on_weakened` to `Log`; operators use `reset` after a
-verified honest rollback. This narrow default does not extend to unknown
-suites or binding loss. A dialer can also use `required_pq_level` as its
-own offer's `min_pq_level`, so the handshake itself cannot settle lower.
+verified honest rollback. The `SuiteUnknown` and `BindingLost` actions
+default to `Log`. A measured unknown suite can also trigger
+`SuiteWeakened` on a live positive pin. A dialer can put
+`required_pq_level` in its offer to constrain a verified exchange.
 See `docs/design/learned-pin-default-enforcement.md`.
 
 ### 7.2 Rules
@@ -533,8 +568,10 @@ handshake, before any application data, and returns `Accept` or
    `binding` is a latch for the life of the record: once set it
    stays set until expiry or `reset`. `last_refreshed` and
    `last_suite` move under this rule: a refreshing session whose
-   suite differs from `last_suite` replaces it and emits
-   `SuiteChanged`, while the same suite again emits nothing. On a
+   suite differs from an existing `last_suite` replaces it and emits
+   `SuiteChanged`. A first suite after restoring an absent `last_suite`
+   fills it silently (§7.5). Repeating the suite suppresses only
+   `SuiteChanged`. On a
    pin with `binding` set, an unbound evidence
    session at or above the pin level keeps the record alive while
    reporting `BindingLost` each time.
@@ -553,8 +590,8 @@ handshake, before any application data, and returns `Accept` or
    or the pin may have been starved on purpose. A bound session below
    the old level is the peers' honest choice and produces neither
    post-expiry finding. The `Expired` event and the post-expiry
-   findings are reported by every authenticated session that finds
-   the record stale, including one that is refused; only the
+   findings are reported by every authenticated, observable session
+   that finds the record stale, including one that is refused; only the
    deletion waits for an `Accept`. Until then each new session that
    finds the record stale reports them again.
 6. **Capacity.** When `observe` is about to insert a record for a new
@@ -565,7 +602,9 @@ handshake, before any application data, and returns `Accept` or
    records and has its own capacity rule in §7.5.
 7. **`reset` deletes the record.** It is the audited per-peer forget,
    the answer to "this peer's history is wrong". The `Reset` event
-   carries the record's level and binding. Static pins are operator
+   carries the record's level and binding. The implementations emit
+   it only on removal, even for a stale record, without first emitting
+   expiry events. Static pins are operator
    configuration, kept separately: they never expire, are not touched
    by `reset`, and a violation always refuses.
 8. **Unobservable sessions.** A session is unobservable when the host
@@ -607,15 +646,11 @@ handshake, before any application data, and returns `Accept` or
    and handle the session as unobservable, with `suite` null and
    `binding_verified` false.
 
-   *Non-normative note.* The reference cores currently differ on this
-   input. `impl/picr-py` raises `ValueError` when the `Session` is
-   constructed (`pin.py:232-237`). `impl/picr-js` throws `TypeError`
-   from `validateSession`, which `observe` calls (`pin.ts:148-152`,
-   `pin.ts:306`). `impl/picr-go` cannot return an error from `Observe`,
-   so it silently drops `Suite` and `BindingVerified`
-   (`pin.go:383-388`, documented at `pin.go:136-138`). That is the
-   discard option above. The Python and TypeScript cores take the
-   reject option and produce no verdict for such input.
+   *Implementation note.* Rust's `Session::unobservable` has no suite
+   or binding argument. Python's `Session` raises `ValueError` for a
+   conflicting claim. TypeScript's `validateSession` throws `TypeError`
+   when `observe` receives one. Go's `Observe` has no error return and
+   discards `Suite` and `BindingVerified` when `Unobservable` is set.
 
    The verdict is `Refuse` exactly when a finding refused: a global
    floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or
@@ -647,15 +682,45 @@ session sets the pin, which `reset` and static pins exist to correct.
 | `PostExpiryBelowPrior` | pin had expired and this unbound session is below what it said | Log, always |
 | `PostExpiryBindingLost` | pin had expired with binding set, and this session is unbound | Log, best effort |
 
+*Implementation note on audit order.* The core implementations
+return all applicable findings. Any `Refuse` action makes the verdict
+`Refuse`. They check `SuiteUnknown` then `BelowGlobalFloor`, stop for
+an unauthenticated session after `Unauthenticated`, and otherwise
+check `BelowStaticPin`. An unobservable session then ends with
+`TransportUnobserved`. For the remaining cases the event order depends on the record.
+
+- A live record can produce `SuiteWeakened` then `BindingLost`.
+- A stale record produces `Expired`, then any `PostExpiryBelowPrior`
+  and `PostExpiryBindingLost` findings, in that order.
+- Refusal stops before mutation. On acceptance a stale record is
+  removed. Learning may require a capacity purge. Its `Expired`
+  events precede insertion and have no guaranteed order across peers.
+  `StoreFull` leaves the verdict at `Accept`. Learning can emit
+  `Raised`, `BindingPinned` and `SuiteChanged`, in that order.
+
+The level fields on `BelowGlobalFloor` are `floor` and `actual`.
+`BelowStaticPin` and `SuiteWeakened` carry `pinned` and `actual`.
+`PostExpiryBelowPrior` carries `prior` and `actual`.
+
 A bound, verified session below a learned pin is the peers' honest
 choice and is not `SuiteWeakened` or `PostExpiryBelowPrior`.
 
-Every audit event carries the peer, the time, the suite that ran, and
-whether the binding was verified. The event kinds are: a `Finding`,
+Every audit event carries the peer, time, suite and binding flag.
+
+*Implementation note.* A session event copies the input flag. The
+boolean APIs can record `true` alongside `SuiteUnknown` for a bad host
+claim even though the session is treated as unbound for decisions
+(§7.2 rule 2). The Rust vector runner translates claims it cannot
+represent to unbound sessions before observation, so those events
+carry `false`. Purge and reset events use the affected peer, operation
+time, no suite and `false`.
+
+The event kinds include a `Finding`,
 which also records the action applied to it (`Log` or `Refuse`);
 `Raised { from, to }`, when learning raises the pin level, including
-the first pin of a new record (`from` 0); `BindingPinned`, when
-learning sets the `binding` latch; `SuiteChanged { from }`, when a
+a first positive level (`from` 0); `BindingPinned`, when
+learning sets the `binding` latch, including a first
+level-0 binding without a `Raised` event; `SuiteChanged { from }`, when a
 refreshing session's known suite differs from `last_suite`, recorded
 after `Raised` and `BindingPinned` and never fired by a refused
 session, a suite the registry does not know, or the suite already
@@ -675,17 +740,31 @@ host's job, not the store's.
 
 Before connecting, a dialer that wants prevention can ask:
 
-- `required_pq_level(peer, now)`: the lowest PQ level this peer may
-  run at without a level finding (`BelowGlobalFloor`,
+- `required_pq_level(peer, now)`: the lowest level an authenticated,
+  observable unbound session can run at without a level finding (`BelowGlobalFloor`,
   `BelowStaticPin` or `SuiteWeakened`), the maximum of the global floor, the live
   learned pin, and the static pin. Put it in the offer's
-  `min_pq_level` and the handshake itself cannot settle lower.
+  `min_pq_level` to constrain a verified exchange. A legacy session
+  without a binding still needs the host's own policy checks.
 - `binding_expected(peer, now)`: whether this peer is expected to bind
   its offers. A dialer can skip transports that cannot carry the
   binding.
 
-`pin(peer, now)` returns the live pin or nothing; an expired record
-reads as absent.
+`pin(peer, now)` returns the live pin or nothing. An expired record
+reads as absent. `binding_expected` is true exactly when the live
+record has `binding` set.
+
+*Implementation note on time.* The four ports use unsigned 64-bit
+whole seconds. A day is 86,400 seconds. At `max(0, now − last_refreshed)
+≥ max_age` a pin is stale. This comparison uses elapsed time, so a
+deadline beyond the largest timestamp cannot wrap. A query leaves the
+record intact. For example, a record refreshed at 0 with `max_age = 10`
+is absent at 10 but visible to a later query at 9 if still stored.
+Hosts supply a consistent clock across calls and restarts (§7.6).
+A qualifying refresh takes the greater of the old and session times.
+The last qualifying call in serialized order supplies `last_suite`,
+even on a tie. A verified lower-level session can set the binding latch without
+refreshing the time or suite.
 
 ### 7.5 Persistence
 
@@ -696,6 +775,19 @@ level 0 and no binding, or a `last_refreshed` in the future relative
 to the supplied time. It also rejects a record for a new peer when the
 store is already at capacity. Replacing an existing peer's record does
 not increase occupancy and is not rejected for capacity.
+
+*Implementation note.* A successful individual restore replaces the
+whole record silently. A rejected restore leaves the store unchanged.
+The implementations isolate pin state from later changes to imported
+or exported values. Serialize iteration with other calls (§7.6) and
+process the audit event returned by a successful `reset`.
+
+The optional [PICRPINS v1 snapshot
+format](../tests/vectors/README.md#pin_snapshotjson) stores records
+with string keys. File readers clamp future timestamps to the supplied
+time and count the changes before restoring a new store. Direct
+`restore` still rejects future timestamps. Hosts supply policy and
+static pins separately.
 
 `restore` never purges stale records. For a new peer, its capacity
 check counts every record already present, including stale records
@@ -745,8 +837,12 @@ pins (see §9).
   `observe` MUST be treated as unguarded: the global floor, static
   pins and learned pins do not apply to it, and the host MUST NOT
   describe it as protected. A host that needs those guarantees
-  disables such a transport or observes its sessions as unknown,
-  which refuses them wherever a floor or static pin applies.
+  disables the transport or adds an observation hook. When a local
+  stack, role and configuration cannot report a suite, rule 8 applies.
+  A capable path missing a result for one session reports a missing
+  suite instead. Preserve a reported numeric id even if it is unknown
+  to the registry. A path that cannot measure a suite cannot enforce a
+  learned level.
 
 ## 8. Threat model
 
@@ -797,31 +893,29 @@ traffic analysis, implementation bugs.
 What PICR claims:
 
 - **Pinned-peer enforcement by default, within the granularity of
-  `pq_level`.** An unbound session below what a peer has actually run
-  is a `SuiteWeakened` finding and is refused by default; a bound,
+  `pq_level`.** An authenticated, observable unbound session below
+  a live learned level produces `SuiteWeakened` and is refused by default; a bound,
   verified session below the learned pin is the peers' honest choice
-  and is not a weakening finding. Not every weakening is a finding: a
-  move between two suites at the same level is no finding (Q1), but the
-  `SuiteChanged` event records it in the audit trail so the strip is at
-  least visible where it used to pass silently. The post-expiry findings
+  and produces no weakening finding. A change within a level does
+  not trigger `SuiteWeakened`. The post-expiry findings
   are best effort because a capacity purge can remove the expired record
   first, leaving only the purge's `Expired` event.
 - **Detection where evidence is less specific.** Unknown-suite and
   binding-loss findings log by default. Additional prevention is
-  explicit: static pins (operator configuration, apply from first
-  contact, always refuse), `Refuse` actions on those individual
-  findings, and a dialer that sets its offer's `min_pq_level` to
-  `required_pq_level` so the handshake itself cannot settle lower.
+  available through static pins and `Refuse` actions on those
+  individual findings. Static pins refuse applicable violations even
+  on first contact. Using `required_pq_level` as the offer's minimum
+  constrains a verified exchange.
 - **Per-handshake correctness.** `verify` catches any session where
   the transport negotiated something other than what both
   authenticated offers imply, before application data.
 
 What PICR does not claim:
 
-- **Nothing at first contact.** An attacker present at every
-  connection between two peers since the beginning is
-  indistinguishable from a weak peer. This is the HSTS preload
-  problem; static pins are the answer for peers that matter.
+- **Learning before first contact.** Without prior evidence, the
+  learned store cannot distinguish stripping from an honest peer
+  that never offered stronger cryptography. A binding check and
+  operator floors can still apply (§1).
 - **No post-quantum identity.** Identity is only as strong as the
   transport's authentication. libp2p peer IDs are classical
   signatures today, so a future quantum attacker could impersonate a
@@ -834,15 +928,15 @@ What PICR does not claim:
   unobservable (§7.2 rule 8): unknown for floor/policy purposes, never
   positive evidence, and not a learned-pin weakening measurement.
 - **Downgrade within a PQ level is not a finding.** Floors are in
-  `pq_level`, not in fine-grained strength. A move from a level 5
-  suite to a level 1 suite is caught; a move between two suites at
+  `pq_level`, not in fine-grained strength. An unbound, measured move from a live level 5
+  pin to a level 1 suite is caught; a move between two suites at
   the same level, including hybrid to PQ-only at that level, is not
-  refused or flagged as a finding (Q1). `last_suite` and the
-  `SuiteChanged` event make such a move audible instead: an audit
-  signal, not a guarantee. Any accepted session at the pin's level
-  can write `last_suite` just as it can write `level`, so an attacker
-  who can run an at-level session can rewrite it; the difference is
-  that the change now shows up in the audit trail. The same applies
+  refused or flagged as a weakening finding (Q1). On a qualifying
+  refresh, `SuiteChanged` records a change between two recorded ids.
+  A refusal, a session without evidence or the first suite adopted
+  after restoring an absent `last_suite` produces no such event.
+  An attacker who can run a qualifying session can influence the
+  trail. The same applies
   to storage: `last_suite` is not used to accept or refuse a session,
   so a forged value on restore can mint or suppress `SuiteChanged`
   audit entries but cannot itself change the verdict (§7.5).
@@ -852,11 +946,11 @@ Known weaknesses:
 - **Decay.** An attacker who can keep strong evidence from completing
   for `max_age` lets the pin expire. Default refusal makes the attack
   visible while the pin is live, but after expiry the applicable
-  post-expiry findings are logged and nothing is refused.
-- **Filling the store.** libp2p identities are free. Any
-  authenticated, observable session that is evidence (PQ level 1 or
-  above, or bound) creates a record, and a bound classical session
-  creates a binding-only record. An attacker who completes such
+  post-expiry findings are log-only. Other policy checks still apply.
+- **Filling the store.** A new authenticated peer gets a record
+  only on accepted evidence and only if space remains after any
+  capacity purge. A verified classical session can create a
+  binding-only record. An attacker who completes such
   sessions under many identities can fill the store and keep new
   honest peers from being pinned. Live
   pins are never evicted, so existing protection is kept. An
@@ -882,7 +976,8 @@ Known weaknesses:
 
 ## 10. Test vectors
 
-The tables in this section are normative. The same cases, plus pin
+The tables in §§10.1–10.3 are normative. Section 10.4 indexes cases
+from the previous draft. The same v0.2 cases, plus pin
 store sequences (`pin.json`) and the standard table of §3
 (`standard_registry.json`), are exported as language neutral JSON in
 `tests/vectors/`. A conforming implementation should run all of them.
@@ -892,6 +987,10 @@ reference), `impl/picr-py` (Python), `impl/picr-go` (Go) and
 store, negotiation and offer decode cases recorded from the Rust code
 through the Python, Go and TypeScript ports. If the JSON and this text ever disagree, this text wins
 and the JSON is a bug.
+
+The [vector index](../tests/vectors/README.md) also covers separate
+compatibility tests for file snapshots and the experimental Noise
+carrier. The ClientHello and multistream fixtures test the harness.
 
 ### 10.1 Offer encodings
 
@@ -968,7 +1067,7 @@ Notes on the interesting rows:
   and 0x11ec comes first in I's list. Both sides still got a suite at
   or above their floors.
 - N3 and N8: the floor is the larger of the two `min_pq_level`
-  values, so a responder's 4 skips the level 3 hybrid even though it
+  values, so the level 4 minimum skips the level 3 hybrid even though it
   is first in the initiator's order.
 - N4: the initiator runs a newer registry that knows 0x9999; the
   responder's (the example table) does not, so the responder never
@@ -993,12 +1092,12 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
 
 - **Retired outright**: V2 (no transmitted selection exists), V3
   (no nonce or epoch; offer freshness is the transcript's job), V4
-  (no floor field; every field is fixed width and decode rejections
+  (no suite-id floor field; every field is fixed width and decode rejections
   are covered by §10.2), V10 (no `policy_epoch`), V19 (no
   `rank_policy_id`; offer order is preference and any order is
   valid).
-- **Replaced by the pin store**: V5, V9 and V18 (a peer running below
-  what it ran before) map to `SuiteWeakened`; V20 (classical first
+- **Replaced by the pin store**: V5, V9 and V18 map to
+  `SuiteWeakened` for observable, unbound sessions below a live pin; V20 (classical first
   contact) is accepted with no finding, since nothing is pinned yet;
   V21 maps to `PostExpiryBelowPrior`; V22 holds because the pin only
   moves on evidence, never with the clock;

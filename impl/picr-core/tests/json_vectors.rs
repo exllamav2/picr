@@ -52,7 +52,8 @@ fn registry_from(entries: &Value) -> SuiteRegistry {
         .iter()
         .map(|e| {
             let id = suite_id(&e["id"]);
-            let pq_level = e["pq_level"].as_u64().unwrap() as u8;
+            let pq_level =
+                u8::try_from(e["pq_level"].as_u64().unwrap()).expect("vector integer exceeds u8");
             let info = if e["hybrid"].as_bool().unwrap() {
                 SuiteInfo::hybrid(pq_level)
             } else {
@@ -73,15 +74,17 @@ fn offer_error(v: &Value) -> OfferError {
     match kind {
         "Truncated" => OfferError::Truncated,
         "TrailingBytes" => OfferError::TrailingBytes,
-        "UnsupportedVersion" => {
-            OfferError::UnsupportedVersion(v["version"].as_u64().unwrap() as u16)
-        }
+        "UnsupportedVersion" => OfferError::UnsupportedVersion(
+            u16::try_from(v["version"].as_u64().unwrap()).expect("vector integer exceeds u16"),
+        ),
         "NoSuites" => OfferError::NoSuites,
-        "TooManySuites" => OfferError::TooManySuites(v["count"].as_u64().unwrap() as usize),
+        "TooManySuites" => OfferError::TooManySuites(
+            usize::try_from(v["count"].as_u64().unwrap()).expect("vector integer exceeds usize"),
+        ),
         "DuplicateSuite" => OfferError::DuplicateSuite(suite_id(&v["suite"])),
-        "MinPqLevelOutOfRange" => {
-            OfferError::MinPqLevelOutOfRange(v["level"].as_u64().unwrap() as u8)
-        }
+        "MinPqLevelOutOfRange" => OfferError::MinPqLevelOutOfRange(
+            u8::try_from(v["level"].as_u64().unwrap()).expect("vector integer exceeds u8"),
+        ),
         other => panic!("unknown OfferError kind {other:?}"),
     }
 }
@@ -102,8 +105,10 @@ fn nego_error(v: &Value) -> NegoError {
 
 fn json_offer(v: &Value) -> Offer {
     Offer {
-        picr_version: v["version"].as_u64().unwrap() as u16,
-        min_pq_level: v["min_pq_level"].as_u64().unwrap() as u8,
+        picr_version: u16::try_from(v["version"].as_u64().unwrap())
+            .expect("vector integer exceeds u16"),
+        min_pq_level: u8::try_from(v["min_pq_level"].as_u64().unwrap())
+            .expect("vector integer exceeds u8"),
         suites: suite_list(&v["suites"]),
     }
 }
@@ -111,7 +116,8 @@ fn json_offer(v: &Value) -> Offer {
 fn nego_offer(v: &Value) -> Offer {
     Offer {
         picr_version: PICR_VERSION,
-        min_pq_level: v["min_pq_level"].as_u64().unwrap() as u8,
+        min_pq_level: u8::try_from(v["min_pq_level"].as_u64().unwrap())
+            .expect("vector integer exceeds u8"),
         suites: suite_list(&v["suites"]),
     }
 }
@@ -230,12 +236,14 @@ fn action_name(action: Action) -> &'static str {
 
 fn pin_policy(v: &Value) -> PinPolicy {
     PinPolicy {
-        global_min_pq_level: v["global_min_pq_level"].as_u64().unwrap() as u8,
+        global_min_pq_level: u8::try_from(v["global_min_pq_level"].as_u64().unwrap())
+            .expect("vector integer exceeds u8"),
         on_weakened: pin_action(&v["on_weakened"]),
         on_binding_lost: pin_action(&v["on_binding_lost"]),
         on_unknown_suite: pin_action(&v["on_unknown_suite"]),
         max_age: v["max_age"].as_u64().unwrap(),
-        capacity: v["capacity"].as_u64().unwrap() as usize,
+        capacity: usize::try_from(v["capacity"].as_u64().unwrap())
+            .expect("vector integer exceeds usize"),
     }
 }
 
@@ -295,7 +303,7 @@ fn typed_expect_events(v: &Value, dropped_binding_claim: bool) -> Value {
 
 fn pin_record(v: &Value) -> Pin {
     Pin {
-        level: v["level"].as_u64().unwrap() as u8,
+        level: u8::try_from(v["level"].as_u64().unwrap()).expect("vector integer exceeds u8"),
         binding: v["binding"].as_bool().unwrap(),
         last_refreshed: v["last_refreshed"].as_u64().unwrap(),
         last_suite: v["last_suite"].as_str().map(|_| suite_id(&v["last_suite"])),
@@ -441,9 +449,12 @@ fn expired_key_json(event: &Value) -> ExpiredKey {
             .get("binding_verified")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        event["level"]
-            .as_u64()
-            .expect("expired event needs a level") as u8,
+        u8::try_from(
+            event["level"]
+                .as_u64()
+                .expect("expired event needs a level"),
+        )
+        .expect("expired event level exceeds u8"),
         event["binding"]
             .as_bool()
             .expect("expired event needs a binding"),
@@ -519,7 +530,8 @@ fn json_pin_store_cases() {
                 store
                     .set_static_pin(
                         peer.clone(),
-                        level.as_u64().expect("static pin level") as u8,
+                        u8::try_from(level.as_u64().expect("static pin level"))
+                            .expect("vector integer exceeds u8"),
                     )
                     .unwrap_or_else(|e| panic!("{name}: invalid static pin: {e}"));
             }
@@ -579,7 +591,8 @@ fn json_pin_store_cases() {
                     let time = step["time"].as_u64().unwrap();
                     assert_eq!(
                         store.required_pq_level(&peer, time),
-                        step["expect"]["required_pq_level"].as_u64().unwrap() as u8,
+                        u8::try_from(step["expect"]["required_pq_level"].as_u64().unwrap())
+                            .expect("vector integer exceeds u8"),
                         "{context} required_pq_level"
                     );
                     assert_eq!(

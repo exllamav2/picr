@@ -1,7 +1,13 @@
 # tests/
 
+See the [core conformance index](core-conformance.md) for the draft rules,
+implementation entry points and test cases in Rust, Go, TypeScript and Python.
+
 The tests live next to the code in `impl/picr-core/tests/` and run with
 `cargo test -p picr-core` from `impl/`.
+
+The following list covers the Rust core. Each other port keeps its
+own tests beside its implementation.
 
 - `impl/picr-core/tests/vectors.rs`: conformance cases. Offer
   encodings and every decode error, `expected` and `verify`, and each
@@ -23,18 +29,19 @@ The tests live next to the code in `impl/picr-core/tests/` and run with
 
 The hex vectors in spec draft v0.2 §10.1 and §10.2 are checked against
 the code through `vectors/offer.json` (see `vectors/README.md`).
-To check that the tests have teeth, plant a deliberate bug in the
-library (accept any suite, ignore the responder's floor, let
-unauthenticated input write state, skip expiry, and so on) and confirm
-at least one test fails. This is a manual check: no script in the repo
-plants bugs, and CI does not run one.
+For example, a test should fail if an implementation ignores the
+responder's floor, lets unauthenticated input change state or skips
+expiry. See [verification and adversarial testing](../docs/testing.md).
 
 `vectors/` holds language neutral JSON cases for the offer encoding,
 negotiation (`expected` and `verify`), the pin store, and the standard
 suite table, so other implementations can run them; the Python port
 in `impl/picr-py`, the Go port in `impl/picr-go` and the TypeScript
 port in `impl/picr-js` do. `impl/picr-core/tests/json_vectors.rs`
-checks every case against the Rust code so the files cannot drift.
+checks the main tables. `pin_adversarial.rs` and `persist_vectors.rs`
+run the adversarial pin and PICRPINS cases. All four guards check
+`guard_mapping.json`. Go and Rust check the experimental Noise codec
+against `bp_t_noise.json`.
 The same directory also contains test-only MITM decoder oracles for
 multistream frames and TLS ClientHello rewrite inputs; those are harness
 contracts, not PICR core wire formats, and are run by

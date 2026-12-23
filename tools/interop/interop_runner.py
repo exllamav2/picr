@@ -85,12 +85,7 @@ class Process:
             while seen < len(lines):
                 line = lines[seen]
                 seen += 1
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError as error:
-                    raise CheckFailure(
-                        f"{self.name} printed a non JSON stdout line: {line!r}"
-                    ) from error
+                record = parse_record(self.name, line)
                 if record.get("type") == "ready":
                     return record
             if self.proc.poll() is not None:
@@ -170,15 +165,24 @@ def require(condition: bool, message: str) -> None:
         raise CheckFailure(message)
 
 
+def parse_record(name: str, line: str) -> dict:
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise CheckFailure(
+            f"{name} printed a non JSON stdout line: {line!r}"
+        ) from error
+    if not isinstance(record, dict):
+        raise CheckFailure(
+            f"{name} printed a stdout line that is not a JSON object: {line!r}"
+        )
+    return record
+
+
 def parse_records(result: ProcessResult) -> list[dict]:
     records = []
     for line in result.stdout_lines:
-        try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError as error:
-            raise CheckFailure(
-                f"{result.name} printed a non JSON stdout line: {line!r}"
-            ) from error
+        records.append(parse_record(result.name, line))
     return records
 
 
@@ -195,7 +199,7 @@ def side_result(process: ProcessResult) -> SideResult:
 
 
 def command_for(
-    binary: str,
+    prefix: list[str],
     role: str,
     mode: str,
     key_file: Path,
@@ -204,10 +208,11 @@ def command_for(
     implementation: str,
     registered_file: Path | None = None,
     on_weakened: str | None = None,
+    static_pin_level: int | None = None,
 ) -> list[str]:
     timeout = "12s" if implementation == "go" else "12"
     command = [
-        binary,
+        *prefix,
         "--role",
         role,
         "--mode",
@@ -225,6 +230,8 @@ def command_for(
         command.extend(["--registered-file", str(registered_file)])
     if on_weakened is not None:
         command.extend(["--on-weakened", on_weakened])
+    if static_pin_level is not None:
+        command.extend(["--static-pin-level", str(static_pin_level)])
     return command
 
 
@@ -236,19 +243,20 @@ def run_pair(
     mode: str,
     listener_key: Path,
     dialer_key: Path,
-    dialer_pins: Path,
-    go_binary: str,
-    rust_binary: str,
+    dialer_pins: Path | None,
+    commands: dict[str, list[str]],
+    dialer_static_pin: int | None = None,
+    listener_pins: Path | None = None,
+    coordinate_registration: bool = True,
 ) -> PairResult:
-    binaries = {"go": go_binary, "rust": rust_binary}
-    registered_file = dialer_pins.parent / f"{label}.registered"
+    registered_file = listener_key.parent / f"{label}.registered"
     registered_file.unlink(missing_ok=True)
     listener_command = command_for(
-        binaries[listener_impl],
+        commands[listener_impl],
         "listener",
         mode,
         listener_key,
-        None,
+        listener_pins,
         None,
         listener_impl,
         registered_file,
@@ -268,24 +276,25 @@ def run_pair(
         )
 
         dialer_command = command_for(
-            binaries[dialer_impl],
+            commands[dialer_impl],
             "dialer",
             mode,
             dialer_key,
             dialer_pins,
             address,
             dialer_impl,
-            registered_file,
+            registered_file if coordinate_registration else None,
+            static_pin_level=dialer_static_pin,
         )
         dialer = Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(15.0)
 
-        if mode == "tls":
-            listener_rc = listener.wait_exit(8.0)
-        else:
-            time.sleep(0.2)
-            listener.stop()
-            listener_rc = listener.proc.returncode
+        # In both modes the listener exits on its own: a TLS listener prints
+        # its summary after the session, and a Noise listener whose dialer
+        # refused never sees a completed session, so it exits through its own
+        # --timeout. Wait for the natural exit with headroom above that
+        # timeout instead of racing a fixed sleep plus SIGTERM.
+        listener_rc = listener.wait_exit(15.0)
 
         listener_result = listener.finish()
         dialer_result = dialer.finish()
@@ -353,14 +362,40 @@ def audit_events_for(side: SideResult, peer: str) -> list[dict]:
     ]
 
 
+def implementation_of(summary: dict) -> str:
+    implementation = summary.get("implementation")
+    require(
+        isinstance(implementation, str) and implementation,
+        "summary implementation missing",
+    )
+    return implementation
+
+
+def tls_side_has_positive_suite_evidence(summary: dict) -> bool:
+    # On Node 26 the inbound TLS socket does not report its key-exchange
+    # group. The js helper says so in its summary and records an unobservable
+    # session. Only that explicit report excuses a listener: a helper that
+    # does not report the capability must show full evidence.
+    return not (
+        summary.get("role") == "listener"
+        and summary.get("inbound_suite_observable") is False
+    )
+
+
 def assert_tls_success(pair: PairResult) -> None:
     label = pair.label
     listener_summary = require_summary(pair.listener, label, "listener")
     dialer_summary = require_summary(pair.dialer, label, "dialer")
     listener_peer = listener_summary.get("peer")
     dialer_peer = dialer_summary.get("peer")
-    require(isinstance(listener_peer, str) and listener_peer, f"scenario {label} listener peer missing")
-    require(isinstance(dialer_peer, str) and dialer_peer, f"scenario {label} dialer peer missing")
+    require(
+        isinstance(listener_peer, str) and listener_peer,
+        f"scenario {label} listener peer missing",
+    )
+    require(
+        isinstance(dialer_peer, str) and dialer_peer,
+        f"scenario {label} dialer peer missing",
+    )
 
     for side_name, summary, local_peer, remote_peer in (
         ("listener", listener_summary, listener_peer, dialer_peer),
@@ -379,10 +414,6 @@ def assert_tls_success(pair: PairResult) -> None:
             f"scenario {label} {side_name} security was {summary.get('security')!r}",
         )
         require(
-            summary.get("observed_suite") == SUITE_X25519MLKEM768,
-            f"scenario {label} {side_name} observed suite {summary.get('observed_suite')!r}, want 4588",
-        )
-        require(
             summary.get("remote_peer") == remote_peer,
             f"scenario {label} {side_name} remote peer mismatch",
         )
@@ -390,22 +421,57 @@ def assert_tls_success(pair: PairResult) -> None:
             summary.get("peer") == local_peer,
             f"scenario {label} {side_name} local peer mismatch",
         )
-        pin = summary.get("pin")
-        require(
-            isinstance(pin, dict) and pin.get("level") == 3,
-            f"scenario {label} {side_name} pin is {pin!r}, want level 3",
-        )
 
-    for side_name, side, remote_peer in (
-        ("listener", pair.listener, dialer_peer),
-        ("dialer", pair.dialer, listener_peer),
+        if tls_side_has_positive_suite_evidence(summary):
+            require(
+                summary.get("observed_suite") == SUITE_X25519MLKEM768,
+                f"scenario {label} {side_name} observed suite {summary.get('observed_suite')!r}, want 4588",
+            )
+            pin = summary.get("pin")
+            require(
+                isinstance(pin, dict) and pin.get("level") == 3,
+                f"scenario {label} {side_name} pin is {pin!r}, want level 3",
+            )
+        else:
+            implementation = implementation_of(summary)
+            require(
+                summary.get("observed_suite") is None,
+                f"scenario {label} {implementation} listener reported suite "
+                f"{summary.get('observed_suite')!r} although it says it cannot observe one",
+            )
+            require(
+                summary.get("pin") is None,
+                f"scenario {label} {implementation} listener invented a learned pin: {summary.get('pin')!r}",
+            )
+
+    for side_name, side, summary, remote_peer in (
+        ("listener", pair.listener, listener_summary, dialer_peer),
+        ("dialer", pair.dialer, dialer_summary, listener_peer),
     ):
         events = audit_events_for(side, remote_peer)
-        require(
-            any(event.get("suite") == SUITE_X25519MLKEM768 for event in events),
-            f"scenario {label} {side_name} has no audit event for suite 0x11ec",
-        )
-    print(f"scenario {label} checks: TLS suite 0x11ec and level 3 pins confirmed", flush=True)
+        if tls_side_has_positive_suite_evidence(summary):
+            require(
+                any(event.get("suite") == SUITE_X25519MLKEM768 for event in events),
+                f"scenario {label} {side_name} has no audit event for suite 0x11ec",
+            )
+        else:
+            require(
+                any(event.get("kind") == "transport_unobserved" for event in events),
+                f"scenario {label} listener has no transport_unobserved audit event",
+            )
+            require(
+                any(
+                    event.get("kind") == "finding"
+                    and event.get("finding") == "suite_unknown"
+                    and event.get("suite") is None
+                    for event in events
+                ),
+                f"scenario {label} listener has no suite_unknown audit event",
+            )
+    print(
+        f"scenario {label} checks: TLS evidence and implementation-specific pins confirmed",
+        flush=True,
+    )
 
 
 def assert_pin_file(path: Path, peer: str, label: str) -> None:
@@ -451,7 +517,7 @@ def assert_downgrade_refusal(pair: PairResult, first: PairResult, pins_file: Pat
         summary.get("refused") is True,
         f"scenario {label} downgrade was not a PICR refusal",
     )
-    # Both guards negotiate the security protocol before observing the
+    # The guards negotiate the security protocol before observing the
     # session. Their typed refusal errors carry that negotiated protocol, so
     # /noise is observed evidence here rather than the configured mode.
     require(
@@ -491,6 +557,118 @@ def assert_downgrade_refusal(pair: PairResult, first: PairResult, pins_file: Pat
     )
 
 
+def assert_static_pin_refusal(pair: PairResult) -> None:
+    label = pair.label
+    listener_peer = require_ready_peer(pair.listener, label, "listener")
+    dialer_peer = require_ready_peer(pair.dialer, label, "dialer")
+    summary = require_summary(pair.dialer, label, "dialer")
+    require(
+        pair.dialer.process.returncode == 2,
+        f"scenario {label} dialer exited with {pair.dialer.process.returncode}, want refusal exit 2",
+    )
+    require(summary.get("connected") is False, f"scenario {label} unexpectedly connected")
+    require(summary.get("refused") is True, f"scenario {label} was not a PICR refusal")
+    require(
+        summary.get("security") == "/noise",
+        f"scenario {label} security was {summary.get('security')!r}",
+    )
+    require(
+        summary.get("observed_suite") == SUITE_X25519,
+        f"scenario {label} observed suite {summary.get('observed_suite')!r}, want 29",
+    )
+    require(
+        summary.get("pin") is None,
+        f"scenario {label} static refusal invented a learned pin: {summary.get('pin')!r}",
+    )
+    require(
+        summary.get("remote_peer") == listener_peer,
+        f"scenario {label} dialer remote peer mismatch",
+    )
+    require(
+        summary.get("peer") == dialer_peer,
+        f"scenario {label} dialer peer mismatch",
+    )
+    events = audit_events_for(pair.dialer, listener_peer)
+    require(
+        any(
+            event.get("kind") == "finding"
+            and event.get("finding") == "below_static_pin"
+            and event.get("action") == "refuse"
+            and event.get("pinned") == 3
+            and event.get("actual") == 0
+            and event.get("suite") == SUITE_X25519
+            for event in events
+        ),
+        f"scenario {label} lacks a refused below_static_pin audit event for suite 0x001d",
+    )
+    print(
+        f"scenario {label} checks: static pin refused classical Noise before use",
+        flush=True,
+    )
+
+
+def assert_listener_refusal(pair: PairResult, pins_file: Path) -> None:
+    label = pair.label
+    dialer_peer = require_ready_peer(pair.dialer, label, "dialer")
+    summary = require_summary(pair.listener, label, "listener")
+    require(
+        pair.listener.process.returncode == 2,
+        f"scenario {label} listener exited with {pair.listener.process.returncode}, want refusal exit 2",
+    )
+    require(
+        summary.get("connected") is False,
+        f"scenario {label} listener unexpectedly registered the connection",
+    )
+    require(
+        summary.get("refused") is True,
+        f"scenario {label} listener did not make a PICR refusal",
+    )
+    require(
+        summary.get("security") == "/noise",
+        f"scenario {label} security was {summary.get('security')!r}",
+    )
+    require(
+        summary.get("remote_peer") == dialer_peer,
+        f"scenario {label} listener remote peer mismatch",
+    )
+    pin = summary.get("pin")
+    require(
+        isinstance(pin, dict) and pin.get("level") == 3,
+        f"scenario {label} pin after refusal is {pin!r}, want level 3",
+    )
+    events = audit_events_for(pair.listener, dialer_peer)
+    require(
+        any(
+            event.get("kind") == "finding"
+            and event.get("finding") == "suite_weakened"
+            and event.get("action") == "refuse"
+            and event.get("pinned") == 3
+            and event.get("actual") == 0
+            and event.get("suite") == SUITE_X25519
+            for event in events
+        ),
+        f"scenario {label} lacks a refused suite_weakened audit event for suite 0x001d",
+    )
+    assert_pin_file(pins_file, dialer_peer, label)
+    # The dialer has no pin, so its own guard accepts the session. It finishes
+    # the handshake first and may or may not see the connection before the
+    # listener closes it, so "connected" is not asserted. It must still have
+    # completed and reported that it did not refuse.
+    require(
+        pair.dialer.process.returncode == 0,
+        f"scenario {label} dialer exited with {pair.dialer.process.returncode}, want 0",
+    )
+    dialer_summary = require_summary(pair.dialer, label, "dialer")
+    require(
+        dialer_summary.get("refused") is False,
+        f"scenario {label} dialer refused, so the listener was not what stopped it",
+    )
+    print(
+        f"scenario {label} checks: listener refused the inbound Noise downgrade with its pin intact",
+        flush=True,
+    )
+
+
 def assert_normal_exit(pair: PairResult) -> None:
     for side_name, side in (("listener", pair.listener), ("dialer", pair.dialer)):
         require(
@@ -503,85 +681,149 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--go-bin", required=True)
     parser.add_argument("--rust-bin", required=True)
+    parser.add_argument("--js-helper", required=True)
+    parser.add_argument("--node-bin", default="node")
     parser.add_argument("--work-dir")
     return parser
 
 
-def run_scenarios(go_binary: str, rust_binary: str, work: Path) -> None:
-    keys = {
-        "a_listener": work / "a-go-listener.key",
-        "a_dialer": work / "a-rust-dialer.key",
-        "a_pins": work / "a-rust-dialer.pins",
-        "b_listener": work / "b-rust-listener.key",
-        "b_dialer": work / "b-go-dialer.key",
-        "b_pins": work / "b-go-dialer.pins",
-    }
+def scenario_files(
+    work: Path, label: str, listener_impl: str, dialer_impl: str
+) -> tuple[Path, Path, Path]:
+    return (
+        work / f"{label}-{listener_impl}-listener.key",
+        work / f"{label}-{dialer_impl}-dialer.key",
+        work / f"{label}-{dialer_impl}-dialer.pins",
+    )
 
-    scenario_a = run_pair(
-        "a",
-        "Go listener, Rust dialer, TLS",
+
+def run_scenarios(commands: dict[str, list[str]], work: Path) -> None:
+    initial_specs = [
+        ("a", "Go listener, Rust dialer, TLS", "go", "rust"),
+        ("b", "Rust listener, Go dialer, TLS", "rust", "go"),
+        ("e", "Go listener, js dialer, TLS", "go", "js"),
+        ("f", "js listener, Go dialer, TLS", "js", "go"),
+        ("g", "Rust listener, js dialer, TLS", "rust", "js"),
+        ("h", "js listener, Rust dialer, TLS", "js", "rust"),
+    ]
+    initial: dict[str, tuple[PairResult, tuple[Path, Path, Path], str, str]] = {}
+
+    for label, description, listener_impl, dialer_impl in initial_specs:
+        files = scenario_files(work, label, listener_impl, dialer_impl)
+        pair = run_pair(
+            label,
+            description,
+            listener_impl,
+            dialer_impl,
+            "tls",
+            files[0],
+            files[1],
+            files[2],
+            commands,
+        )
+        assert_normal_exit(pair)
+        assert_tls_success(pair)
+        listener_peer = require_ready_peer(pair.listener, label, "listener")
+        assert_pin_file(files[2], listener_peer, label)
+        initial[label] = (pair, files, listener_impl, dialer_impl)
+
+    downgrade_specs = [
+        ("c", "Go listener restarts Noise only, Rust dialer restores pins", "a"),
+        ("d", "Rust listener restarts Noise only, Go dialer restores pins", "b"),
+        ("i", "Go listener restarts Noise only, js dialer restores pins", "e"),
+        ("j", "js listener restarts Noise only, Go dialer restores pins", "f"),
+        ("k", "Rust listener restarts Noise only, js dialer restores pins", "g"),
+        ("l", "js listener restarts Noise only, Rust dialer restores pins", "h"),
+    ]
+    for label, description, first_label in downgrade_specs:
+        first, files, listener_impl, dialer_impl = initial[first_label]
+        pair = run_pair(
+            label,
+            description,
+            listener_impl,
+            dialer_impl,
+            "noise",
+            files[0],
+            files[1],
+            files[2],
+            commands,
+        )
+        require(
+            pair.dialer.process.returncode == 2,
+            f"scenario {label} dialer exited with {pair.dialer.process.returncode}, want refusal exit 2",
+        )
+        assert_downgrade_refusal(pair, first, files[2])
+
+    static_specs = [
+        (
+            "m",
+            "Go listener Noise only, js dialer has a static level 3 pin",
+            "go",
+            "js",
+        ),
+        (
+            "n",
+            "js listener Noise only, Rust dialer has a static level 3 pin",
+            "js",
+            "rust",
+        ),
+        (
+            "o",
+            "Rust listener Noise only, Go dialer has a static level 3 pin",
+            "rust",
+            "go",
+        ),
+    ]
+    for label, description, listener_impl, dialer_impl in static_specs:
+        files = scenario_files(work, label, listener_impl, dialer_impl)
+        pair = run_pair(
+            label,
+            description,
+            listener_impl,
+            dialer_impl,
+            "noise",
+            files[0],
+            files[1],
+            None,
+            commands,
+            dialer_static_pin=3,
+        )
+        assert_static_pin_refusal(pair)
+
+    # Listener-side enforcement: the Go listener learns the Rust dialer's
+    # level over TLS, restarts with that pin, and refuses the same dialer when
+    # it comes back with Noise only.
+    listener_key, dialer_key, _ = scenario_files(work, "p", "go", "rust")
+    listener_pins = work / "p-go-listener.pins"
+    pair = run_pair(
+        "p",
+        "Go listener learns a Rust dialer over TLS",
         "go",
         "rust",
         "tls",
-        keys["a_listener"],
-        keys["a_dialer"],
-        keys["a_pins"],
-        go_binary,
-        rust_binary,
+        listener_key,
+        dialer_key,
+        None,
+        commands,
+        listener_pins=listener_pins,
     )
-    assert_normal_exit(scenario_a)
-    assert_tls_success(scenario_a)
-
-    scenario_b = run_pair(
-        "b",
-        "Rust listener, Go dialer, TLS",
-        "rust",
-        "go",
-        "tls",
-        keys["b_listener"],
-        keys["b_dialer"],
-        keys["b_pins"],
-        go_binary,
-        rust_binary,
-    )
-    assert_normal_exit(scenario_b)
-    assert_tls_success(scenario_b)
-
-    scenario_c = run_pair(
-        "c",
-        "Go listener restarts Noise only, Rust dialer restores pins",
+    assert_normal_exit(pair)
+    assert_tls_success(pair)
+    assert_pin_file(listener_pins, require_ready_peer(pair.dialer, "p", "dialer"), "p")
+    pair = run_pair(
+        "q",
+        "Go listener restores pins, the same Rust dialer returns Noise only",
         "go",
         "rust",
         "noise",
-        keys["a_listener"],
-        keys["a_dialer"],
-        keys["a_pins"],
-        go_binary,
-        rust_binary,
+        listener_key,
+        dialer_key,
+        None,
+        commands,
+        listener_pins=listener_pins,
+        coordinate_registration=False,
     )
-    require(
-        scenario_c.dialer.process.returncode == 2,
-        f"scenario c dialer exited with {scenario_c.dialer.process.returncode}, want refusal exit 2",
-    )
-    assert_downgrade_refusal(scenario_c, scenario_a, keys["a_pins"])
-
-    scenario_d = run_pair(
-        "d",
-        "Rust listener restarts Noise only, Go dialer restores pins",
-        "rust",
-        "go",
-        "noise",
-        keys["b_listener"],
-        keys["b_dialer"],
-        keys["b_pins"],
-        go_binary,
-        rust_binary,
-    )
-    require(
-        scenario_d.dialer.process.returncode == 2,
-        f"scenario d dialer exited with {scenario_d.dialer.process.returncode}, want refusal exit 2",
-    )
-    assert_downgrade_refusal(scenario_d, scenario_b, keys["b_pins"])
+    assert_listener_refusal(pair, listener_pins)
 
     print("all interop checks passed", flush=True)
 
@@ -590,17 +832,24 @@ def main() -> int:
     args = build_arg_parser().parse_args()
     go_binary = os.path.abspath(args.go_bin)
     rust_binary = os.path.abspath(args.rust_bin)
+    js_helper = os.path.abspath(args.js_helper)
 
     try:
         require(os.path.isfile(go_binary), f"Go binary does not exist: {go_binary}")
         require(os.path.isfile(rust_binary), f"Rust binary does not exist: {rust_binary}")
+        require(os.path.isfile(js_helper), f"js helper does not exist: {js_helper}")
+        commands = {
+            "go": [go_binary],
+            "rust": [rust_binary],
+            "js": [args.node_bin, js_helper],
+        }
         if args.work_dir:
             work = Path(args.work_dir)
             work.mkdir(parents=True, exist_ok=True)
-            run_scenarios(go_binary, rust_binary, work)
+            run_scenarios(commands, work)
         else:
             with tempfile.TemporaryDirectory(prefix="picr-interop-run-") as directory:
-                run_scenarios(go_binary, rust_binary, Path(directory))
+                run_scenarios(commands, Path(directory))
     except CheckFailure as error:
         print(f"interop check failed: {error}", file=sys.stderr, flush=True)
         return 1

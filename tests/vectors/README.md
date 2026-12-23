@@ -2,9 +2,10 @@
 
 Language neutral test vectors for PICR. The core vectors are exported
 from spec draft v0.2 section 10, and the Python, Go and TypeScript ports
-run the same cases. `impl/picr-core/tests/json_vectors.rs` checks every
-core case here against the Rust reference code, so the JSON cannot drift
-from `impl/picr-core/src`. The guard mapping oracle is shared by the
+run the same core cases. In Rust, `json_vectors.rs` checks the offer,
+negotiation, registry and pin cases. `pin_adversarial.rs` and
+`persist_vectors.rs` cover adversarial sequences and file snapshots.
+The guard mapping oracle is shared by the
 four libp2p guard prototypes.
 
 These vectors cover the offer record and the pin store: encoding,
@@ -31,8 +32,7 @@ from each core's source with simple regular expressions and compares
 `hybrid` with this file. On any disagreement it prints a unified diff and
 exits 1. Run `python3 tools/check_registry_parity.py` from the repository
 root; pass a directory as an argument to check a scratch copy. The
-script is not wired into `tools/check_docs.sh`, which only checks
-documentation links. Its unit test is
+script runs separately from `tools/check_docs.sh`. Its unit test is
 `tools/test_check_registry_parity.py`, run with
 `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
@@ -87,6 +87,52 @@ exact `MultistreamDecodeError.kind` values. The cases cover the valid
 varints, zero-length frames, the first oversized length, very large varints,
 and truncated frame bodies.
 
+## bp_t_noise.json
+
+Experimental BP-T Noise offer-carrier oracle for `spec/bp-t-noise.md`.
+It is not part of normative draft v0.2. The top level has `version`, the
+registry selector `registry` (currently `"standard"`), and two arrays,
+`decode` and `verify`.
+
+`python3 tools/check_codec_properties.py noise` adds seeded carrier
+cases to both the Go and Rust decode tests. The default 64 offers cover
+every valid list length, including the one-byte and two-byte length
+prefix boundaries. The generator wraps the same values in canonical
+carriers and in payloads with unrelated siblings, then checks absent,
+duplicate, truncated and malformed variants. Use `--seed` and `--cases`
+to vary the run. These tests exercise the codecs locally, without a
+transport handshake.
+
+Each `decode` case has `name`, `payload_hex`, `comment`, and `expect`.
+`payload_hex` is the serialized Noise handshake payload fragment as
+lowercase hex, with no `0x` prefix. `expect.outcome` is one of:
+
+- `present`: exactly one valid `picr_offer` is present. `expect.offer`
+  is the exact offer object (`version`, `min_pq_level`, and preference
+  ordered `suites`), and `expect.canonical_hex` is the exact output of
+  encoding that offer as one standalone carrier field. Unknown sibling
+  protobuf fields in the input are ignored, so `canonical_hex` can be a
+  suffix of, rather than identical to, `payload_hex`.
+- `absent`: no `picr_offer` is present. This is the `BindingAbsent`
+  state, not an error.
+- `malformed`: the carrier or offer is present but invalid and must be
+  rejected. `expect.carrier_error` is required and names the exact outer
+  carrier error kind. Its `kind` is one of `InvalidFieldNumber`,
+  `UnsupportedWireType`, `WrongExtensionsWireType`, `WrongOfferWireType`,
+  `DuplicateOffer`, `TruncatedVarint`, `NonMinimalVarint`,
+  `VarintOverflow`, `TruncatedFixed64`, `TruncatedFixed32`,
+  `LengthExceedsInput`, or `InvalidOffer`. `InvalidFieldNumber` also
+  carries `number`; the three wire-type errors also carry `wire`. When
+  the kind is `InvalidOffer`, `expect.offer_error` is required and uses
+  the same exact `OfferError` object schema as `offer.json`; pure framing
+  failures carry no `offer_error`.
+
+Each `verify` case checks the role-aware binding verification helper
+against the standard registry. It has `name`, `role` (`"initiator"` or
+`"responder"`), `local` and `remote` offers in the same shape as
+`nego.json`, `actual`, and `result`. `result` uses the same exact
+negotiation error schema as `nego.json`.
+
 ## nego.json
 
 Two arrays, `expected` (for `expected`) and `verify` (for `verify`).
@@ -100,8 +146,10 @@ object; runners ignore it when comparing behavior.
 ## pin.json
 
 Pin store vectors have a top level `registry` array and a `cases`
-array. The registry uses the standard suite table plus private use
-suite `0xfe00`. Each case has `name`, `comment`, `policy`,
+array. Use the exact registry embedded in each of `pin.json` and
+`pin_adversarial.json`. It has eleven standard suites and private
+suite `0xfe00`. Substituting the current standard table would add
+`0x11e9`, `0x11ea`, `0x11ee` and `0x11ef`. Each case has `name`, `comment`, `policy`,
 `static_pins`, and `steps`. Cases added for an implementation
 experiment may also carry `provenance`, an object with `kind` and
 `source`. `kind` uses the guard-mapping vocabulary: `observed` means
@@ -202,6 +250,66 @@ requirements. Each core port has a thin runner for this file. The
 invariants these cases protect are summarized in
 [../../docs/testing.md](../../docs/testing.md).
 
+## pin_snapshot.json
+
+This optional PICRPINS v1 format stores all learned records, including
+stale records. Policy and static pins are supplied separately. Integers
+are unsigned and little-endian.
+
+| Field | Encoding |
+|---|---|
+| Magic | eight ASCII bytes `PICRPINS` |
+| Version | u32, value 1 |
+| Record count | u64 |
+| Records | exactly that many entries in the order below |
+| Checksum | u32 IEEE CRC-32 of all preceding bytes |
+
+Each record starts with a u64 key length in bytes, then the key in
+strict UTF-8. Next come the level (u8), binding (u8, 0 or 1), refresh
+time (u64 seconds) and a suite tag (u8, 0 or 1). Only tag 1 is followed
+by a u16 `last_suite`. Sort keys in strictly increasing unsigned byte
+order. Preserve an initial U+FEFF and do no Unicode normalization.
+The empty key is valid. The maximum key length is 1024 bytes.
+
+A file is 24 to 67,108,864 bytes including the checksum. Check the
+checksum before parsing. Each record needs at least 19 bytes, so a
+count above `floor((size − 24) / 19)` cannot fit. Check that bound
+before the configured capacity. Reject incomplete records, invalid
+flags, invalid levels, a level of zero without a binding, duplicate
+or unordered keys and trailing bytes. File loads clamp future times
+to `now` and report the count. The checksum cannot detect malicious
+replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+
+**Vectors.** `positive` cases contain exact complete
+snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
+`now`, `capacity`, and exact expected decoded `records`. Runners must also
+re-encode those records and compare the exact bytes. `negative` cases
+contain exact complete snapshot hex and a canonical snake-case error kind
+in `error`. The optional `capacity` selects a smaller store for a negative
+case. Check that the minimum record bytes fit after the header before
+reporting a capacity error. Structural negative cases carry a correct CRC so they exercise
+validation beyond the checksum; the two bit-flip cases deliberately retain
+the original CRC and must fail as `checksum_mismatch`. `clamp` is a valid
+snapshot containing future timestamps, with the exact post-clamp records
+and expected `clamped_records` count.
+
+Snapshot `now` and `last_refreshed` values are decimal strings because the
+format covers the full unsigned 64-bit range. Record `last_suite` is either
+`null` or a suite id string. Error kinds are stable lowercase snake-case
+strings such as `bad_magic`, `checksum_mismatch`, `unsorted`,
+`key_too_long`, and `invalid_utf8`; duplicate keys are a form of
+`unsorted` because valid files must be strictly ascending.
+
+Run `python3 tools/check_codec_properties.py snapshots` from the root
+to supplement these cases with generated stores. The default seed is
+20261222 and the default count is 64. Use `--seed` and `--cases` to
+replay a different run. The generator computes the bytes independently
+with Python's `struct` and `zlib`. All four tests insert records in
+reverse key order, compare the exact file, then reload it and check
+every field. Each store also yields a load with a lower clock and 16
+negative cases, including a capacity limit below the record count,
+invalid fields in the final record, and both stale and recomputed CRCs.
+
 ## guard_mapping.json
 
 Shared conformance oracle for the libp2p guard prototypes. It is not a
@@ -261,7 +369,7 @@ them with their own tests (`impl/picr-py/tests/test_*_vectors.py`,
 
 ## Randomized differential test
 
-`tools/difftest.sh [seeds] [cases] [first-seed]` generates random pin
+`tools/difftest.sh [seeds] [cases] [first-seed] [steps-per-random-case]` generates random pin
 store, negotiation, and offer decode cases in the formats above with
 `impl/picr-core/examples/gen_traces.rs`, records what the Rust code
 does, and replays them through the Python port
@@ -270,7 +378,7 @@ does, and replays them through the Python port
 (`impl/picr-js/bin/difftest.ts`). The TypeScript replay runs only with
 Node 26 or newer and is otherwise skipped; CI sets
 `PICR_REQUIRE_ALL_REPLAYS=1` so a missing Go or Node 26 toolchain fails
-the run instead. Every generated pin case includes at
+the run instead. Every random pin case includes at
 least one `export_restore` migration; extra migrations are added
 randomly. Pin cases where one purge expires
 several records are kept; the simultaneous `Expired` run is
@@ -311,3 +419,21 @@ valid suite orders that are not numeric sorted order, an oversized
 count prefix without its body, fully materialized 65- and 255-entry
 oversized offers, a valid exact 64-entry boundary offer, and out of
 range minimum PQ levels. CI runs 20 seeds of 200 cases.
+
+`difftest.sh` enables `gen_traces --properties`. After the mutation
+cases it adds the same number of valid `round_trip` offers, cycling
+through list lengths 1 to 64. All four ports check the original fields
+and exact bytes. The Python replay also checks acceptance against the
+§4 layout independently of the Rust result. Omitting `--properties`
+when running the generator directly reproduces the old corpus.
+
+In the same mode, each `observe`, `restore`, `reset` and `query` is
+followed by `check_pins`. The migration operation already checks both
+maps. `tools/check_pin_trace.py` applies §7 to the inputs independently
+and checks every resulting map, verdict, restore decision and dialer
+query before the language replays. The optional fourth argument fixes
+the length of random sequences before adding the map checks. It must
+be at least six and leaves scripted cases alone. For example, run
+`PICR_REQUIRE_ALL_REPLAYS=1 tools/difftest.sh 1 100 42 128` to replay
+seed 42 with 128 steps per random sequence. Set `KEEP_DIFF_TRACES=1`
+to keep passing traces. Failed runs always retain their traces.

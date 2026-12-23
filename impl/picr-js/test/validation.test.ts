@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import {
   Action,
   GlobalMinAboveMaxError,
   InvalidActionError,
+  OfferTrailingBytesError,
   PinStore,
   RegistryDuplicateSuiteError,
   RegistryLevelAboveMaxError,
@@ -25,7 +27,7 @@ import {
   validatePinPolicy,
 } from "../src/index.ts";
 import type { Offer, Pin, PinPolicy, Session } from "../src/index.ts";
-import { bytesToHex } from "../src/json_replay.ts";
+import { bytesToHex, jsonDeepEqual, parseJsonExact } from "../src/json_replay.ts";
 
 const CLASSICAL = 0x001d;
 const HYBRID = 0x11ec;
@@ -99,6 +101,31 @@ test("decode accepts only Uint8Array input", () => {
   for (const bad of badInputs) {
     assert.throws(() => decodeOffer(bad as Uint8Array), TypeError);
   }
+});
+
+test("offer decoding recognizes Uint8Array across realms without trusting toStringTag", () => {
+  const bytes = runInNewContext("new Uint8Array([0, 2, 0, 1, 0, 29])");
+  const offer = newOffer(0, [CLASSICAL]);
+  assert.deepEqual(decodeOffer(bytes), offer);
+  assert.deepEqual(decodeOffer(Buffer.from([9, ...bytes, 9]).subarray(1, 7)), offer);
+  for (const input of [new Int8Array(bytes), new Uint8ClampedArray(bytes), new DataView(bytes.buffer)]) {
+    Object.defineProperty(input, Symbol.toStringTag, { value: "Uint8Array" });
+    assert.throws(() => decodeOffer(input as unknown as Uint8Array), TypeError);
+  }
+});
+
+test("a shadowed byte array length cannot hide trailing offer data", () => {
+  const bytes = Uint8Array.of(0, 2, 0, 1, 0, CLASSICAL, 0);
+  Object.defineProperty(bytes, "length", { value: 6 });
+  assert.throws(() => decodeOffer(bytes), OfferTrailingBytesError);
+});
+
+test("replay timestamps cannot be rounded by decimal or exponent notation", () => {
+  for (const token of ["9007199254740993e0", "9007199254740993.0", "1E-400", "1.00000000000000001"]) {
+    assert.throws(() => parseJsonExact(token), /integer/);
+  }
+  assert.equal(jsonDeepEqual(parseJsonExact("9007199254740993"), 9007199254740992n), false);
+  assert.equal(parseJsonExact("18446744073709551615"), (1n << 64n) - 1n);
 });
 
 test("suite registry validates ids, levels, and hybrid flags", () => {
@@ -203,6 +230,13 @@ test("session and restore inputs are strictly validated", () => {
   assert.throws(() => store.observe("peer", { ...valid, identityAuthenticated: 1 as unknown as boolean }, reg), TypeError);
   assert.throws(() => store.observe("peer", { ...valid, bindingVerified: 0 as unknown as boolean }, reg), TypeError);
   assert.throws(() => store.observe("peer", { ...valid, suite: 0x10000 }, reg), RangeError);
+
+  for (const bad of [null, 0, "false"]) {
+    assert.throws(() => store.observe("peer", { ...valid, unobservable: bad as unknown as boolean }, reg), TypeError);
+  }
+  let reads = 0;
+  store.observe("peer", { ...valid, get unobservable() { return ++reads > 1; } }, reg);
+  assert.equal(reads, 1);
 
   const validPin: Pin = { level: 1, binding: true, lastRefreshed: 0n };
   assert.equal(store.restore("restored", validPin, 0n), true);

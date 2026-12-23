@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
@@ -106,6 +107,58 @@ func TestBindUnknownSuiteIsNotBindingVerified(t *testing.T) {
 		if session.bindingVerified() {
 			t.Fatalf("%s session verified with an unknown suite; want unverified", name)
 		}
+	}
+}
+
+func TestBindNoiseFreezesOfferAtConstruction(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	initiatorKey := generateIdentity(t)
+	responderKey := generateIdentity(t)
+	responderID := peerIDFromKey(t, responderKey)
+	initiatorOffer := newOffer(t, 0, picr.GroupX25519)
+	responderOffer := newOffer(t, 0, picr.GroupX25519)
+
+	initiator, err := newBindNoise(noise.ID, initiatorKey, nil, initiatorOffer, guard, bindOptions{})
+	if err != nil {
+		t.Fatalf("bind initiator: %v", err)
+	}
+	responder, err := newBindNoise(noise.ID, responderKey, nil, responderOffer, guard, bindOptions{})
+	if err != nil {
+		t.Fatalf("bind responder: %v", err)
+	}
+	initiatorOffer.Suites[0] = picr.GroupX25519MLKEM768
+
+	out, in := handshakeTransports(t, initiator, responder, responderID)
+	if out.err != nil || in.err != nil {
+		t.Fatalf("handshake after caller mutation: outbound %v, inbound %v; want both to use the encoded offer", out.err, in.err)
+	}
+}
+
+func TestBindObservesValidatedSuiteOnce(t *testing.T) {
+	var calls atomic.Uint64
+	mapper := func(_ protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
+		calls.Add(1)
+		if _, wrapped := conn.(*bindSession); wrapped {
+			return 0, false
+		}
+		return picr.GroupX25519, true
+	}
+	initiatorGuard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(mapper))
+	responderGuard := newTestGuard(t, picr.DefaultPinPolicy())
+	offer := newOffer(t, 0, picr.GroupX25519)
+	initiator := newBindPeer(t, initiatorGuard, offer)
+	responder := newBindPeer(t, responderGuard, offer)
+
+	requireHandshake(t, initiator, responder)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("mapper called %d times; want 1", got)
+	}
+	pin, ok := initiatorGuard.Pin(responder.id(t))
+	if !ok {
+		t.Fatal("validated bound classical session did not create a pin")
+	}
+	if pin.Level != 0 || !pin.Binding {
+		t.Fatalf("pin is level %d binding %t; want level 0 binding true", pin.Level, pin.Binding)
 	}
 }
 

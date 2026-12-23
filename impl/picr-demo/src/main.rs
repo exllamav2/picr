@@ -584,8 +584,14 @@ fn main() {
     preflight(&alice, "bob", clock);
     let d = run(&mut alice, &mut bob, "bob", "alice", &mut honest, &reg).unwrap();
     clock += 1;
-    settle(&mut alice, "bob", &d.init, d.suite, clock, &reg);
-    settle(&mut bob, "alice", &d.resp, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut alice, "bob", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
+    assert_eq!(
+        settle(&mut bob, "alice", &d.resp, d.suite, clock, &reg),
+        Verdict::Accept
+    );
 
     section("Scenario 2: first contact, hybrid stripped and binding forced off");
     let mut carol = Host::new("carol", PROTO_PICR, both.clone(), PinPolicy::default());
@@ -604,8 +610,14 @@ fn main() {
     )
     .unwrap();
     clock += 1;
-    settle(&mut carol, "dave", &d.init, d.suite, clock, &reg);
-    settle(&mut dave, "carol", &d.resp, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut carol, "dave", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
+    assert_eq!(
+        settle(&mut dave, "carol", &d.resp, d.suite, clock, &reg),
+        Verdict::Accept
+    );
     println!(
         "result     : accepted, nothing logged. With no pin and no bound\n             offer there is nothing to recompute: a first-contact strip\n             is indistinguishable from an honestly weak peer."
     );
@@ -622,8 +634,17 @@ fn main() {
         &mut strip_hybrid,
         &reg,
     ) {
-        Ok(_) => println!("result     : unexpected success"),
-        Err(e) => println!("result     : {e}"),
+        Ok(_) => panic!("the handshake must not complete"),
+        Err(e) => {
+            println!("result     : {e}");
+            assert!(matches!(
+                e,
+                Abort::Binding {
+                    err: NegoError::Mismatch { .. },
+                    ..
+                }
+            ));
+        }
     }
     println!("-- so a real attacker must also strip the binding itself");
     clock += 1;
@@ -638,8 +659,14 @@ fn main() {
     )
     .unwrap();
     clock += 1;
-    settle(&mut alice, "bob", &d.init, d.suite, clock, &reg);
-    settle(&mut bob, "alice", &d.resp, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut alice, "bob", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
+    assert_eq!(
+        settle(&mut bob, "alice", &d.resp, d.suite, clock, &reg),
+        Verdict::Accept
+    );
     println!("result     : accepted; findings logged, not refused");
 
     section("Scenario 4: pinned peer, strip attack, default on_weakened = Refuse");
@@ -651,8 +678,14 @@ fn main() {
     clock += 1;
     let d = run(&mut erin, &mut frank, "frank", "erin", &mut honest, &reg).unwrap();
     clock += 1;
-    settle(&mut erin, "frank", &d.init, d.suite, clock, &reg);
-    settle(&mut frank, "erin", &d.resp, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut erin, "frank", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
+    assert_eq!(
+        settle(&mut frank, "erin", &d.resp, d.suite, clock, &reg),
+        Verdict::Accept
+    );
     println!("-- then the attacker strips the hybrid and the binding");
     clock += 1;
     preflight(&erin, "frank", clock);
@@ -692,7 +725,10 @@ fn main() {
     preflight(&alice, "bob", clock);
     let d = run(&mut alice, &mut bob_old, "bob", "alice", &mut honest, &reg).unwrap();
     clock += 1;
-    settle(&mut alice, "bob", &d.init, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut alice, "bob", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
     println!(
         "result     : accepted, no finding. Both offers were bound and verified,\n             so this is the peer's honest choice, not an attack; only the\n             dialer insisting on its learned floor can refuse it"
     );
@@ -702,8 +738,17 @@ fn main() {
     alice.min_pq_level = floor;
     preflight(&alice, "bob", clock);
     match run(&mut alice, &mut bob_old, "bob", "alice", &mut honest, &reg) {
-        Ok(_) => println!("result     : unexpected success"),
-        Err(e) => println!("result     : {e}"),
+        Ok(_) => panic!("the handshake must not complete"),
+        Err(e) => {
+            println!("result     : {e}");
+            assert!(matches!(
+                e,
+                Abort::Binding {
+                    err: NegoError::NoMutualSuite,
+                    ..
+                }
+            ));
+        }
     }
     println!(
         "result     : aborted after message 2; the handshake itself\n             cannot settle below the learned floor, and no state changed"
@@ -728,8 +773,11 @@ fn main() {
         }
     };
     match run(&mut ken, &mut liz, "liz", "ken", &mut flip, &reg) {
-        Ok(_) => println!("result     : unexpected success"),
-        Err(e) => println!("result     : {e}"),
+        Ok(_) => panic!("the handshake must not complete"),
+        Err(e) => {
+            println!("result     : {e}");
+            assert!(matches!(e, Abort::Noise(_)));
+        }
     }
     println!(
         "result     : the transport rejects it; no network attacker can\n             change a bound offer and keep the handshake alive"
@@ -759,8 +807,11 @@ fn main() {
         }
     };
     match run(&mut grace, &mut heidi, "heidi", "grace", &mut corrupt, &reg) {
-        Ok(_) => println!("result     : unexpected success"),
-        Err(e) => println!("result     : {e}"),
+        Ok(_) => panic!("the handshake must not complete"),
+        Err(e) => {
+            println!("result     : {e}");
+            assert!(matches!(e, Abort::Binding { .. }));
+        }
     }
 
     section("Scenario 8: a present but malformed offer aborts");
@@ -777,8 +828,11 @@ fn main() {
         }
     };
     match run(&mut ivy, &mut judy, "judy", "ivy", &mut garble, &reg) {
-        Ok(_) => println!("result     : unexpected success"),
-        Err(e) => println!("result     : {e}"),
+        Ok(_) => panic!("the handshake must not complete"),
+        Err(e) => {
+            println!("result     : {e}");
+            assert!(matches!(e, Abort::MalformedOffer { .. }));
+        }
     }
     println!(
         "result     : malformed is never treated as absent; the legacy\n             path is only for a peer that sent no offer at all"
@@ -789,6 +843,8 @@ fn main() {
     // XX completes (any static key authenticates as itself), the bound
     // offers even verify, but the identity check fails: the remote
     // static is not the key pinned for "bob".
+    let bob_pin = alice.pins.pin(&"bob", clock);
+    assert!(bob_pin.is_some());
     let mut mallory = Host::new("mallory", PROTO_PICR, both.clone(), PinPolicy::default());
     mallory.knows(&alice);
     clock += 1;
@@ -797,6 +853,7 @@ fn main() {
     clock += 1;
     settle(&mut alice, "bob", &d.init, d.suite, clock, &reg);
     settle(&mut mallory, "alice", &d.resp, d.suite, clock, &reg);
+    assert_eq!(alice.pins.pin(&"bob", clock), bob_pin);
     if let Some(p) = alice.pins.pin(&"bob", clock) {
         println!(
             "alice pins : bob watermark unchanged at pq_level {}",
@@ -833,8 +890,14 @@ fn main() {
     preflight(&nina, "omar", clock);
     let d = run(&mut nina, &mut omar, "omar", "nina", &mut honest, &reg).unwrap();
     clock += 1;
-    settle(&mut nina, "omar", &d.init, d.suite, clock, &reg);
-    settle(&mut omar, "nina", &d.resp, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut nina, "omar", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
+    assert_eq!(
+        settle(&mut omar, "nina", &d.resp, d.suite, clock, &reg),
+        Verdict::Accept
+    );
     println!("-- then the attacker forces the legacy path: no offers are sent");
     clock += 1;
     preflight(&nina, "omar", clock);
@@ -848,8 +911,14 @@ fn main() {
     )
     .unwrap();
     clock += 1;
-    settle(&mut nina, "omar", &d.init, d.suite, clock, &reg);
-    settle(&mut omar, "nina", &d.resp, d.suite, clock, &reg);
+    assert_eq!(
+        settle(&mut nina, "omar", &d.init, d.suite, clock, &reg),
+        Verdict::Accept
+    );
+    assert_eq!(
+        settle(&mut omar, "nina", &d.resp, d.suite, clock, &reg),
+        Verdict::Accept
+    );
     println!(
         "result     : accepted; BindingLost logged. On the wire this is\n             just an older peer, but the pin remembers the binding"
     );

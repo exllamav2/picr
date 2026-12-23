@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/picr-interop-build.XXXXXX")
 GO_BIN="$BUILD_DIR/picr-interop-go"
 CARGO_MESSAGES="$BUILD_DIR/cargo-messages.jsonl"
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/picr-interop-target}
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/impl/picr-libp2p-rs/target/interop}
 CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
 
 cleanup() {
@@ -88,7 +88,14 @@ fi
 test -x "$GO_BIN"
 test -x "$RUST_BIN"
 
+echo "installing js interop dependencies"
+(
+    cd "$ROOT/impl/picr-libp2p-js"
+    npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+)
+
 echo "running interop scenarios"
 python3 "$ROOT/tools/interop/interop_runner.py" \
     --go-bin "$GO_BIN" \
-    --rust-bin "$RUST_BIN"
+    --rust-bin "$RUST_BIN" \
+    --js-helper "$ROOT/impl/picr-libp2p-js/test-support/interop.ts"

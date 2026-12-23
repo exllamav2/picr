@@ -26,6 +26,7 @@ PICR_VERSION = 2
 # Upper bound on suites in one offer. Real deployments offer a handful;
 # the bound keeps decoding cheap and the length prefix unambiguous.
 MAX_SUITES = 64
+_MAX_OFFER_BYTES = 4 + 2 * MAX_SUITES
 
 
 class OfferError(Exception):
@@ -83,6 +84,10 @@ class Offer:
 
     @classmethod
     def new(cls, min_pq_level: int, suites: List[SuiteId]) -> "Offer":
+        """Each element is one suite ID. Pass a list of integers here.
+        A bytes iterable yields separate byte values. Use decode for an
+        encoded offer.
+        """
         return cls(
             picr_version=PICR_VERSION,
             min_pq_level=min_pq_level,
@@ -92,18 +97,17 @@ class Offer:
     def encode(self) -> bytes:
         """Encode. Fails instead of truncating when the offer is outside
         the valid domain."""
-        self.validate()
+        checked = self._validated_copy()
         out = bytearray()
-        out += self.picr_version.to_bytes(2, "big")
-        out.append(self.min_pq_level)
-        # validate() bounds the count to MAX_SUITES, which fits in u8.
-        out.append(len(self.suites))
-        for s in self.suites:
+        out += checked.picr_version.to_bytes(2, "big")
+        out.append(checked.min_pq_level)
+        out.append(len(checked.suites))
+        for s in checked.suites:
             out += s.to_bytes(2, "big")
         return bytes(out)
 
     @classmethod
-    def decode(cls, buf: bytes) -> "Offer":
+    def decode(cls, buf: bytes | bytearray | memoryview) -> "Offer":
         """Strict decode followed by validate. A failure here is a
         present-but-malformed binding and aborts in every policy mode
         (R4)."""
@@ -111,7 +115,21 @@ class Offer:
             raise TypeError(
                 f"offer bytes must be bytes-like, got {type(buf).__name__}"
             )
-        buf = bytes(buf)
+        if type(buf) is not bytes:
+            # Keep one extra byte so the ordinary reader still distinguishes
+            # excess count from trailing data without copying a huge buffer.
+            with memoryview(buf) as view:
+                if view.nbytes <= _MAX_OFFER_BYTES:
+                    buf = view.tobytes()
+                elif view.c_contiguous:
+                    buf = view.cast("B")[: _MAX_OFFER_BYTES + 1].tobytes()
+                elif view.ndim == 1 and view.itemsize <= _MAX_OFFER_BYTES:
+                    limit = _MAX_OFFER_BYTES // view.itemsize + 1
+                    buf = view[:limit].tobytes()
+                else:
+                    # Noncontiguous multidimensional views cannot be cast
+                    # to bytes without materializing the entire buffer.
+                    raise TrailingBytes()
         r = _Reader(buf)
         picr_version = r.u16()
         min_pq_level = r.u8()
@@ -135,22 +153,32 @@ class Offer:
         simply never match (spec v0.2 section 5). Values outside the
         fixed width integer domains Rust uses are type errors or value
         errors before the structural checks."""
-        require_u16("picr_version", self.picr_version)
-        require_u8("min_pq_level", self.min_pq_level)
-        if self.picr_version != PICR_VERSION:
-            raise UnsupportedVersion(self.picr_version)
-        if self.min_pq_level > MAX_PQ_LEVEL:
-            raise MinPqLevelOutOfRange(self.min_pq_level)
-        if not self.suites:
+        self._validated_copy()
+
+    def _validated_copy(self) -> "Offer":
+        """Keep the exact fields checked, including preference order."""
+        version, floor, suites = self.picr_version, self.min_pq_level, self.suites
+        require_u16("picr_version", version)
+        require_u8("min_pq_level", floor)
+        if version != PICR_VERSION:
+            raise UnsupportedVersion(version)
+        if floor > MAX_PQ_LEVEL:
+            raise MinPqLevelOutOfRange(floor)
+        count = len(suites)
+        if count == 0:
             raise NoSuites()
-        if len(self.suites) > MAX_SUITES:
-            raise TooManySuites(len(self.suites))
+        if count > MAX_SUITES:
+            raise TooManySuites(count)
         seen = set()
-        for index, s in enumerate(self.suites):
-            require_u16(f"suites[{index}]", s)
-            if s in seen:
-                raise DuplicateSuite(s)
-            seen.add(s)
+        checked = []
+        for index in range(count):
+            suite = suites[index]
+            require_u16(f"suites[{index}]", suite)
+            if suite in seen:
+                raise DuplicateSuite(suite)
+            seen.add(suite)
+            checked.append(suite)
+        return Offer(version, floor, checked)
 
 
 class _Reader:

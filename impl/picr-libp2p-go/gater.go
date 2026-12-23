@@ -23,11 +23,12 @@ import (
 // application gater. Install only the returned gater on the host.
 //
 // InterceptUpgraded first looks for an underlying quic-go connection through
-// network.Conn.As. That positive transport capability test is what prevents
-// double observation: TCP connections already observed by the wrapped security
-// transport do not expose a quic-go connection at this layer, so they are only
-// delegated and are not observed here. QUIC and WebTransport connections do
-// expose one. No per-connection tracking is needed.
+// network.Conn.As. When that capability probe fails, a QUIC-family remote
+// multiaddr still marks a bypassing transport, which is observed as
+// unobservable evidence. TCP connections already observed by the wrapped
+// security transport have neither capability nor a QUIC-family multiaddr, so
+// they are only delegated and are not observed here. No per-connection
+// tracking is needed.
 //
 // PICR evidence is observed before the delegate's InterceptUpgraded decision.
 // The authenticated handshake has already completed, and a later application
@@ -86,16 +87,33 @@ func (g *Gater) InterceptSecured(direction network.Direction, p peer.ID, conn ne
 // when the pin store refuses. go-libp2p closes the connection with ConnGated
 // when this method returns false, so the gater does not close it itself.
 func (g *Gater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectReason) {
-	if conn != nil {
-		if _, ok := quicConn(conn); ok {
-			outcome := g.guard.observeQUIC(conn)
-			if outcome.Verdict == picr.VerdictRefuse {
-				return false, 0
-			}
+	if quicFamilyConn(conn) {
+		outcome := g.guard.observeQUIC(conn)
+		if outcome.Verdict == picr.VerdictRefuse {
+			return false, 0
 		}
 	}
 	if g.delegate != nil {
 		return g.delegate.InterceptUpgraded(conn)
 	}
 	return true, 0
+}
+
+func quicFamilyConn(conn network.Conn) bool {
+	if conn == nil {
+		return false
+	}
+	if _, ok := quicConn(conn); ok {
+		return true
+	}
+	addr := conn.RemoteMultiaddr()
+	if addr == nil {
+		return false
+	}
+	for _, protocol := range []int{ma.P_QUIC_V1, ma.P_QUIC, ma.P_WEBTRANSPORT} {
+		if _, err := addr.ValueForProtocol(protocol); err == nil {
+			return true
+		}
+	}
+	return false
 }

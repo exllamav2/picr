@@ -21,6 +21,10 @@ Measured on 2026-12-10 on a single machine:
 - Timer: `std::time::Instant`, 9 timed repetitions per measurement,
   reported value is the median nanoseconds per operation, after warmup.
 
+These are historical measurements. The current store also tracks
+`last_suite` and refuses learned weakening by default. Rerun the
+benchmarks before using these figures to size a deployment.
+
 ## Results
 
 ### Offer encode and decode
@@ -31,12 +35,10 @@ Measured on 2026-12-10 on a single machine:
 | 4                |            19.1 |            20.7 |
 | 16               |            76.4 |            83.7 |
 
-Encoding allocates one `Vec` and writes fixed width fields; decoding
-allocates one `Vec` for the suite list, then runs `validate`, which
-includes a quadratic duplicate check. Both encode and decode grow about
-4x from 4 to 16 suites. Encode has no duplicate check, so that growth is
-not caused by the check. Real offers carry a handful of suites, so
-expect the 4 suite row to be typical.
+Both `Offer::encode` and `Offer::decode` call `validate`. For each suite
+it searches the preceding ids for duplicates, so the worst-case cost
+is quadratic in the suite count. Encoding allocates a byte vector and
+decoding allocates the suite list. The timings include validation.
 
 ### Negotiation check
 
@@ -59,13 +61,8 @@ authenticated and report a known suite.
 | known peer, live pin (accept, no events) | 62.0 | 61.6 |
 | known peer, SuiteWeakened + BindingLost events | 38.5 | 38.1 |
 
-The new peer row is slower than a plain lookup because it inserts a
-record and allocates the audit events. At 1k peers it is slightly slower
-than at 100k because each rep adds 2000 fresh peers to a small map,
-triggering HashMap growth inside the timed region; at 100k the map is
-already large enough that the inserts do not resize it. Treat both
-numbers as "insert plus lookup", roughly 50 to 70 ns above the accept
-path.
+Each repetition inserts 2,000 new peers. Timings include the lookup,
+insertion, audit events and any map growth.
 
 ### Capacity edge (default capacity 100,000)
 
@@ -83,10 +80,9 @@ cannot run before the earliest real expiry.
 | full, all records stale (purge removes all, then insert) | 2,116,600 |
 | full, none stale (no scan, StoreFull event) | 360 |
 
-The stale case is slow because the scan visits every record and builds
-one `Expired` audit event per removed record, so 100k stale pins means
-100k event allocations in one call. It happens at most once per expiry
-wave, not on every handshake.
+A purge visits the store and appends one `Expired` event per removed
+record. For 100,000 stale pins the Rust result holds 100,000 expiry
+events in a vector. The table measures elapsed time, not allocation count.
 
 Before the bound was added, the "none stale" row cost about 128,000 ns:
 every handshake from a new peer rescanned the whole full store and
@@ -108,16 +104,10 @@ Key type used: `[u8; 32]` (a stand-in for a peer ID hash).
   and after. The measured figure includes allocator rounding and page
   granularity, so it is a little above the estimate.
 
-## What this means for a libp2p host
+## Scope of the measurements
 
-The entire PICR check per handshake (offer decode, `verify`, one
-`observe`) is on the order of 100 ns of CPU, which is negligible next to
-the key exchange itself: an X25519 or ML-KEM operation costs orders of
-magnitude more. Those primitives are not measured in this repository;
-the comparison is an external, approximate figure (tens to hundreds of
-microseconds depending on the primitive and implementation). Per peer, the pin store costs on the
-order of 60 bytes, so 100k pinned peers is about 6 MB, again small
-beside the rest of a libp2p host's per-peer state.
+The benchmarks time individual core operations. They exclude the
+transport handshake, key exchange, snapshot I/O and application logging.
 
 ## Caveats
 
@@ -131,8 +121,7 @@ beside the rest of a libp2p host's per-peer state.
   record stale it costs about 2 ms, and it varied between runs here. A
   host that cannot tolerate that pause on one handshake should size
   `capacity` for its peer count.
-- The "new peer" timing includes occasional `HashMap` growth; steady
-  state after warmup is closer to the accept path plus an insert.
+- The "new peer" timing includes any `HashMap` growth in the timed loop.
 - Memory figures are Linux `/proc` RSS on this machine; other platforms
   and allocators will differ.
 
@@ -205,8 +194,8 @@ differ slightly from the 2026-12-10 tables earlier in this file (for
 example, the all stale row is 1,516,655 ns here and 2,116,600 ns in the
 Capacity edge section). The Rust figure for the none stale row times one
 observe per rep with `Instant`, so it includes the timer's own cost; the
-Go figure is an amortized benchmark loop. Both show the same thing: a full store with
-nothing stale no longer pays an O(n) scan.
+Go figure is an amortized benchmark loop. Both runs used a full store whose
+expiry bound allowed it to skip the scan.
 
 ### Memory per stored pin
 
@@ -215,16 +204,3 @@ The Go benchmark reports `runtime.MemStats` HeapAlloc growth after a
 GC on each side, which measures live heap rather than resident pages.
 
 - Go heap growth filling 100k peers: about 73.5 bytes per peer.
-
-### Go versus Rust
-
-On the paths that run on every handshake the two are level: offer
-encode and decode, `Verify`, and the accept path for a known peer are
-within a few nanoseconds of each other, and Go allocates once per
-encode or decode and not at all for `Verify` or accept. The gap is in
-the paths that emit audit events. Go builds each event as an
-allocated value, so a new peer costs about 2x the Rust time, the
-weakened path about 4x, and the all stale purge about 7x (11 ms versus
-1.5 ms for 100k expired records, one event per removed record). Every
-per handshake figure stays well under a microsecond, which is
-negligible next to the key exchange itself.

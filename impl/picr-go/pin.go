@@ -159,9 +159,8 @@ type Session struct {
 	// learned record (spec section 7.2 rule 8).
 	//
 	// Go silently drops Suite and BindingVerified when Unobservable is set.
-	// The Python Session raises ValueError if either is set on an
-	// unobservable session. The verdicts are the same; only the input
-	// validation differs.
+	// Python and TypeScript reject such malformed input before issuing
+	// a verdict. Neither approach uses the inconsistent claims.
 	Unobservable bool
 }
 
@@ -345,15 +344,17 @@ type Pin struct {
 // rejects the float and complex kinds outright; key types that merely
 // contain or can hold such values are the caller's responsibility.
 //
+// Construct stores with NewPinStore. Value copies share the same state.
 // The store is not internally synchronized and every method may touch
 // records of other peers (capacity purge), so all calls on one store
 // must be serialized, for example behind a sync.Mutex. go-libp2p
 // upgrades connections on many goroutines at once.
 type PinStore[K comparable] struct {
-	policy        PinPolicy
-	pins          map[K]Pin
-	staticPins    map[K]uint8
-	noStaleBefore Time
+	policy     PinPolicy
+	pins       map[K]Pin
+	staticPins map[K]uint8
+	// Keep the expiry bound shared by value copies, just like the maps.
+	noStaleBefore *Time
 }
 
 // NewPinStore validates policy and constructs an empty store. It also
@@ -370,11 +371,12 @@ func NewPinStore[K comparable](policy PinPolicy) (*PinStore[K], error) {
 	case reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
 		return nil, &NonReflexiveKeyError{Type: key.String()}
 	}
+	firstExpiry := Time(math.MaxUint64)
 	return &PinStore[K]{
 		policy:        policy,
 		pins:          make(map[K]Pin),
 		staticPins:    make(map[K]uint8),
-		noStaleBefore: math.MaxUint64,
+		noStaleBefore: &firstExpiry,
 	}, nil
 }
 
@@ -508,8 +510,8 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 			return
 		}
 		fresh := Pin{Level: 0, Binding: false, LastRefreshed: now, LastSuite: cloneSuiteID(session.Suite)}
-		if at := staleAt(s.policy, fresh); at < s.noStaleBefore {
-			s.noStaleBefore = at
+		if at := staleAt(s.policy, fresh); at < *s.noStaleBefore {
+			*s.noStaleBefore = at
 		}
 		s.pins[peer] = fresh
 	}
@@ -544,7 +546,7 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 // The noStaleBefore bound is conservative: it may cause a scan when no
 // record is stale, but must never skip a scan that could find one.
 func (s *PinStore[K]) purge(now Time, events *[]AuditEvent[K]) int {
-	if now < s.noStaleBefore {
+	if now < *s.noStaleBefore {
 		return 0
 	}
 	before := len(s.pins)
@@ -560,7 +562,7 @@ func (s *PinStore[K]) purge(now Time, events *[]AuditEvent[K]) int {
 			next = at
 		}
 	}
-	s.noStaleBefore = next
+	*s.noStaleBefore = next
 	return before - len(s.pins)
 }
 
@@ -656,8 +658,8 @@ func (s *PinStore[K]) Restore(peer K, pin Pin, now Time) bool {
 	if _, exists := s.pins[peer]; !exists && len(s.pins) >= s.policy.Capacity {
 		return false
 	}
-	if at := staleAt(s.policy, pin); at < s.noStaleBefore {
-		s.noStaleBefore = at
+	if at := staleAt(s.policy, pin); at < *s.noStaleBefore {
+		*s.noStaleBefore = at
 	}
 	s.pins[peer] = pin
 	return true

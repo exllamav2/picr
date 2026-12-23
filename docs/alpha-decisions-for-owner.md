@@ -1,10 +1,9 @@
 # Alpha decisions for the owner
 
-Status: unresolved. This document lists only the decisions Reddux must
-make before `0.2.0-alpha` can leave the local tree. The recommendations
-are release advice, not decisions already made. Nothing here authorizes
-a push, tag, GitHub release, package publication, repository visibility
-change, or announcement.
+This is the advice recorded before the source release. The repository
+now has the `v0.2.0-alpha` tag and both Go module tags. The alpha kept
+learned-pin refusal as the default. Registry publication would be a
+separate decision. See the [release checklist](release-checklist.md).
 
 ## 1. Whether to publish package artifacts
 

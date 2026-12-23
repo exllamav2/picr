@@ -330,6 +330,8 @@ func (c *fakeUpgradedConn) As(any) bool { return false }
 
 func (c *fakeUpgradedConn) RemoteMultiaddr() ma.Multiaddr { return c.remote }
 
+func (c *fakeUpgradedConn) RemotePeer() peer.ID { return "fake-quic-peer" }
+
 func mustTestMultiaddr(t *testing.T, s string) ma.Multiaddr {
 	t.Helper()
 	addr, err := ma.NewMultiaddr(s)
@@ -371,27 +373,61 @@ func TestGaterDelegatesNonQUICUpgradedConn(t *testing.T) {
 	}
 }
 
-// Safe behaviour: a QUIC-family connection whose As does not yield *quic.Conn
-// must not be allowed by default without being observed. Today Gater.
-// InterceptUpgraded finds no quic-go connection, skips observation, and
-// returns true when no delegate is set (gater.go:88-100, mapping.go:46-55).
-// The QUIC-family check relies only on As, so this is the known gap.
+// A QUIC-family connection whose As does not yield *quic.Conn is still a
+// bypassing transport. The gater must observe it as unobservable evidence
+// rather than skipping the guard because the capability probe failed.
 func TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved(t *testing.T) {
-	guard, err := NewGuard(picr.DefaultPinPolicy())
-	if err != nil {
-		t.Fatalf("guard: %v", err)
+	addresses := map[string]string{
+		"quic draft":   "/ip4/127.0.0.1/udp/4001/quic",
+		"quic v1":      "/ip4/127.0.0.1/udp/4001/quic-v1",
+		"webtransport": "/ip4/127.0.0.1/udp/4001/quic-v1/webtransport",
 	}
-	gater, err := NewGater(guard, nil)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
+	for name, address := range addresses {
+		t.Run(name, func(t *testing.T) {
+			policy := picr.DefaultPinPolicy()
+			policy.GlobalMinPQLevel = 1
+			guard, err := NewGuard(policy)
+			if err != nil {
+				t.Fatalf("guard: %v", err)
+			}
+			gater, err := NewGater(guard, nil)
+			if err != nil {
+				t.Fatalf("new gater: %v", err)
+			}
 
-	conn := &fakeUpgradedConn{remote: mustTestMultiaddr(t, "/ip4/127.0.0.1/udp/4001/quic-v1")}
-	allow, _ := gater.InterceptUpgraded(conn)
-	if allow {
-		t.Skip("known gap: a QUIC-family conn that does not expose *quic.Conn via As is never observed and is allowed by delegate default (gater.go:88-100, mapping.go:46-55)")
-	}
-	if events := guard.DrainEvents(); len(events) != 0 {
-		t.Fatalf("refused QUIC-family conn produced %d audit events; want 0 without observation", len(events))
+			conn := &fakeUpgradedConn{remote: mustTestMultiaddr(t, address)}
+			allow, _ := gater.InterceptUpgraded(conn)
+			if allow {
+				t.Fatal("QUIC-family connection without quic-go evidence was allowed by a nonzero floor")
+			}
+			events := guard.DrainEvents()
+			wantFloor := func(event picr.FindingEvent) bool {
+				finding, ok := event.Finding.(picr.BelowGlobalFloor)
+				return ok && finding.Floor == 1 && finding.Actual == 0 && event.Action == picr.ActionRefuse
+			}
+			if !hasFinding(events, "fake-quic-peer", wantFloor) {
+				t.Fatalf("events lack refused BelowGlobalFloor: %#v", events)
+			}
+			wantUnknown := func(event picr.FindingEvent) bool {
+				_, ok := event.Finding.(picr.SuiteUnknown)
+				return ok
+			}
+			if !hasFinding(events, "fake-quic-peer", wantUnknown) {
+				t.Fatalf("events lack SuiteUnknown: %#v", events)
+			}
+			unobserved := false
+			for _, event := range events {
+				if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+					unobserved = true
+				}
+			}
+			if !unobserved {
+				t.Fatalf("events lack TransportUnobserved: %#v", events)
+			}
+			stats := guard.Stats()
+			if stats.Refused != 1 || stats.Accepted != 0 || stats.TransportUnobserved != 1 {
+				t.Fatalf("stats %+v; want one refused unobserved session", stats)
+			}
+		})
 	}
 }

@@ -19,7 +19,9 @@ pub enum ProtocolSuite {
     /// The suite is the TLS key exchange group negotiated by this session.
     TlsNegotiatedGroup,
     /// This mapper does not know the protocol. The store treats it as
-    /// level 0 and reports SuiteUnknown.
+    /// level 0 and reports SuiteUnknown, so a live learned pin refuses the
+    /// session by default. A mapper cannot mark a private protocol as
+    /// unobservable.
     Unknown,
 }
 
@@ -57,6 +59,8 @@ struct Shared {
     events: VecDeque<AuditEvent<PeerId>>,
     audit_capacity: usize,
     dropped_events: u64,
+    stats: GuardStats,
+    last_applied_time: Time,
 }
 
 impl Shared {
@@ -74,6 +78,11 @@ impl Shared {
         }
         self.events.push_back(event);
     }
+
+    fn apply_time(&mut self, sampled: Time) -> Time {
+        self.last_applied_time = self.last_applied_time.max(sampled);
+        self.last_applied_time
+    }
 }
 
 /// What the dialer should know before connecting to a peer.
@@ -83,6 +92,71 @@ pub struct DialAdvice {
     pub required_pq_level: u8,
     /// Whether this peer is expected to bind its offers.
     pub binding_expected: bool,
+}
+
+/// Session and finding counters observed by this guard.
+///
+/// `accepted` and `refused` count sessions. Each finding field counts
+/// finding events, so one session can increase several fields.
+/// `transport_unobserved` counts sessions whose transport could not report a
+/// suite, whether they were accepted or refused; such a session never touches
+/// the learned record. Stats are not audit events and are never dropped;
+/// counting never changes a verdict.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GuardStats {
+    pub accepted: u64,
+    pub refused: u64,
+    pub below_global_floor: u64,
+    pub below_static_pin: u64,
+    pub suite_weakened: u64,
+    pub suite_unknown: u64,
+    pub binding_lost: u64,
+    pub post_expiry_below_prior: u64,
+    pub post_expiry_binding_lost: u64,
+    pub transport_unobserved: u64,
+}
+
+impl GuardStats {
+    fn record(&mut self, outcome: &picr_core::Outcome<PeerId>) {
+        match outcome.verdict {
+            picr_core::Verdict::Accept => self.accepted = self.accepted.saturating_add(1),
+            picr_core::Verdict::Refuse => self.refused = self.refused.saturating_add(1),
+        }
+        for event in &outcome.events {
+            match event.kind {
+                picr_core::EventKind::Finding { finding, .. } => match finding {
+                    picr_core::Finding::BelowGlobalFloor { .. } => {
+                        self.below_global_floor = self.below_global_floor.saturating_add(1);
+                    }
+                    picr_core::Finding::BelowStaticPin { .. } => {
+                        self.below_static_pin = self.below_static_pin.saturating_add(1);
+                    }
+                    picr_core::Finding::SuiteWeakened { .. } => {
+                        self.suite_weakened = self.suite_weakened.saturating_add(1);
+                    }
+                    picr_core::Finding::SuiteUnknown => {
+                        self.suite_unknown = self.suite_unknown.saturating_add(1);
+                    }
+                    picr_core::Finding::BindingLost => {
+                        self.binding_lost = self.binding_lost.saturating_add(1);
+                    }
+                    picr_core::Finding::PostExpiryBelowPrior { .. } => {
+                        self.post_expiry_below_prior =
+                            self.post_expiry_below_prior.saturating_add(1);
+                    }
+                    picr_core::Finding::PostExpiryBindingLost => {
+                        self.post_expiry_binding_lost =
+                            self.post_expiry_binding_lost.saturating_add(1);
+                    }
+                },
+                picr_core::EventKind::TransportUnobserved => {
+                    self.transport_unobserved = self.transport_unobserved.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Shared access to the pin store used by every wrapped upgrade.
@@ -114,6 +188,8 @@ impl PicrHandle {
                 events: VecDeque::new(),
                 audit_capacity: DEFAULT_AUDIT_CAPACITY,
                 dropped_events: 0,
+                stats: GuardStats::default(),
+                last_applied_time: 0,
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
@@ -128,7 +204,18 @@ impl PicrHandle {
     /// no events. The queue is shared by every clone of this handle, so
     /// configure it before cloning or accept that all clones see it.
     pub fn with_audit_capacity(self, capacity: usize) -> Self {
-        lock(&self.shared).audit_capacity = capacity;
+        {
+            let mut shared = lock(&self.shared);
+            shared.audit_capacity = capacity;
+            let excess = shared.events.len().saturating_sub(capacity);
+            for _ in 0..excess {
+                shared.events.pop_front();
+            }
+            if excess != 0 {
+                let dropped = u64::try_from(excess).unwrap_or(u64::MAX);
+                shared.dropped_events = shared.dropped_events.saturating_add(dropped);
+            }
+        }
         self
     }
 
@@ -184,8 +271,9 @@ impl PicrHandle {
 
     /// Query the store before dialing, as in spec section 7.4.
     pub fn before_dial(&self, peer: &PeerId) -> DialAdvice {
-        let now = self.now();
-        let shared = lock(&self.shared);
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
         DialAdvice {
             required_pq_level: shared.store.required_pq_level(peer, now),
             binding_expected: shared.store.binding_expected(peer, now),
@@ -194,20 +282,26 @@ impl PicrHandle {
 
     /// The lowest PQ level this peer may run at without a level finding.
     pub fn required_pq_level(&self, peer: &PeerId) -> u8 {
-        let now = self.now();
-        lock(&self.shared).store.required_pq_level(peer, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.required_pq_level(peer, now)
     }
 
     /// Whether this peer is expected to bind its offer.
     pub fn binding_expected(&self, peer: &PeerId) -> bool {
-        let now = self.now();
-        lock(&self.shared).store.binding_expected(peer, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.binding_expected(peer, now)
     }
 
     /// The live pin for this peer, if any.
     pub fn pin(&self, peer: &PeerId) -> Option<Pin> {
-        let now = self.now();
-        lock(&self.shared).store.pin(peer, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.pin(peer, now)
     }
 
     /// Operator configuration: this peer must always run at least
@@ -219,8 +313,9 @@ impl PicrHandle {
     /// Forget everything learned about this peer. Static pins are
     /// configuration and are left alone.
     pub fn reset(&self, peer: &PeerId) -> Option<AuditEvent<PeerId>> {
-        let now = self.now();
+        let sampled = self.now();
         let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
         let event = shared.store.reset(peer, now);
         if let Some(event) = &event {
             shared.queue(event.clone());
@@ -244,6 +339,13 @@ impl PicrHandle {
         lock(&self.shared).dropped_events
     }
 
+    /// Return a copy of the session and finding counters. The copy is
+    /// taken under the guard lock, so all fields describe the same set of
+    /// observed sessions. Counting never changes a verdict.
+    pub fn stats(&self) -> GuardStats {
+        lock(&self.shared).stats
+    }
+
     /// Snapshot all pin records for persistence across restarts.
     pub fn export_pins(&self) -> Vec<(PeerId, Pin)> {
         lock(&self.shared)
@@ -256,8 +358,10 @@ impl PicrHandle {
     /// Restore one persisted pin. Restoration trusts the storage it
     /// reads from, as in spec section 7.5.
     pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
-        let now = self.now();
-        lock(&self.shared).store.restore(peer, pin, now)
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        shared.store.restore(peer, pin, now)
     }
 
     /// Resolve the suite for a protocol id and its secured stream.
@@ -285,13 +389,15 @@ impl PicrHandle {
     /// `TransportUnobserved` marker, but it never reads or writes the
     /// peer's learned record for it.
     pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
-        let session = picr_core::Session::unobservable(self.now());
+        let sampled = self.now();
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
             .expect("the QUIC handshake authenticated this peer");
         let mut shared = lock(&self.shared);
+        let session = picr_core::Session::unobservable(shared.apply_time(sampled));
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
+        shared.stats.record(&outcome);
         for event in &outcome.events {
             shared.queue(event.clone());
         }
@@ -316,13 +422,15 @@ impl PicrHandle {
         // PICR offers in those handshakes and does not surface a
         // verification result, so the session evidence is necessarily
         // unbound.
-        let session = Session::unbound(self.now(), suite);
+        let sampled = self.now();
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
             .expect("the inner libp2p security upgrade authenticated this peer");
         let mut shared = lock(&self.shared);
+        let session = Session::unbound(shared.apply_time(sampled), suite);
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
+        shared.stats.record(&outcome);
         for event in &outcome.events {
             shared.queue(event.clone());
         }
@@ -569,6 +677,63 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(handle.pin(&peer).is_none());
         assert_eq!(handle.before_dial(&peer).required_pq_level, 0);
+    }
+
+    #[test]
+    fn dial_queries_match_before_dial() {
+        let handle = handle(PinPolicy::default());
+        let evidence = NoEvidence;
+        let unknown = PeerId::random();
+        let hybrid = PeerId::random();
+        handle.observe(&hybrid, HYBRID_NOISE, &evidence);
+        let bound = PeerId::random();
+        assert!(handle.restore_pin(
+            bound,
+            Pin {
+                level: 0,
+                binding: true,
+                last_refreshed: T0,
+                last_suite: Some(group::X25519),
+            }
+        ));
+
+        for (peer, level, binding) in [(unknown, 0, false), (hybrid, 3, false), (bound, 0, true)] {
+            assert_eq!(handle.required_pq_level(&peer), level);
+            assert_eq!(handle.binding_expected(&peer), binding);
+            let advice = handle.before_dial(&peer);
+            assert_eq!(advice.required_pq_level, level);
+            assert_eq!(advice.binding_expected, binding);
+        }
+    }
+
+    #[test]
+    fn reset_forgets_the_pin_and_queues_its_event() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        assert!(handle.reset(&peer).is_none());
+        handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        handle
+            .set_static_pin(peer, 1)
+            .expect("level 1 is a valid static pin");
+        handle.drain_events();
+
+        let event = handle.reset(&peer).expect("the pin existed");
+        assert_eq!(event.peer, peer);
+        assert_eq!(event.time, T0);
+        assert_eq!(
+            event.kind,
+            EventKind::Reset {
+                level: 3,
+                binding: false
+            }
+        );
+        assert_eq!(handle.drain_events(), vec![event]);
+        assert!(handle.pin(&peer).is_none());
+        assert_eq!(
+            handle.required_pq_level(&peer),
+            1,
+            "the static pin survives a reset"
+        );
     }
 
     #[test]
@@ -1008,6 +1173,362 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stats_start_at_zero() {
+        let handle = handle(PinPolicy::default());
+        assert_eq!(handle.stats(), GuardStats::default());
+    }
+
+    #[test]
+    fn stats_count_accepted_classical_and_pq_sessions() {
+        let handle = handle(PinPolicy::default());
+        let evidence = NoEvidence;
+
+        let classical = handle.observe(&PeerId::random(), NOISE, &evidence);
+        let pq = handle.observe(&PeerId::random(), HYBRID_NOISE, &evidence);
+        assert_eq!(classical.verdict, Verdict::Accept);
+        assert_eq!(pq.verdict, Verdict::Accept);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 2,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_refused_downgrade() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        assert_eq!(
+            handle.observe(&peer, HYBRID_NOISE, &evidence).verdict,
+            Verdict::Accept
+        );
+        assert_eq!(
+            handle.observe(&peer, NOISE, &evidence).verdict,
+            Verdict::Refuse
+        );
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 1,
+                refused: 1,
+                suite_weakened: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_report_only_downgrade_as_accepted() {
+        let policy = PinPolicy {
+            on_weakened: Action::Log,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        assert_eq!(
+            handle.observe(&peer, HYBRID_NOISE, &evidence).verdict,
+            Verdict::Accept
+        );
+        assert_eq!(
+            handle.observe(&peer, NOISE, &evidence).verdict,
+            Verdict::Accept
+        );
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 2,
+                suite_weakened: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_multiple_findings_from_one_session() {
+        let policy = PinPolicy {
+            global_min_pq_level: 1,
+            ..PinPolicy::default()
+        };
+        let handle = handle(policy);
+        let outcome = handle.observe(&PeerId::random(), "/future-security/1.0", &NoEvidence);
+
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                refused: 1,
+                below_global_floor: 1,
+                suite_unknown: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_below_static_pin() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        handle.set_static_pin(peer, 1).expect("valid static pin");
+
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                refused: 1,
+                below_static_pin: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_binding_lost() {
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        assert!(handle.restore_pin(
+            peer,
+            Pin {
+                level: 0,
+                binding: true,
+                last_refreshed: T0,
+                last_suite: Some(group::X25519),
+            }
+        ));
+
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 1,
+                binding_lost: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_post_expiry_below_prior() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let (handle, now) = stepped_handle(policy);
+        let peer = PeerId::random();
+        assert!(handle.restore_pin(
+            peer,
+            Pin {
+                level: 3,
+                binding: false,
+                last_refreshed: T0,
+                last_suite: Some(group::X25519_MLKEM768),
+            }
+        ));
+
+        now.store(T0 + 10, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 1,
+                post_expiry_below_prior: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_post_expiry_binding_lost() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let (handle, now) = stepped_handle(policy);
+        let peer = PeerId::random();
+        assert!(handle.restore_pin(
+            peer,
+            Pin {
+                level: 0,
+                binding: true,
+                last_refreshed: T0,
+                last_suite: Some(group::X25519),
+            }
+        ));
+
+        now.store(T0 + 10, Ordering::Relaxed);
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 1,
+                post_expiry_binding_lost: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_repeated_refusals_across_expiry() {
+        let (handle, now) = stepped_handle(PinPolicy {
+            global_min_pq_level: 1,
+            max_age: 10,
+            ..PinPolicy::default()
+        });
+        let handle = handle.with_audit_capacity(1);
+        let peer = PeerId::random();
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: T0,
+            last_suite: None,
+        };
+        assert!(handle.restore_pin(peer, pin));
+
+        // Unobservable QUIC sessions still count when the global floor refuses.
+        for _ in 0..2 {
+            assert_eq!(handle.observe_unknown_suite(&peer).verdict, Verdict::Refuse);
+        }
+        handle.set_static_pin(peer, 2).unwrap();
+        // Both retries see the same pin. Refusal cannot consume expiry.
+        for time in [T0, T0 + 10] {
+            now.store(time, Ordering::Relaxed);
+            for _ in 0..2 {
+                assert_eq!(
+                    handle.observe(&peer, NOISE, &NoEvidence).verdict,
+                    Verdict::Refuse
+                );
+            }
+        }
+        assert!(handle.dropped_events() > 0);
+        assert_eq!(handle.export_pins(), vec![(peer, pin)]);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                refused: 6,
+                below_global_floor: 6,
+                below_static_pin: 4,
+                suite_unknown: 2,
+                transport_unobserved: 2,
+                suite_weakened: 2,
+                binding_lost: 2,
+                post_expiry_below_prior: 2,
+                post_expiry_binding_lost: 2,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_count_unobservable_transport_session() {
+        let handle = handle(PinPolicy::default());
+        let outcome = handle.observe_unknown_suite(&PeerId::random());
+
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 1,
+                suite_unknown: 1,
+                transport_unobserved: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_are_not_dropped_with_audit_events() {
+        let handle = handle(PinPolicy::default()).with_audit_capacity(0);
+        let evidence = NoEvidence;
+        for _ in 0..3 {
+            assert_eq!(
+                handle
+                    .observe(&PeerId::random(), "/future-security/1.0", &evidence)
+                    .verdict,
+                Verdict::Accept
+            );
+        }
+
+        assert!(handle.drain_events().is_empty());
+        assert!(handle.dropped_events() > 0);
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 3,
+                suite_unknown: 3,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_snapshots_are_independent_copies() {
+        let handle = handle(PinPolicy::default());
+        handle.observe(&PeerId::random(), NOISE, &NoEvidence);
+        let mut snapshot = handle.stats();
+        snapshot.accepted = u64::MAX;
+        snapshot.suite_weakened = u64::MAX;
+        assert_eq!(snapshot.accepted, u64::MAX);
+        assert_eq!(snapshot.suite_weakened, u64::MAX);
+
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: 1,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    #[test]
+    fn stats_are_consistent_under_concurrent_observation() {
+        const WORKERS: usize = 8;
+        const PEERS_PER_WORKER: usize = 10;
+
+        let handle = handle(PinPolicy::default());
+        std::thread::scope(|scope| {
+            for _ in 0..WORKERS {
+                let worker_handle = handle.clone();
+                scope.spawn(move || {
+                    let evidence = NoEvidence;
+                    for _ in 0..PEERS_PER_WORKER {
+                        let peer = PeerId::random();
+                        assert_eq!(
+                            worker_handle
+                                .observe(&peer, HYBRID_NOISE, &evidence)
+                                .verdict,
+                            Verdict::Accept
+                        );
+                        assert_eq!(
+                            worker_handle.observe(&peer, NOISE, &evidence).verdict,
+                            Verdict::Refuse
+                        );
+                    }
+                });
+            }
+        });
+
+        let sessions = (WORKERS * PEERS_PER_WORKER) as u64;
+        assert_eq!(
+            handle.stats(),
+            GuardStats {
+                accepted: sessions,
+                refused: sessions,
+                suite_weakened: sessions,
+                ..GuardStats::default()
+            }
+        );
+    }
+
     /// Observe `count` unknown-suite sessions and return every event they
     /// produced, in observation order.
     fn unknown_session_events(handle: &PicrHandle, count: usize) -> Vec<AuditEvent<PeerId>> {
@@ -1091,5 +1612,46 @@ mod tests {
 
         let opted_out = handle.with_observe_unguarded_transports(false);
         assert!(!opted_out.observe_unguarded_transports());
+    }
+
+    #[test]
+    fn concurrent_clock_samples_must_be_monotone_in_store_order() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (sampled, started) = channel();
+        let (resume, paused) = channel();
+        let paused = Mutex::new(paused);
+        let ticks = AtomicU64::new(T0);
+        let handle = PicrHandle::new(PinPolicy {
+            max_age: 10,
+            ..PinPolicy::default()
+        })
+        .unwrap()
+        .with_clock(move || {
+            // Each sample is strictly increasing. Simulate descheduling
+            // immediately after the first thread samples the wall clock.
+            let t = ticks.fetch_add(10, Ordering::SeqCst);
+            if t == T0 {
+                sampled.send(()).unwrap();
+                let _ = paused.lock().unwrap().recv_timeout(Duration::from_secs(2));
+            }
+            t
+        });
+        let peer = PeerId::random();
+        std::thread::scope(|scope| {
+            scope.spawn(|| handle.observe(&peer, HYBRID_NOISE, &NoEvidence));
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            handle.observe(&peer, "/future-security/1.0", &NoEvidence);
+            resume.send(()).unwrap();
+        });
+        let events = handle.drain_events();
+        let times: Vec<_> = events.iter().map(|event| event.time).collect();
+        assert!(times.is_sorted(), "store processed times {times:?}");
+        // In either serial order, a pin remaining in storage is still live
+        // at the time of the last observation.
+        for (_, pin) in handle.export_pins() {
+            assert!(pin.last_refreshed >= T0 + 10);
+        }
     }
 }

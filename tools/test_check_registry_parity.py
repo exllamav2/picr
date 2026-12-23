@@ -5,6 +5,8 @@ Run with: python3 -m unittest discover -s tools -p 'test_*.py'
 
 import contextlib
 import io
+import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -62,6 +64,33 @@ class RegistryParityTest(unittest.TestCase):
             "const StandardRegistryVersion uint16 = 3",
         )
         self.assertEqual(quiet_check(self.scratch), 1)
+
+    def test_commented_row_is_not_counted(self) -> None:
+        for path, row, comment in (
+            ("impl/picr-py/picr/suite.py", r"\(group\.X25519_MLKEM768,", "# "),
+            ("impl/picr-core/src/suite.rs", r"\(X25519_MLKEM768,", "// "),
+        ):
+            with self.subTest(path=path):
+                target = self.scratch / path
+                original = target.read_text(encoding="utf-8")
+                changed, count = re.subn(
+                    rf"(?m)^(\s*)(?=(?:\w+\()?{row})", rf"\1{comment}", original
+                )
+                self.assertEqual(count, 1)
+                target.write_text(changed, encoding="utf-8")
+                self.assertEqual(quiet_check(self.scratch), 1)
+                target.write_text(original, encoding="utf-8")
+
+    def test_wrong_json_types_are_rejected(self) -> None:
+        path = self.scratch / "tests/vectors/standard_registry.json"
+        original = path.read_text(encoding="utf-8")
+        for field, value in (("hybrid", "false"), ("pq_level", 3.75), ("pq_level", True)):
+            with self.subTest(field=field, value=value):
+                data = json.loads(original)
+                data["suites"][-1][field] = value
+                path.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "wrong JSON type"):
+                    quiet_check(self.scratch)
 
 
 if __name__ == "__main__":

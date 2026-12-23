@@ -5,7 +5,9 @@ in the core.
 
 ## picr-core
 
-Pure logic: no cryptography, no I/O, time passed in by the caller. The
+The negotiation and pin logic takes time from the caller. Only the
+optional snapshot helpers do file I/O. Run each command block below
+from `impl/`. The
 host transport carries the offers inside its authenticated handshake
 (a binding profile, spec §6) and does the key exchange. The crate
 answers two questions before the first application byte:
@@ -35,6 +37,7 @@ Modules:
   used as pin store evidence.
 - `pin`: `PinStore`, `PinPolicy`, typed session evidence, findings and
   audit events.
+- `persist`: atomic PICRPINS v1 snapshots for `PinStore<String>`.
 
 ### Typed session evidence
 
@@ -47,8 +50,9 @@ with a claimed binding but no suite, or with a suite the verifying
 registry does not know, cannot be constructed when verification and
 observation use the same registry. The pin store still checks its own
 registry, so a token verified under a different registry is ineffective
-when its suite is unknown there. Use `Session::unbound` when no binding
-was verified.
+when its suite is unknown there. Use `Session::unbound` for an allowed handshake without offers.
+Abort on verification failure. Use `Session::unobservable` when the
+transport class cannot report a suite.
 
 Peer identity is typed separately. Transport adapter code calls
 `AuthenticatedPeer::authenticate_with(&key, check)`, where `check` is the
@@ -64,7 +68,7 @@ carries connection freshness: use the `AuthenticatedPeer` and
 Migration breakage is deliberate:
 
 - old `Session` struct literals do not compile; use `Session::bound` or
-  `Session::unbound`
+  `Session::unbound`, or `Session::unobservable`
 - `observe` no longer accepts a bare peer key; use an
   `AuthenticatedPeer` or `observe_unauthenticated`
 - a legacy `binding_verified = true` input with no known suite has no
@@ -143,13 +147,14 @@ go-libp2p v0.52.0) built on `picr-go`. It reads the negotiated TLS
 group from `crypto/tls` and feeds each Noise or TLS session to one
 mutex guarded pin store keyed by peer ID. QUIC and WebTransport bypass
 this wrapper, so a `ConnectionGater` observes them at
-`InterceptUpgraded` instead. There is no per handshake binding yet; see
+`InterceptUpgraded` instead. Only the experimental `BindNoiseConstructor`
+adds offer binding. See
 `picr-libp2p-go/README.md` and
 `docs/research/014-go-libp2p-integration.md`.
 
 ## picr-libp2p-js
 
-A prototype js-libp2p `ConnectionEncrypter` wrapper (js-libp2p 3.5.6)
+An experimental js-libp2p `ConnectionEncrypter` wrapper (js-libp2p 3.5.6)
 built on `picr-js`. It wraps the stock Noise and TLS encrypters and
 observes each authenticated session after the handshake and before the
 muxer. Node 26 reports the TLS group only on the dialing side, so
@@ -162,7 +167,7 @@ cd picr-libp2p-js && npm ci --ignore-scripts && node --test
 
 ## picr-libp2p-py
 
-A prototype downgrade guard for py-libp2p built on `picr-py`: it wraps
+An experimental downgrade guard for py-libp2p built on `picr-py`: it wraps
 py-libp2p's security upgrade and feeds each authenticated session to a
 pin store. Its README lists the hook points py-libp2p has today and
 what is missing. See `picr-libp2p-py/README.md`.
@@ -172,5 +177,5 @@ what is missing. See `picr-libp2p-py/README.md`.
 A prototype rust-libp2p security upgrade wrapper (its own Cargo
 workspace, libp2p 0.57.1) that feeds each Noise or TLS session to a pin
 store keyed by `PeerId`. It reads the negotiated TLS group through
-rustls. There is no per handshake binding yet; see
+rustls. The experimental Noise codec has no transport hook. See
 `picr-libp2p-rs/README.md` and `docs/research/012-rust-libp2p-integration.md`.

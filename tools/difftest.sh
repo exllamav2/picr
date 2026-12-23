@@ -2,14 +2,14 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 [seed-count] [cases-per-seed] [first-seed]" >&2
+    echo "usage: $0 [seed-count] [cases-per-seed] [first-seed] [steps-per-random-case]" >&2
 }
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     usage
     exit 0
 fi
-if (($# > 3)); then
+if (($# > 4)); then
     usage
     exit 2
 fi
@@ -17,6 +17,10 @@ fi
 seed_count=${1:-50}
 cases_per_seed=${2:-200}
 first_seed=${3:-0}
+step_args=()
+if (($# == 4)); then
+    step_args=(--steps "$4")
+fi
 
 if ! [[ "$seed_count" =~ ^[0-9]+$ ]] || ((seed_count == 0)); then
     echo "seed-count must be a positive integer" >&2
@@ -90,6 +94,7 @@ failing_seeds=0
 failed_seed_list=()
 total_pin_cases=0
 total_pin_steps=0
+total_pin_ops=0
 total_nego_expected=0
 total_nego_verify=0
 total_decode_cases=0
@@ -100,14 +105,13 @@ for ((offset = 0; offset < seed_count; offset++)); do
     trace="$traces/seed-$seed.json"
     log="$traces/seed-$seed.log"
 
-    "$bin" --seed "$seed" --cases "$cases_per_seed" --unobservable >"$trace"
-    counts=$(python3 -c 'import json, sys
-d = json.load(open(sys.argv[1]))
-print(len(d["cases"]), sum(len(c["steps"]) for c in d["cases"]), len(d["nego"]["expected"]), len(d["nego"]["verify"]), len(d.get("decode", [])))' "$trace")
-    read -r pin_cases pin_steps nego_expected nego_verify decode_cases <<<"$counts"
+    "$bin" --seed "$seed" --cases "$cases_per_seed" --unobservable --properties "${step_args[@]}" >"$trace"
+    counts=$(python3 "$root/tools/check_pin_trace.py" "$trace")
+    read -r pin_cases pin_steps pin_ops nego_expected nego_verify decode_cases <<<"$counts"
 
     total_pin_cases=$((total_pin_cases + pin_cases))
     total_pin_steps=$((total_pin_steps + pin_steps))
+    total_pin_ops=$((total_pin_ops + pin_ops))
     total_nego_expected=$((total_nego_expected + nego_expected))
     total_nego_verify=$((total_nego_verify + nego_verify))
     total_decode_cases=$((total_decode_cases + decode_cases))
@@ -163,6 +167,7 @@ echo "  seeds passed: $passing_seeds"
 echo "  seeds failed: $failing_seeds"
 echo "  pin cases: $total_pin_cases"
 echo "  pin steps: $total_pin_steps"
+echo "  pin operations excluding check_pins: $total_pin_ops"
 echo "  nego expected cases: $total_nego_expected"
 echo "  nego verify cases: $total_nego_verify"
 echo "  offer decode cases: $total_decode_cases"
