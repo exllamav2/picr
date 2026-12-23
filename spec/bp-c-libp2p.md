@@ -124,7 +124,7 @@ post-quantum protocols first.
 | Result | When | Action |
 |---|---|---|
 | verified | Both messages are valid and `expected == ran`. | Continue. |
-| absent | The peer does not run the check: `na` for the dialer, a muxer proposal for the listener. | Continue by default. Refuse if the host requires the check. |
+| absent | The peer does not run the check: `na` for the dialer, a muxer proposal for the listener, or a muxer offer inside the handshake (§6.2). | Continue by default. Refuse if the host requires the check. |
 | mismatch | `expected` exists and differs from `ran`. | Refuse. |
 | no common protocol | The lists share no protocol. | Refuse. |
 | malformed | A message breaks §2, or carries the wrong role. | Refuse. |
@@ -138,9 +138,9 @@ not one of these results.
 event, never drop it silently.
 
 A network attacker cannot cause `absent`. The answer comes through the
-secured channel, so it comes from the authenticated peer. This is why no
-memory of earlier connections is needed to notice that the check is
-missing.
+secured channel, and a muxer offer is part of the authenticated handshake,
+so both come from the authenticated peer. This is why no memory of earlier
+connections is needed to notice that the check is missing.
 
 ## 6. Rules for implementations
 
@@ -161,10 +161,15 @@ it only after TLS leaves out the path on which the attacker ends.
 
 Some stacks can select the muxer inside the security handshake: TLS uses
 ALPN for this, and Noise uses a handshake extension. After that, a peer
-sends muxer frames where this profile expects multistream-select. An
-implementation MUST NOT offer muxers inside the handshake. The peers then
-negotiate the muxer afterwards. This costs a round trip on stacks that
-would otherwise have saved it.
+sends muxer frames where this profile expects multistream-select. A dialer
+MUST NOT offer muxers inside the handshake. The peers then negotiate the
+muxer afterwards. This costs a round trip on stacks that would otherwise
+have saved it.
+
+A dialer that offers a muxer inside the handshake therefore does not run
+the check. A listener MAY select it. It then skips the exchange, and the
+result is absent. The handshake authenticates the offer, so an attacker
+cannot add one.
 
 ### 6.3 Peers that do not run the check
 
