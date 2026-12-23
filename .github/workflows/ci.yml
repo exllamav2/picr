@@ -195,6 +195,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc -p tsconfig.json --noEmit
       - run: node --test
+      - run: ../../tools/release/npm_pack.sh
 
   interop:
     runs-on: ubuntu-latest

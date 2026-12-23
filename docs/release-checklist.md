@@ -120,6 +120,11 @@ dependency ordering, without uploading packages.
 - Both npm packages set `"private": true`. The guard uses the local
   dependency `"picr-js": "file:../picr-js"`. The release rehearsal tried
   an npm override for this direct dependency and got `EOVERRIDE`.
+- The npm source packages export `.ts` files, which Node does not load
+  from `node_modules`. `tools/release/npm_pack.sh` builds tarballs with
+  JavaScript and type declarations, sets the released core version as the
+  guard's dependency, and tests both in an empty project. The tarballs
+  keep `"private": true`.
 
 Read-only public name probes on 2026-12-14 returned not-found for npm
 `picr-js`/`picr-libp2p-js` and PyPI `picr`/`picr-libp2p`, and no
@@ -129,9 +134,8 @@ not reserve names and the state can change.
 ## Release blockers if registry publication is desired later
 
 - [ ] Review which packages to release. Remove the publication blocks
-      only for those packages. For npm, replace the local dependency
-      with the released core version and regenerate the lockfile and
-      artifact.
+      only for those packages. For npm, publish the tarballs from
+      `tools/release/npm_pack.sh`, not the source directories.
 
 - [ ] Publish or otherwise make core artifacts available before guard
       artifacts where a registry applies: Rust `picr-core` before the

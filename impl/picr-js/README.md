@@ -2,7 +2,7 @@
 
 TypeScript port of the PICR v0.2 core for js-libp2p hosts. It mirrors the Rust reference implementation in `impl/picr-core` and is checked against the shared core vectors in `tests/vectors` plus randomized Rust traces replayed by `tools/difftest.sh`.
 
-The package has no runtime dependencies. It uses erasable TypeScript syntax only, so Node 26 runs the `.ts` files directly with its built in type stripping. Node 26 or newer is required. No build step and no npm install are needed.
+The package has no runtime dependencies. It uses erasable TypeScript syntax only, so Node 26 runs the `.ts` files directly with its built in type stripping. Node 26 or newer is required. No build step and no npm install are needed for use from source. Node does not load `.ts` files from `node_modules`, so `tools/release/npm_pack.sh` builds the installable JavaScript packages.
 
 The package has two entry points:
 
