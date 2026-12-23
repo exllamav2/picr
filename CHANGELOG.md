@@ -70,7 +70,9 @@
   Go constructors reject a protocol id that does not match the transport.
 - In Go and JavaScript, queued audit events are independent copies, and
   wrapping a transport twice with one guard counts a handshake once. A
-  repeated Python `install` with the same guard also counts it once.
+  repeated Python `install` with the same guard also counts it once, and
+  so does wrapping a `GuardedUpgrader` again. Python rejects a second
+  wrapper with a different guard or protocol set.
 - The Python `libp2p` extra now names py-libp2p and aioquic with the
   versions the tests have run against. Before, it accepted any version.
 - Refusing a connection in the Python and JavaScript guards keeps the
@@ -79,6 +81,7 @@
 - The Python guard rejects flags that are not booleans and peer ids that
   are not strings. With `require_group_capture`, a QUIC handshake that ran
   before the capture was installed is refused and counted as refused.
+  The host clock no longer runs while the QUIC hook holds its lock.
 - Shrinking the Rust audit queue drops and counts the oldest events.
 
 ### Experimental BP-T Noise
