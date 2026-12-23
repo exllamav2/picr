@@ -10,6 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://exllamav2.github.io/picr-docs/"><b>Documentation</b></a> ·
+  <a href="https://exllamav2.github.io/picr-docs/picr-technical-documentation.pdf">PDF</a> ·
+  <a href="https://exllamav2.github.io/picr-docs/#film-main">Film, 2 minutes</a>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License"></a>
   <img src="https://img.shields.io/badge/status-early%20research-orange" alt="Status">
   <img src="https://img.shields.io/badge/spec-draft%20v0.2-lightgrey" alt="Spec">
