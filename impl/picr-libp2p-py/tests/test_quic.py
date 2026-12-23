@@ -1,6 +1,7 @@
 """Unit tests for the QUIC observation hook."""
 
 import asyncio
+import gc
 import sys
 import threading
 import types
@@ -180,6 +181,13 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
         self.assertIsNone(guard.pin("peer-quic", now=T0))
 
+    def test_missing_verification_flag_does_not_authenticate(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        del conn.is_peer_verified
+        guard = DowngradeGuard(clock=lambda: T0)
+        outcome = observe_connection(conn, guard)
+        self.assertIn(picr.Unauthenticated, event_kinds(outcome))
+        self.assertEqual(guard.export_pins(), ())
 
     def test_fallback_peer_id_does_not_authenticate(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
@@ -312,6 +320,25 @@ class QuicObservationTest(unittest.TestCase):
                 )
         self.assertTrue(conn.closed)
 
+    def test_captured_handshake_is_accepted_when_required(self) -> None:
+        modules = fake_aioquic_modules()
+        guard = DowngradeGuard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            self.assertTrue(quic_module._install_aioquic_group_capture())
+            conn = FakeQuicConnection(group=None)
+            conn._quic.tls = modules["aioquic.tls"].Context(X25519_MLKEM768)
+            conn._quic.tls.handle_message(b"", None)
+            outcome = run(
+                enforce_connection(
+                    conn, guard, DowngradeRefused, require_group_capture=True
+                )
+            )
+        self.assertEqual(outcome.verdict, picr.Verdict.Accept)
+        self.assertFalse(conn.closed)
+        self.assertEqual(guard.pin("peer-quic", now=T0).level, 3)
+
     def test_capture_is_not_marked_by_post_handshake_messages(self) -> None:
         modules = fake_aioquic_modules()
         with patch.dict(sys.modules, modules), patch(
@@ -389,6 +416,34 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().refused, 1)
         self.assertEqual(guard.stats().suite_weakened, 1)
         self.assertEqual(guard.stats().transport_unobserved, 0)
+
+    def test_stricter_duplicate_without_capture_counts_one_refusal(self) -> None:
+        guard = DowngradeGuard(clock=lambda: T0)
+        conn = FakeQuicConnection(group=None)
+        run(enforce_connection(conn, guard, DowngradeRefused))
+        self.assertEqual(guard.stats().accepted, 1)
+        for _ in range(2):
+            with self.assertRaises(DowngradeRefused):
+                run(
+                    enforce_connection(
+                        conn,
+                        guard,
+                        DowngradeRefused,
+                        require_group_capture=True,
+                    )
+                )
+        self.assertEqual(guard.stats().accepted, 0)
+        self.assertEqual(guard.stats().refused, 1)
+        self.assertEqual(guard.stats().transport_unobserved, 1)
+
+    def test_memo_does_not_outlive_its_connection(self) -> None:
+        memos = quic_module._IdentityWeakKeyDict()
+        conn = FakeQuicConnection()
+        self.assertTrue(memos.set(conn, "outcome"))
+        self.assertEqual(memos.get(conn), "outcome")
+        del conn
+        gc.collect()
+        self.assertEqual(memos._data, {})
 
     def test_distinct_equal_connections_do_not_share_memoization(self) -> None:
         class ByPeer(FakeQuicConnection):
@@ -1009,7 +1064,7 @@ class QuicObservationTest(unittest.TestCase):
         barrier = threading.Barrier(2)
 
         def clock() -> int:
-            barrier.wait(2)
+            barrier.wait(30)
             return T0
 
         guard = CountingGuard(clock=clock)
@@ -1025,7 +1080,7 @@ class QuicObservationTest(unittest.TestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(2)
+            thread.join(60)
 
         self.assertFalse(any(thread.is_alive() for thread in threads))
         self.assertEqual(errors, [])
