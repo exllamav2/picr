@@ -137,6 +137,10 @@ func WithRegistry(registry *picr.SuiteRegistry) GuardOption {
 // for private protocols and tests. The mapper must report the suite that
 // actually ran, never the strongest suite that was offered. It must be safe
 // for concurrent use.
+//
+// Only a missing suite for /tls/1.0.0 is unobservable. For any other
+// protocol it is an unknown suite at level 0, so a live learned pin refuses
+// the session by default.
 func WithSuiteMapper(mapper SuiteMapper) GuardOption {
 	return func(guard *Guard) error {
 		if mapper == nil {

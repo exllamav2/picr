@@ -77,6 +77,10 @@ where
 /// observes exactly one session in the shared pin store. A `Refuse`
 /// verdict becomes an upgrade error, so neither the muxer nor any
 /// application protocol receives the connection.
+///
+/// Wrap each upgrade once. The type system does not reveal whether
+/// `inner` is already a `PicrSecurity`, so a nested wrapper observes and
+/// counts the same handshake again.
 #[derive(Clone)]
 pub struct PicrSecurity<U> {
     inner: U,

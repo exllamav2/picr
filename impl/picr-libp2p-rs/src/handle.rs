@@ -19,7 +19,9 @@ pub enum ProtocolSuite {
     /// The suite is the TLS key exchange group negotiated by this session.
     TlsNegotiatedGroup,
     /// This mapper does not know the protocol. The store treats it as
-    /// level 0 and reports SuiteUnknown.
+    /// level 0 and reports SuiteUnknown, so a live learned pin refuses the
+    /// session by default. A mapper cannot mark a private protocol as
+    /// unobservable.
     Unknown,
 }
 
