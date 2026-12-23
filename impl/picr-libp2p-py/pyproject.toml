@@ -15,7 +15,9 @@ license = "Apache-2.0"
 dependencies = ["picr==0.2.0a0"]
 
 [project.optional-dependencies]
-libp2p = ["libp2p"]
+# The guard reads py-libp2p internals and wraps private aioquic methods, so
+# allow only versions that the test suite has run against.
+libp2p = ["libp2p==0.8.3", "aioquic>=1.9.3,<1.11"]
 
 [project.urls]
 Repository = "https://github.com/exllamav2/picr"

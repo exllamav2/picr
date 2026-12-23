@@ -68,8 +68,11 @@
   does not expose its quic-go connection as unobservable. Before, it was
   skipped, and a global floor or static pin did not apply to it. The stock
   Go constructors reject a protocol id that does not match the transport.
-- Queued audit events are independent copies in Go and JavaScript, and
-  wrapping a transport twice with one guard counts a handshake once.
+- In Go and JavaScript, queued audit events are independent copies, and
+  wrapping a transport twice with one guard counts a handshake once. A
+  repeated Python `install` with the same guard also counts it once.
+- The Python `libp2p` extra now names py-libp2p and aioquic with the
+  versions the tests have run against. Before, it accepted any version.
 - Refusing a connection in the Python and JavaScript guards keeps the
   original refusal when closing fails. Python limits the close to one
   second and completes it when the task is cancelled.
