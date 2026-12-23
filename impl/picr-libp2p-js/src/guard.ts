@@ -34,6 +34,11 @@ export interface DialAdvice {
  * suite, whether they were accepted or refused; such a session never touches
  * the learned record. Stats are not audit events and are never dropped;
  * counting never changes a verdict.
+ *
+ * The `negotiation` fields count the results of the negotiation check of
+ * spec/bp-c-libp2p.md. A refused check is not in `refused`, because the pin
+ * store never sees that session. An exchange that ends with a connection error
+ * is not counted.
  */
 export interface GuardStats {
   accepted: number;
@@ -46,6 +51,9 @@ export interface GuardStats {
   postExpiryBelowPrior: number;
   postExpiryBindingLost: number;
   transportUnobserved: number;
+  negotiationVerified: number;
+  negotiationAbsent: number;
+  negotiationRefused: number;
 }
 
 function zeroGuardStats(): GuardStats {
@@ -60,6 +68,9 @@ function zeroGuardStats(): GuardStats {
     postExpiryBelowPrior: 0,
     postExpiryBindingLost: 0,
     transportUnobserved: 0,
+    negotiationVerified: 0,
+    negotiationAbsent: 0,
+    negotiationRefused: 0,
   };
 }
 
@@ -208,6 +219,21 @@ export class Guard {
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);
     return outcome;
+  }
+
+  /** Count one result of the negotiation check. `checkedEncrypters` calls this. */
+  countNegotiation(result: "verified" | "absent" | "refused"): void {
+    switch (result) {
+      case "verified":
+        this.#stats.negotiationVerified += 1;
+        break;
+      case "absent":
+        this.#stats.negotiationAbsent += 1;
+        break;
+      case "refused":
+        this.#stats.negotiationRefused += 1;
+        break;
+    }
   }
 
   #recordStats(outcome: Outcome): void {

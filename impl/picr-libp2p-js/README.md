@@ -137,6 +137,59 @@ verification either. After the wrapper returns, the stock libp2p
 upgrader drops `remoteExtensions`, so they are not available on the
 final connection object.
 
+### Experimental negotiation check
+
+js-libp2p peers choose between TLS and Noise in plaintext. An attacker who is
+present on the first connection can remove TLS, and the learned floor has no
+history to compare with. The EXPERIMENTAL negotiation check of
+[spec/bp-c-libp2p.md](../../spec/bp-c-libp2p.md) closes this gap between two
+peers that both run it. After the security handshake, each peer sends the
+protocols it was willing to use through the secured channel. If the lists
+select another protocol than the one that ran, both close the connection
+before the muxer starts.
+
+`checkedEncrypters` replaces the two factories in the example above:
+
+```ts
+import { Guard, checkedEncrypters } from "picr-libp2p-js";
+
+const node = await createLibp2p({
+  addresses: {
+    listen: ["/ip4/127.0.0.1/tcp/0"],
+  },
+  transports: [tcp()],
+  streamMuxers: [yamux()],
+  // TLS and then Noise, both wrapped by guard, with the check.
+  connectionEncrypters: checkedEncrypters(guard),
+});
+```
+
+- **A refusal is a `NegotiationError`.** Its text names the protocol that both
+  peers support and the one that ran. js-libp2p keeps only that text, in the
+  `EncryptionFailedError` that `node.dial` throws. It does not report inbound
+  failures to the application, so a listener finds them in
+  `guard.stats().negotiationRefused` and in the debug log.
+- **Peers without the check still connect.** They are counted in
+  `guard.stats().negotiationAbsent`. An attacker cannot fake this state,
+  because the answer comes through the secured channel. Against such a peer,
+  first contact stays unprotected. The option `requireNegotiationCheck: true`
+  refuses these peers instead. Use it when every peer of the node runs the
+  check.
+- **The learned floor works as before.** The check adds no evidence to the
+  pin store and lifts no pin. A peer that drops TLS on purpose passes the
+  check and is still refused below its pin.
+- **Use the result as the whole list.** The check needs all protocols, so the
+  node does not start when it has another encrypter. The option `encrypters`
+  sets another list or order. Put post-quantum protocols first, because the
+  dialer's order decides.
+- **The muxer is negotiated after the check.** js-libp2p normally selects it
+  inside the security handshake. A connection between two peers with the check
+  takes one more round trip for that, and a dialer takes another one for the
+  check.
+- It covers transports that use the connection encrypters. The tests run it
+  over TCP. WebTransport and WebRTC do not choose their security protocol this
+  way.
+
 ## TLS suite reporting on Node 26
 
 `@libp2p/tls` does not expose the `TLSSocket` through a public accessor.
@@ -236,8 +289,10 @@ absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
 `guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
-`refused` session counts, one counter per finding kind, and
-`transportUnobserved`. Mutating the copy does not mutate the guard. Finding
+`refused` session counts, one counter per finding kind,
+`transportUnobserved`, and the results of the negotiation check
+(`negotiationVerified`, `negotiationAbsent` and `negotiationRefused`).
+Mutating the copy does not mutate the guard. Finding
 counters count finding events, so one session can increase several fields.
 Stats are independent of the bounded audit queue: they are never dropped
 with audit events and never change verdicts. They are aggregate
@@ -251,7 +306,8 @@ that can be patched around in this package.
 ### No per-handshake binding exists
 
 Current js-libp2p Noise does not carry a PICR offer in
-`NoiseHandshakePayload`, and TLS has no PICR BP-T or BP-C profile. Noise
+`NoiseHandshakePayload`, and neither does TLS. The negotiation check
+compares protocol ids, not offers. Noise
 does expose authenticated `remoteExtensions` after the handshake, but
 there is no PICR offer field and no verification result. The wrapper
 therefore always reports `bindingVerified: false`.
@@ -263,8 +319,9 @@ Consequences:
   `bindingExpected` remains false and `BindingLost` cannot occur.
 - An attacker who strips only a future binding extension is
   indistinguishable from the current honest network.
-- First contact is unprotected by construction. A static pin or a
-  nonzero global floor is the only prevention before history exists.
+- The learned floor cannot protect first contact. Before history exists,
+  only a static pin, a nonzero global floor or the
+  [negotiation check](#experimental-negotiation-check) prevents a downgrade.
 - The useful protection today is the learned floor: once a peer has run
   a suite at PQ level 1 or above, a later unbound session below that
   level produces `SuiteWeakened` and can be refused.
@@ -304,7 +361,9 @@ The wrapper does not see which security proposals were sent or rejected
 during multistream-select negotiation. It sees the protocol that won. It
 cannot distinguish an attacker stripping a strong proposal from a peer
 that never supported it on first contact. The learned floor is what makes
-a later weaker outcome visible.
+a later weaker outcome visible. The
+[negotiation check](#experimental-negotiation-check) can tell the two apart,
+because it asks the peer inside the secured channel.
 
 TLS early muxer negotiation through ALPN and Noise early muxer
 negotiation through extensions happen inside the inner security
@@ -345,6 +404,13 @@ here. Test coverage:
 | TLS dialer observes X25519MLKEM768 and TLS listener reports unknown on Node 26 | Two real js-libp2p nodes over loopback TCP complete TLS and yamux through the wrapper | Nothing |
 | a later Noise-only connection to the same peer is refused with SuiteWeakened | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same listener identity is refused by the dialer guard | Nothing. This is cross-transport evidence, not a claim that hybrid Noise exists |
 | parallel TLS connections share one guard | Eight concurrent real loopback TLS connections to distinct peers share one dialer guard | Nothing |
+| `test/negotiation-vectors.test.ts` | The message code, the check, one side of the exchange and the replay that hides it, against `../../tests/vectors/bp_c_libp2p.json` | The channel is a recorded byte stream, read in pieces of 1, 7 and 4096 bytes |
+| without the check, an attack on first contact succeeds; both peers refuse an attack on first contact; the check also runs when TLS secured the connection | Two real js-libp2p nodes that have never met, and an attacker between them on loopback TCP that removes one protocol from the plaintext negotiation. Without the check they connect with Noise. With it both refuse and give the reason | Nothing |
+| honest peers are verified; different honest lists are verified; one list of checked encrypters can serve several nodes | Undisturbed connections between real nodes, with application data over yamux | Nothing |
+| peers without the check still connect; the required check refuses peers without the check | A checked node and a stock js-libp2p node with TLS or Noise, in both directions | Nothing |
+| the learned floor still refuses a peer that has no TLS any more | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
+| broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
+| an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
 | protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
 
 On the test host, the real TLS client observation was
@@ -367,6 +433,7 @@ Research note 015 read js-libp2p `main` at commit
 | `@libp2p/interface` | 3.4.0 |
 | `@libp2p/noise` | 17.0.13 |
 | `@libp2p/tls` | 3.1.17 |
+| `@libp2p/utils` | 7.4.7 |
 | `@libp2p/tcp` | 11.0.35 |
 | `@libp2p/yamux` | 8.0.13 |
 | `@libp2p/crypto` | 5.2.1 |
@@ -375,12 +442,11 @@ Research note 015 read js-libp2p `main` at commit
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
-and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
+`@libp2p/utils` and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
 `@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
 the integration tests. The development dependency `typescript` runs the
 CI type check.
 
 Important exact versions in the committed `package-lock.json` include
-`@libp2p/multistream-select` 7.0.34, `@libp2p/utils` 7.4.7,
-`@libp2p/peer-id` 6.0.19, `multiformats` 14.0.8, and `uint8arrays`
+`@libp2p/multistream-select` 7.0.34, `@libp2p/peer-id` 6.0.19, `multiformats` 14.0.8, and `uint8arrays`
 6.1.1. The lockfile is the authoritative record for the complete tree.

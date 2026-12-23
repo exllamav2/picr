@@ -16,7 +16,6 @@ import {
   defaultPinPolicy,
 } from "picr-js";
 
-import type { GuardStats } from "../src/index.ts";
 import {
   Guard,
   PicrConnectionEncrypter,
@@ -29,6 +28,7 @@ import {
   wrapConnectionEncrypter,
   wrapConnectionEncrypterFactory,
 } from "../src/index.ts";
+import { guardStats } from "../test-support/helpers.ts";
 
 function fakePeer(id: string): PeerId {
   return { toString: () => id } as PeerId;
@@ -632,25 +632,9 @@ test("pin persistence boundaries copy records", () => {
   assert.deepStrictEqual(guard.pin(peer), original);
 });
 
-function zeroStats(overrides: Partial<GuardStats> = {}): GuardStats {
-  return {
-    accepted: 0,
-    refused: 0,
-    belowGlobalFloor: 0,
-    belowStaticPin: 0,
-    suiteWeakened: 0,
-    suiteUnknown: 0,
-    bindingLost: 0,
-    postExpiryBelowPrior: 0,
-    postExpiryBindingLost: 0,
-    transportUnobserved: 0,
-    ...overrides,
-  };
-}
-
 test("guard stats start at zero", () => {
   const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
-  assert.deepStrictEqual(guard.stats(), zeroStats());
+  assert.deepStrictEqual(guard.stats(), guardStats());
 });
 
 test("guard stats count accepted classical and PQ sessions", () => {
@@ -663,7 +647,7 @@ test("guard stats count accepted classical and PQ sessions", () => {
   );
   assert.equal(classical.verdict, Verdict.Accept);
   assert.equal(pq.verdict, Verdict.Accept);
-  assert.deepStrictEqual(guard.stats(), zeroStats({ accepted: 2 }));
+  assert.deepStrictEqual(guard.stats(), guardStats({ accepted: 2 }));
 });
 
 test("guard stats count a refused downgrade", () => {
@@ -680,7 +664,7 @@ test("guard stats count a refused downgrade", () => {
   );
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ accepted: 1, refused: 1, suiteWeakened: 1 }),
+    guardStats({ accepted: 1, refused: 1, suiteWeakened: 1 }),
   );
 });
 
@@ -699,7 +683,7 @@ test("guard stats count a report-only downgrade as accepted", () => {
   );
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ accepted: 2, suiteWeakened: 1 }),
+    guardStats({ accepted: 2, suiteWeakened: 1 }),
   );
 });
 
@@ -714,7 +698,7 @@ test("guard stats count multiple findings from one session", () => {
   assert.equal(outcome.verdict, Verdict.Refuse);
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ refused: 1, belowGlobalFloor: 1, suiteUnknown: 1 }),
+    guardStats({ refused: 1, belowGlobalFloor: 1, suiteUnknown: 1 }),
   );
 });
 
@@ -725,7 +709,7 @@ test("guard stats count below static pin", () => {
 
   const outcome = guard.observeSecuredConnection("/noise", fakeSecured(peer));
   assert.equal(outcome.verdict, Verdict.Refuse);
-  assert.deepStrictEqual(guard.stats(), zeroStats({ refused: 1, belowStaticPin: 1 }));
+  assert.deepStrictEqual(guard.stats(), guardStats({ refused: 1, belowStaticPin: 1 }));
 });
 
 test("guard stats count binding lost", () => {
@@ -740,7 +724,7 @@ test("guard stats count binding lost", () => {
 
   const outcome = guard.observeSecuredConnection("/noise", fakeSecured(peer));
   assert.equal(outcome.verdict, Verdict.Accept);
-  assert.deepStrictEqual(guard.stats(), zeroStats({ accepted: 1, bindingLost: 1 }));
+  assert.deepStrictEqual(guard.stats(), guardStats({ accepted: 1, bindingLost: 1 }));
 });
 
 test("guard stats count post-expiry below prior", () => {
@@ -760,7 +744,7 @@ test("guard stats count post-expiry below prior", () => {
   assert.equal(outcome.verdict, Verdict.Accept);
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ accepted: 1, postExpiryBelowPrior: 1 }),
+    guardStats({ accepted: 1, postExpiryBelowPrior: 1 }),
   );
 });
 
@@ -781,7 +765,7 @@ test("guard stats count post-expiry binding lost", () => {
   assert.equal(outcome.verdict, Verdict.Accept);
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ accepted: 1, postExpiryBindingLost: 1 }),
+    guardStats({ accepted: 1, postExpiryBindingLost: 1 }),
   );
 });
 
@@ -808,7 +792,7 @@ test("guard stats count repeated refusals across expiry despite audit loss", () 
   }
   assert.ok(guard.droppedEvents() > 0);
   assert.deepStrictEqual(guard.exportPins(), [["stats-retries", pin]]);
-  assert.deepStrictEqual(guard.stats(), zeroStats({
+  assert.deepStrictEqual(guard.stats(), guardStats({
     refused: 6,
     belowGlobalFloor: 6,
     belowStaticPin: 4,
@@ -830,7 +814,7 @@ test("guard stats count unobservable transport sessions", () => {
   assert.equal(outcome.verdict, Verdict.Accept);
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ accepted: 1, suiteUnknown: 1, transportUnobserved: 1 }),
+    guardStats({ accepted: 1, suiteUnknown: 1, transportUnobserved: 1 }),
   );
 });
 
@@ -853,7 +837,7 @@ test("guard stats are not dropped with audit events", () => {
   assert.ok(guard.droppedEvents() > 0);
   assert.deepStrictEqual(
     guard.stats(),
-    zeroStats({ accepted: 3, suiteUnknown: 3 }),
+    guardStats({ accepted: 3, suiteUnknown: 3 }),
   );
 });
 
@@ -865,7 +849,7 @@ test("guard stats snapshots are fresh copies", () => {
   snapshot.accepted = Number.MAX_SAFE_INTEGER;
   snapshot.suiteWeakened = Number.MAX_SAFE_INTEGER;
 
-  assert.deepStrictEqual(guard.stats(), zeroStats({ accepted: 1 }));
+  assert.deepStrictEqual(guard.stats(), guardStats({ accepted: 1 }));
 });
 
 test("wrapper aborts the secured stream when session observation fails", async () => {
