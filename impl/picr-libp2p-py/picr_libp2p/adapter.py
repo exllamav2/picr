@@ -144,7 +144,36 @@ class GuardedUpgrader:
 
     Assign it over swarm.upgrader (host.get_network().upgrader); Swarm
     only calls upgrade_security() and upgrade_connection() on it.
+    Wrapping a GuardedUpgrader again for the same guard and the same
+    authenticating-protocol set returns the existing wrapper, so one
+    handshake is observed once. Re-wrapping for a different guard or a
+    different authenticating set raises ValueError.
     """
+
+    def __new__(
+        cls,
+        upgrader: Any,
+        guard: DowngradeGuard,
+        *,
+        authenticating: Optional[frozenset[str]] = None,
+    ) -> "GuardedUpgrader":
+        if isinstance(upgrader, GuardedUpgrader):
+            if upgrader.guard is not guard:
+                raise ValueError(
+                    "upgrader is already wrapped for a different DowngradeGuard"
+                )
+            requested = (
+                AUTHENTICATING_PROTOCOLS
+                if authenticating is None
+                else frozenset(authenticating)
+            )
+            if requested != upgrader._authenticating:
+                raise ValueError(
+                    "upgrader is already wrapped with different authenticating "
+                    "protocols"
+                )
+            return upgrader
+        return super().__new__(cls)
 
     def __init__(
         self,
@@ -153,6 +182,8 @@ class GuardedUpgrader:
         *,
         authenticating: Optional[frozenset[str]] = None,
     ) -> None:
+        if self.__dict__.get("_picr_initialized", False):
+            return
         self._upgrader = upgrader
         self.guard = guard
         self._authenticating = (
@@ -160,6 +191,7 @@ class GuardedUpgrader:
             if authenticating is None
             else frozenset(authenticating)
         )
+        self._picr_initialized = True
 
     def __getattr__(self, name: str) -> Any:
         # Swarm and callers may reach for other TransportUpgrader
