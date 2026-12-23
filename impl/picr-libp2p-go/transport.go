@@ -67,9 +67,14 @@ func (e *RefusedError) Is(target error) bool {
 // peer, this wrapper observes exactly one session in the shared guard. A Refuse
 // verdict becomes an upgrade error, so neither the muxer nor application
 // protocols receive the connection.
+//
+// A transport that Security creates also runs the negotiation check of
+// spec/bp-c-libp2p.md before it observes the session.
 type Transport struct {
 	inner sec.SecureTransport
 	guard *Guard
+	// negotiation is nil without the negotiation check.
+	negotiation *negotiationCheck
 }
 
 var _ sec.SecureTransport = (*Transport)(nil)
@@ -128,10 +133,7 @@ func (t *Transport) SecureInbound(ctx context.Context, insecure net.Conn, p peer
 	if err != nil {
 		return nil, err
 	}
-	if err := t.observe(sconn); err != nil {
-		return nil, err
-	}
-	return sconn, nil
+	return t.finish(ctx, sconn, negotiationListener)
 }
 
 // SecureOutbound secures an outbound connection and then observes it.
@@ -140,10 +142,28 @@ func (t *Transport) SecureOutbound(ctx context.Context, insecure net.Conn, p pee
 	if err != nil {
 		return nil, err
 	}
+	return t.finish(ctx, sconn, negotiationDialer)
+}
+
+// finish decides on a session that the inner transport has authenticated. The
+// negotiation check comes first, so a session that was steered to another
+// protocol never reaches the pin store.
+func (t *Transport) finish(ctx context.Context, sconn sec.SecureConn, role negotiationRole) (sec.SecureConn, error) {
+	// The guard reads the suite from sconn itself, not from the connection
+	// that the check may put in front of it.
+	upgraded := sconn
+	if t.negotiation != nil {
+		conn, verified, err := t.negotiation.run(ctx, sconn, role, t.inner.ID())
+		t.guard.recordNegotiation(sconn.RemotePeer(), t.inner.ID(), verified, err)
+		if err != nil {
+			return nil, err
+		}
+		upgraded = conn
+	}
 	if err := t.observe(sconn); err != nil {
 		return nil, err
 	}
-	return sconn, nil
+	return upgraded, nil
 }
 
 // bindingReporter is implemented by BP-T sessions (bind.go). It reports
