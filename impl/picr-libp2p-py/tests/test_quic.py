@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -973,6 +974,34 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(clock=clock)
         run(enforce_connection(conn, guard, DowngradeRefused))
         self.assertEqual(lock_states, [False])
+
+    def test_concurrent_duplicate_enforcement_observes_once(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        barrier = threading.Barrier(2)
+
+        def clock() -> int:
+            barrier.wait(2)
+            return T0
+
+        guard = CountingGuard(clock=clock)
+        errors = []
+
+        def enforce() -> None:
+            try:
+                run(enforce_connection(conn, guard, DowngradeRefused))
+            except BaseException as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=enforce) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(2)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(guard.calls, 1)
+        self.assertEqual(guard.stats().accepted, 1)
 
     def test_memo_is_keyed_by_guard_object_not_id(self) -> None:
         # Simulate an id() collision between two guards. Keyed by id, the
