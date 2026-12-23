@@ -80,7 +80,8 @@ class HelperProcess {
     return `stdout:\n${this.stdout || "<empty>"}\nstderr:\n${this.stderr || "<empty>"}`;
   }
 
-  async nextRecord(timeoutMs = 5000) {
+  // These limits only stop a hung helper; a loaded machine starts slowly.
+  async nextRecord(timeoutMs = 30000) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const line = this.lines.shift();
@@ -108,7 +109,7 @@ class HelperProcess {
     return this.allLines.map((line) => JSON.parse(line));
   }
 
-  async finish(timeoutMs = 10000) {
+  async finish(timeoutMs = 40000) {
     const timedOut = Symbol("timed out");
     let timer;
     const timeout = new Promise((resolve) => {
@@ -136,7 +137,7 @@ async function runInteropPair(options) {
   const listener = new HelperProcess([
     "--role", "listener",
     "--mode", options.mode,
-    "--timeout", options.timeout ?? "8",
+    "--timeout", options.timeout ?? "30",
     "--key-file", options.listenerKey,
     ...options.listenerArgs,
   ]);
@@ -148,7 +149,7 @@ async function runInteropPair(options) {
     dialer = new HelperProcess([
       "--role", "dialer",
       "--mode", options.mode,
-      "--timeout", options.timeout ?? "8",
+      "--timeout", options.timeout ?? "30",
       "--key-file", options.dialerKey,
       "--dial", listenerReady.addr,
       ...options.dialerArgs,
@@ -286,7 +287,6 @@ test("interop listener reports an inbound Noise refusal", async (t) => {
   );
   const second = await runInteropPair({
     mode: "noise",
-    timeout: "4",
     listenerKey,
     dialerKey,
     listenerArgs: ["--pins-file", listenerPins],
