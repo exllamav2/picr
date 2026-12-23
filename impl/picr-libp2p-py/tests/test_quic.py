@@ -513,6 +513,35 @@ class QuicObservationTest(unittest.TestCase):
         trio.run(scenario, "tcp")
         trio.run(scenario, "quic")
 
+    def test_trio_close_problems_are_logged(self) -> None:
+        try:
+            import trio
+        except ImportError:
+            self.skipTest("trio not installed")
+
+        async def broken():
+            raise OSError("already disconnected")
+
+        for close, expected in (
+            (broken, "failed with OSError"),
+            (trio.sleep_forever, "close timed out"),
+        ):
+            with self.subTest(expected=expected):
+                conn = FakeQuicConnection()
+                conn.close = close
+                guard = DowngradeGuard(
+                    policy=picr.PinPolicy(global_min_pq_level=5),
+                    clock=lambda: T0,
+                )
+                with (
+                    patch("picr_libp2p._cleanup._CLOSE_TIMEOUT_SECONDS", 0.01),
+                    self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs,
+                    self.assertRaises(DowngradeRefused),
+                ):
+                    trio.run(enforce_connection, conn, guard, DowngradeRefused)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(expected, logs.output[0])
+
     def test_refusal_closes_before_add_conn(self) -> None:
         conn = FakeQuicConnection(group=X25519)
         network = FakeSwarm()

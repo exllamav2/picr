@@ -231,13 +231,22 @@ class AdapterTest(unittest.TestCase):
         )
         wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
 
-        with self.assertRaises(DowngradeRefused):
-            run(wrapped.upgrade_security(object(), True, "peer"))
+        with self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs:
+            with self.assertRaises(DowngradeRefused):
+                run(wrapped.upgrade_security(object(), True, "peer"))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("failed with OSError", logs.output[0])
 
     def test_close_cleanup_is_bounded(self) -> None:
         class HangingClose(FakeSecureConn):
+            cancelled = False
+
             async def close(self):
-                await asyncio.sleep(60)
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    self.cancelled = True
+                    raise
 
         conn = HangingClose(NOISE, "peer")
         guard = DowngradeGuard(
@@ -247,10 +256,14 @@ class AdapterTest(unittest.TestCase):
 
         with patch("picr_libp2p._cleanup._CLOSE_TIMEOUT_SECONDS", 0.01):
             started = time.monotonic()
-            with self.assertRaises(DowngradeRefused):
-                run(wrapped.upgrade_security(object(), True, "peer"))
+            with self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs:
+                with self.assertRaises(DowngradeRefused):
+                    run(wrapped.upgrade_security(object(), True, "peer"))
             elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 0.5)
+        # Far below the 60 s sleep, with room for a loaded machine.
+        self.assertLess(elapsed, 10)
+        self.assertTrue(conn.cancelled)
+        self.assertIn("close timed out", logs.output[0])
 
     def test_cancelled_close_cleanup_still_finishes(self) -> None:
         async def scenario():
