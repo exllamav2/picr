@@ -192,6 +192,8 @@ test("TLS numeric negotiated group is the codepoint itself, not a name", () => {
   assert.equal(tlsGroupSuite(ffdhe), 0x0100);
   const top = fakeSecured(peer, { getNegotiatedGroup: () => 0xffff });
   assert.equal(tlsGroupSuite(top), 0xffff);
+  const none = fakeSecured(peer, { getNegotiatedGroup: () => 0 });
+  assert.equal(tlsGroupSuite(none), 0);
 
   // A numeric report wins over getEphemeralKeyInfo, like a string report.
   const numericOverPrivate = fakeSecured(peer, {
