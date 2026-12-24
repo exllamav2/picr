@@ -212,6 +212,12 @@ Gone without a new name:
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- With a policy that only logs weaker sessions (`on_weakened = Log`), the guards
+  of all four languages write the warning `picr: weaker session accepted` for a
+  session below the learned pin, with the peer and the reason. The limits are
+  the ones for refusals, but counted apart, so these lines never use up the line
+  of a refusal. Before, only the counters and the audit events had such a
+  session.
 - **Breaking:** a refused session gives a `RefusedError` in all four languages.
   It has the peer, the protocol and the outcome, and its text is `picr pin
   store refused session with <peer> negotiated as <protocol>: level 0 is below
@@ -384,7 +390,8 @@ Gone without a new name:
   a dialer sends after the exchange then no longer depend on the answer.
   No release had the check, so the id stays `/picr/negotiation/0.1.0`. A
   build from before this change expects a second header after a verified
-  check, so it cannot connect to a newer build when both run the check.
+  check. When both run the check, it cannot connect to a newer build that
+  listens in Go, Rust or Python; a JavaScript listener accepts both.
   The verified cases of `tests/vectors/bp_c_libp2p.json` have `replay`
   now, and `tools/test_negotiation_check.py` models the continued
   negotiation. A Python dialer now loses no time with the check, also
@@ -410,6 +417,9 @@ Gone without a new name:
   the new case `first-contact-checked` and 70 cases in total.
 - `tools/interop/round_trips.py` measures the cost. A new connection is ready
   up to two round trips later, depending on the two implementations.
+- Every accepted connection in `tools/interop` now has to bring a libp2p ping
+  back. A Rust dialer has its connection before the listener has answered the
+  muxer proposal, so `connected` alone did not show that both peers can use it.
 
 ### Tests and documentation
 
@@ -485,7 +495,8 @@ Gone without a new name:
   the same parts. How a guard works inside, what its tests cover and which
   versions they use is in its new `INTERNALS.md`. The notes in
   `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
-  they described as old.
+  they described as old. The page of `tools/mitm` is shorter too: how to run the
+  attack, what has to happen in each case, and what that shows.
 - The Python example sets a security list with TLS first. The default list of
   py-libp2p starts with Noise, so two hosts with that list never use TLS over
   TCP, and the guard had nothing to learn there.

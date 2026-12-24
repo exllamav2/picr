@@ -215,6 +215,7 @@ def command_for(
     registered_file: Path | None = None,
     on_weakened: str | None = None,
     static_pin_level: int | None = None,
+    ping: bool = False,
 ) -> list[str]:
     timeout = "12s" if implementation == "go" else "12"
     command = [
@@ -238,6 +239,8 @@ def command_for(
         command.extend(["--on-weakened", on_weakened])
     if static_pin_level is not None:
         command.extend(["--static-pin-level", str(static_pin_level)])
+    if ping:
+        command.append("--ping")
     return command
 
 
@@ -291,6 +294,7 @@ def run_pair(
             dialer_impl,
             registered_file if coordinate_registration else None,
             static_pin_level=dialer_static_pin,
+            ping=coordinate_registration,
         )
         dialer = Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(15.0)
@@ -449,6 +453,11 @@ def assert_tls_success(pair: PairResult) -> None:
                 summary.get("pin") is None,
                 f"scenario {label} {implementation} listener invented a learned pin: {summary.get('pin')!r}",
             )
+
+    require(
+        dialer_summary.get("pinged") is True,
+        f"scenario {label} the dialer's ping did not come back",
+    )
 
     for side_name, side, summary, remote_peer in (
         ("listener", pair.listener, listener_summary, dialer_peer),

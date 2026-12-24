@@ -107,7 +107,19 @@ fn standard_registry_contains_every_assigned_group_with_its_level() {
     for (id, info) in entries {
         assert_eq!(reg.get(id), Some(info), "group {id:#06x}");
     }
+    assert_eq!(
+        (group::PRIVATE_USE_START, group::PRIVATE_USE_END),
+        (0xfe00, 0xfeff)
+    );
     assert_eq!(reg.get(group::PRIVATE_USE_START), None);
+}
+
+#[test]
+fn suite_info_says_which_components_a_suite_has() {
+    let info = |pq_level, hybrid| SuiteInfo { pq_level, hybrid };
+    assert_eq!(SuiteInfo::classical(), info(0, false));
+    assert_eq!(SuiteInfo::hybrid(3), info(3, true));
+    assert_eq!(SuiteInfo::pq_only(3), info(3, false));
 }
 
 #[test]

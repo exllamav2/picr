@@ -174,12 +174,15 @@ target. Everything is a warning, except a failed save, which is an error.
 | Line | Fields | When |
 | --- | --- | --- |
 | `picr: refused session`, `picr: refused negotiation check` | `peer`, `protocol`, `reason`, `advice`, `left_out` | At most one line per peer in 10 minutes, and for at most 100 peers in that time, see below |
+| `picr: weaker session accepted` | The same | The policy only logs weaker sessions (`on_weakened = Log`), and this one is below the learned pin. The same limits |
 | `picr: stored pins are ahead of the clock` | `path`, `pins` | Open |
 | `picr: saving the pins failed` | `path`, `error` | First failure of a series, and always when something else changed the file |
 | `picr: saving the pins works again` | `path` | First save after a failure |
 
-- `left_out` is the number of refusals without a line since the last line. A
-  reset allows the next line for that peer.
+- `left_out` is the number of lines that these limits left out since the last
+  one. Refusals and accepted sessions are counted apart, so an accepted session
+  never uses up the line of a refusal. A reset allows the next line of both for
+  that peer.
 - A session below a static pin gets its line even if 100 other peers have had
   one. New identities are free, so strangers could otherwise use up the lines
   and hide the downgrade of a peer that the operator has named.
@@ -212,6 +215,10 @@ A level can have a note that explains it:
 - ` (the suite is unknown)` when the policy only logs unknown suites. A reset
   would then give up the pin of a peer that has moved to a suite which this
   registry does not have yet.
+
+An accepted weaker session has the reason of the learned pin, and always the
+advice `the default policy would refuse this session`. Other findings that the
+policy only logs get no line. The counters and the audit events have them.
 
 ## Tests
 

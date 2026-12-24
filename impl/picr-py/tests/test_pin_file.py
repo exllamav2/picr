@@ -221,15 +221,18 @@ class ResetTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
             seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
-            code, _, err = run("reset", path)
-            self.assertEqual(code, 2)
-            self.assertIn("PEER", err)
-            pins, _ = picr.load_pins(path, 10)
-            self.assertIn(PEER, pins)
-            code, _, err = run("reset", path, PEER, "--all")
-            self.assertEqual(code, 2)
-            pins, _ = picr.load_pins(path, 10)
-            self.assertIn(PEER, pins)
+            for extra in ([], [PEER, "--all"]):
+                with self.subTest(extra):
+                    code, out, err = run("reset", path, *extra)
+                    self.assertEqual((code, out), (2, ""))
+                    problem, usage = err.splitlines()
+                    self.assertTrue(problem.startswith("picr pin_file: "), problem)
+                    self.assertIn("--all", problem)
+                    self.assertEqual(
+                        usage, "usage: picr pin_file reset FILE (PEER | --all)"
+                    )
+                    pins, _ = picr.load_pins(path, 10)
+                    self.assertIn(PEER, pins)
 
     def test_reset_removes_one_peer_by_any_text_form(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -402,6 +405,41 @@ class RobustnessTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("No such file or directory", err)
             self.assertNotIn("Traceback", err)
+
+    def test_an_empty_path_is_refused(self) -> None:
+        for arguments in (["create"], ["show"], ["check"], ["reset"]):
+            with self.subTest(arguments):
+                extra = ["--all"] if arguments == ["reset"] else []
+                code, out, err = run(*arguments, "", *extra)
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, "picr pin_file: empty file path\n")
+
+    def test_the_module_runs_as_a_program(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            impl = Path(__file__).resolve().parents[1]
+            env = dict(os.environ, PYTHONPATH=str(impl))
+
+            def program(*arguments: str) -> tuple[int, str, str]:
+                done = subprocess.run(
+                    [sys.executable, "-m", "picr.pin_file", *arguments],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=30,
+                )
+                return done.returncode, done.stdout, done.stderr
+
+            code, _, err = program("show", path)
+            self.assertEqual(code, 1)
+            self.assertIn("no pin file", err)
+            code, out, err = program("create", path)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("created", out)
+            self.assertEqual(picr.load_pins(path, 10)[0], {})
+            code, _, err = program("reset", path)
+            self.assertEqual(code, 2)
+            self.assertIn("usage: picr pin_file reset", err)
 
     def test_show_closing_pipe_exits_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

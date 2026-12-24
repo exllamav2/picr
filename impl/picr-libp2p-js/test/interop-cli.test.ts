@@ -198,13 +198,14 @@ test("interop TLS summaries use completed-session suite evidence on refresh", as
       listenerKey,
       dialerKey,
       listenerArgs: ["--registered-file", marker],
-      dialerArgs: ["--pins-file", pinsFile, "--registered-file", marker],
+      dialerArgs: ["--pins-file", pinsFile, "--registered-file", marker, "--ping"],
     });
     assert.equal(result.dialer.code, 0, result.dialer.stderr);
     assert.equal(result.listener.code, 0, result.listener.stderr);
     const dialerSummaries = summaries(result.dialer);
     assert.equal(dialerSummaries.length, 1);
     assert.equal(dialerSummaries[0].connected, true);
+    assert.equal(dialerSummaries[0].pinged, true);
     observed.push(dialerSummaries[0].observed_suite);
   }
 

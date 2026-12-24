@@ -412,7 +412,7 @@ func TestPinFileRefusesADowngradeAfterARestart(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("got the lines %v, want one", lines)
 	}
-	requireRefusalLine(t, lines[0], "picr: refused session", remote.ID(), plainNoiseProtocol,
+	requireLine(t, lines[0], "picr: refused session", remote.ID(), plainNoiseProtocol,
 		"level 0 is below the learned pin 3", "if the peer changed on purpose, call Reset(peer)", 0)
 }
 

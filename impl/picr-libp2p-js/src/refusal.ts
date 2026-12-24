@@ -1,12 +1,13 @@
 /**
- * The warning for a refused session or a refused negotiation check.
+ * The warning for a refused session or a refused negotiation check, and for an
+ * accepted session below the learned pin.
  *
  * One line with the peer, the protocol, the reason and the advice. At most one
  * line per peer in 10 minutes, and lines for at most 100 peers in that time, so
  * a peer that keeps trying cannot fill the log. A peer below its static pin
- * gets its line even after 100 others. left_out counts the refusals without a
- * line since the last one. The guards in all four languages use the same
- * messages, fields and texts.
+ * gets its line even after 100 others. left_out counts the lines that were left
+ * out since the last one. Refusals and accepted sessions are counted apart. The
+ * guards in all four languages use the same messages, fields and texts.
  */
 import { Action } from "picr-js";
 import type { Outcome } from "picr-js";
@@ -21,6 +22,7 @@ const MAX_PEERS = 100;
 
 export const REFUSED_SESSION = "picr: refused session";
 export const REFUSED_NEGOTIATION = "picr: refused negotiation check";
+export const WEAKER_SESSION = "picr: weaker session accepted";
 
 // A level in a reason can have a note that explains it.
 const NOTE_UNOBSERVED = " (the transport cannot report its key exchange)";
@@ -31,6 +33,7 @@ const ADVICE_GLOBAL_FLOOR = "a reset does not help against the global floor";
 const ADVICE_UNKNOWN_SUITE = "a reset does not help: the policy refuses unknown suites";
 const ADVICE_REGISTRY = "add the suite to the registry if it is strong enough";
 const ADVICE_RESET = "if the peer changed on purpose, call reset(peer)";
+export const ADVICE_ACCEPTED = "the default policy would refuse this session";
 // Several findings can refuse one session. The first of their texts in this
 // order is the advice, because it holds even if the others are solved.
 const ADVICE_ORDER = [ADVICE_STATIC_PIN, ADVICE_GLOBAL_FLOOR, ADVICE_UNKNOWN_SUITE, ADVICE_REGISTRY, ADVICE_RESET];
@@ -74,7 +77,7 @@ export function describeRefusal(outcome: Outcome): { reason: string; advice: str
         advices.add(ADVICE_STATIC_PIN);
         break;
       case "SuiteWeakened":
-        reasons.push(`level ${finding.actual} is below the learned pin ${finding.pinned}${note}`);
+        reasons.push(belowLearnedPin(finding, note));
         // A reset would give up the pin of a peer that has moved to a suite
         // which this registry does not have.
         advices.add(unknownSuite ? ADVICE_REGISTRY : ADVICE_RESET);
@@ -89,8 +92,32 @@ export function describeRefusal(outcome: Outcome): { reason: string; advice: str
   return { reason: reasons.join("; "), advice };
 }
 
-/** Writes the refusal lines and counts the ones that are left out. */
-export class RefusalLog {
+/**
+ * The reason for the line about a session that the pin store accepted although
+ * it is below the learned pin, or null for any other session. The counters and
+ * the audit events have the findings of other kinds.
+ */
+export function describeWeaker(outcome: Outcome): string | null {
+  let note = "";
+  for (const { kind } of outcome.events) {
+    if (kind.kind !== "Finding") {
+      continue;
+    }
+    if (kind.finding.kind === "SuiteUnknown") {
+      note = NOTE_UNKNOWN_SUITE;
+    } else if (kind.finding.kind === "SuiteWeakened") {
+      return belowLearnedPin(kind.finding, note);
+    }
+  }
+  return null;
+}
+
+function belowLearnedPin({ actual, pinned }: { actual: number; pinned: number }, note: string): string {
+  return `level ${actual} is below the learned pin ${pinned}${note}`;
+}
+
+/** Writes the lines of one kind and counts the ones that are left out. */
+export class SessionLog {
   readonly #logger: GuardLogger;
   // Peer to the time of its line, oldest first.
   readonly #written = new Map<string, number>();
@@ -100,7 +127,7 @@ export class RefusalLog {
     this.#logger = logger;
   }
 
-  /** Let the next refusal of this peer write a line again. */
+  /** Let this peer have its next line at once. */
   forget(peer: string): void {
     this.#written.delete(peer);
   }

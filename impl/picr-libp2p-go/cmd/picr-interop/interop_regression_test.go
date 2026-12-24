@@ -91,7 +91,8 @@ func TestInteropDialCloseWaitHonorsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, _ = dialOutcome(ctx, reviewHost{}, "/ip4/127.0.0.1/tcp/1/p2p/"+peerID.String(), nil, nil, "")
+	cfg := config{dial: "/ip4/127.0.0.1/tcp/1/p2p/" + peerID.String()}
+	_, _ = dialOutcome(ctx, reviewHost{}, cfg, nil, nil)
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("30ms deadline, close wait took %v", elapsed)
 	}
@@ -103,9 +104,10 @@ func TestInteropUsageErrorsUseJSONExitOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, args := range map[string][]string{
-		"bad timeout":   {"--timeout=bad"},
-		"unknown flag":  {"--nonexistent"},
-		"invalid value": {"--role=invalid"},
+		"bad timeout":     {"--timeout=bad"},
+		"unknown flag":    {"--nonexistent"},
+		"invalid value":   {"--role=invalid"},
+		"listener's ping": {"--role=listener", "--ping"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(executable, args...)

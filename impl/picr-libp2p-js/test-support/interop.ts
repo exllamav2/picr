@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -17,7 +17,8 @@ import { noise } from "@libp2p/noise";
 import { tcp } from "@libp2p/tcp";
 import { tls } from "@libp2p/tls";
 import { yamux } from "@libp2p/yamux";
-import type { Connection, Libp2p, PrivateKey } from "@libp2p/interface";
+import { byteStream } from "@libp2p/utils";
+import type { Connection, Libp2p, PrivateKey, Stream } from "@libp2p/interface";
 import { multiaddr } from "@multiformats/multiaddr";
 import type { Multiaddr } from "@multiformats/multiaddr";
 import { createLibp2p } from "libp2p";
@@ -36,6 +37,9 @@ import {
 import type { SuiteMapper } from "../src/index.ts";
 import { createPinFile, openGuard } from "../src/persist.ts";
 
+const PING = "/ipfs/ping/1.0.0";
+const PING_LENGTH = 32;
+
 interface Config {
   role: "listener" | "dialer";
   mode: "tls" | "noise" | "both";
@@ -46,6 +50,7 @@ interface Config {
   onWeakened: "refuse" | "log";
   staticPinLevel?: number;
   negotiationCheck: boolean;
+  ping: boolean;
   timeoutMs: number;
 }
 
@@ -53,6 +58,8 @@ interface SessionOutcome {
   remotePeer: string;
   security: string | null;
   connected: boolean;
+  /** Whether a ping came back. Missing if the dialer has not sent one. */
+  pinged?: boolean;
   refused: boolean;
   error?: string;
 }
@@ -109,6 +116,7 @@ function parseConfig(): Config {
       "on-weakened": { type: "string", default: "refuse" },
       "static-pin-level": { type: "string" },
       "negotiation-check": { type: "boolean", default: false },
+      ping: { type: "boolean", default: false },
       timeout: { type: "string", default: "12" },
     },
   });
@@ -131,6 +139,9 @@ function parseConfig(): Config {
   if (values.role !== "dialer" && values["static-pin-level"] !== undefined) {
     fail("static pin level is supported for dialers");
   }
+  if (values.role !== "dialer" && values.ping) {
+    fail("ping is supported for dialers");
+  }
 
   return {
     role: values.role,
@@ -144,6 +155,7 @@ function parseConfig(): Config {
       ? undefined
       : parseLevel(values["static-pin-level"]),
     negotiationCheck: values["negotiation-check"],
+    ping: values.ping,
     timeoutMs: parseTimeout(values.timeout ?? "12"),
   };
 }
@@ -456,6 +468,7 @@ function printOutcome(
       binding: pin.binding,
       last_refreshed: Number(pin.lastRefreshed),
     },
+    pinged: outcome.pinged,
     negotiation: {
       verified: stats.negotiationVerified,
       absent: stats.negotiationAbsent,
@@ -503,7 +516,7 @@ async function makeNode(
   config: Config,
   recorder: ObservationRecorder,
 ): Promise<Libp2p> {
-  return createLibp2p({
+  const node = await createLibp2p({
     privateKey: key,
     addresses: {
       listen: ["/ip4/127.0.0.1/tcp/0"],
@@ -515,6 +528,35 @@ async function makeNode(
       enabled: false,
     },
   });
+  await node.handle(PING, answerPing);
+  return node;
+}
+
+/** Answers a ping, as every libp2p node does. */
+async function answerPing(stream: Stream): Promise<void> {
+  const bytes = byteStream(stream);
+  await bytes.write(await bytes.read({ bytes: PING_LENGTH }));
+  await stream.close();
+}
+
+/**
+ * Whether a ping came back. A dialer can have its connection before the
+ * listener has answered the muxer proposal, so only data that comes back shows
+ * that both peers can use it.
+ */
+async function ping(connection: Connection, timeoutMs: number): Promise<boolean> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const stream = await connection.newStream(PING, { signal });
+    const bytes = byteStream(stream);
+    const sent = randomBytes(PING_LENGTH);
+    await bytes.write(sent, { signal });
+    const answer = await bytes.read({ bytes: PING_LENGTH, signal });
+    await stream.close({ signal });
+    return sent.equals(answer.subarray());
+  } catch {
+    return false;
+  }
 }
 
 async function stopNode(node: Libp2p): Promise<void> {
@@ -590,6 +632,7 @@ async function runDialer(
 
   let outcome: SessionOutcome;
   if (connection !== undefined) {
+    const pinged = config.ping ? await ping(connection, config.timeoutMs) : undefined;
     if (config.registeredFile !== undefined) {
       await waitForMarker(config.registeredFile, true, config.timeoutMs);
       unlinkSync(config.registeredFile);
@@ -598,6 +641,7 @@ async function runDialer(
       remotePeer,
       security: connection.encryption ?? null,
       connected: true,
+      pinged,
       refused: false,
     };
   } else {

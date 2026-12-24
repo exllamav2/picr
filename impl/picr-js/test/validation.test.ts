@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import {
   Action,
+  GROUP,
   GlobalMinAboveMaxError,
   InvalidActionError,
   OfferNoSuitesError,
@@ -30,7 +31,7 @@ import {
   verify,
   verifyAs,
 } from "../src/index.ts";
-import type { Offer, Pin, PinPolicy, Role } from "../src/index.ts";
+import type { Offer, Pin, PinPolicy, Role, SuiteInfo } from "../src/index.ts";
 import { bytesToHex, jsonDeepEqual, parseJsonExact } from "../src/json_replay.ts";
 
 const CLASSICAL = 0x001d;
@@ -124,6 +125,11 @@ test("replay timestamps cannot be rounded by decimal or exponent notation", () =
   }
   assert.equal(jsonDeepEqual(parseJsonExact("9007199254740993"), 9007199254740992n), false);
   assert.equal(parseJsonExact("18446744073709551615"), (1n << 64n) - 1n);
+});
+
+test("the private use range is the one of TLS", () => {
+  assert.equal(GROUP.PRIVATE_USE_START, 0xfe00);
+  assert.equal(GROUP.PRIVATE_USE_END, 0xfeff);
 });
 
 test("suite registry validates ids, levels, and hybrid flags", () => {
@@ -256,7 +262,16 @@ test("session and restore inputs are strictly validated", () => {
   assert.throws(() => store.restore("bad-type", { ...validPin, level: true as unknown as number }), TypeError);
   assert.throws(() => store.restore("bad-range", { ...validPin, level: 0x100 }), RangeError);
   assert.throws(() => store.restore("bad-binding", { ...validPin, binding: 1 as unknown as boolean }), TypeError);
-  assert.throws(() => store.restore("bad-time", { ...validPin, lastRefreshed: 0 as unknown as bigint }), TypeError);
+  assert.throws(() => store.restore("bad-time", { ...validPin, lastRefreshed: 0 as unknown as bigint }), {
+    name: "TypeError",
+    message: /^pin.lastRefreshed must be a bigint/,
+  });
+  for (const [lastSuite, name] of [[1.5, "TypeError"], ["1", "TypeError"], [-1, "RangeError"], [0x10000, "RangeError"]] as const) {
+    assert.throws(() => store.restore("bad-suite", { ...validPin, lastSuite: lastSuite as number }), {
+      name,
+      message: /^pin.lastSuite must be/,
+    });
+  }
 });
 
 test("every method of a pin store checks its arguments", () => {
@@ -305,10 +320,28 @@ test("every method of a pin store checks its arguments", () => {
     name: "TypeError",
     message: "offer must be an object, got null",
   });
-  assert.throws(() => validateOffer({ ...offer, suites: "ab" as unknown as number[] }), {
+  assert.throws(() => validateOffer([] as unknown as Offer), {
     name: "TypeError",
-    message: "suites must be an array",
+    message: "offer must be an object, got array",
   });
+  assert.throws(() => validatePinPolicy(null as unknown as PinPolicy), {
+    name: "TypeError",
+    message: "policy must be an object, got null",
+  });
+  assert.throws(() => new SuiteRegistry([{ id: HYBRID, info: null as unknown as SuiteInfo }]), {
+    name: "TypeError",
+    message: "suites[0].info must be a SuiteInfo object",
+  });
+  const text = "ab" as unknown as never[];
+  for (const call of [
+    () => validateOffer({ ...offer, suites: text }),
+    () => new SuiteRegistry(text),
+    () => reg.checkOwnOffer(text),
+  ]) {
+    assert.throws(call, { name: "TypeError", message: "suites must be an array" });
+  }
+  assert.throws(() => reg.checkOwnOffer([HYBRID, -1]), { name: "RangeError", message: /^suites\[1\] must be .*, got -1$/ });
+  assert.throws(() => reg.get(-0), { name: "RangeError", message: /, got -0$/ });
 
   assert.equal(store.isEmpty(), true);
   assert.equal(store.restore("peer", pin), true);
