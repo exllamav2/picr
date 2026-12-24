@@ -1,6 +1,7 @@
 package picrlibp2p
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -16,12 +17,14 @@ import (
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	libp2p "github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	tptu "github.com/libp2p/go-libp2p/p2p/net/upgrader"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	"github.com/libp2p/go-libp2p/p2p/security/insecure"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
@@ -298,8 +301,11 @@ func TestNegotiationCheckRefusesStripOnFirstContact(t *testing.T) {
 			events := guard.DrainTransportEvents()
 			want := NegotiationError{Kind: NegotiationMismatch, Peer: remote, Ran: noise.ID, Expected: libp2ptls.ID}
 			if len(events) != 1 || events[0].Kind != TransportAuditNegotiationRefused || events[0].Peer != remote ||
-				events[0].Protocol != noise.ID || events[0].Negotiation == nil || *events[0].Negotiation != want {
+				events[0].Protocol != noise.ID || events[0].Time != testTime || events[0].Negotiation == nil || *events[0].Negotiation != want {
 				t.Fatalf("got events %+v; want one refusal %+v", events, want)
+			}
+			if returned := new(NegotiationError); errors.As(err, &returned) && events[0].Negotiation == returned {
+				t.Fatal("the event shares the error that the dialer returned")
 			}
 			requireNoPin(t, guard, remote)
 			if stats := guard.Stats(); stats.Accepted != 0 || stats.Refused != 0 {
@@ -435,25 +441,38 @@ func TestNegotiationCheckConcurrentConnections(t *testing.T) {
 	requireNegotiationStats(t, guard, count, 0, 0)
 }
 
+// TestNegotiationCheckWithBindNoise verifies offers inside the Noise handshake
+// as well. The guard must see that also when the other peer does not run the
+// check and the connection is wrapped.
 func TestNegotiationCheckWithBindNoise(t *testing.T) {
 	offer := newOffer(t, 0, picr.GroupX25519)
-	hosts := make([]host.Host, 2)
-	guards := make([]*Guard, 2)
-	for i := range hosts {
-		guards[i] = newTestGuard(t, picr.DefaultPinPolicy())
-		hosts[i] = newCheckedHost(t, guards[i], WithSecurityProtocols(
-			SecurityProtocol{ID: noise.ID, Constructor: BindNoiseConstructor(guards[i], offer)},
-			SecurityProtocol{ID: libp2ptls.ID, Constructor: TLSConstructor(guards[i])},
-		))
-	}
-	requireConnect(t, hosts[0], hosts[1])
-	requireEcho(t, hosts[0], hosts[1].ID())
-	requireSecurity(t, hosts[0], hosts[1].ID(), noise.ID, false)
-	for i, guard := range guards {
-		requireNegotiationStats(t, guard, 1, 0, 0)
-		if pin, ok := guard.Pin(hosts[1-i].ID()); !ok || !pin.Binding {
-			t.Fatalf("the offer in the Noise handshake was not verified: %+v, %t", pin, ok)
-		}
+	for _, bothCheck := range []bool{true, false} {
+		t.Run(fmt.Sprintf("both check %t", bothCheck), func(t *testing.T) {
+			guard, otherGuard := newTestGuard(t, picr.DefaultPinPolicy()), newTestGuard(t, picr.DefaultPinPolicy())
+			checked := newCheckedHost(t, guard, WithSecurityProtocols(
+				SecurityProtocol{ID: noise.ID, Constructor: BindNoiseConstructor(guard, offer)},
+				SecurityProtocol{ID: libp2ptls.ID, Constructor: TLSConstructor(guard)},
+			))
+			otherNoise := BindNoiseConstructor(otherGuard, offer)
+			option := libp2p.Security(noise.ID, otherNoise)
+			if bothCheck {
+				option = Security(otherGuard, WithSecurityProtocols(SecurityProtocol{ID: noise.ID, Constructor: otherNoise}))
+			}
+			other := newHostWith(t, option)
+			requireConnect(t, checked, other)
+			requireEcho(t, checked, other.ID())
+			requireSecurity(t, checked, other.ID(), noise.ID, false)
+			if bothCheck {
+				requireNegotiationStats(t, guard, 1, 0, 0)
+			} else {
+				requireNegotiationStats(t, guard, 0, 1, 0)
+			}
+			for guard, remote := range map[*Guard]peer.ID{guard: other.ID(), otherGuard: checked.ID()} {
+				if pin, ok := guard.Pin(remote); !ok || !pin.Binding {
+					t.Fatalf("the offer in the Noise handshake was not verified: %+v, %t", pin, ok)
+				}
+			}
+		})
 	}
 }
 
@@ -540,6 +559,9 @@ func TestSecurityRejectsConfigurations(t *testing.T) {
 	tlsEntry := SecurityProtocol{ID: libp2ptls.ID, Constructor: TLSConstructor(guard)}
 	noiseEntry := SecurityProtocol{ID: noise.ID, Constructor: NoiseConstructor(guard)}
 	long := SecurityProtocol{ID: protocol.ID("/" + strings.Repeat("x", 1000)), Constructor: noiseEntry.Constructor}
+	otherProtocol := func(_ protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		return noiseEntry.Constructor(noise.ID, key, muxers)
+	}
 	for _, test := range []struct {
 		name    string
 		options []libp2p.Option
@@ -553,6 +575,7 @@ func TestSecurityRejectsConfigurations(t *testing.T) {
 		{"id that cannot be sent", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: "/a,b", Constructor: noiseEntry.Constructor}))}, "a character that is not allowed"},
 		{"list that is too long", []libp2p.Option{Security(guard, WithSecurityProtocols(long))}, "the limit is 1024"},
 		{"wrong constructor", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: libp2ptls.ID, Constructor: noiseEntry.Constructor}))}, "cannot implement known protocol"},
+		{"other protocol", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: libp2ptls.ID, Constructor: otherProtocol}))}, "returns a transport for /noise"},
 		{"other guard", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: noise.ID, Constructor: NoiseConstructor(newTestGuard(t, picr.DefaultPinPolicy()))}))}, "wrapped by this guard"},
 		{"another protocol before", []libp2p.Option{libp2p.Security(noise.ID, noise.New), Security(guard, WithSecurityProtocols(tlsEntry))}, "must be the only security option"},
 		{"another protocol after", []libp2p.Option{Security(guard, WithSecurityProtocols(tlsEntry)), libp2p.Security(noise.ID, noise.New)}, "must be the only security option"},
@@ -596,10 +619,12 @@ func newCheckedNoise(t *testing.T, guard *Guard) (*Transport, peer.ID) {
 }
 
 // checkAgainst runs a checked Noise transport in one role. The other peer is a
-// stock Noise transport. play gets its side of the secured channel.
-func checkAgainst(t *testing.T, ctx context.Context, guard *Guard, role negotiationRole, play func(net.Conn)) (sec.SecureConn, error) {
+// stock Noise transport. play gets its side of the secured channel. The check
+// ends an exchange after timeout.
+func checkAgainst(t *testing.T, ctx context.Context, guard *Guard, role negotiationRole, timeout time.Duration, play func(net.Conn)) (sec.SecureConn, error) {
 	t.Helper()
 	checked, checkedID := newCheckedNoise(t, guard)
+	checked.negotiation.timeout = timeout
 	key := generateIdentity(t)
 	stock, err := noise.New(noise.ID, key, nil)
 	if err != nil {
@@ -642,33 +667,33 @@ func TestNegotiationCheckEndsStalledPeers(t *testing.T) {
 			"after the header":     header,
 			"inside the next line": append(slices.Clone(header), 0x31, '/'),
 		} {
-			for _, cancelled := range []bool{false, true} {
+			// What ends the exchange.
+			for _, want := range []error{context.DeadlineExceeded, context.Canceled, os.ErrDeadlineExceeded} {
 				for _, reads := range []bool{false, true} {
-					t.Run(fmt.Sprintf("%s, %s, cancelled %t, reads %t", role, name, cancelled, reads), func(t *testing.T) {
+					t.Run(fmt.Sprintf("%s, %s, %v, reads %t", role, name, want, reads), func(t *testing.T) {
 						t.Parallel()
-						ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-						if cancelled {
-							cancel()
-							ctx, cancel = context.WithCancel(context.Background())
-							time.AfterFunc(200*time.Millisecond, cancel)
+						const limit = 200 * time.Millisecond
+						ctx, cancel := context.WithCancel(context.Background())
+						timeout := negotiationTimeout
+						switch want {
+						case context.DeadlineExceeded:
+							ctx, cancel = context.WithTimeout(context.Background(), limit)
+						case context.Canceled:
+							time.AfterFunc(limit, cancel)
+						default:
+							timeout = limit
 						}
 						defer cancel()
 						guard := newTestGuard(t, picr.DefaultPinPolicy())
 						started := time.Now()
-						conn, err := checkAgainst(t, ctx, guard, role, func(conn net.Conn) {
+						conn, err := checkAgainst(t, ctx, guard, role, timeout, func(conn net.Conn) {
 							if reads {
 								go func() { _, _ = io.Copy(io.Discard, conn) }()
 							}
 							_, _ = conn.Write(sent)
 						})
-						if conn != nil || err == nil {
-							t.Fatalf("got %v, %v; want an error", conn, err)
-						}
-						if cancelled && !errors.Is(err, context.Canceled) {
-							t.Fatalf("got %v; want context.Canceled", err)
-						}
-						if !cancelled && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
-							t.Fatalf("got %v; want a timeout", err)
+						if conn != nil || !errors.Is(err, want) {
+							t.Fatalf("got %v, %v; want %v", conn, err, want)
 						}
 						if errors.Is(err, ErrNegotiation) {
 							t.Fatalf("%v is a refusal; want a connection error", err)
@@ -703,7 +728,7 @@ func TestNegotiationCheckRefusesBrokenPeers(t *testing.T) {
 			guard := newTestGuard(t, picr.DefaultPinPolicy())
 			ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 			defer cancel()
-			conn, err := checkAgainst(t, ctx, guard, roleFromName(t, test.Role), func(conn net.Conn) {
+			conn, err := checkAgainst(t, ctx, guard, roleFromName(t, test.Role), negotiationTimeout, func(conn net.Conn) {
 				go func() { _, _ = io.Copy(io.Discard, conn) }()
 				_, _ = conn.Write(fromHex(t, test.Receive))
 			})
@@ -717,35 +742,113 @@ func TestNegotiationCheckRefusesBrokenPeers(t *testing.T) {
 	}
 }
 
-// TestNegotiationCheckNeedsLateMuxer covers a transport that selects a muxer
-// inside its handshake although the check asked for none.
-func TestNegotiationCheckNeedsLateMuxer(t *testing.T) {
+// TestNegotiationCheckWithoutBuffers has a listener that sends its header before
+// it reads, like go-multistream. Nothing between the peers buffers data, so a
+// dialer that finishes writing before it reads would block both sides.
+func TestNegotiationCheckWithoutBuffers(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	conn, err := checkAgainst(t, context.Background(), guard, negotiationDialer, 5*time.Second, func(conn net.Conn) {
+		_, _ = conn.Write(appendNegotiationFrame(nil, multistreamHeader))
+		for range 2 {
+			if _, _, err := readNegotiationFrame(conn); err != nil {
+				t.Errorf("the peer cannot read: %v", err)
+				return
+			}
+		}
+		_, _ = conn.Write(appendNegotiationFrame(nil, multistreamNA))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	requireNegotiationStats(t, guard, 0, 1, 0)
+}
+
+// TestNegotiationReportsFailedWrite has a channel that cannot send, although a
+// complete and matching answer is there to read.
+func TestNegotiationReportsFailedWrite(t *testing.T) {
+	own := []protocol.ID{noise.ID}
+	failure := errors.New("the channel is closed for writing")
+	for _, role := range []negotiationRole{negotiationDialer, negotiationListener} {
+		frame, err := encodeNegotiation(role, own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := encodeNegotiation(role.peer(), own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, writer := io.Pipe()
+		_ = reader.CloseWithError(failure)
+		channel := struct {
+			io.Reader
+			io.Writer
+		}{bytes.NewReader(append(appendNegotiationFrame(nil, multistreamHeader), answer...)), writer}
+		if result, err := exchangeNegotiation(channel, role, own, frame, noise.ID); !errors.Is(err, failure) {
+			t.Errorf("%s: got %+v, %v; want the error of the write", role, result, err)
+		}
+	}
+}
+
+// recordingConn is a secured connection that remembers what the check did to it.
+type recordingConn struct {
+	scriptedSecureConn
+	muxer    protocol.ID
+	closed   bool
+	deadline time.Time
+}
+
+func (c *recordingConn) ConnState() network.ConnectionState {
+	return network.ConnectionState{StreamMultiplexer: c.muxer}
+}
+
+func (c *recordingConn) Close() error {
+	c.closed = true
+	return nil
+}
+
+func (c *recordingConn) SetDeadline(deadline time.Time) error {
+	c.deadline = deadline
+	return nil
+}
+
+// runNoiseCheck runs the check of a listener that has only Noise. The dialer
+// sends its message and has the same list.
+func runNoiseCheck(t *testing.T, conn *recordingConn) (bool, error) {
+	t.Helper()
 	check, err := newNegotiationCheck(securityConfig{protocols: []SecurityProtocol{{ID: noise.ID, Constructor: NoiseConstructor(newTestGuard(t, picr.DefaultPinPolicy()))}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := &earlyMuxerConn{scriptedSecureConn: scriptedSecureConn{ReadWriter: newScriptedChannel(nil, 1, negotiationListener)}}
-	_, _, err = check.run(context.Background(), conn, negotiationListener, noise.ID)
+	received := append(appendNegotiationFrame(nil, multistreamHeader), check.frames[negotiationDialer]...)
+	conn.ReadWriter = newScriptedChannel(received, len(received), negotiationListener)
+	_, verified, err := check.run(context.Background(), conn, negotiationListener, noise.ID)
+	return verified, err
+}
+
+// TestNegotiationCheckClearsItsDeadline covers a finished exchange. A deadline
+// that stays would end the connection later.
+func TestNegotiationCheckClearsItsDeadline(t *testing.T) {
+	conn := &recordingConn{deadline: time.Now()}
+	if verified, err := runNoiseCheck(t, conn); err != nil || !verified {
+		t.Fatalf("got %t, %v; want verified", verified, err)
+	}
+	if conn.closed || !conn.deadline.IsZero() {
+		t.Fatalf("closed %t, deadline %v; want an open connection without a deadline", conn.closed, conn.deadline)
+	}
+}
+
+// TestNegotiationCheckNeedsLateMuxer covers a transport that selects a muxer
+// inside its handshake although the check asked for none.
+func TestNegotiationCheckNeedsLateMuxer(t *testing.T) {
+	conn := &recordingConn{muxer: yamux.ID}
+	_, err := runNoiseCheck(t, conn)
 	requireNegotiationRefusal(t, err, NegotiationError{
 		Kind: NegotiationUnexpected, Ran: noise.ID, Detail: "the security handshake already selected the muxer " + yamux.ID,
 	})
 	if !conn.closed {
 		t.Fatal("the connection stayed open")
 	}
-}
-
-type earlyMuxerConn struct {
-	scriptedSecureConn
-	closed bool
-}
-
-func (c *earlyMuxerConn) ConnState() network.ConnectionState {
-	return network.ConnectionState{StreamMultiplexer: yamux.ID}
-}
-
-func (c *earlyMuxerConn) Close() error {
-	c.closed = true
-	return nil
 }
 
 func TestReplayConnRefusesOtherFirstBytes(t *testing.T) {

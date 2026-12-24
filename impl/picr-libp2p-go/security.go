@@ -20,8 +20,8 @@ import (
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 )
 
-// negotiationTimeout limits the exchange when the context has no earlier
-// deadline. go-libp2p gives its muxer negotiation the same time.
+// negotiationTimeout limits an exchange that the context does not end earlier.
+// go-libp2p gives its muxer negotiation the same time.
 const negotiationTimeout = 60 * time.Second
 
 // SecurityProtocol is one security protocol for Security.
@@ -75,9 +75,6 @@ func RequireNegotiationCheck() SecurityOption {
 // handshake. This costs one round trip.
 func Security(guard *Guard, options ...SecurityOption) libp2p.Option {
 	return func(cfg *libp2p.Config) error {
-		if guard == nil {
-			return errors.New("picr guard must not be nil")
-		}
 		config := securityConfig{protocols: []SecurityProtocol{
 			{ID: libp2ptls.ID, Constructor: TLSConstructor(guard)},
 			{ID: noise.ID, Constructor: NoiseConstructor(guard)},
@@ -135,12 +132,13 @@ func newCheckedTransport(entry SecurityProtocol, id protocol.ID, key crypto.Priv
 type negotiationCheck struct {
 	own      []protocol.ID
 	required bool
+	timeout  time.Duration
 	// frames holds the encoded message for each role.
 	frames [2][]byte
 }
 
 func newNegotiationCheck(config securityConfig) (*negotiationCheck, error) {
-	check := &negotiationCheck{required: config.required}
+	check := &negotiationCheck{required: config.required, timeout: negotiationTimeout}
 	for _, entry := range config.protocols {
 		// An attacker could steer both peers to plaintext and forge the lists.
 		if entry.ID == insecure.ID {
@@ -200,14 +198,10 @@ func (n *negotiationCheck) exchange(ctx context.Context, sconn sec.SecureConn, r
 	if muxer := sconn.ConnState().StreamMultiplexer; muxer != "" {
 		return negotiationResult{}, unexpectedFrame(fmt.Sprintf("the security handshake already selected the muxer %s", muxer))
 	}
-	deadline := time.Now().Add(negotiationTimeout)
-	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
-		deadline = limit
-	}
-	if err := sconn.SetDeadline(deadline); err != nil {
+	if err := sconn.SetDeadline(time.Now().Add(n.timeout)); err != nil {
 		return negotiationResult{}, err
 	}
-	// A cancelled context ends a blocked read or write.
+	// The end of the context also ends a blocked read or write.
 	stop := context.AfterFunc(ctx, func() { _ = sconn.SetDeadline(time.Unix(1, 0)) })
 	result, err := exchangeNegotiation(sconn, role, n.own, n.frames[role], ran)
 	if !stop() {
