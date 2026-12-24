@@ -338,20 +338,23 @@ measurement-only migration.
 
 ## When a session is refused
 
-A refusal surfaces as a connection error that names the peer, the
-security protocol it negotiated and the finding: `RefusedError` in Go,
-`PicrRefusedError` in JavaScript, `PicrError::Refused` in Rust,
-`RefusedError` in Python. Go and JavaScript say, in this shape,
+The connection closes before any application data, and the dial fails. The
+error names the peer, the security protocol, the reason and the findings.
+Its text is the same in all four languages:
 
 ```text
-picr pin store refused session with <peer> negotiated as <protocol>: <findings>
+picr pin store refused session with 12D3KooW… negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]
 ```
 
-Rust capitalizes the product name (`PICR pin store refused session …`),
-and Python raises `downgrade guard refused session with <peer>:
-[<finding names>]`. The guard's `stats()` and drained audit events
-count the same refusal. The finding names the rule that fired and the
-advice differs:
+libp2p puts other errors around it. "Refused connections" in the README of
+the [Go](../impl/picr-libp2p-go/README.md#refused-connections),
+[Rust](../impl/picr-libp2p-rs/README.md#refused-connections),
+[JavaScript](../impl/picr-libp2p-js/README.md#refused-connections) and
+[Python](../impl/picr-libp2p-py/README.md#refused-connections) guard shows
+how a program gets at the refusal. The statistics and the audit events of
+the guard have it as well.
+
+The finding in the brackets names the rule, and what helps depends on it:
 
 | Finding | Meaning | What to do |
 | --- | --- | --- |
