@@ -9,10 +9,9 @@
 #
 # Each language check is self-contained: it builds and unpacks its own copy
 # of the tarball and works in its own temporary folder, so the four can run
-# side by side. Everything runs from warm caches (GOMODCACHE, the cargo
-# registry, the npm cache and the pip/uv cache); nothing needs the network.
-# Temporary files are deleted on exit, including the tarball that the check
-# built in dist/.
+# side by side. The normal package-manager settings apply; to run offline,
+# set GOPROXY=off, CARGO_NET_OFFLINE=true etc. from outside. Temporary files
+# are deleted on exit, including the tarball that the check built in dist/.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -130,10 +129,9 @@ func main() {
 EOF
     (
         cd "$dir"
-        # Warm module cache only: no proxy and no sum database.
-        GOPROXY=off GOSUMDB=off GOFLAGS=-mod=mod go mod tidy
-        GOPROXY=off GOSUMDB=off go run .
-        GOPROXY=off GOSUMDB=off go run ./pin
+        go mod tidy
+        go run .
+        go run ./pin
     )
     echo "go: example ran, pin file round trip ok"
 }
@@ -157,9 +155,9 @@ libp2p = { version = "=0.57.1", default-features = false, features = [
 ] }
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt-multi-thread"] }
 EOF
-    pins=yes
-    if grep -rqs "create_pin_file" "$SRC/impl/picr-libp2p-rs/src/"; then
-        cat >"$dir/src/bin/pin.rs" <<'EOF'
+    # Resolve to the versions the crate was tested with, not today's index.
+    cp "$ROOT/impl/picr-libp2p-rs/Cargo.lock" "$dir/Cargo.lock"
+    cat >"$dir/src/bin/pin.rs" <<'EOF'
 // docs/design/pin-files.md: create once, open at every start, close.
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -195,19 +193,12 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 EOF
-    else
-        pins=no
-    fi
     (
         cd "$dir"
-        cargo run --offline
-        if [ "$pins" = yes ]; then
-            cargo run --offline --bin pin
-            echo "rust: example ran, pin file round trip ok"
-        else
-            echo "rust: example ran (this tarball has no pin file API yet)"
-        fi
+        cargo run
+        cargo run --bin pin
     )
+    echo "rust: example ran, pin file round trip ok"
 }
 
 
