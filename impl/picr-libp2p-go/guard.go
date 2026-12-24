@@ -209,9 +209,9 @@ type Guard struct {
 
 	stats GuardStats
 
-	// observed has the sessions that the wrapped security transport has judged
-	// and the gater has not seen yet.
-	observed map[any]struct{}
+	// observed counts, for each mark, the sessions that the wrapped security
+	// transport has judged and the gater has not seen yet.
+	observed map[any]int
 	// wrapsTLS is true once this guard has wrapped a TLS transport.
 	wrapsTLS atomic.Bool
 
@@ -321,7 +321,7 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		clock:           monotonicSystemClock(),
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
-		observed:        make(map[any]struct{}),
+		observed:        make(map[any]int),
 		static:          make(map[peer.ID]uint8),
 		refusals:        lineLimit{lines: make(map[peer.ID]time.Time)},
 		weaker:          lineLimit{lines: make(map[peer.ID]time.Time)},
@@ -340,6 +340,8 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 // sessionMark identifies the handshake that made conn. The Noise and TLS
 // handshakes of go-libp2p make a new public key object for every session, and
 // the upgraded network.Conn returns the same object as the secure connection.
+// A transport of your own may use one object for sessions that overlap, so the
+// guard counts the marks.
 //
 // The mark is a weak pointer to that object. The address alone would not do: Go
 // can give the address of a dead key to the key of another session before the
@@ -370,7 +372,7 @@ func (g *Guard) markObserved(conn sec.SecureConn) {
 		return
 	}
 	g.mu.Lock()
-	g.observed[mark] = struct{}{}
+	g.observed[mark]++
 	g.mu.Unlock()
 	switch key := conn.RemotePublicKey().(type) {
 	case *crypto.Ed25519PublicKey:
@@ -391,7 +393,7 @@ func (g *Guard) forgetObserved(mark any) {
 }
 
 // takeObserved reports whether the wrapped security transport has judged this
-// session, and removes the mark.
+// session, and uses up one mark.
 func (g *Guard) takeObserved(conn network.Conn) bool {
 	mark := sessionMark(conn)
 	if mark == nil {
@@ -399,9 +401,13 @@ func (g *Guard) takeObserved(conn network.Conn) bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	_, observed := g.observed[mark]
-	delete(g.observed, mark)
-	return observed
+	sessions := g.observed[mark]
+	if sessions > 1 {
+		g.observed[mark] = sessions - 1
+	} else {
+		delete(g.observed, mark)
+	}
+	return sessions > 0
 }
 
 // BeforeDial queries the store before dialing, as in spec section 7.4.

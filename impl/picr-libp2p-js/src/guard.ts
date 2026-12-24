@@ -203,9 +203,12 @@ function validateAuditCapacity(capacity: number): void {
  * Whether `observeSecuredConnection` has judged the connection that js-libp2p
  * now asks its gater about.
  *
- * Every handshake creates a new peer ID object, and js-libp2p hands that same
- * object to the gater. The answer is true once per handshake. A transport that
- * takes the object from one connection and uses it for another does not escape.
+ * js-libp2p hands the peer ID object of the handshake to the gater. The answer is
+ * true once for every judged session. Noise and TLS of js-libp2p make a new
+ * object for every handshake. An encrypter of your own may use one object for
+ * sessions that overlap, so the judged sessions of an object are counted. A
+ * transport that takes the object from one connection and uses it for another
+ * does not escape.
  */
 export let takeObserved: (guard: Guard, peer: PeerId) => boolean;
 
@@ -244,7 +247,8 @@ export class Guard {
   readonly #auditCapacity: number;
   readonly #events: AuditEvent[] = [];
   readonly #stats: GuardStats = zeroGuardStats();
-  readonly #observed = new WeakSet<PeerId>();
+  // How many judged sessions of a peer ID object the gater has not seen yet.
+  readonly #observed = new WeakMap<PeerId, number>();
   // The static pins of the store, which gives none back.
   readonly #staticPins = new Map<string, number>();
   // Lines about accepted weaker sessions have limits of their own, so they never
@@ -254,7 +258,18 @@ export class Guard {
   #droppedEvents = 0;
 
   static {
-    takeObserved = (guard, peer) => guard.#observed.delete(peer);
+    takeObserved = (guard, peer) => {
+      const sessions = guard.#observed.get(peer);
+      if (sessions === undefined) {
+        return false;
+      }
+      if (sessions > 1) {
+        guard.#observed.set(peer, sessions - 1);
+      } else {
+        guard.#observed.delete(peer);
+      }
+      return true;
+    };
     observeUnguarded = (guard, peer, protocol) => guard.#observeUnguarded(peerKey(peer), protocol);
     countNegotiation = (guard, result) => {
       guard.#stats[result === "verified" ? "negotiationVerified" : "negotiationAbsent"] += 1;
@@ -437,7 +452,10 @@ export class Guard {
    */
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
     const outcome = this.#observe(secured.remotePeer, protocol, this.#suiteMapper(protocol, secured));
-    this.#observed.add(secured.remotePeer);
+    // A refused session never reaches the gater, so it must leave no mark behind.
+    if (outcome.verdict !== Verdict.Refuse) {
+      this.#observed.set(secured.remotePeer, (this.#observed.get(secured.remotePeer) ?? 0) + 1);
+    }
     return outcome;
   }
 
