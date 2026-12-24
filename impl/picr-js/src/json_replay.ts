@@ -511,14 +511,12 @@ function findingToJson(finding: Finding, out: { [key: string]: JsonValue }): voi
 export interface RecordedSession {
   session: Session;
   authenticated: boolean;
-  /** The record claims a verified binding that no check can confirm. */
-  droppedClaim: boolean;
 }
 
 /**
- * Read a recorded session. The JSON has separate fields, so it can claim a
- * verified binding for a missing suite or for one that `registry` does not
- * know. No `Session` can say that. Such a record becomes `Session.unbound`.
+ * Read a recorded session. A record claims a verified binding only for a suite
+ * that `registry` knows (draft-v0.2 section 7). No `Session` can claim one for
+ * another suite, so such a record is an error.
  */
 export function recordedSession(value: JsonValue, registry: SuiteRegistry): RecordedSession {
   if (!isObject(value)) {
@@ -535,14 +533,16 @@ export function recordedSession(value: JsonValue, registry: SuiteRegistry): Reco
     if (suite !== null || claimed) {
       throw new Error("an unobservable session has no suite and no binding");
     }
-    return { session: Session.unobservable(time), authenticated, droppedClaim: false };
+    return { session: Session.unobservable(time), authenticated };
   }
-  if (claimed && suite !== null && registry.pqLevel(suite) !== undefined) {
-    const offer = newOffer(0, [suite]);
-    const binding = verifyBinding(offer, offer, suite, registry);
-    return { session: Session.bound(time, binding), authenticated, droppedClaim: false };
+  if (!claimed) {
+    return { session: Session.unbound(time, suite), authenticated };
   }
-  return { session: Session.unbound(time, suite), authenticated, droppedClaim: claimed };
+  if (suite === null || registry.pqLevel(suite) === undefined) {
+    throw new Error("a binding claim needs a suite that the registry knows");
+  }
+  const offer = newOffer(0, [suite]);
+  return { session: Session.bound(time, verifyBinding(offer, offer, suite, registry)), authenticated };
 }
 
 export function observeRecorded(
@@ -556,23 +556,6 @@ export function observeRecorded(
     : store.observeUnauthenticated(peer, recorded.session, registry);
 }
 
-/** The recorded result of an `observe` step, without a dropped claim. */
-export function recordedExpectation(expect: JsonValue, recorded: RecordedSession): JsonValue {
-  if (!recorded.droppedClaim) {
-    return expect;
-  }
-  const out = cloneJson(expect);
-  if (!isObject(out) || !Array.isArray(out.events)) {
-    throw new Error("an observe step must have expected events");
-  }
-  for (const event of out.events) {
-    if (!isObject(event) || event.binding_verified !== true) {
-      throw new Error("a dropped claim must be in every expected event");
-    }
-    event.binding_verified = false;
-  }
-  return out;
-}
 
 export function auditEventToJson(event: AuditEvent): { [key: string]: JsonValue } {
   const out: { [key: string]: JsonValue } = {

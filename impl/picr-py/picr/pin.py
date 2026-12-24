@@ -178,9 +178,9 @@ class PinPolicy:
     # Never accept a session below this PQ level, from anyone. 0 means
     # no global floor. A violation always refuses.
     global_min_pq_level: int = 0
-    # A live pin says the peer reached a higher level than this session,
-    # and this session's offers were not bound and verified (a bound
-    # session below the pin is the peers' honest choice, not a finding).
+    # A live pin says the peer reached a higher level than this session.
+    # This applies to bound sessions too: a verified binding covers only
+    # the choices its offers list.
     on_weakened: Action = Action.Refuse
     # A live pin says the peer has bound its offer before, and this
     # time it did not.
@@ -680,7 +680,7 @@ class PinStore(Generic[K]):
                         Expired(level=record.level, binding=record.binding),
                     )
                 )
-                if not bound and level < record.level:
+                if level < record.level:
                     _flag(
                         out,
                         peer,
@@ -693,12 +693,12 @@ class PinStore(Generic[K]):
                 if record.binding and not bound:
                     _flag(out, peer, s, PostExpiryBindingLost(), Action.Log)
             else:
-                # A bound, verified session below the pin is not a
-                # downgrade: both offers are authenticated, so the
-                # result is what the two peers honestly offered. Only
-                # an unbound session, where an attacker could have
-                # interfered, is compared against the level.
-                if not bound and level < record.level:
+                # A bound session is compared against the level too.
+                # Its offers may cover only some of the choices (BP-T
+                # covers Noise, not the choice between Noise and TLS),
+                # so a verified binding cannot show that a lower result
+                # was the peers' own choice.
+                if level < record.level:
                     _flag(
                         out,
                         peer,

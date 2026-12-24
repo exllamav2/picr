@@ -536,11 +536,10 @@ func makePinPolicy(t *testing.T, spec pinPolicyJSON) PinPolicy {
 	}
 }
 
-// recordedSession returns the session of an observe step. The JSON has separate
-// fields, so it can claim a verified binding for a missing suite or for one that
-// the registry does not know. No Session can say that. Such a step gets an
-// unbound session, and dropped is true.
-func recordedSession(t *testing.T, spec pinSessionJSON, registry *SuiteRegistry) (session Session, dropped bool) {
+// recordedSession returns the session of an observe step. A step claims a
+// verified binding only for a suite that the registry knows (draft-v0.2 section
+// 7); no Session can claim one for another suite.
+func recordedSession(t *testing.T, spec pinSessionJSON, registry *SuiteRegistry) Session {
 	t.Helper()
 	var suite *SuiteID
 	known := false
@@ -554,11 +553,14 @@ func recordedSession(t *testing.T, spec pinSessionJSON, registry *SuiteRegistry)
 		if suite != nil || spec.BindingVerified {
 			t.Fatal("an unobservable session has no suite and no binding")
 		}
-		return SessionUnobservable(spec.Time), false
-	case spec.BindingVerified && known:
-		return SessionBound(spec.Time, proof(*suite)), false
+		return SessionUnobservable(spec.Time)
+	case spec.BindingVerified:
+		if !known {
+			t.Fatal("a binding claim needs a suite that the registry knows")
+		}
+		return SessionBound(spec.Time, proof(*suite))
 	default:
-		return SessionUnbound(spec.Time, suite), spec.BindingVerified
+		return SessionUnbound(spec.Time, suite)
 	}
 }
 
@@ -876,21 +878,12 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 		t.Run(fmt.Sprintf("step_%02d_%s", index, step.Op), func(t *testing.T) {
 			switch step.Op {
 			case "observe":
-				session, dropped := recordedSession(t, step.Session, registry)
+				session := recordedSession(t, step.Session, registry)
 				observe := store.Observe
 				if !step.Session.IdentityAuthenticated {
 					observe = store.ObserveUnauthenticated
 				}
 				outcome := observe(step.Peer, session, registry)
-				if dropped {
-					// The expected events still have the claim.
-					for i := range outcome.Events {
-						if outcome.Events[i].BindingVerified {
-							t.Fatalf("an unbound session has a binding: %#v", outcome.Events[i])
-						}
-						outcome.Events[i].BindingVerified = true
-					}
-				}
 				if outcome.Verdict.String() != step.Expect.Verdict {
 					t.Fatalf("verdict = %s, want %s", outcome.Verdict.String(), step.Expect.Verdict)
 				}

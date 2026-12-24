@@ -4,8 +4,8 @@ An experimental downgrade guard for py-libp2p, built on the `picr` package
 (`impl/picr-py`). It implements the cross-session half of PICR (spec
 draft v0.2 section 7): for each authenticated peer ID it remembers the
 highest post-quantum level that peer has actually run with us, and
-whether it has ever bound its offer into the handshake. While the pin is live, a later unbound
-session with a lower measured level is refused by default. A reported suite
+whether it has ever bound its offer into the handshake. While the pin is live, a later
+session with a lower measured level is refused by default, bound or not. A reported suite
 the registry does not know counts as level 0, so it is refused as weakened
 against a live positive-level pin under the default policy; its `SuiteUnknown` finding is
 logged unless `on_unknown_suite` is tightened. Binding-loss findings are

@@ -77,7 +77,7 @@ fn pin_policy(v: &Value) -> PinPolicy {
     }
 }
 
-fn pin_session(v: &Value, reg: &SuiteRegistry) -> (Session, bool) {
+fn pin_session(v: &Value, reg: &SuiteRegistry) -> Session {
     let time = v["time"].as_u64().unwrap();
     let suite = if v["suite"].is_null() {
         None
@@ -94,40 +94,18 @@ fn pin_session(v: &Value, reg: &SuiteRegistry) -> (Session, bool) {
             !binding_claimed,
             "unobservable sessions carry no binding claim"
         );
-        return (Session::unobservable(time), false);
+        return Session::unobservable(time);
     }
-    if binding_claimed && let Some(suite) = suite {
-        let offer = Offer::new(0, vec![suite]);
-        if reg.pq_level(suite).is_some() {
-            let binding = verify_binding(&offer, &offer, suite, reg)
-                .expect("a known suite in a matching offer must verify");
-            return (Session::bound(time, binding), false);
-        }
-        assert!(
-            verify_binding(&offer, &offer, suite, reg).is_err(),
-            "the vector's unknown-suite binding claim must fail verification"
-        );
+    if !binding_claimed {
+        return Session::unbound(time, suite);
     }
-    // These vectors still use the legacy shared session shape so every
-    // port can read them. A binding claim with no known suite was always
-    // unbound for pin state; the typed API cannot represent the claim, so
-    // report whether the audit metadata expectation must drop it.
-    (Session::unbound(time, suite), binding_claimed)
-}
-
-fn typed_expect_events(v: &Value, dropped_binding_claim: bool) -> Value {
-    let mut events = v.clone();
-    if dropped_binding_claim {
-        for event in events
-            .as_array_mut()
-            .expect("expect.events must be an array")
-        {
-            if let Some(binding_verified) = event.get_mut("binding_verified") {
-                *binding_verified = Value::Bool(false);
-            }
-        }
-    }
-    events
+    // A vector claims a binding only for a suite that the registry knows
+    // (draft-v0.2 section 7). No session can claim one for another suite.
+    let suite = suite.expect("a binding claim needs a suite");
+    let offer = Offer::new(0, vec![suite]);
+    let binding = verify_binding(&offer, &offer, suite, reg)
+        .expect("a binding claim needs a suite that the registry knows");
+    Session::bound(time, binding)
 }
 
 fn pin_record(v: &Value) -> Pin {
@@ -289,7 +267,7 @@ fn json_pin_adversarial_cases() {
             match step["op"].as_str().expect("step needs an op") {
                 "observe" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
-                    let (session, dropped_binding_claim) = pin_session(&step["session"], &reg);
+                    let session = pin_session(&step["session"], &reg);
                     let authenticated =
                         step["session"]["identity_authenticated"].as_bool().unwrap();
                     let out = if authenticated {
@@ -308,9 +286,7 @@ fn json_pin_adversarial_cases() {
                         step["expect"]["verdict"].as_str().unwrap(),
                         "{context} verdict"
                     );
-                    let expected_events =
-                        typed_expect_events(&step["expect"]["events"], dropped_binding_claim);
-                    assert_events(&out.events, &expected_events, &context);
+                    assert_events(&out.events, &step["expect"]["events"], &context);
                 }
                 "reset" => {
                     let peer = step["peer"].as_str().unwrap().to_string();

@@ -1,8 +1,10 @@
 # EXPERIMENTAL: BP-C check of the libp2p security negotiation
 
 **EXPERIMENTAL. Not normative. Not part of draft-v0.2.** This is a
-research draft of one BP-C profile (draft-v0.2 §6). Names, version and
-bytes may change or be dropped. Nothing here is proposed upstream.
+research draft of a check after the handshake, in the spirit of BP-C
+(draft-v0.2 §6). It is not a BP-C binding: it carries no offers and
+produces no binding evidence (§7). Names, version and bytes may change
+or be dropped. Nothing here is proposed upstream.
 
 Two libp2p peers choose between TLS and Noise in plaintext, before any
 cryptography runs. An attacker on the path can answer `na` to the TLS
@@ -214,9 +216,9 @@ without one sets its own or tells the host to set one.
 The check only refuses. A session that passes it is given to the pin store
 like any other session, with `binding_verified` false. In particular:
 
-- It does not lift a learned floor. A verified binding would be exempt from
-  `SuiteWeakened` (draft-v0.2 §7.2). A peer that truthfully stops offering
-  TLS still falls below its pin and is still refused by default.
+- It does not lift a learned floor. Not even a verified binding does that
+  (draft-v0.2 §7.2 rule 3). A peer that truthfully stops offering TLS
+  still falls below its pin and is still refused by default.
 - It does not create or refresh a pin.
 - A refused connection never reaches the pin store.
 
@@ -317,17 +319,26 @@ answers the proposal.
 
 ## 12. Open questions
 
-- **Q1.** Should a verified check count as binding evidence in the pin
-  store? This draft says no (§7). A peer that later stops running the check
-  is then not a finding.
-- **Q2.** Should the message carry the suite that ran? A stack that cannot
-  read its own TLS group, such as Python's `ssl`, could learn it from the
-  authenticated peer. The peer could claim a stronger suite than the one
-  that ran, so this needs its own rules.
-- **Q3.** Should the check be required by default for a peer that has a
-  static pin?
-- **Q4.** Could the lists travel inside the security handshake? TLS (ALPN)
-  and Noise (handshake extensions) can already carry a list of muxers, and
-  the handshake authenticates it. A profile that adds the security protocols
-  there would save the round trips. Not every stack gives access to these
-  fields.
+- **Q1. Resolved: no.** A verified check is not binding evidence in the
+  pin store (§7). The message travels inside the secured channel, so a
+  network attacker cannot make a check absent; a latch would only catch
+  the peer itself turning the check off. The check also does not cover
+  the choice between transports, so it must not lower a learned level
+  either. A peer that later stops running the check is not a finding.
+- **Q2. Resolved: not in this version.** A peer's claim about the suite
+  that ran is not a measurement, and it could name a stronger suite than
+  the one that ran. A stack that cannot read its own TLS group should
+  measure it locally where it can; Python's `ssl` adds
+  `SSLSocket.group()` in 3.15 with OpenSSL 3.2 or later. A later message
+  version can add a claim with its own rules.
+- **Q3. Resolved: no.** A static pin above level 0 already refuses
+  classical Noise on first contact (`BelowStaticPin` always refuses).
+  Requiring the check by default would only refuse stock peers.
+- **Q4. Resolved: no.** The lists do not travel inside the security
+  handshake. libp2p-noise 0.47.0 offers no hook for its extensions
+  (only `with_prologue` and `with_webtransport_certhashes`), and
+  libp2p-tls 0.7.0 fixes its ALPN to `libp2p`. TLS ALPN lets the server
+  answer with one of the client's names, never with its own list.
+  `@libp2p/noise` fails a handshake whose `stream_muxers` has no muxer in
+  common, and `@libp2p/tls` reads only the first certificate extension,
+  so an extra extension in front breaks JavaScript peers.

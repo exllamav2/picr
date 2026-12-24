@@ -30,7 +30,6 @@ import {
   offerErrorToJson,
   parseJsonExact,
   parseSuiteHex,
-  recordedExpectation,
   recordedSession,
   suiteHex,
 } from "../src/json_replay.ts";
@@ -229,7 +228,6 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
     let replacementStore: PinStore | null = null;
     if (op === "observe") {
       const recorded = recordedSession(step.session, registry);
-      expect = recordedExpectation(expect, recorded);
       const outcome = observeRecorded(store, asString(step.peer, `${context} peer`), recorded, registry);
       actual = {
         verdict: outcome.verdict,
@@ -284,7 +282,6 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
       }
 
       const recorded = recordedSession(step.probe, registry);
-      expect = recordedExpectation(expect, recorded);
       const outcome = observeRecorded(
         migrated,
         asString(step.probe_peer, `${context} probe_peer`),

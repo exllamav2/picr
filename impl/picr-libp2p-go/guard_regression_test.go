@@ -3,6 +3,7 @@ package picrlibp2p
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -69,38 +70,47 @@ func TestBindNoiseAcceptsRegisteredPrivateOwnOfferSuite(t *testing.T) {
 }
 
 func TestBindingAbsentFirstContactIsAudited(t *testing.T) {
-	guard := newTestGuard(t, picr.DefaultPinPolicy())
-	initiator, err := BindNoiseConstructor(guard, picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519}))(noise.ID, generateIdentity(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	responderKey := generateIdentity(t)
-	responder, err := noise.New(noise.ID, responderKey, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	responderID := peerIDFromKey(t, responderKey)
-	out, in := handshakeTransports(t, initiator, responder, responderID)
-	if out.err != nil || in.err != nil {
-		t.Fatalf("dial %v listen %v", out.err, in.err)
-	}
+	for _, dials := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the BP-T side dials: %t", dials), func(t *testing.T) {
+			guard := newTestGuard(t, picr.DefaultPinPolicy())
+			boundKey, stockKey := generateIdentity(t), generateIdentity(t)
+			bound, err := BindNoiseConstructor(guard, picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519}))(noise.ID, boundKey, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stock, err := noise.New(noise.ID, stockKey, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stockID := peerIDFromKey(t, stockKey)
+			var out, in secureResult
+			if dials {
+				out, in = handshakeTransports(t, bound, stock, stockID)
+			} else {
+				out, in = handshakeTransports(t, stock, bound, peerIDFromKey(t, boundKey))
+			}
+			if out.err != nil || in.err != nil {
+				t.Fatalf("dial %v listen %v", out.err, in.err)
+			}
 
-	if events := guard.DrainEvents(); len(events) != 0 {
-		t.Fatalf("absent first contact produced learned-pin audit events: %#v", events)
-	}
-	events := guard.DrainTransportEvents()
-	if len(events) != 1 {
-		t.Fatalf("absent offer on first contact produced %d transport audit entries, stats=%+v", len(events), guard.Stats())
-	}
-	event := events[0]
-	if event.Kind != TransportAuditBindingAbsent || event.Peer != responderID || event.Protocol != noise.ID {
-		t.Fatalf("wrong BindingAbsent audit entry: %+v", event)
-	}
-	if event.Time != testTime || event.BindingVerified {
-		t.Fatalf("wrong BindingAbsent time or verification state: %+v", event)
-	}
-	if event.Suite == nil || *event.Suite != picr.GroupX25519 {
-		t.Fatalf("wrong BindingAbsent suite: %#v", event.Suite)
+			if events := guard.DrainEvents(); len(events) != 0 {
+				t.Fatalf("absent first contact produced learned-pin audit events: %#v", events)
+			}
+			events := guard.DrainTransportEvents()
+			if len(events) != 1 {
+				t.Fatalf("absent offer on first contact produced %d transport audit entries, stats=%+v", len(events), guard.Stats())
+			}
+			event := events[0]
+			if event.Kind != TransportAuditBindingAbsent || event.Peer != stockID || event.Protocol != noise.ID {
+				t.Fatalf("wrong BindingAbsent audit entry: %+v", event)
+			}
+			if event.Time != testTime || event.BindingVerified {
+				t.Fatalf("wrong BindingAbsent time or verification state: %+v", event)
+			}
+			if event.Suite == nil || *event.Suite != picr.GroupX25519 {
+				t.Fatalf("wrong BindingAbsent suite: %#v", event.Suite)
+			}
+		})
 	}
 }
 
