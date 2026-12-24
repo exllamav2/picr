@@ -127,9 +127,54 @@ if (advice.bindingExpected) {
 ```
 
 The guard also exposes `requiredPqLevel`, `bindingExpected`, `pin`,
-`setStaticPin`, `reset`, `exportPins`, and `restorePin`. Pins are
-process-local unless the host persists the exported values and restores
-them later.
+`setStaticPin`, `reset`, `exportPins`, and `restorePin`.
+
+### Keep the pins over a restart
+
+`new Guard(policy)` forgets its pins when the process ends. The next weak
+session of every peer then looks like a first contact. A guard with a pin
+file loads them again and saves every change by itself:
+
+```ts
+import { createPinFile, openGuard } from "picr-libp2p-js/persist";
+
+// Once, in the same step that creates the identity key of the node:
+await createPinFile("picr.pins");
+
+// At every start, before createLibp2p, in place of new Guard(policy):
+const guard = await openGuard("picr.pins", policy);
+
+// At the end:
+await node.stop();
+await guard.close();
+```
+
+- `openGuard` fails when the file is missing or damaged. Do not go on with a
+  new `Guard` then. The error says what to do.
+- A new pin is saved after one second, `flush` saves at once, and `close`
+  saves and ends the automatic saves. If the process ends without `close`, a
+  save that is due still happens. After a crash or `process.exit()` the
+  changes of the last second are missing.
+- A failed save does not stop the node or its protection. The guard logs the
+  first failure and tries again every 10 seconds. `pinFileStatus()` shows the
+  last error, the number of pins and whether the file is up to date.
+- Use one file per node, and stop the node before a tool changes the file. A
+  guard does not overwrite a file that another program changed. `flush` and
+  `close` then fail with `PinSnapshotChangedError`.
+- A save pauses the event loop for about 5 ms with 10,000 pins and for about
+  70 ms with 100,000, which is the default capacity (measured on one desktop
+  computer).
+- The file works with the Rust, Go and Python guards too.
+- `picr-libp2p-js/persist` needs Node. In a browser use `exportPins` and
+  `restorePin` with storage of your own.
+
+[Pin files](../../docs/design/pin-files.md) has all the rules and limits.
+
+The guard writes its log lines to `console`. To use another log, pass
+`{ logger }` with the functions `warn(message, fields)` and
+`error(message, fields)`.
+
+### Other encrypters and mappers
 
 For another authenticated encrypter, wrap the object with
 `wrapConnectionEncrypter(inner, guard)` or wrap its components factory
@@ -389,14 +434,14 @@ handshake. No muxer data or application data is accepted before the
 wrapper decision. A refusal still prevents js-libp2p's muxer setup and
 application use.
 
-### Persistence, time, and pin keys
+### Time and pin keys
 
-Pins and audit events are in memory. `exportPins` and `restorePin` are
-only data movement helpers; the host chooses the format and storage.
-Anyone who can write that storage can lower pins. The default clock is
-system time in seconds, clamped so it does not move backwards within this
-process. It cannot prove monotonic time across restarts. A host that
-persists pins must provide a clock meeting spec section 7.6.
+The default clock is the system time in seconds. Within one process it does
+not go backwards. Over a restart the guard cannot check it. Pins from a pin
+file stay in force when the clock is behind, and a pin that is first learned at
+such a time can expire when the clock is corrected (spec section 7.6). Start
+the node after the time service. Anyone who can write the pin file can lower
+pins.
 
 Pins are keyed by peer identity string alone. Proof on one transport
 becomes a requirement on all transports. That is intentional downgrade
@@ -430,6 +475,8 @@ here. Test coverage:
 | broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
 | an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
 | `test/gater.test.ts` | Two real js-libp2p nodes over loopback TCP. Floors, static pins and unknown-suite refusal on both sides, one judgement per connection, and the gater of the application | The transport. It skips the encrypters like a native one, and its connection is not encrypted |
+| a restarted dialer refuses the downgrade with the pins of its file | A real TLS session, a stop of both nodes, and new nodes with a guard from the pin file. The Noise session is refused. After a reset it is accepted, also after the next start | Nothing |
+| `test/persist.test.ts` | Real files: restart, `SIGKILL`, a second guard on the same file, a start in 1970, links, damaged and missing files. With `tools/small_disk.sh` also a full disk | Handshakes, the waiting times and most write errors |
 | protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
 
 On the test host, the real TLS client observation was
@@ -465,14 +512,15 @@ Research note 015 read js-libp2p `main` at commit
 | `@libp2p/yamux` | 8.0.14 |
 | `@libp2p/crypto` | 5.2.1 |
 | `@multiformats/multiaddr` | 13.0.3 |
+| `@types/node` | 26.6.12 |
 | `typescript` | 7.1.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
 `@libp2p/utils` and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
 `@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
-the integration tests. The development dependency `typescript` runs the
-CI type check.
+the integration tests. The development dependencies `typescript` and
+`@types/node` are for the CI type check.
 
 Important exact versions in the committed `package-lock.json` include
 `@libp2p/multistream-select` 7.0.34, `@libp2p/peer-id` 6.0.19, `multiformats` 14.0.8, and `uint8arrays`
