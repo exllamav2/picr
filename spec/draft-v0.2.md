@@ -65,7 +65,8 @@ rules that every implementation already followed: a suite id must not
 appear twice in an offer (§4), and a bound session whose suite the
 registry of the store does not know counts as unbound, with an unknown
 suite (§7, §7.2 rule 2). §7.6 has a new host obligation: a session that
-does not prove its peer must not pass for a peer that has a pin.
+does not prove its peer is held against the pins of the peer that it
+claims.
 
 ## 1. Scope
 
@@ -898,7 +899,8 @@ pins (see §9).
   suite instead. Preserve a reported numeric id even if it is unknown
   to the registry. A path that cannot measure a suite cannot enforce a
   learned level.
-- Do not let an unauthenticated session pass for a peer that has a pin.
+- Do not let an unauthenticated session pass the checks of the pins of
+  the peer that it claims.
   The store checks such a session against no pin (§7.2 rule 1), but a
   network stack can hand the connection to the application under the
   identity that it claims, and an attacker can claim any identity. A
