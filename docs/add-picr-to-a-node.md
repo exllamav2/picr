@@ -186,7 +186,9 @@ npm install \
 ```
 
 The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
-itself, so your project needs them as its own dependencies.
+itself, so your project needs them as its own dependencies. [Verifying a
+release](../README.md#verifying-a-release) says how to check the two files
+first.
 
 In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:

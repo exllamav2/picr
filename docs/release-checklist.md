@@ -1,7 +1,8 @@
 # 0.3.0-alpha release checklist
 
 This is a source release: a Git tag, two Go module tags and a GitHub
-release with a tarball. Nothing goes to crates.io, npm or PyPI.
+release with the source tarball and two npm tarballs. Nothing goes to
+crates.io, npm or PyPI.
 
 Two steps belong to the owner alone: pushing the tags (gate G4) and
 publishing the draft release (gate G5). No script and no other document
@@ -61,20 +62,28 @@ The list of `tar tzf` must not contain `node_modules/`, `/target/`,
 `__pycache__` or `egg-info`. The script does not use the network and creates
 no tag.
 
+`tools/release/npm_pack.sh` builds the two npm tarballs, with JavaScript and
+type declarations, and tests them in an empty project. It gets the build tools
+from the npm registry, at the versions of the lock file. Two runs with the same
+version of Node give the same bytes.
+
 ## The release workflow
 
 `.github/workflows/release.yml` starts on a pushed tag `v*`. The two Go
-module tags begin with `impl/`, so they do not start it. It
+module tags begin with `impl/`, so they do not start it. It has two jobs. The
+job `npm` runs `tools/release/npm_pack.sh`. It uses packages from the npm
+registry, so it may not write anything. The job `release` then
 
 1. checks the form of the tag and runs `tools/check_release_version.sh`,
 2. writes a list of the contents (SPDX SBOM),
 3. runs `tools/release/build.sh` and checks the checksum,
-4. records the build provenance with `actions/attest`,
-5. signs the tarball with `cosign sign-blob`, without a stored key,
-6. creates a draft release with four files: the tarball, its checksum, the
-   SBOM and the Sigstore bundle.
+4. takes the two npm tarballs of the first job and writes their checksums,
+5. records the build provenance of all three with `actions/attest`,
+6. signs each of them with `cosign sign-blob`, without a stored key,
+7. creates a draft release with ten files: each tarball with its checksum and
+   its Sigstore bundle, and the SBOM.
 
-Only this job may write releases and attestations. It never publishes.
+Only the second job may write releases and attestations. It never publishes.
 
 ## How the packages depend on each other
 
@@ -87,8 +96,8 @@ Only this job may write releases and attestations. It never publishes.
   module.
 - Both npm packages set `"private": true`, and the guard uses
   `file:../picr-js`. Node does not load `.ts` files from `node_modules`, so
-  `tools/release/npm_pack.sh` builds tarballs with JavaScript and type
-  declarations. It installs both in an empty project and tests them there.
+  the npm tarballs contain JavaScript. The guard in them needs exactly the
+  `picr-js` of the same version, and `npm install` gets both files at once.
 
 ## Before a registry upload
 

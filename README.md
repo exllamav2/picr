@@ -270,10 +270,10 @@ them yet.
 
 ## Verifying a release
 
-Download the source tarball, checksum and Sigstore bundle from the
-same release into an empty directory. With `sha256sum`, GitHub CLI
-(`gh`) and `cosign` installed, run the following in that directory.
-Set `version` to the release number without the tag's leading `v`.
+Download the source tarball from a release into an empty directory, with the
+two files of the same name that end with `.sha256` and `.sigstore.json`. With
+`sha256sum`, GitHub CLI (`gh`) and `cosign` installed, run the following in that
+directory. Set `version` to the release number without the tag's leading `v`.
 
 ```sh
 version=0.2.0-alpha
@@ -286,6 +286,9 @@ cosign verify-blob \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "$archive"
 ```
+
+The two npm tarballs of a release have such files too. Check them in the same way,
+with their name as `archive`.
 
 For a local rebuild comparison, use a fresh clone checked out at the
 release tag. Run `tools/release/build.sh "$version"` from the root and
