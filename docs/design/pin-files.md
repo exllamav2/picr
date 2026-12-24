@@ -65,6 +65,10 @@ store could have (`level_above_maximum`, `no_evidence`).
 - Static pins, counters and audit events are not in the file.
 - Open follows links once and then uses the real absolute path. A save
   therefore replaces the file and not a link to it.
+- A save writes a new file beside the old one and renames it, so the guard must
+  be able to write in the folder. A file that is itself mounted cannot be
+  replaced: with `docker run -v ./pins:/app/pins`, or a `subPath` of Kubernetes
+  that names the file, every save fails with `EBUSY`. Mount the folder instead.
 - Create and open must mean the same file. For the system, `link/..` is the
   parent of the link's target. Windows removes both words before it looks.
 
