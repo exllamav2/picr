@@ -27,9 +27,12 @@ Five rules hold for every node:
   with a pin from TLS could come back over Noise as a first contact.
 - **No transport beside the guard.** A transport that the guard does not see is
   unprotected. Not even a floor or a static pin applies there.
-- **Every security protocol proves who the peer is.** Leave plaintext out of the
-  list, also where the libp2p stack has it by default, as py-libp2p does. Over
-  plaintext a peer without a pin could be anybody.
+- **The guard wraps every security protocol, and each one proves who the peer
+  is.** Leave plaintext out of the list, also where the libp2p stack has it by
+  default, as py-libp2p does. Over plaintext anybody can claim to be any peer.
+  The guards refuse such a claim for a peer with a pin, in Go and JavaScript
+  with the gater. The one for Rust does not see a protocol that it does not
+  wrap.
 - **Pins in a [pin file](design/pin-files.md).** Without one, every restart
   turns every peer into a first contact.
 - **Somebody looks.** The guard writes a warning to the log of the program when
@@ -159,7 +162,7 @@ and every session whose suite the transport cannot report:
 
 | Stack | Refused in step 2, whatever suite ran |
 |---|---|
-| go-libp2p | WebRTC, with `NewGater` |
+| go-libp2p | With `NewGater`, WebRTC and TLS that is not wrapped |
 | rust-libp2p | QUIC, and WebRTC behind `self_securing_transport` |
 | js-libp2p | Inbound TLS on Node.js. With `guardedGater` also QUIC, WebTransport and WebRTC |
 | py-libp2p | TLS before Python 3.15, and WebRTC. QUIC and WebTransport too if the guard cannot read the group from aioquic |
