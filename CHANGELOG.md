@@ -234,13 +234,13 @@ Gone without a new name:
 - **Breaking:** a suite mapper of the Go or the Rust guard gives one of three
   answers: the suite that ran, no suite this time, or a transport that can
   never tell. In Go, `SuiteMapper`, `QUICSuiteMapper`, `DefaultSuiteMapper`,
-  `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
-  suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
-  `SuiteUnobservable()`. In Rust, `Guard::suite_for` returns a
-  `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
-  that ran, and a mapper can answer `ProtocolSuite::Unobservable`. Before,
-  the QUIC mapper of a Go host could not say that the suite is missing, and
-  no mapper could name a private transport that cannot report one.
+  `DefaultQUICSuiteMapper`, `TLSGroupSuite` and `QUICGroupSuite` return a
+  `SuiteReport` instead of a suite and a boolean: `SuiteRan(suite)`,
+  `SuiteMissing()` or `SuiteUnobservable()`. In Rust, `Guard::suite_for`
+  returns a `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for
+  the suite that ran, and a mapper can answer `ProtocolSuite::Unobservable`.
+  Before, the QUIC mapper of a Go host could not say that the suite is missing,
+  and no mapper could name a private transport that cannot report one.
 - **Breaking:** the streams of `GuardedSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
   session, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
