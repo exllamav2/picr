@@ -29,6 +29,7 @@ export function guardStats(overrides: Partial<GuardStats> = {}): GuardStats {
     postExpiryBelowPrior: 0,
     postExpiryBindingLost: 0,
     transportUnobserved: 0,
+    storeFull: 0,
     negotiationVerified: 0,
     negotiationAbsent: 0,
     negotiationRefused: 0,

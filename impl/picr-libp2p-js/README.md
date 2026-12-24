@@ -131,6 +131,11 @@ The guard also exposes `requiredPqLevel`, `bindingExpected`, `pin`,
 process-local unless the host persists the exported values and restores
 them later.
 
+A peer is a `PeerId`, its base58 text, as in `12D3KooW…` or `Qm…`, or its
+CID form, as in `bafz…` or `k51…`. Pins are stored under the base58 text.
+Other text throws a `RangeError`. `canonicalPeerId()` does the same
+conversion for your own use.
+
 For another authenticated encrypter, wrap the object with
 `wrapConnectionEncrypter(inner, guard)` or wrap its components factory
 with `wrapConnectionEncrypterFactory(factory, guard)`. A custom suite
@@ -295,9 +300,21 @@ event must continuously drain the queue and choose a capacity that
 absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
+A refused session and a refused negotiation check each write one warning,
+`picr: refused session` or `picr: refused negotiation check`, with the
+fields `peer`, `protocol`, `reason`, `advice` and `left_out`. It goes to
+the `logger` of the guard options, or as one line to the console. A peer
+gets at most one line in 10 minutes, and lines go to at most 100 peers in
+that time; `left_out` counts the refusals without a line since the last
+one. A peer below its static pin gets its line even after 100 others.
+`protocol` is the security protocol, or the name of a transport that has
+none, such as `webrtc-direct`. `reset` allows the next line for that peer.
+A reset helps only against a learned pin, and `advice` says what helps.
+
 `guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
 `refused` session counts, one counter per finding kind,
-`transportUnobserved`, and the results of the negotiation check
+`transportUnobserved`, `storeFull` (sessions whose new peer got no pin
+because the store was full) and the results of the negotiation check
 (`negotiationVerified`, `negotiationAbsent` and `negotiationRefused`).
 Mutating the copy does not mutate the guard. Finding
 counters count finding events, so one session can increase several fields.
@@ -413,6 +430,11 @@ npm ci --ignore-scripts
 node --test
 ```
 
+A test that takes more than 60 seconds ends the run, and so does a test
+file whose process does not exit after its last test, for example because
+a server is left open. `PICR_TEST_TIME_LIMIT` sets another number of
+seconds.
+
 The package-lock is already present for the exact dependency tree used
 here. Test coverage:
 
@@ -459,6 +481,7 @@ Research note 015 read js-libp2p `main` at commit
 | `libp2p` | 3.5.6 |
 | `@libp2p/interface` | 3.5.0 |
 | `@libp2p/noise` | 17.0.13 |
+| `@libp2p/peer-id` | 6.0.20 |
 | `@libp2p/tls` | 3.1.18 |
 | `@libp2p/utils` | 7.4.7 |
 | `@libp2p/tcp` | 11.0.36 |
@@ -468,12 +491,12 @@ Research note 015 read js-libp2p `main` at commit
 | `typescript` | 7.1.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
-In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
-`@libp2p/utils` and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
-`@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
-the integration tests. The development dependency `typescript` runs the
-CI type check.
+In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/peer-id`,
+`@libp2p/tls`, `@libp2p/utils` and `picr-js` are runtime dependencies.
+`libp2p`, `@libp2p/tcp`, `@libp2p/yamux`, `@libp2p/crypto` and
+`@multiformats/multiaddr` support the integration tests. The development
+dependency `typescript` runs the CI type check.
 
 Important exact versions in the committed `package-lock.json` include
-`@libp2p/multistream-select` 7.0.34, `@libp2p/peer-id` 6.0.19, `multiformats` 14.0.8, and `uint8arrays`
+`@libp2p/multistream-select` 7.0.34, `multiformats` 14.0.8, and `uint8arrays`
 6.1.1. The lockfile is the authoritative record for the complete tree.

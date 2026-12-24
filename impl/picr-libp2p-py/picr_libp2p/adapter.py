@@ -336,8 +336,8 @@ class GuardedUpgrader:
                 verified = await run_negotiation(secure_conn, session)
             if not verified and self._require_negotiation_check:
                 raise NegotiationError(NegotiationErrorKind.Absent, session)
-        except NegotiationError:
-            self.guard._count_negotiation("refused")
+        except NegotiationError as error:
+            self.guard._refused_negotiation(error)
             raise
         except Exception as error:
             # Not a refusal: the connection was lost or the peer stalled.
