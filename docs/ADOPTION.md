@@ -184,6 +184,27 @@ A conservative adoption sequence is:
    persistence, and an uncovered transport. [`tools/mitm`](../tools/mitm/README.md) shows
    the active-downgrade proof shape used by this repository.
 
+## Withdrawing a suite
+
+To stop using a suite, for example because it was broken:
+
+1. Remove it from the transport configuration and from the offer. This
+   node then neither proposes it nor accepts it.
+2. Give the guard a registry without the suite (`WithRegistry` in Go,
+   `with_registry` in Rust, the option `registry` in Python and
+   JavaScript) and set `on_unknown_suite` to `Refuse`. The guard then
+   refuses a session that still ran it, also on first contact and with a
+   verified binding.
+
+The setting in step 2 refuses more than the withdrawn suite: every suite
+that the registry does not have, and every session whose suite the
+transport cannot report. [The integration
+guide](integration-guide.md#4-policy-choices) lists such transports.
+
+Keep the pins. They record what ran and do not allow anything. The
+[specification](../spec/draft-v0.2.md#11-open-questions) (Q4) gives the
+reasons.
+
 ## File-backed pin persistence
 
 The Rust, Go, TypeScript, and Python cores use the same PICRPINS v1 binary

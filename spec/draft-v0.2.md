@@ -47,6 +47,12 @@ its own binding profile, aligns the pin rules and findings with
 `PinStore`, and corrects the store filling and cross-transport binding
 guidance.
 
+Revision note (December 2026, fourth review). The wire format is
+unchanged. One pin store rule changed: `restore` keeps a record whose
+`last_refreshed` is ahead of the clock (§7.5). §5 says what the check
+of a host's own offer reports, §7.4 warns about unsigned 64-bit
+values, and §11 decides Q1 to Q4. Q5 stays open.
+
 ## 1. Scope
 
 PICR defines an offer, a check on the selected suite, binding
@@ -201,7 +207,7 @@ describes the key exchange only, not symmetric strength. Level 0 means no PQ com
 post-quantum security categories. The level alone does not guarantee
 confidentiality of recorded traffic. `hybrid` is recorded for audit; it
 does not participate in `expected` or in any floor (see Q1 in §11 for
-why a same-level hybrid to PQ-only move is currently invisible).
+why a same-level hybrid to PQ-only move is not a finding).
 
 There is no rank policy or policy id. Offer order expresses preference
 and the initiator's order decides among mutually acceptable suites (§5).
@@ -343,16 +349,18 @@ Design choices, stated so they can be argued with:
   below a pin is flagged regardless of whose preference caused it.
 - **Unknown suites are skipped, not fatal.** `expected` requires the
   registry to know a suite before selecting it. A host MUST NOT offer
-  a suite its own registry does not know (the reference code checks
-  this with `SuiteRegistry::check_own_offer`). Given that rule the two
-  sides cannot disagree: a suite can only be selected if it is in
-  both offers, so both registries know it, and since the table is
-  shared they agree on its attributes. Suites only the other side
-  knows are never in both offers and never match. A host that breaks
-  the rule (its transport supports a suite its PICR registry has not
-  caught up with) will compute a different `expected` from its peer
-  and abort honest handshakes, so registry updates MUST ship no later
-  than the transport support they describe.
+  a suite its own registry does not know. The check of an offer before
+  it is sent (`check_own_offer` in the cores) reports the first suite
+  id, in offer order, that the registry does not know. That is a
+  mistake of the host, and none of the offer errors of §4. Given that
+  rule the two sides cannot disagree: a suite can only be selected if
+  it is in both offers, so both registries know it, and since the
+  table is shared they agree on its attributes. Suites only the other
+  side knows are never in both offers and never match. A host that
+  breaks the rule (its transport supports a suite its PICR registry
+  has not caught up with) will compute a different `expected` from its
+  peer and abort honest handshakes, so registry updates MUST ship no
+  later than the transport support they describe.
 - **Learned pins are not in `expected`.** The watermark a peer has
   learned about the other side is local state the other side never
   sees, so it cannot be part of a shared computation. `expected` and
@@ -756,15 +764,19 @@ reads as absent. `binding_expected` is true exactly when the live
 record has `binding` set.
 
 *Implementation note on time.* The four ports use unsigned 64-bit
-whole seconds. A day is 86,400 seconds. At `max(0, now − last_refreshed)
-≥ max_age` a pin is stale. This comparison uses elapsed time, so a
-deadline beyond the largest timestamp cannot wrap. A query leaves the
-record intact. For example, a record refreshed at 0 with `max_age = 10`
-is absent at 10 but visible to a later query at 9 if still stored.
-Hosts supply a consistent clock across calls and restarts (§7.6).
-A qualifying refresh takes the greater of the old and session times.
-The last qualifying call in serialized order supplies `last_suite`,
-even on a tie. A verified lower-level session can set the binding latch without
+whole seconds. A day is 86,400 seconds. Times in the vectors, and
+times, lengths and counts in the snapshot format, are unsigned 64-bit
+values too. In a language without that type, a value of 2^63 or more
+must not turn negative, for example in a check that a length fits the
+remaining input. At `max(0, now − last_refreshed) ≥ max_age` a pin is
+stale. This comparison uses elapsed time, so a deadline beyond the
+largest timestamp cannot wrap. A query leaves the record intact. For
+example, a record refreshed at 0 with `max_age = 10` is absent at 10
+but visible to a later query at 9 if still stored. Hosts supply a
+consistent clock across calls and restarts (§7.6). A qualifying
+refresh takes the greater of the old and session times. The last
+qualifying call in serialized order supplies `last_suite`, even on a
+tie. A verified lower-level session can set the binding latch without
 refreshing the time or suite.
 
 ### 7.5 Persistence
@@ -1133,24 +1145,55 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
 
 ## 11. Open questions
 
-From the v0.2 redesign note:
+The v0.2 redesign note left five questions. The fourth review decided
+the first four and kept the current rules. Research notes
+[019](../docs/research/019-pin-policy-choices.md) (Q1 to Q3) and
+[017](../docs/research/017-suite-retirement.md) (Q4) give the
+counterexamples and the experiments.
 
-- **Q1.** Should a move from hybrid to PQ only at the same level be a
-  finding? It is not a downgrade against a quantum attacker, but it
-  drops the classical safety net if the PQ scheme breaks. `hybrid`
-  is currently recorded for audit only and does not affect `expected`
-  or pins.
-- **Q2.** Should the binding be pinned only together with PQ evidence?
-  Currently any bound session sets `binding`, including one on a
-  classical suite; that is deliberate (it covers the stripped
-  extension case) but it means a level 0 record can carry a binding.
-- **Q3.** Is one global `max_age` right, or should it scale with how
-  often a peer is seen?
-- **Q4.** Should the registry carry a "deprecated" flag so a suite
-  can be retired without changing its level?
+- **Q1. A move from hybrid to PQ only at the same level is not a
+  finding.** It is no downgrade against a quantum attacker, but it
+  drops the classical safety net if the PQ scheme breaks. The store
+  cannot tell an attack from an honest change of path, and the
+  `last_suite` it would compare can be missing or forged on restore.
+  `SuiteChanged` records the move only when both sessions were at or
+  above the pin level, so a missing event proves nothing. A host that
+  requires a classical component checks the construction that ran at
+  every admission, also on first contact and for bound sessions. A
+  level cannot express that rule.
+- **Q2. Any verified binding on a known suite sets `binding`, also on
+  a classical one.** Otherwise a peer that runs only classical suites
+  loses the evidence that its offers were once bound, and a later
+  unbound session produces no `BindingLost`. The cost is that a level
+  0 record can carry a binding, so cheap identities can fill the store
+  with such records (§9). A verified binding of a narrow offer, such
+  as one that lists only Noise, says nothing about an earlier choice
+  between Noise and TLS. A host that needs that choice protected uses
+  a static pin or the negotiation check.
+- **Q3. One `max_age` per store.** A lifetime that grows with the
+  number or frequency of sessions gives a new pin little protection,
+  and fast retries could buy a long one. A long silence of an
+  important peer is what static pins are for. Changing `max_age`
+  reinterprets the stored times: shortening it can expire many pins at
+  once.
+- **Q4. The registry gets no "deprecated" flag.** A flag that changes
+  `expected` at one peer breaks the agreement of §3: with both offers
+  `[old, new]`, one table would pick `old` and the other `new`, and
+  honest verification fails. Withdrawing a suite is local policy:
+  remove it from the transport configuration and from the offer, and
+  refuse it at admission, also on first contact and for bound
+  sessions. Keep the pins. A pin records what ran, not a permission to
+  run it again.
+
+Still open:
+
 - **Q5.** How should PICR and binding profile versions be pinned?
   `Session` carries neither, so a peer forced to an older PICR
-  version is not detected (§9).
+  version is not detected (§9). Research note
+  [018](../docs/research/018-version-continuity.md) proposes one
+  verified mode per pin and a table of allowed successors. That needs
+  a binding profile that authenticates its mode, so it waits until a
+  second version exists.
 
 ## References
 

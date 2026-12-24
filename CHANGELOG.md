@@ -238,6 +238,11 @@
   learned pins and of the experimental Noise offer.
 - Research notes 017 to 020 cover suite retirement, version rollback, pin
   policy and Noise integration. They change no runtime behavior.
+- The specification decides four of its five open questions (§11) and says
+  what the check of a host's own offer reports. It warns ports without
+  unsigned 64-bit integers about large times. The profile of the negotiation
+  check now covers broken frames, proposals of another version and the time
+  limit. `docs/ADOPTION.md` says how to withdraw a suite.
 
 ## 0.2.0-alpha
 
