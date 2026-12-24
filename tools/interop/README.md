@@ -222,6 +222,56 @@ python3 tools/interop/round_trips.py --go-bin /tmp/picr-interop-go \
     --rust-bin impl/picr-libp2p-rs/target/debug/examples/interop
 ```
 
+## Browser check
+
+`browser/runner.mjs` runs the JavaScript guard in a real browser, not in
+Node. Headless Chromium dials a Go listener built from
+`impl/picr-libp2p-go`: once over WebTransport and once over WebSocket with
+Noise and the negotiation check required on both sides.
+
+The browser is launched with a fresh, empty profile that is deleted when
+the run ends; the profile and all other scratch files go to
+`PICR_TEST_DISK` (default: the system temp directory). Set
+`PLAYWRIGHT_BROWSERS_PATH` before `npm install` to keep the browser
+download there too. `CHROME_PATH` names a specific Chromium or Chrome
+binary; without it the script uses the browser that playwright installed.
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH=/path/to/browsers npm install
+PLAYWRIGHT_BROWSERS_PATH=/path/to/browsers npx playwright install chromium
+PICR_TEST_DISK=/path/to/scratch node runner.mjs
+```
+
+Six checks run:
+
+1. WebSocket plus Noise connects to the Go `Security(guard,
+   RequireNegotiationCheck())` listener.
+2. The negotiation check is counted verified on the browser side
+   (`negotiationVerified`, no `negotiationRefused`).
+3. A WebTransport dial to the Go `NewGater` listener connects under the
+   default policy. A browser cannot say which key exchange QUIC-TLS used,
+   so the session is unobservable.
+4. That unobservable session is logged honestly: `transportUnobserved` and
+   `suiteUnknown` are counted, and no learned pin is written.
+5. The same dial under `globalMinPqLevel: 1` is refused with
+   `BelowGlobalFloor`.
+6. The same dial under a static pin of 3 for the Go peer is refused with
+   `BelowStaticPin`, matching the learned-floor behaviour the other
+   harnesses assert against transports that do expose their suite.
+
+The browser bundle is built with esbuild from `browser/app.ts`, which is
+ordinary application code: `checkedEncrypters(guard, { encrypters: [noise()],
+requireNegotiationCheck: true })` for the WebSocket node and
+`guardedGater(guard)` for the WebTransport node. Neither `picr-js` nor
+`picr-libp2p-js` needs a Node-only module on this path; the bundle builds
+with no shims.
+
+One browser default had to be turned off. js-libp2p's browser connection
+gater refuses private addresses and insecure WebSockets unless the
+application's gater defines `denyDialMultiaddr`. The test dials loopback
+and `ws`, so `guardedGater` is given a delegate that allows the dial; the
+PICR judgement still runs afterwards for the encrypted session.
+
 ## How to run
 
 From the repository root:
