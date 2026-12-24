@@ -17,6 +17,7 @@ import type { SnapshotStamp } from "picr-js/persist";
 
 import { Guard, peerKey } from "./guard.ts";
 import type { GuardOptions, PinFileStatus } from "./guard.ts";
+import { consoleLogger } from "./log.ts";
 import type { GuardLogger } from "./log.ts";
 
 export { createPinFile } from "picr-js/persist";
@@ -85,9 +86,11 @@ class PinFileGuard extends Guard {
   // How many changes there were, and how many of them are in the file.
   #changes = 0;
   #saved = 0;
+  /** Whether a change that is not in the file yet waits for a second only. */
+  #urgent = false;
   #timer: NodeJS.Timeout | undefined;
-  /** Delay of the planned save, `Infinity` without one. */
-  #planned = Infinity;
+  /** When the planned save starts, `Infinity` without one. */
+  #due = Infinity;
   #saving: Promise<void> | null = null;
   #closed = false;
   #saveTime = 0;
@@ -97,7 +100,7 @@ class PinFileGuard extends Guard {
 
   constructor(policy: PinPolicy, options: GuardOptions) {
     super(policy, options);
-    this.#logger = options.logger ?? console;
+    this.#logger = options.logger ?? consoleLogger;
   }
 
   load(path: string): void {
@@ -124,33 +127,48 @@ class PinFileGuard extends Guard {
       return;
     }
     this.#changes += 1;
-    this.#plan(protection ? this.#saveDelay() : REFRESH_DELAY, protection);
+    this.#urgent ||= protection;
+    this.#plan();
   }
 
-  #saveDelay(): number {
-    return Math.min(Math.max(SAVE_DELAY, SAVE_SHARE * this.#saveTime), MAX_SAVE_DELAY);
-  }
-
-  // A plan with the same or a shorter delay stays, so that a busy node cannot
-  // postpone its save.
-  #plan(delay: number, keepProcessRunning: boolean): void {
-    if (this.#closed || delay >= this.#planned) {
+  // Starts the timer of the next save, if there is something to save. A save
+  // that runs calls this at its end. A planned save never moves back, so a busy
+  // node cannot postpone it.
+  #plan(): void {
+    if (
+      this.#changes === this.#saved || this.#saving !== null || this.#closed ||
+      this.#lastError instanceof PinSnapshotChangedError
+    ) {
+      return;
+    }
+    const failing = this.#lastError !== null;
+    let delay = REFRESH_DELAY;
+    if (this.#urgent) {
+      delay = Math.max(
+        failing ? RETRY_DELAY : SAVE_DELAY,
+        Math.min(SAVE_SHARE * this.#saveTime, MAX_SAVE_DELAY),
+      );
+    }
+    const due = performance.now() + delay;
+    if (due >= this.#due) {
       return;
     }
     this.#cancelPlan();
-    this.#planned = delay;
+    this.#due = due;
     this.#timer = setTimeout(() => {
       // A failure is logged and in the status.
       this.flush().catch(() => {});
     }, delay);
-    if (!keepProcessRunning) {
+    // Only new protection is worth a wait at the end of the process, and only
+    // while saves work.
+    if (!this.#urgent || failing) {
       this.#timer.unref();
     }
   }
 
   #cancelPlan(): void {
     clearTimeout(this.#timer);
-    this.#planned = Infinity;
+    this.#due = Infinity;
   }
 
   override async flush(): Promise<void> {
@@ -170,22 +188,26 @@ class PinFileGuard extends Guard {
       await this.#saving;
     } finally {
       this.#saving = null;
+      this.#plan();
     }
   }
 
   async #save(file: { path: string; stamp: SnapshotStamp }): Promise<void> {
     this.#cancelPlan();
     const changes = this.#changes;
+    this.#urgent = false;
     const started = performance.now();
     try {
       file.stamp = await savePins(file.path, this.exportPins(), file.stamp);
     } catch (error) {
-      if (this.#lastError === null) {
+      // The first failure of a series gets a line. A changed file gets one too,
+      // because it ends the automatic saves.
+      if (this.#lastError === null || error instanceof PinSnapshotChangedError) {
         this.#log("error", "picr: saving the pins failed", { path: file.path, error });
       }
       this.#failedSaves += 1;
       this.#lastError = error as Error;
-      this.#plan(RETRY_DELAY, false);
+      this.#urgent = true;
       throw error;
     } finally {
       this.#saveTime = performance.now() - started;

@@ -5,6 +5,8 @@ import test from "node:test";
 
 import * as persist from "../src/persist.ts";
 
+import "../test-support/time-limit.ts";
+
 const SPECIFIER = /\b(?:from\s*|import\s*\(?\s*)["']([^"']+)["']/g;
 
 /** Every package that `entry` and the files it imports name, type-only ones included. */

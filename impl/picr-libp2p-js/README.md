@@ -170,8 +170,8 @@ await guard.close();
 
 [Pin files](../../docs/design/pin-files.md) has all the rules and limits.
 
-The guard writes its log lines to `console`. To use another log, pass
-`{ logger }` with the functions `warn(message, fields)` and
+The guard writes each log line to the console as one line. To use another
+log, pass `{ logger }` with the functions `warn(message, fields)` and
 `error(message, fields)`.
 
 ### Other encrypters and mappers

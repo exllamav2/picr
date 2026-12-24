@@ -5,7 +5,7 @@ import fsModule, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import type { TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import { Guard } from "../src/index.ts";
 import type { GuardOptions } from "../src/index.ts";
 import { createPinFile, openGuard } from "../src/persist.ts";
 import { pid } from "../test-support/peer-ids.ts";
+import "../test-support/time-limit.ts";
 
 const WRITER = fileURLToPath(new URL("../test-support/pin-writer.ts", import.meta.url));
 const HYBRID = "/hybrid";
@@ -48,13 +49,30 @@ function recorder(): { lines: LogLine[]; logger: NonNullable<GuardOptions["logge
   };
 }
 
+// A guard goes on when its logger throws, so a test cannot fail inside one. The
+// lines of tests that expect none are checked after each test. Refused sessions
+// have their own tests.
+const stray = recorder();
+afterEach(() => {
+  const lines = stray.lines.splice(0).filter(({ message }) => message !== "picr: refused session");
+  assert.deepEqual(lines, [], "unexpected log lines");
+});
+
 function options(extra: GuardOptions = {}): GuardOptions {
   return {
     suiteMapper: (protocol) => protocol === HYBRID ? GROUP.X25519_MLKEM768 : GROUP.X25519,
     clock: () => NOW,
-    logger: { warn: assert.fail, error: assert.fail },
+    logger: stray.logger,
     ...extra,
   };
+}
+
+/** The lines about the pin file: level, message and the error code or name. */
+function fileLines(lines: LogLine[]): string[][] {
+  return lines.filter(({ message }) => message !== "picr: refused session").map(({ level, message, fields }) => {
+    const error = fields.error as NodeJS.ErrnoException | undefined;
+    return [level, message, ...error === undefined ? [] : [error.code ?? error.name]];
+  });
 }
 
 function open(file: string, extra: GuardOptions = {}): Promise<Guard> {
@@ -83,19 +101,35 @@ function pinsIn(file: string): Array<[string, Pin]> {
   return loadPins(file, defaultPinPolicy().capacity).pins;
 }
 
-/** Waits for work on the disk. Mocked timers do not matter here. */
+const realNow = performance.now.bind(performance);
+
+/**
+ * Stops the time. The returned call moves it: the timers, and the clock that
+ * tells the guard how long a save took. A save takes no time without a call.
+ */
+function stopTime(t: TestContext): (milliseconds: number) => void {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  return (milliseconds) => {
+    now += milliseconds;
+    t.mock.timers.tick(milliseconds);
+  };
+}
+
+/** Waits for work on the disk, in real time. */
 async function until(condition: () => boolean, what: string): Promise<void> {
-  const end = performance.now() + 5_000;
+  const end = realNow() + 10_000;
   while (!condition()) {
-    assert.ok(performance.now() < end, `timed out: ${what}`);
+    assert.ok(realNow() < end, `timed out: ${what}`);
     await setImmediate();
   }
 }
 
 /** Gives a save that must not happen the time to happen. */
 async function settle(): Promise<void> {
-  const end = performance.now() + 50;
-  while (performance.now() < end) {
+  const end = realNow() + 50;
+  while (realNow() < end) {
     await setImmediate();
   }
 }
@@ -179,7 +213,12 @@ test("a full disk stops neither the protection nor later saves", {
 
   const filler = path.join(dir, "filler");
   const handle = fs.openSync(filler, "w");
-  assert.throws(() => { for (;;) fs.writeSync(handle, Buffer.alloc(4096)); }, { code: "ENOSPC" });
+  // One MiB at most, so that a wrong PICR_SMALL_DIR does not fill a real disk.
+  assert.throws(() => {
+    for (let block = 0; block < 256; block++) {
+      fs.writeSync(handle, Buffer.alloc(4096));
+    }
+  }, { code: "ENOSPC" });
   fs.closeSync(handle);
   observe(guard, "b", HYBRID);
   await assert.rejects(guard.flush(), { code: "ENOSPC" });
@@ -190,7 +229,10 @@ test("a full disk stops neither the protection nor later saves", {
   fs.rmSync(filler);
   await guard.close();
   assert.equal(pinsIn(file).length, 2);
-  assert.deepEqual(lines.map(({ level }) => level), ["error", "warn"]);
+  assert.deepEqual(fileLines(lines), [
+    ["error", "picr: saving the pins failed", "ENOSPC"],
+    ["warn", "picr: saving the pins works again"],
+  ]);
 });
 
 test("open refuses every file that is not a complete pin file", async (t) => {
@@ -238,7 +280,7 @@ test("create never replaces anything", async (t) => {
 
 test("a second guard cannot undo the pins of the first", async (t) => {
   const file = await newPinFile(t);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = stopTime(t);
   const first = await open(file);
   const { lines, logger } = recorder();
   const second = await open(file, { logger });
@@ -253,7 +295,7 @@ test("a second guard cannot undo the pins of the first", async (t) => {
   assert.ok(lastError instanceof PinSnapshotChangedError);
   assert.equal(failedSaves, 1);
   observe(second, "c", HYBRID);
-  t.mock.timers.tick(3_600_000);
+  tick(3_600_000);
   await settle();
   assert.equal(second.pinFileStatus().unsaved, true);
   await assert.rejects(second.flush(), (error) => error === lastError);
@@ -273,7 +315,9 @@ test("pins survive a start with the clock in 1970", async (t) => {
   let now = 60n;
   const { lines, logger } = recorder();
   const second = await open(file, { clock: () => now, logger });
-  assert.deepEqual(lines.map(({ level, fields }) => [level, fields.pins]), [["warn", 1]]);
+  assert.deepEqual(lines.map(({ level, message, fields }) => [level, message, fields.pins]), [
+    ["warn", "picr: stored pins are ahead of the clock", 1],
+  ]);
   assert.equal(second.pinFileStatus().future, 1);
   assert.equal(observe(second, "a", CLASSICAL), Verdict.Refuse);
   observe(second, "b", HYBRID);
@@ -316,16 +360,16 @@ test("after parallel sessions, resets and flushes the file has the pins of the m
 
 test("a busy guard saves one second after the first change", async (t) => {
   const file = await newPinFile(t);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = stopTime(t);
   const guard = await open(file);
   for (let step = 0; step < 9; step++) {
     observe(guard, `peer-${step}`, HYBRID);
-    t.mock.timers.tick(111);
+    tick(111);
     await setImmediate();
   }
   await settle();
   assert.equal(guard.pinFileStatus().lastSaved, null, "after 999 ms");
-  t.mock.timers.tick(1);
+  tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save after 1000 ms");
   assert.equal(pinsIn(file).length, 9);
   await guard.close();
@@ -333,7 +377,7 @@ test("a busy guard saves one second after the first change", async (t) => {
 
 test("a newer time in a pin is saved within an hour, or with the next change", async (t) => {
   const file = await newPinFile(t);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = stopTime(t);
   let now = NOW;
   const guard = await open(file, { clock: () => now });
   observe(guard, "a", HYBRID);
@@ -342,17 +386,17 @@ test("a newer time in a pin is saved within an hour, or with the next change", a
   now += 5n;
   observe(guard, "a", HYBRID);
   assert.equal(guard.pinFileStatus().unsaved, true);
-  t.mock.timers.tick(3_599_999);
+  tick(3_599_999);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true);
-  t.mock.timers.tick(1);
+  tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save after an hour");
   assert.equal(pinsIn(file)[0]![1].lastRefreshed, now);
 
   now += 5n;
   observe(guard, "a", HYBRID);
   observe(guard, "b", HYBRID);
-  t.mock.timers.tick(1_000);
+  tick(1_000);
   await until(() => !guard.pinFileStatus().unsaved, "the save with the new pin");
   assert.deepEqual(pinsIn(file).map(([, pin]) => pin.lastRefreshed), [now, now]);
   await guard.close();
@@ -360,7 +404,7 @@ test("a newer time in a pin is saved within an hour, or with the next change", a
 
 test("another suite in a pin and a restored pin are changes", async (t) => {
   const file = await newPinFile(t);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = stopTime(t);
   let suite: number = GROUP.X25519_MLKEM768;
   const guard = await open(file, { suiteMapper: () => suite });
   assert.equal(guard.pinFileStatus().unsaved, false);
@@ -368,14 +412,14 @@ test("another suite in a pin and a restored pin are changes", async (t) => {
   await guard.flush();
   suite = GROUP.SECP256R1_MLKEM768;
   observe(guard, "a", HYBRID);
-  t.mock.timers.tick(1_000);
+  tick(1_000);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true, "waits like a newer time");
   await guard.flush();
   assert.equal(pinsIn(file)[0]![1].lastSuite, suite);
 
   assert.equal(guard.restorePin(pid("b"), { level: 3, binding: false, lastRefreshed: NOW }), true);
-  t.mock.timers.tick(1_000);
+  tick(1_000);
   await until(() => !guard.pinFileStatus().unsaved, "the save of the restored pin");
   assert.equal(pinsIn(file).length, 2);
   await guard.close();
@@ -420,33 +464,32 @@ test("removing an expired pin is a change, reporting it is none", async (t) => {
 
 test("a slow save makes the next one wait, for one minute at most", async (t) => {
   const file = await newPinFile(t);
+  const tick = stopTime(t);
   const { fsync } = fs;
-  let pause = 30;
+  // A save syncs the new file and the directory.
+  let pause = 15;
   mockFileMethod(t, "fsync", (file: number, done: (error: Error | null) => void) => {
-    const end = performance.now() + pause;
-    while (performance.now() < end) { /* a slow disk */ }
+    tick(pause);
     fsync(file, done);
   });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   const guard = await open(file);
   observe(guard, "a", HYBRID);
   await guard.flush();
 
   observe(guard, "b", HYBRID);
-  t.mock.timers.tick(2_900);
+  tick(2_999);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true, "100 times 30 ms are not over");
-  // This save takes more than 600 ms, because it also syncs the directory.
   pause = 310;
-  t.mock.timers.tick(57_100);
+  tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save after a slow save");
 
   pause = 0;
   observe(guard, "c", HYBRID);
-  t.mock.timers.tick(59_999);
+  tick(59_999);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true, "before the limit of one minute");
-  t.mock.timers.tick(1);
+  tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save after one minute");
   await guard.close();
 });
@@ -454,17 +497,17 @@ test("a slow save makes the next one wait, for one minute at most", async (t) =>
 test("a failed save is logged once and repeated every ten seconds until it works", async (t) => {
   const file = await newPinFile(t);
   const saved = fs.readFileSync(file);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = stopTime(t);
   const { lines, logger } = recorder();
   const guard = await open(file, { logger });
   const makeRoom = fillDisk(t);
   observe(guard, "a", HYBRID);
   await assert.rejects(guard.flush(), { code: "ENOSPC" });
   for (const failures of [2, 3]) {
-    t.mock.timers.tick(9_999);
+    tick(9_999);
     await settle();
     assert.equal(guard.pinFileStatus().failedSaves, failures - 1);
-    t.mock.timers.tick(1);
+    tick(1);
     await until(() => guard.pinFileStatus().failedSaves === failures, `failure ${failures}`);
     // The save is over when its promise is, one step after the count.
     await setImmediate();
@@ -475,13 +518,91 @@ test("a failed save is logged once and repeated every ten seconds until it works
   assert.equal(observe(guard, "a", CLASSICAL), Verdict.Refuse);
 
   makeRoom();
-  t.mock.timers.tick(10_000);
+  tick(10_000);
   await until(() => !guard.pinFileStatus().unsaved, "the save after the failures");
   assert.deepEqual([guard.pinFileStatus().lastError, guard.pinFileStatus().failedSaves], [null, 3]);
-  assert.deepEqual(lines.map(({ level, message }) => [level, message]), [
-    ["error", "picr: saving the pins failed"],
+  assert.deepEqual(fileLines(lines), [
+    ["error", "picr: saving the pins failed", "ENOSPC"],
     ["warn", "picr: saving the pins works again"],
   ]);
+  await guard.close();
+});
+
+test("a new pin does not bring the next try after a failure forward", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  const guard = await open(file, { logger: recorder().logger });
+  const makeRoom = fillDisk(t);
+  observe(guard, "a", HYBRID);
+  await assert.rejects(guard.flush(), { code: "ENOSPC" });
+  tick(5_000);
+  observe(guard, "b", HYBRID);
+  tick(4_999);
+  await settle();
+  assert.equal(guard.pinFileStatus().failedSaves, 1, "before ten seconds are over");
+  makeRoom();
+  tick(1);
+  await until(() => !guard.pinFileStatus().unsaved, "the second try");
+  assert.equal(pinsIn(file).length, 2);
+  await guard.close();
+});
+
+test("a file that another program changes after a failure gets a line too", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  const { lines, logger } = recorder();
+  const guard = await open(file, { logger });
+  const makeRoom = fillDisk(t);
+  observe(guard, "a", HYBRID);
+  await assert.rejects(guard.flush(), { code: "ENOSPC" });
+  makeRoom();
+  await savePins(file, [[pid("b"), { level: 3, binding: false, lastRefreshed: NOW, lastSuite: null }]]);
+  tick(10_000);
+  await until(() => guard.pinFileStatus().failedSaves === 2, "the second try");
+  // This line says that the automatic saves have ended.
+  const expected = [
+    ["error", "picr: saving the pins failed", "ENOSPC"],
+    ["error", "picr: saving the pins failed", "PinSnapshotChangedError"],
+  ];
+  assert.deepEqual(fileLines(lines), expected);
+  observe(guard, "c", HYBRID);
+  tick(3_600_000);
+  await settle();
+  assert.deepEqual(fileLines(lines), expected);
+  assert.equal(guard.pinFileStatus().failedSaves, 2);
+  assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("b")]);
+});
+
+test("a change during a save waits after it as long as that save says", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  const { fsync } = fs;
+  let started = false;
+  let goOn = () => {};
+  const gate = new Promise<void>((resolve) => { goOn = resolve; });
+  mockFileMethod(t, "fsync", (file: number, done: (error: Error | null) => void) => {
+    started = true;
+    void gate.then(() => fsync(file, done));
+  });
+  let now = NOW;
+  const guard = await open(file, { clock: () => now });
+  observe(guard, "a", HYBRID);
+  tick(1_000);
+  await until(() => started, "the start of the save");
+  // A newer time after the new pin must not make the new pin wait an hour.
+  observe(guard, "b", HYBRID);
+  now += 5n;
+  observe(guard, "a", HYBRID);
+  tick(400);
+  goOn();
+  await until(() => guard.pinFileStatus().lastSaved !== null, "the end of the save");
+  tick(39_999);
+  await settle();
+  assert.equal(guard.pinFileStatus().unsaved, true, "100 times 400 ms are not over");
+  assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("a")]);
+  tick(1);
+  await until(() => !guard.pinFileStatus().unsaved, "the save of the change");
+  assert.equal(pinsIn(file).length, 2);
   await guard.close();
 });
 
@@ -533,11 +654,11 @@ test("a key that is not a peer ID in base58 is an error", async (t) => {
 
 test("a closed guard still protects and saves only when asked", async (t) => {
   const file = await newPinFile(t);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = stopTime(t);
   const guard = await open(file);
   await guard.close();
   observe(guard, "a", HYBRID);
-  t.mock.timers.tick(3_600_000);
+  tick(3_600_000);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true);
   assert.equal(observe(guard, "a", CLASSICAL), Verdict.Refuse);
@@ -550,6 +671,14 @@ test("a process that ends without close still saves its last pin", async (t) => 
   const { status, stderr } = spawnSync(process.execPath, [WRITER, "once", file], { encoding: "utf8", timeout: 20_000 });
   assert.equal(status, 0, stderr);
   assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("once")]);
+});
+
+test("saves that fail do not keep the process running", async (t) => {
+  const file = await newPinFile(t);
+  const { status, stderr } = spawnSync(process.execPath, [WRITER, "failing", file], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(status, 0, stderr);
+  assert.match(stderr, /picr: saving the pins failed/);
+  assert.equal(fs.existsSync(file), false);
 });
 
 test("a newer time in a pin does not keep the process running", async (t) => {
