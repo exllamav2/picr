@@ -5,6 +5,7 @@ import {
   Action,
   InvalidActionError,
   PinStore,
+  Session,
   SuiteRegistry,
   Verdict,
   classicalSuiteInfo,
@@ -13,7 +14,7 @@ import {
   hybridSuiteInfo,
   reportOnly,
 } from "../src/index.ts";
-import type { PinPolicy, Session } from "../src/index.ts";
+import type { PinPolicy } from "../src/index.ts";
 
 const CLASSICAL = 0x001d;
 const HYBRID3 = 0x11ec;
@@ -23,15 +24,6 @@ function registry(): SuiteRegistry {
     { id: CLASSICAL, info: classicalSuiteInfo() },
     { id: HYBRID3, info: hybridSuiteInfo(3) },
   ]);
-}
-
-function session(time: bigint, suite: number): Session {
-  return {
-    time,
-    identityAuthenticated: true,
-    suite,
-    bindingVerified: false,
-  };
 }
 
 test("policy without onWeakened is rejected", () => {
@@ -69,8 +61,8 @@ test("weakened session is refused by enforce and logged by reportOnly", () => {
   const reg = registry();
 
   const enforcing = new PinStore(enforce());
-  enforcing.observe("peer", session(0n, HYBRID3), reg);
-  const refused = enforcing.observe("peer", session(1n, CLASSICAL), reg);
+  enforcing.observe("peer", Session.unbound(0n, HYBRID3), reg);
+  const refused = enforcing.observe("peer", Session.unbound(1n, CLASSICAL), reg);
   assert.equal(refused.verdict, Verdict.Refuse);
   assert.ok(refused.events.some((event) =>
     event.kind.kind === "Finding" &&
@@ -79,8 +71,8 @@ test("weakened session is refused by enforce and logged by reportOnly", () => {
   ));
 
   const measuring = new PinStore(reportOnly());
-  measuring.observe("peer", session(0n, HYBRID3), reg);
-  const logged = measuring.observe("peer", session(1n, CLASSICAL), reg);
+  measuring.observe("peer", Session.unbound(0n, HYBRID3), reg);
+  const logged = measuring.observe("peer", Session.unbound(1n, CLASSICAL), reg);
   assert.equal(logged.verdict, Verdict.Accept);
   assert.ok(logged.events.some((event) =>
     event.kind.kind === "Finding" &&

@@ -10,6 +10,7 @@ import {
   PinStore,
   RegistryDuplicateSuiteError,
   RegistryLevelAboveMaxError,
+  Session,
   StaticPinAboveMaxError,
   SuiteRegistry,
   UnknownSuiteError,
@@ -26,7 +27,7 @@ import {
   validateOffer,
   validatePinPolicy,
 } from "../src/index.ts";
-import type { Offer, Pin, PinPolicy, Session } from "../src/index.ts";
+import type { Offer, Pin, PinPolicy } from "../src/index.ts";
 import { bytesToHex, jsonDeepEqual, parseJsonExact } from "../src/json_replay.ts";
 
 const CLASSICAL = 0x001d;
@@ -71,19 +72,13 @@ test("offer integer fields reject non integers, booleans, and range overflows", 
 test("unsigned integer domains reject negative zero", () => {
   const reg = registry();
   const store = new PinStore(validPolicy());
-  const valid: Session = {
-    time: 0n,
-    identityAuthenticated: true,
-    suite: HYBRID,
-    bindingVerified: true,
-  };
   assert.throws(() => validateOffer(newOffer(-0, [CLASSICAL])), RangeError);
   assert.throws(() => validateOffer(newOffer(0, [-0])), RangeError);
   assert.throws(
     () => validateOffer({ picrVersion: -0, minPqLevel: 0, suites: [CLASSICAL] }),
     RangeError,
   );
-  assert.throws(() => store.observe("peer", { ...valid, suite: -0 }, reg), RangeError);
+  assert.throws(() => Session.unbound(0n, -0), RangeError);
   assert.throws(() => store.setStaticPin("peer", -0), RangeError);
   assert.throws(() => store.restore("peer", { level: -0, binding: true, lastRefreshed: 0n }), RangeError);
   assert.throws(() => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: -0 }), RangeError);
@@ -208,36 +203,25 @@ test("pin store copies policy and validates static pins", () => {
 });
 
 test("session and restore inputs are strictly validated", () => {
-  const reg = registry();
+  const badTimes: unknown[] = [1, 1.5, "1", null, undefined, true, false];
+  for (const bad of badTimes) {
+    assert.throws(() => Session.unbound(bad as bigint, HYBRID), TypeError);
+    assert.throws(() => Session.unobservable(bad as bigint), TypeError);
+  }
+  const badSuites: unknown[] = [1.5, "1", 1n, undefined, true, false];
+  for (const bad of badSuites) {
+    assert.throws(() => Session.unbound(0n, bad as number), TypeError);
+  }
+  for (const bad of [-1n, 1n << 64n]) {
+    assert.throws(() => Session.unbound(bad, HYBRID), RangeError);
+    assert.throws(() => Session.unobservable(bad), RangeError);
+  }
+  for (const bad of [-1, 0x10000]) {
+    assert.throws(() => Session.unbound(0n, bad), RangeError);
+  }
+  assert.equal(Session.unbound((1n << 64n) - 1n, 0xffff).suite, 0xffff);
+
   const store = new PinStore(validPolicy());
-  const valid: Session = {
-    time: 0n,
-    identityAuthenticated: true,
-    suite: HYBRID,
-    bindingVerified: true,
-  };
-  store.observe("peer", valid, reg);
-
-  const badIntegers: unknown[] = [1.5, "1", null, true, false];
-  for (const bad of badIntegers) {
-    assert.throws(() => store.observe("peer", { ...valid, time: bad as bigint }, reg), TypeError);
-  }
-  for (const bad of [1.5, "1", true, false]) {
-    assert.throws(() => store.observe("peer", { ...valid, suite: bad as number }, reg), TypeError);
-  }
-  assert.throws(() => store.observe("peer", { ...valid, time: 1 as unknown as bigint }, reg), TypeError);
-  assert.throws(() => store.observe("peer", { ...valid, time: -1n }, reg), RangeError);
-  assert.throws(() => store.observe("peer", { ...valid, identityAuthenticated: 1 as unknown as boolean }, reg), TypeError);
-  assert.throws(() => store.observe("peer", { ...valid, bindingVerified: 0 as unknown as boolean }, reg), TypeError);
-  assert.throws(() => store.observe("peer", { ...valid, suite: 0x10000 }, reg), RangeError);
-
-  for (const bad of [null, 0, "false"]) {
-    assert.throws(() => store.observe("peer", { ...valid, unobservable: bad as unknown as boolean }, reg), TypeError);
-  }
-  let reads = 0;
-  store.observe("peer", { ...valid, get unobservable() { return ++reads > 1; } }, reg);
-  assert.equal(reads, 1);
-
   const validPin: Pin = { level: 1, binding: true, lastRefreshed: 0n };
   assert.equal(store.restore("restored", validPin), true);
   assert.equal(store.restore("bad-semantic", { level: 6, binding: true, lastRefreshed: 0n }), false);

@@ -1,4 +1,5 @@
 import { copyPolicy } from "./inputs.ts";
+import { Session } from "./session.ts";
 import { MAX_PQ_LEVEL, SuiteRegistry } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
 import {
@@ -144,37 +145,6 @@ function checkedPolicy(input: PinPolicy): PinPolicy {
 
 export function validatePinPolicy(policy: PinPolicy): void {
   checkedPolicy(policy);
-}
-
-export interface Session {
-  time: Time;
-  identityAuthenticated: boolean;
-  suite: SuiteId | null;
-  bindingVerified: boolean;
-  /**
-   * The transport cannot report what ran for this session (for example a
-   * TLS stack that hides the negotiated group on inbound sessions). Absent
-   * means false. An unobservable session must carry `suite: null` and
-   * `bindingVerified: false`. It is counted as level 0 for global floors and
-   * static pins, but it never reads or writes the peer's learned record.
-   */
-  unobservable?: boolean;
-}
-
-function validateSession(session: Session): void {
-  requireObject("session", session);
-  requireU64("session.time", session.time);
-  requireBool("session.identityAuthenticated", session.identityAuthenticated);
-  if (session.suite !== null) {
-    requireU16("session.suite", session.suite);
-  }
-  requireBool("session.bindingVerified", session.bindingVerified);
-  if (session.unobservable !== undefined) {
-    requireBool("session.unobservable", session.unobservable);
-    if (session.unobservable && (session.suite !== null || session.bindingVerified)) {
-      throw new TypeError("unobservable session must have a null suite and no binding claim");
-    }
-  }
 }
 
 export type Finding =
@@ -325,36 +295,52 @@ export class PinStore {
     this.#staticPins.delete(peer);
   }
 
+  /**
+   * Process one completed handshake before any application data. The transport
+   * must have authenticated `peer`. The caller handles the events and closes
+   * the connection on `Verdict.Refuse`.
+   */
   observe(peer: string, session: Session, registry: SuiteRegistry): Outcome {
+    return this.#observe(peer, session, registry, true);
+  }
+
+  /**
+   * Process one completed handshake whose peer was not authenticated. `peer` is
+   * only a label for the events. The global floor and `onUnknownSuite` apply,
+   * and no state of any peer is read or written.
+   */
+  observeUnauthenticated(peer: string, session: Session, registry: SuiteRegistry): Outcome {
+    return this.#observe(peer, session, registry, false);
+  }
+
+  #observe(peer: string, session: Session, registry: SuiteRegistry, authenticated: boolean): Outcome {
     requirePeer(peer);
-    requireObject("session", session);
-    // Snapshot the caller's session fields once so a getter cannot give
-    // validateSession and the audit events different values.
-    const { time, identityAuthenticated, suite, bindingVerified, unobservable = false } = session;
-    const snapshot: Session = { time, identityAuthenticated, suite, bindingVerified, unobservable };
-    validateSession(snapshot);
+    if (!(session instanceof Session)) {
+      throw new TypeError("session must come from Session.bound, Session.unbound or Session.unobservable");
+    }
     requireRegistry(registry);
-    const now = snapshot.time;
+    const now = session.time;
     const out: Outcome = { verdict: Verdict.Accept, events: [] };
-    const known = snapshot.suite === null ? undefined : registry.pqLevel(snapshot.suite);
+    const known = session.suite === null ? undefined : registry.pqLevel(session.suite);
     const level = known ?? 0;
-    const bound = snapshot.bindingVerified && known !== undefined;
+    // The proof can come from a registry that knows more suites than this one.
+    const bound = session.bindingVerified && known !== undefined;
 
     if (known === undefined) {
-      flag(out, peer, snapshot, { kind: "SuiteUnknown" }, this.#policy.onUnknownSuite);
+      flag(out, peer, session, { kind: "SuiteUnknown" }, this.#policy.onUnknownSuite);
     }
     const floor = this.#policy.globalMinPqLevel;
     if (level < floor) {
-      flag(out, peer, snapshot, { kind: "BelowGlobalFloor", floor, actual: level }, Action.Refuse);
+      flag(out, peer, session, { kind: "BelowGlobalFloor", floor, actual: level }, Action.Refuse);
     }
-    if (!snapshot.identityAuthenticated) {
-      out.events.push(sessionEvent(peer, snapshot, { kind: "Unauthenticated" }));
+    if (!authenticated) {
+      out.events.push(sessionEvent(peer, session, { kind: "Unauthenticated" }));
       return out;
     }
 
     const staticPin = this.#staticPins.get(peer);
     if (staticPin !== undefined && level < staticPin) {
-      flag(out, peer, snapshot, { kind: "BelowStaticPin", pinned: staticPin, actual: level }, Action.Refuse);
+      flag(out, peer, session, { kind: "BelowStaticPin", pinned: staticPin, actual: level }, Action.Refuse);
     }
 
     // A session the transport cannot observe carries no evidence about this
@@ -363,8 +349,8 @@ export class PinStore {
     // session cannot waive. But nothing was measured, so the learned record
     // is neither read nor written: no weaken or binding-lost finding, no
     // refresh, and no lazy expiry.
-    if (snapshot.unobservable === true) {
-      out.events.push(sessionEvent(peer, snapshot, { kind: "TransportUnobserved" }));
+    if (session.isUnobservable) {
+      out.events.push(sessionEvent(peer, session, { kind: "TransportUnobserved" }));
       return out;
     }
 
@@ -373,31 +359,31 @@ export class PinStore {
     const stale = record !== undefined && isStale(this.#policy, record, now);
     if (record !== undefined) {
       if (stale) {
-        out.events.push(sessionEvent(peer, snapshot, {
+        out.events.push(sessionEvent(peer, session, {
           kind: "Expired",
           level: record.level,
           binding: record.binding,
         }));
         if (!bound && level < record.level) {
-          flag(out, peer, snapshot, {
+          flag(out, peer, session, {
             kind: "PostExpiryBelowPrior",
             prior: record.level,
             actual: level,
           }, Action.Log);
         }
         if (record.binding && !bound) {
-          flag(out, peer, snapshot, { kind: "PostExpiryBindingLost" }, Action.Log);
+          flag(out, peer, session, { kind: "PostExpiryBindingLost" }, Action.Log);
         }
       } else {
         if (!bound && level < record.level) {
-          flag(out, peer, snapshot, {
+          flag(out, peer, session, {
             kind: "SuiteWeakened",
             pinned: record.level,
             actual: level,
           }, this.#policy.onWeakened);
         }
         if (record.binding && !bound) {
-          flag(out, peer, snapshot, { kind: "BindingLost" }, this.#policy.onBindingLost);
+          flag(out, peer, session, { kind: "BindingLost" }, this.#policy.onBindingLost);
         }
       }
     }
@@ -406,7 +392,7 @@ export class PinStore {
       if (stale) {
         this.#pins.delete(peer);
       }
-      this.#learn(peer, snapshot, level, bound, out);
+      this.#learn(peer, session, level, bound, out);
     }
     return out;
   }
