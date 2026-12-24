@@ -51,6 +51,18 @@
 
 ### libp2p guard prototypes
 
+- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
+  file once, `OpenGuard` loads it at every start, and the guard saves every
+  change by itself. Until now a restart lost all protection unless the host
+  exported the pins. A missing or damaged file is an error, a file that
+  another program changed is never overwritten, and saving does not hold up
+  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Go guard writes one warning when it refuses a session or a negotiation
+  check, with the peer, the reason and what helps, at most one line per peer in
+  10 minutes. Before, a refusal was only visible as a failed connection and in
+  the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- `GuardStats` in Go counts sessions of new peers that got no pin because the
+  store was full (`StoreFull`).
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of

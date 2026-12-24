@@ -3,6 +3,7 @@ package picrlibp2p
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,6 +92,8 @@ type TransportAuditEvent struct {
 // one session can increase several fields. TransportUnobserved counts
 // sessions whose transport could not report a suite, whether they were
 // accepted or refused; such a session never touches the learned record.
+// StoreFull counts sessions that would have pinned a new peer, but the store had
+// no room. The next weaker session of such a peer is not noticed.
 //
 // The Negotiation fields count the results of the negotiation check of
 // spec/bp-c-libp2p.md. A refused check is not in Refused, because the pin store
@@ -109,6 +112,7 @@ type GuardStats struct {
 	PostExpiryBelowPrior  uint64
 	PostExpiryBindingLost uint64
 	TransportUnobserved   uint64
+	StoreFull             uint64
 	NegotiationVerified   uint64
 	NegotiationAbsent     uint64
 	NegotiationRefused    uint64
@@ -136,6 +140,13 @@ type Guard struct {
 	droppedTransportEvents atomic.Uint64
 
 	stats GuardStats
+
+	// logger is nil for slog.Default().
+	logger   *slog.Logger
+	refusals refusalLog
+
+	// file is nil without a pin file. It is set before the guard is shared.
+	file *pinFile
 }
 
 // GuardOption configures a Guard at construction time.
@@ -187,10 +198,9 @@ func WithQUICSuiteMapper(mapper QUICSuiteMapper) GuardOption {
 	}
 }
 
-// WithClock uses a custom clock. The clock must not move backwards,
-// including across restarts when pins are persisted. Calls through one
-// guard are serialized by the guard mutex. It must not call back into
-// the guard.
+// WithClock uses a custom clock. The clock should not move backwards while
+// the guard runs. Calls through one guard are serialized by the guard mutex. It
+// must not call back into the guard.
 func WithClock(clock func() picr.Time) GuardOption {
 	return func(guard *Guard) error {
 		if clock == nil {
@@ -231,6 +241,7 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		clock:           monotonicSystemClock(),
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
+		refusals:        refusalLog{lines: make(map[peer.ID]time.Time)},
 	}
 	for _, option := range options {
 		if option == nil {
@@ -291,7 +302,8 @@ func (g *Guard) SetStaticPin(peerID peer.ID, level uint8) error {
 // Reset forgets everything learned about this peer. Static pins are
 // operator configuration and are left alone. The boolean is false when
 // there was no record. A reset event is subject to the same bounded audit
-// queue behavior as session events.
+// queue behavior as session events. With a pin file the reset is saved like any
+// other change, or at once by Flush.
 func (g *Guard) Reset(peerID peer.ID) (picr.AuditEvent[peer.ID], bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -299,12 +311,16 @@ func (g *Guard) Reset(peerID peer.ID) (picr.AuditEvent[peer.ID], bool) {
 	event, ok := g.store.Reset(peerID, now)
 	if ok {
 		g.enqueueLocked([]picr.AuditEvent[peer.ID]{event})
+		g.pinsChangedLocked(true)
 	}
+	// The next refusal of this peer is news.
+	delete(g.refusals.lines, peerID)
 	return event, ok
 }
 
-// ExportPins returns a copy of all records for persistence across
-// restarts. It can include stale records not yet removed by lazy expiry.
+// ExportPins returns a copy of all records, for a host that keeps them in its
+// own storage. OpenGuard does it with a file. The copy can include stale records
+// not yet removed by lazy expiry.
 func (g *Guard) ExportPins() map[peer.ID]picr.Pin {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -316,7 +332,11 @@ func (g *Guard) ExportPins() map[peer.ID]picr.Pin {
 func (g *Guard) RestorePin(peerID peer.ID, pin picr.Pin) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.store.Restore(peerID, pin)
+	if !g.store.Restore(peerID, pin) {
+		return false
+	}
+	g.pinsChangedLocked(true)
+	return true
 }
 
 // Events returns the bounded audit event channel. Events are in store
@@ -412,6 +432,8 @@ func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
 			}
 		case picr.TransportUnobserved:
 			s.TransportUnobserved++
+		case picr.StoreFull:
+			s.StoreFull++
 		}
 	}
 }
@@ -441,10 +463,28 @@ func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
 	suite, known := g.quicMapper(conn)
 	// QUIC-family connections always negotiate a TLS group, so a mapper that
 	// reports none cannot tell which group ran.
-	return g.observeSession(conn.RemotePeer(), "", suitePointer(suite, known), !known, false, false)
+	return g.observeSession(conn.RemotePeer(), transportName(conn), suitePointer(suite, known), !known, false, false)
+}
+
+// transportName stands for the security protocol in the log line about a
+// connection that has none.
+func transportName(conn network.Conn) protocol.ID {
+	if name := conn.ConnState().Transport; name != "" {
+		return protocol.ID(name)
+	}
+	return "native"
 }
 
 func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
+	outcome := g.judgeSession(peerID, protocolID, suite, unobservable, bindingVerified, bindingAbsent)
+	if outcome.Verdict == picr.VerdictRefuse {
+		reason, advice := describeRefusal(outcome.Events)
+		g.logRefusal(refusedSession, peerID, protocolID, reason, advice)
+	}
+	return outcome
+}
+
+func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
@@ -456,7 +496,9 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *pi
 		// The other transports carry no PICR offer, so they pass false.
 		BindingVerified: bindingVerified,
 	}
+	before, _ := g.store.Pin(peerID, session.Time)
 	outcome := g.store.Observe(peerID, session, g.registry)
+	g.noteOutcomeLocked(peerID, before, outcome, session.Time)
 	if bindingAbsent {
 		g.enqueueTransportAuditLocked(TransportAuditEvent{
 			Peer:            peerID,
@@ -480,14 +522,22 @@ func (g *Guard) recordNegotiation(peerID peer.ID, protocolID protocol.ID, verifi
 	if err != nil && !errors.As(err, &refused) {
 		return
 	}
+	if refused != nil {
+		// This runs after the unlock below.
+		advice := adviceNegotiation
+		if refused.Kind == NegotiationAbsent {
+			advice = adviceCheckAbsent
+		}
+		defer g.logRefusal(refusedNegotiation, peerID, protocolID, refused.reason(), advice)
+	}
 	event := TransportAuditEvent{Peer: peerID, Protocol: protocolID}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
 	case refused != nil:
 		g.stats.NegotiationRefused++
-		reason := *refused
-		event.Kind, event.Negotiation = TransportAuditNegotiationRefused, &reason
+		copied := *refused
+		event.Kind, event.Negotiation = TransportAuditNegotiationRefused, &copied
 	case verified:
 		g.stats.NegotiationVerified++
 		return

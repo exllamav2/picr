@@ -200,6 +200,48 @@ func newGuardedHost() (host.Host, *picrlibp2p.Guard, error) {
 }
 ```
 
+### Keep the pins in a file
+
+`NewGuard` forgets its pins when the process ends, and then the next weak
+session of every peer looks like a first contact. A node with a lasting
+identity should use a pin file instead:
+
+```go
+// Once, in the step that creates the identity key of the node:
+if err := picrlibp2p.CreatePinFile(path); err != nil {
+	return err
+}
+
+// At every start, before the host listens or dials:
+guard, err := picrlibp2p.OpenGuard(path, picr.DefaultPinPolicy())
+if err != nil {
+	return err // do not go on with an empty guard
+}
+defer guard.Close()
+```
+
+The guard then saves by itself: a new or stronger pin and a reset after about
+a second, a pin that only got newer within an hour. `OpenGuard` fails when the
+file is missing or damaged. `guard.PinFileStatus()` says how many pins there
+are, how many fit, and whether the last save worked. Only one process may use
+the file at a time. [Pin files](../../docs/design/pin-files.md) has all rules
+and limits.
+
+### Refused sessions in the log
+
+The guard writes one warning when it refuses a session, without any setup:
+
+```text
+WARN picr: refused session peer=12D3KooW… protocol=/noise reason="level 0 is below the learned pin 3" advice="if the peer changed on purpose, call Reset(peer)" left_out=0
+```
+
+A peer gets at most one line in 10 minutes, and at most 100 peers get one in
+that time. `left_out` counts the refusals without a line. The lines go to
+`slog.Default()` or to the logger of `WithLogger`. The audit events and
+counters below have every refusal.
+
+### Before a dial
+
 Before dialing, query the same guard with the destination `peer.ID`:
 
 ```go
@@ -213,8 +255,8 @@ if guard.BindingExpected(peerID) {
 ```
 
 The guard also exposes `RequiredPQLevel`, `Pin`, `SetStaticPin`, `Reset`,
-`ExportPins`, and `RestorePin`. Pins are process-local unless the host
-persists the exported values and restores them later.
+`ExportPins`, and `RestorePin`. The last two are for hosts that keep the pins
+in their own storage.
 
 Pin-store audit events are available from `guard.Events()`. A nonblocking
 snapshot can be taken with `guard.DrainEvents()`. Both consume the same
@@ -242,7 +284,9 @@ uses the same `WithAuditCapacity` capacity and newest-events drop rule, and
 must consume both audit streams.
 
 `guard.Stats()` returns a `GuardStats` copy with `Accepted` and `Refused`
-session counts and one counter per finding kind, plus `TransportUnobserved`.
+session counts and one counter per finding kind, plus `TransportUnobserved`
+and `StoreFull`. The last one counts sessions of new peers that got no pin
+because the store had no room.
 The copy is taken under the guard mutex, so its fields describe the same
 sessions. Finding counters count finding events, so one session can increase
 several fields. Counting never changes a verdict, and stats are kept even
@@ -521,15 +565,16 @@ negotiated.
 
 ### Persistence and time
 
-Pins and audit events are in memory. `ExportPins` and `RestorePin` are
-only data movement helpers; the host chooses the format and storage.
-For the core snapshot helpers, convert `peer.ID` to canonical text
-with `id.String()`, and use `peer.Decode` on restore. A raw
-`string(id)` contains binary data that may be invalid UTF-8.
+Audit events and counters are in memory only. Pins are too, unless the guard
+was opened with a [pin file](#keep-the-pins-in-a-file). A host with its own
+storage can move them with `ExportPins` and `RestorePin`. Use `id.String()` as
+the key there and `peer.Decode` on restore. A raw `string(id)` contains binary
+data that may be invalid UTF-8.
 Anyone who can write that storage can lower pins. The default clock clamps
 backward movement within this process, but it cannot prove monotonic time
-across restarts. A host that persists pins must provide a clock meeting
-spec section 7.6. When two handshakes overlap, their store order is the
+across restarts. A restart with a clock that is behind loses no pin. A clock
+that jumps ahead can expire pins, see spec section 7.6.
+When two handshakes overlap, their store order is the
 order in which they acquire the guard mutex. There is no global wire order
 for concurrent upgrades in go-libp2p.
 

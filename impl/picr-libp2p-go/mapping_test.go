@@ -51,6 +51,10 @@ type fakeNetConn struct {
 	remote peer.ID
 }
 
+func (c *fakeNetConn) ConnState() network.ConnectionState {
+	return network.ConnectionState{Transport: "quic-v1"}
+}
+
 func (c *fakeNetConn) RemotePeer() peer.ID {
 	return c.remote
 }

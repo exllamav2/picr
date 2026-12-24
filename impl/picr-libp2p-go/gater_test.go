@@ -328,6 +328,8 @@ type fakeUpgradedConn struct {
 // As never yields a *quic.Conn, so the gater cannot find a quic-go connection.
 func (c *fakeUpgradedConn) As(any) bool { return false }
 
+func (c *fakeUpgradedConn) ConnState() network.ConnectionState { return network.ConnectionState{} }
+
 func (c *fakeUpgradedConn) RemoteMultiaddr() ma.Multiaddr { return c.remote }
 
 func (c *fakeUpgradedConn) RemotePeer() peer.ID { return "fake-quic-peer" }
