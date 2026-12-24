@@ -101,7 +101,8 @@ func main() {
 guarded security upgrades for `SwarmBuilder`; see its
 [README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
 `quic_transport` wrapper, shown below: a `with_quic()` node without it
-is unguarded.
+is unguarded. Many programs set up Noise only. The guard learns nothing from
+Noise, so add TLS, as the program below does.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
