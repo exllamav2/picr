@@ -1,5 +1,7 @@
 package picr
 
+import "slices"
+
 // SuiteID is an opaque suite identifier. It is an alias for uint16,
 // matching the Rust type alias. Per threat T5 a suite id commits to its
 // parameter sizes, so two strengths never share an id.
@@ -101,6 +103,25 @@ func (r *SuiteRegistry) CheckOwnOffer(suites []SuiteID) error {
 	return nil
 }
 
+// Without returns this table without the given suites, for a host that
+// withdraws them. Take them out of the offer as well: CheckOwnOffer
+// rejects them from then on. A suite that this registry does not have is
+// an *UnknownSuiteError, because a wrong id would leave the suite in use.
+func (r *SuiteRegistry) Without(suites []SuiteID) (*SuiteRegistry, error) {
+	if err := r.CheckOwnOffer(suites); err != nil {
+		return nil, err
+	}
+	rest := &SuiteRegistry{}
+	if r != nil {
+		for _, entry := range r.suites {
+			if !slices.Contains(suites, entry.ID) {
+				rest.suites = append(rest.suites, entry)
+			}
+		}
+	}
+	return rest, nil
+}
+
 // Codepoints from the IANA TLS Supported Groups registry. PICR v0.2
 // reuses that registry instead of inventing one.
 const (
@@ -125,7 +146,8 @@ const (
 
 // StandardRegistryVersion is the version of StandardRegistry. It is
 // bumped whenever an entry is added. Entries are never changed or
-// removed.
+// removed. A host withdraws a suite in its own configuration (Without),
+// not here (spec v0.2 section 11 Q4).
 const StandardRegistryVersion uint16 = 2
 
 // StandardRegistry returns the standard table: every assigned TLS group

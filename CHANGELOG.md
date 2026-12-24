@@ -67,6 +67,11 @@
   authenticated peers, and `ObserveUnauthenticated` for the rest.
   [The design note](docs/design/typed-evidence.md#go) lists the old and the
   new calls.
+- A registry can leave out suites that a host withdraws: `without` in Rust,
+  TypeScript and Python, and `Without` in Go. A suite that the registry does
+  not have is an error (`UnknownSuite`, a new variant of the Rust
+  `RegistryError`). [The adoption
+  guide](docs/ADOPTION.md#withdrawing-a-suite) has the steps.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 

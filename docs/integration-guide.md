@@ -292,7 +292,9 @@ peer, time, suite, or evidence detail needed for incident response.
   `SuiteRegistry::standard_with`, and only for private use codepoints
   in `group::PRIVATE_USE_START` to `group::PRIVATE_USE_END` or for
   newly assigned public groups. Private use ids are never used between
-  organisations.
+  organisations. To stop using a suite, take it out with
+  `SuiteRegistry::without`; see [Withdrawing a
+  suite](ADOPTION.md#withdrawing-a-suite).
 - Run `check_own_offer(&suites)` at startup against the exact list you
   will advertise. A host MUST NOT offer a suite its own registry does
   not know (spec §5): the skip rule in `expected` only works when both

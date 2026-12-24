@@ -2,6 +2,7 @@ package picr
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -360,6 +361,47 @@ func TestStandardRegistryExtensionRules(t *testing.T) {
 		if err != nil || got != order[0] {
 			t.Fatalf("order %v: got %d, %v", order, got, err)
 		}
+	}
+}
+
+func TestWithoutTakesOutTheGivenSuitesAndNothingElse(t *testing.T) {
+	withdrawn := []SuiteID{GroupX25519MLKEM768, GroupPrivateUseStart}
+	all, err := StandardRegistryWith([]SuiteEntry{{ID: GroupPrivateUseStart, Info: HybridSuiteInfo(1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, err := all.Without(withdrawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := 0; id <= 0xffff; id++ {
+		suite := SuiteID(id)
+		want, known := all.Get(suite)
+		if slices.Contains(withdrawn, suite) {
+			if !known {
+				t.Fatalf("the first table lost %#06x", suite)
+			}
+			want, known = SuiteInfo{}, false
+		}
+		if got, ok := rest.Get(suite); got != want || ok != known {
+			t.Fatalf("%#06x: got (%+v, %t), want (%+v, %t)", suite, got, ok, want, known)
+		}
+	}
+
+	// A wrong id must not pass in silence, also not next to a right one.
+	var unknown *UnknownSuiteError
+	if got, err := all.Without([]SuiteID{GroupPrivateUseStart, 0x9999, 0x7777}); got != nil ||
+		!errors.As(err, &unknown) || unknown.Suite != 0x9999 {
+		t.Fatalf("wrong id: %v, %v", got, err)
+	}
+	if got, err := rest.Without(withdrawn[1:]); got != nil ||
+		!errors.As(err, &unknown) || unknown.Suite != GroupPrivateUseStart {
+		t.Fatalf("second withdrawal: %v, %v", got, err)
+	}
+
+	var none *SuiteRegistry
+	if got, err := none.Without(nil); err != nil || got == nil {
+		t.Fatalf("nil registry: %v, %v", got, err)
 	}
 }
 
