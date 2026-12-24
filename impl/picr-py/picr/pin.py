@@ -90,7 +90,7 @@ class ConfigError(Exception):
     """Base class for pin configuration errors."""
 
 
-class InvalidConfigIntegerType(ConfigError, TypeError):
+class InvalidConfigIntegerTypeError(ConfigError, TypeError):
     """A configuration field that is an integer in Rust was not one."""
 
     def __init__(
@@ -106,7 +106,7 @@ class InvalidConfigIntegerType(ConfigError, TypeError):
         self.type_name = type_name
 
 
-class ConfigIntegerOutOfRange(ConfigError, ValueError):
+class ConfigIntegerOutOfRangeError(ConfigError, ValueError):
     """A configuration integer is outside its fixed width Rust domain."""
 
     def __init__(
@@ -126,7 +126,7 @@ class ConfigIntegerOutOfRange(ConfigError, ValueError):
         self.type_name = type_name
 
 
-class InvalidActionType(ConfigError, TypeError):
+class InvalidActionError(ConfigError, TypeError):
     """An action field was not a member of the Action enum."""
 
     def __init__(self, field: str, value: object) -> None:
@@ -141,34 +141,34 @@ def _require_config_uint(
     field: str, value: object, maximum: int, type_name: str
 ) -> None:
     if not is_int(value):
-        raise InvalidConfigIntegerType(field, value, maximum, type_name)
+        raise InvalidConfigIntegerTypeError(field, value, maximum, type_name)
     if value < 0 or value > maximum:
-        raise ConfigIntegerOutOfRange(field, value, maximum, type_name)
+        raise ConfigIntegerOutOfRangeError(field, value, maximum, type_name)
 
 
 def _require_action(field: str, value: object) -> None:
     if not isinstance(value, Action):
-        raise InvalidActionType(field, value)
+        raise InvalidActionError(field, value)
 
 
-class GlobalMinAboveMax(ConfigError):
+class GlobalMinAboveMaxError(ConfigError):
     def __init__(self, level: int) -> None:
         super().__init__(f"global_min_pq_level {level} above {MAX_PQ_LEVEL}")
         self.level = level
 
 
-class StaticPinAboveMax(ConfigError):
+class StaticPinAboveMaxError(ConfigError):
     def __init__(self, level: int) -> None:
         super().__init__(f"static pin level {level} above {MAX_PQ_LEVEL}")
         self.level = level
 
 
-class ZeroMaxAge(ConfigError):
+class ZeroMaxAgeError(ConfigError):
     def __init__(self) -> None:
         super().__init__("max_age must be above zero")
 
 
-class ZeroCapacity(ConfigError):
+class ZeroCapacityError(ConfigError):
     def __init__(self) -> None:
         super().__init__("capacity must be above zero")
 
@@ -223,11 +223,11 @@ class PinPolicy:
         _require_config_uint("max_age", self.max_age, U64_MAX, "u64")
         _require_config_uint("capacity", self.capacity, USIZE_MAX, "usize")
         if self.global_min_pq_level > MAX_PQ_LEVEL:
-            raise GlobalMinAboveMax(self.global_min_pq_level)
+            raise GlobalMinAboveMaxError(self.global_min_pq_level)
         if self.max_age == 0:
-            raise ZeroMaxAge()
+            raise ZeroMaxAgeError()
         if self.capacity == 0:
-            raise ZeroCapacity()
+            raise ZeroCapacityError()
 
 
 class Session:
@@ -583,7 +583,7 @@ class PinStore(Generic[K]):
         and a violation always refuses."""
         _require_config_uint("static pin level", level, U8_MAX, "u8")
         if level > MAX_PQ_LEVEL:
-            raise StaticPinAboveMax(level)
+            raise StaticPinAboveMaxError(level)
         self._static_pins[peer] = level
 
     def clear_static_pin(self, peer: K) -> None:

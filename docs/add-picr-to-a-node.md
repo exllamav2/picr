@@ -293,7 +293,7 @@ measurement-only migration.
 A refusal surfaces as a connection error that names the peer, the
 security protocol it negotiated and the finding: `RefusedError` in Go,
 `PicrRefusedError` in JavaScript, `PicrError::Refused` in Rust,
-`DowngradeRefused` in Python. Go and JavaScript say, in this shape,
+`RefusedError` in Python. Go and JavaScript say, in this shape,
 
 ```text
 picr pin store refused session with <peer> negotiated as <protocol>: <findings>

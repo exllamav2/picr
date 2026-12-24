@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "impl/picr-py"))
 from picr import (
-    Action, NoMutualSuite, Offer, Pin, PinPolicy, PinStore, Role, Session,
+    Action, NoMutualSuiteError, Offer, Pin, PinPolicy, PinStore, Role, Session,
     SuiteRegistry, Verdict, verify_as,
 )
 from picr.pin import BindingLost, FindingEvent, SuiteWeakened
@@ -46,7 +46,7 @@ def transcript():
     for role, local, remote in [(Role.Initiator, i, r), (Role.Responder, r, i)]:
         try:
             verify_as(role, local, remote, C, REG)
-        except NoMutualSuite:
+        except NoMutualSuiteError:
             pass
         else:
             raise AssertionError("T1 is only a decode success")

@@ -485,7 +485,7 @@ class GuardTest(unittest.TestCase):
         )
         self.assertIs(type(binding), picr.VerifiedBinding)
         self.assertEqual(binding.suite, X25519)
-        with self.assertRaises(picr.Mismatch):
+        with self.assertRaises(picr.MismatchError):
             guard.check_offers(
                 picr.Role.Initiator, initiator, responder, HYBRID
             )

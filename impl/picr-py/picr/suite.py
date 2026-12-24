@@ -56,13 +56,13 @@ class RegistryError(Exception):
     """Base class for registry errors."""
 
 
-class DuplicateSuite(RegistryError):
+class RegistryDuplicateSuiteError(RegistryError):
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"duplicate suite id 0x{suite:04x}")
         self.suite = suite
 
 
-class LevelAboveMax(RegistryError):
+class RegistryLevelAboveMaxError(RegistryError):
     def __init__(self, suite: SuiteId, level: int) -> None:
         super().__init__(
             f"suite 0x{suite:04x} has pq_level {level} > {MAX_PQ_LEVEL}"
@@ -71,7 +71,7 @@ class LevelAboveMax(RegistryError):
         self.level = level
 
 
-class UnknownSuite(RegistryError):
+class UnknownSuiteError(RegistryError):
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"suite 0x{suite:04x} is not in registry")
         self.suite = suite
@@ -101,9 +101,9 @@ class SuiteRegistry:
             require_u8("pq_level", info.pq_level)
             require_bool("is_hybrid", info.is_hybrid)
             if s in seen:
-                raise DuplicateSuite(s)
+                raise RegistryDuplicateSuiteError(s)
             if info.pq_level > MAX_PQ_LEVEL:
-                raise LevelAboveMax(s, info.pq_level)
+                raise RegistryLevelAboveMaxError(s, info.pq_level)
             entries.append((s, info))
             seen.add(s)
         self._suites = entries
@@ -156,14 +156,14 @@ class SuiteRegistry:
         withdraws them.
 
         Take them out of the offer as well: `check_own_offer` rejects
-        them from then on. Raises UnknownSuite for a suite that this
+        them from then on. Raises UnknownSuiteError for a suite that this
         registry does not have, because a wrong id would leave the
         suite in use.
         """
         withdrawn = tuple(suites)
         unknown = self.check_own_offer(withdrawn)
         if unknown is not None:
-            raise UnknownSuite(unknown)
+            raise UnknownSuiteError(unknown)
         return SuiteRegistry(
             (s, info) for s, info in self._suites if s not in withdrawn
         )

@@ -5,7 +5,7 @@ from itertools import permutations, product
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl/picr-py"))
-from picr import NoMutualSuite, Offer, Pin, PinPolicy, PinStore, Session, Verdict, expected
+from picr import NoMutualSuiteError, Offer, Pin, PinPolicy, PinStore, Session, Verdict, expected
 from picr.suite import SuiteInfo, SuiteRegistry, group
 
 # Two synthetic uses of a withdrawn component. No claim about real groups.
@@ -103,7 +103,7 @@ def offer_matrix():
                        and REG.pq_level(x) >= max(fa, fb)), None)
         try:
             chosen = expected(i, r, REG)
-        except NoMutualSuite:
+        except NoMutualSuiteError:
             chosen = None
         assert chosen == answer and chosen not in DENIED and chosen != UNREVIEWED
         count += 1

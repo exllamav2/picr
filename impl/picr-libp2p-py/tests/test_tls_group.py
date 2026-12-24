@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
-from picr_libp2p import DowngradeGuard, DowngradeRefused, GuardedUpgrader
+from picr_libp2p import DowngradeGuard, RefusedError, GuardedUpgrader
 from picr_libp2p.tls_group import TLS_GROUP_NAME_TO_SUITE, negotiated_tls_group
 from peer_ids import pid
 
@@ -109,7 +109,7 @@ class AdapterTlsGroupTest(unittest.TestCase):
         self.observe(reports("X25519MLKEM768"))
         self.assertEqual(self.guard.pin(pid("peer-tls"), now=T0).level, 3)
         for name in ("x25519", "frodo976aes", None):
-            with self.subTest(name=name), self.assertRaises(DowngradeRefused):
+            with self.subTest(name=name), self.assertRaises(RefusedError):
                 self.observe(reports(name))
         self.assertEqual(self.guard.stats().suite_weakened, 3)
         self.assertEqual(self.guard.stats().transport_unobserved, 0)

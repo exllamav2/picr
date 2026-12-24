@@ -88,7 +88,7 @@ def policy(**overrides) -> PinPolicy:
 
 class RegistryTests(unittest.TestCase):
     def test_repeated_standard_id_and_equal_level_preference(self) -> None:
-        with self.assertRaises(picr.DuplicateSuite):
+        with self.assertRaises(picr.RegistryDuplicateSuiteError):
             SuiteRegistry.standard_with([(group.X25519, SuiteInfo.classical())])
         reg = SuiteRegistry.standard()
         for order in ([group.MLKEM768, HYBRID3], [HYBRID3, group.MLKEM768]):
@@ -112,11 +112,11 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(reg.pq_level(CLASSICAL), 0)
 
     def test_suite_registry_rejects_duplicate_ids(self) -> None:
-        with self.assertRaises(picr.DuplicateSuite):
+        with self.assertRaises(picr.RegistryDuplicateSuiteError):
             SuiteRegistry([(HYBRID3, SuiteInfo.hybrid(3)), (HYBRID3, SuiteInfo.hybrid(3))])
 
     def test_suite_registry_rejects_pq_level_above_max(self) -> None:
-        with self.assertRaises(picr.LevelAboveMax) as cm:
+        with self.assertRaises(picr.RegistryLevelAboveMaxError) as cm:
             SuiteRegistry([(HYBRID3, SuiteInfo.hybrid(picr.MAX_PQ_LEVEL + 1))])
         self.assertEqual(cm.exception.level, picr.MAX_PQ_LEVEL + 1)
 
@@ -154,9 +154,9 @@ class RegistryTests(unittest.TestCase):
 
         reg2 = SuiteRegistry.standard_with([(0x11F0, SuiteInfo.hybrid(3))])
         self.assertEqual(reg2.pq_level(0x11F0), 3)
-        with self.assertRaises(picr.DuplicateSuite):
+        with self.assertRaises(picr.RegistryDuplicateSuiteError):
             SuiteRegistry.standard_with([(group.X25519, SuiteInfo.hybrid(5))])
-        with self.assertRaises(picr.LevelAboveMax):
+        with self.assertRaises(picr.RegistryLevelAboveMaxError):
             SuiteRegistry.try_new([(0x0001, SuiteInfo.hybrid(picr.MAX_PQ_LEVEL + 1))])
 
     def test_registry_check_own_offer_names_first_unknown_suite(self) -> None:
@@ -180,11 +180,11 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(rest.check_own_offer(withdrawn), withdrawn[0])
 
         # A wrong id must not pass in silence, also not next to a right one.
-        with self.assertRaises(picr.UnknownSuite) as cm:
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
             everything.without([private, UNKNOWN, 0x7777])
         self.assertEqual(cm.exception.suite, UNKNOWN)
         self.assertEqual(str(cm.exception), "suite 0x9999 is not in registry")
-        with self.assertRaises(picr.UnknownSuite):
+        with self.assertRaises(picr.UnknownSuiteError):
             rest.without([private])
 
 
@@ -207,7 +207,7 @@ class OfferTests(unittest.TestCase):
 
     def test_oversized_offer_length_truncation_is_gone(self) -> None:
         offer = Offer.new(0, list(range(65)))
-        with self.assertRaises(picr.TooManySuites) as cm:
+        with self.assertRaises(picr.OfferTooManySuitesError) as cm:
             offer.encode()
         self.assertEqual(cm.exception.count, 65)
 
@@ -228,7 +228,7 @@ class OfferTests(unittest.TestCase):
     def test_offer_decode_checks_large_count_before_allocating(self) -> None:
         for count in (65, 128, 255):
             buf = bytes([0x00, 0x02, 0x00, count])
-            with self.assertRaises(picr.TooManySuites) as cm:
+            with self.assertRaises(picr.OfferTooManySuitesError) as cm:
                 Offer.decode(buf)
             self.assertEqual(cm.exception.count, count)
 
@@ -252,7 +252,7 @@ class NegoTests(unittest.TestCase):
         responder = Offer.new(0, [HYBRID3, HYBRID5])
 
         self.assertEqual(picr.verify(initiator, responder, HYBRID5, reg), HYBRID5)
-        with self.assertRaises(picr.Mismatch) as cm:
+        with self.assertRaises(picr.MismatchError) as cm:
             picr.verify(responder, initiator, HYBRID5, reg)
         self.assertEqual(cm.exception.expected, HYBRID3)
         self.assertEqual(cm.exception.actual, HYBRID5)
@@ -1127,9 +1127,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_pin_policy_validation_reports_each_config_error(self) -> None:
         cases = [
-            (policy(global_min_pq_level=picr.MAX_PQ_LEVEL + 1), picr.GlobalMinAboveMax),
-            (policy(max_age=0), picr.ZeroMaxAge),
-            (policy(capacity=0), picr.ZeroCapacity),
+            (policy(global_min_pq_level=picr.MAX_PQ_LEVEL + 1), picr.GlobalMinAboveMaxError),
+            (policy(max_age=0), picr.ZeroMaxAgeError),
+            (policy(capacity=0), picr.ZeroCapacityError),
         ]
         for pol, err_cls in cases:
             with self.assertRaises(err_cls):
@@ -1141,7 +1141,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_set_static_pin_rejects_level_above_max(self) -> None:
         store = new_store(policy())
-        with self.assertRaises(picr.StaticPinAboveMax):
+        with self.assertRaises(picr.StaticPinAboveMaxError):
             store.set_static_pin("peer", picr.MAX_PQ_LEVEL + 1)
         store.set_static_pin("peer", picr.MAX_PQ_LEVEL)
 
@@ -1212,43 +1212,43 @@ class NegoPrecedenceTests(unittest.TestCase):
         reg = registry()
         bad_i = self.offer(self.STALE, [HYBRID3])
         good_r = picr.Offer.new(0, [HYBRID3])
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.expected(bad_i, good_r, reg)
-        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertIsInstance(cm.exception.error, picr.OfferUnsupportedVersionError)
         self.assertEqual(cm.exception.error.version, self.STALE)
-        with self.assertRaises(picr.InitiatorMalformed):
+        with self.assertRaises(picr.InitiatorMalformedError):
             picr.verify(bad_i, good_r, HYBRID3, reg)
 
     def test_unsupported_responder_version_is_reported(self) -> None:
         reg = registry()
         good_i = picr.Offer.new(0, [HYBRID3])
         bad_r = self.offer(self.FUTURE, [HYBRID3])
-        with self.assertRaises(picr.ResponderMalformed) as cm:
+        with self.assertRaises(picr.ResponderMalformedError) as cm:
             picr.expected(good_i, bad_r, reg)
-        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertIsInstance(cm.exception.error, picr.OfferUnsupportedVersionError)
         self.assertEqual(cm.exception.error.version, self.FUTURE)
-        with self.assertRaises(picr.ResponderMalformed):
+        with self.assertRaises(picr.ResponderMalformedError):
             picr.verify(good_i, bad_r, HYBRID3, reg)
 
     def test_both_malformed_reports_initiator_first(self) -> None:
         reg = registry()
         bad_i = self.offer(self.STALE, [HYBRID3])
-        bad_r = picr.Offer.new(0, [])  # NoSuites on the responder side
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        bad_r = picr.Offer.new(0, [])  # no suites on the responder side
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.expected(bad_i, bad_r, reg)
-        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
-        with self.assertRaises(picr.InitiatorMalformed):
+        self.assertIsInstance(cm.exception.error, picr.OfferUnsupportedVersionError)
+        with self.assertRaises(picr.InitiatorMalformedError):
             picr.verify(bad_i, bad_r, HYBRID3, reg)
 
     def test_both_malformed_precedence_holds_through_verify_as(self) -> None:
         reg = registry()
         bad_i = self.offer(self.STALE, [HYBRID3])
         bad_r = self.offer(self.FUTURE, [HYBRID3])
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.verify_as(Role.Initiator, bad_i, bad_r, HYBRID3, reg)
         self.assertEqual(cm.exception.error.version, self.STALE)
         # Responder is the local side: local is bad_r, remote is bad_i.
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.verify_as(Role.Responder, bad_r, bad_i, HYBRID3, reg)
         self.assertEqual(cm.exception.error.version, self.STALE)
 

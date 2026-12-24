@@ -55,7 +55,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertIs(type(binding), VerifiedBinding)
         self.assertEqual(binding.suite, CLASSICAL)
         self.assertEqual(binding.picr_version, picr.PICR_VERSION)
-        with self.assertRaises(picr.Mismatch):
+        with self.assertRaises(picr.MismatchError):
             verify_binding(INITIATOR, RESPONDER, HYBRID, REGISTRY)
 
         initiator = verify_binding_as(
@@ -66,7 +66,7 @@ class EvidenceTests(unittest.TestCase):
         )
         self.assertEqual(initiator, binding)
         self.assertEqual(responder, binding)
-        with self.assertRaises(picr.Mismatch):
+        with self.assertRaises(picr.MismatchError):
             verify_binding_as(
                 Role.Responder, INITIATOR, RESPONDER, CLASSICAL, REGISTRY
             )

@@ -105,13 +105,13 @@ def _policy(spec) -> picr.PinPolicy:
 
 
 def _config_error_json(exc: picr.ConfigError) -> dict:
-    if isinstance(exc, picr.GlobalMinAboveMax):
+    if isinstance(exc, picr.GlobalMinAboveMaxError):
         return {"kind": "GlobalMinAboveMax", "level": exc.level}
-    if isinstance(exc, picr.StaticPinAboveMax):
+    if isinstance(exc, picr.StaticPinAboveMaxError):
         return {"kind": "StaticPinAboveMax", "level": exc.level}
-    if isinstance(exc, picr.ZeroMaxAge):
+    if isinstance(exc, picr.ZeroMaxAgeError):
         return {"kind": "ZeroMaxAge"}
-    if isinstance(exc, picr.ZeroCapacity):
+    if isinstance(exc, picr.ZeroCapacityError):
         return {"kind": "ZeroCapacity"}
     raise AssertionError(f"unsupported config error type {type(exc).__name__}")
 

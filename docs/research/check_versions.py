@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl/picr-py"))
-from picr import Offer, PinPolicy, PinStore, Session, UnsupportedVersion, Verdict
+from picr import Offer, PinPolicy, PinStore, Session, OfferUnsupportedVersionError, Verdict
 from picr.suite import SuiteRegistry, group
 
 
@@ -39,7 +39,7 @@ def projection():
     reg = SuiteRegistry.standard()
     try:
         Offer.decode(bytes.fromhex("00030001001d"))
-    except UnsupportedVersion:
+    except OfferUnsupportedVersionError:
         pass
     else:
         raise AssertionError("the baseline expects a v2-only decoder")

@@ -26,19 +26,19 @@ class NegoError(Exception):
     """Base class for negotiation check errors."""
 
 
-class InitiatorMalformed(NegoError):
+class InitiatorMalformedError(NegoError):
     def __init__(self, error: OfferError) -> None:
         super().__init__(f"initiator offer malformed: {error}")
         self.error = error
 
 
-class ResponderMalformed(NegoError):
+class ResponderMalformedError(NegoError):
     def __init__(self, error: OfferError) -> None:
         super().__init__(f"responder offer malformed: {error}")
         self.error = error
 
 
-class NoMutualSuite(NegoError):
+class NoMutualSuiteError(NegoError):
     """No suite is in both offers and at or above both minimum PQ
     levels."""
 
@@ -46,7 +46,7 @@ class NoMutualSuite(NegoError):
         super().__init__("no mutual suite meets both floors")
 
 
-class Mismatch(NegoError):
+class MismatchError(NegoError):
     """The transport negotiated something other than `expected`."""
 
     def __init__(self, expected: SuiteId, actual: SuiteId) -> None:
@@ -132,18 +132,18 @@ def expected(i: Offer, r: Offer, reg: SuiteRegistry) -> SuiteId:
     try:
         i = i._validated_copy()
     except OfferError as e:
-        raise InitiatorMalformed(e) from e
+        raise InitiatorMalformedError(e) from e
     try:
         r = r._validated_copy()
     except OfferError as e:
-        raise ResponderMalformed(e) from e
+        raise ResponderMalformedError(e) from e
     floor = max(i.min_pq_level, r.min_pq_level)
     for s in i.suites:
         if s in r.suites:
             level = reg.pq_level(s)
             if level is not None and level >= floor:
                 return s
-    raise NoMutualSuite()
+    raise NoMutualSuiteError()
 
 
 def verify_binding(
@@ -161,7 +161,7 @@ def verify_binding(
     e = expected(i, r, reg)
     if e == actual:
         return _proof(e)
-    raise Mismatch(expected=e, actual=actual)
+    raise MismatchError(expected=e, actual=actual)
 
 
 def verify_binding_as(

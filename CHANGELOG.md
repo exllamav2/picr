@@ -22,6 +22,37 @@
   `post_expiry_bound_below_prior_is_logged` (was
   `post_expiry_bound_below_prior_has_no_post_findings`).
 
+### Breaking: new names
+
+The four languages now use the same words for the same things. There are no
+aliases for the old names. In Python, every exception ends with `Error`, and no
+finding or event does.
+
+| Package | v0.2.0-alpha | Now |
+|---|---|---|
+| `picr` (Python) | `Truncated` | `OfferTruncatedError` |
+| `picr` (Python) | `TrailingBytes` | `OfferTrailingBytesError` |
+| `picr` (Python) | `UnsupportedVersion` | `OfferUnsupportedVersionError` |
+| `picr` (Python) | `NoSuites` | `OfferNoSuitesError` |
+| `picr` (Python) | `TooManySuites` | `OfferTooManySuitesError` |
+| `picr` (Python) | `picr.offer.DuplicateSuite` | `OfferDuplicateSuiteError` |
+| `picr` (Python) | `MinPqLevelOutOfRange` | `OfferMinPqLevelOutOfRangeError` |
+| `picr` (Python) | `InitiatorMalformed` | `InitiatorMalformedError` |
+| `picr` (Python) | `ResponderMalformed` | `ResponderMalformedError` |
+| `picr` (Python) | `NoMutualSuite` | `NoMutualSuiteError` |
+| `picr` (Python) | `Mismatch` | `MismatchError` |
+| `picr` (Python) | `DuplicateSuite` | `RegistryDuplicateSuiteError` |
+| `picr` (Python) | `LevelAboveMax` | `RegistryLevelAboveMaxError` |
+| `picr` (Python) | `InvalidConfigIntegerType` | `InvalidConfigIntegerTypeError` |
+| `picr` (Python) | `ConfigIntegerOutOfRange` | `ConfigIntegerOutOfRangeError` |
+| `picr` (Python) | `InvalidActionType` | `InvalidActionError` |
+| `picr` (Python) | `GlobalMinAboveMax` | `GlobalMinAboveMaxError` |
+| `picr` (Python) | `StaticPinAboveMax` | `StaticPinAboveMaxError` |
+| `picr` (Python) | `ZeroMaxAge` | `ZeroMaxAgeError` |
+| `picr` (Python) | `ZeroCapacity` | `ZeroCapacityError` |
+| `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
+| `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
+
 ### Core implementations
 
 - A binding claim for a missing or unknown suite, and a suite or binding on
@@ -117,8 +148,8 @@
   new calls.
 - A registry can leave out suites that a host withdraws: `without` in Rust,
   TypeScript and Python, and `Without` in Go. A suite that the registry does
-  not have is an error (`UnknownSuite`, a new variant of the Rust
-  `RegistryError`). [The adoption
+  not have is an error (`UnknownSuiteError`, in Rust the new variant
+  `UnknownSuite` of `RegistryError`). [The adoption
   guide](docs/ADOPTION.md#withdrawing-a-suite) has the steps.
 - `picr-js/persist` has `savePins` and `loadPins` for plain records.
   `savePins` does not block the event loop, and it can refuse to replace a

@@ -734,7 +734,7 @@ class PinRecordTests(unittest.TestCase):
         with self.assertRaises(picr.PinSnapshotCorruptError) as raised:
             picr.load_pins(path, 1)
         self.assertEqual(raised.exception.reason, "count_over_capacity")
-        with self.assertRaises(picr.ZeroCapacity):
+        with self.assertRaises(picr.ZeroCapacityError):
             picr.load_pins(path, 0)
 
     def test_a_missing_file_is_not_an_empty_set_of_records(self) -> None:

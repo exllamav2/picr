@@ -41,7 +41,7 @@ unobservable session. It neither reads nor changes the learned pin.
 |---|---|
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to the pin store and returns the picr `Outcome` (verdict plus audit events). Its `binding` argument is what `check_offers()` returned, or `None`. `check_offers()` runs `verify_binding_as()` when a transport carries both offers and returns the proof; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/pinfile.py` | `create_pin_file()` and the pin file behind `DowngradeGuard.open()`: loading, the delayed saves and `PinFileStatus`. |
-| `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
+| `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `RefusedError` on `Verdict.Refuse`, and raises `OfferVerificationError` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only the `read()` and `write()` methods of a secure connection. The adapter runs it. |
 | `picr_libp2p/quic.py` | Every connection that does not use the upgrader, and the aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so these connections are judged before swarm registration and application stream dispatch. |
 | `picr_libp2p/tls_group.py` | Reads the negotiated group of a TLS connection from Python's `ssl` module, where that module can report it. |
@@ -332,7 +332,7 @@ is not a stable upstream API. The missing-group behavior depends on configuratio
   the pin unchanged, and is logged as a warning.
 - Opt-in `require_group_capture=True` on `install()` (default `False`)
   distinguishes unavailable capture from a missing observation. A QUIC connection whose handshake ran
-  without the capture is closed with `DowngradeRefused`, whatever the
+  without the capture is closed with `RefusedError`, whatever the
   pin state; its handshake writes no pin evidence. A connection that ran
   with the capture but recorded no group is a reported but unknown suite
   (level 0); under a live pin the default `on_weakened = Refuse` refuses
@@ -379,7 +379,7 @@ connection:
 |---|---|
 | `negotiated_security_protocol` | Set by `SecurityMultistream` in libp2p 0.8.3. |
 | `get_remote_peer()` | Authenticated peer ID on Noise and secio. On TLS only when the peer certificate carried the libp2p extension; see the TLS note below. |
-| `picr_offers` | Exactly `(role, local_offer, remote_offer)` with role a `picr.Role` or `"initiator"`/`"responder"` and both offers `picr.Offer`. Does not exist upstream. The adapter runs `verify_binding_as` on it when present. Anything malformed aborts with `OfferVerificationFailed`; on a transport with no defined binding profile (today: `/tls/1.0.0`) the offers cannot be verified and the session is recorded unbound. |
+| `picr_offers` | Exactly `(role, local_offer, remote_offer)` with role a `picr.Role` or `"initiator"`/`"responder"` and both offers `picr.Offer`. Does not exist upstream. The adapter runs `verify_binding_as` on it when present. Anything malformed aborts with `OfferVerificationError`; on a transport with no defined binding profile (today: `/tls/1.0.0`) the offers cannot be verified and the session is recorded unbound. |
 | `picr_binding` | The `picr.VerifiedBinding` of a transport that ran `verify_binding_as` itself. Does not exist upstream. Anything else is ignored with a warning, and so is the `picr_binding_verified` boolean of version 0.2. A proof is also ignored when no binding profile is defined for the negotiated protocol, since nothing there can have run a spec `verify`. When the proof names another suite than the transport reports, the connection is closed with `ValueError`. |
 | `picr_tls_group` | Negotiated TLS group as an IANA codepoint. Does not exist upstream. Without it the adapter asks Python's `ssl` module, see [above](#the-group-of-a-tls-connection). |
 | `picr_identity_authenticated` | Explicit boolean override. Without it the adapter assumes the transport authenticates identity iff its protocol id is in `AUTHENTICATING_PROTOCOLS` (`/noise`, the hybrid ids, `/secio/1.0.0`; not `/plaintext/2.0.0`, which only checks that the announced key matches the announced peer id). `/tls/1.0.0` is deliberately absent; see below. |

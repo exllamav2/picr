@@ -340,7 +340,7 @@ class QuicIntegrationTest(unittest.TestCase):
         from libp2p.crypto.ed25519 import create_new_key_pair
         from libp2p.peer.id import ID
         from libp2p.transport.webrtc.connection import WebRTCConnection
-        from picr_libp2p.adapter import DowngradeRefused, install
+        from picr_libp2p.adapter import RefusedError, install
 
         def inbound():
             peer = ID.from_pubkey(create_new_key_pair().public_key)
@@ -358,7 +358,7 @@ class QuicIntegrationTest(unittest.TestCase):
                 self.assertEqual(
                     len(network.get_connections(accepted.peer_id)), 1
                 )
-                with self.assertRaises(DowngradeRefused):
+                with self.assertRaises(RefusedError):
                     await network.add_conn(refused, direction="inbound")
                 self.assertTrue(refused.is_closed)
                 self.assertEqual(network.get_connections(refused.peer_id), [])

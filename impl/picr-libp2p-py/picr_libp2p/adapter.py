@@ -5,7 +5,7 @@ libp2p import. The adapter wraps a TransportUpgrader: after the
 security upgrade completes and before the muxer upgrade (and so before
 any application data) it feeds the negotiated protocol and the
 authenticated remote peer into the guard, and closes the connection
-with DowngradeRefused when the pin store verdicts Refuse.
+with RefusedError when the pin store verdicts Refuse.
 
 The EXPERIMENTAL negotiation check of spec/bp-c-libp2p.md is off by
 default. When it is on, it runs between the security upgrade and the
@@ -30,7 +30,7 @@ What the secure connection reports, and where it comes from:
   authenticated by the transport's binding profile, with role a
   picr.Role or the string "initiator"/"responder" and both offers
   picr.Offer instances. Anything else is malformed carriage metadata
-  and aborts with OfferVerificationFailed (spec section 5 R4): a
+  and aborts with OfferVerificationError (spec section 5 R4): a
   malformed record is never coerced into a verified binding. On a
   transport with no defined binding profile (today: /tls/1.0.0) the
   offers cannot be verified and the session is recorded unbound.
@@ -120,7 +120,7 @@ AUTHENTICATING_PROTOCOLS = frozenset(
 LIBP2P_TLS_EXTENSION_OID = "1.3.6.1.4.1.53594.1.1"
 
 
-class DowngradeRefused(Exception):
+class RefusedError(Exception):
     """The pin store refused this session; the connection was closed.
 
     Raised where py-libp2p would otherwise hand a downgraded secure
@@ -141,7 +141,7 @@ class DowngradeRefused(Exception):
         self.outcome = outcome
 
 
-class OfferVerificationFailed(Exception):
+class OfferVerificationError(Exception):
     """picr.verify_as() rejected the carried offers.
 
     The transport negotiated something other than what the two
@@ -424,7 +424,7 @@ class GuardedUpgrader:
         for event in outcome.events:
             logger.info("picr audit %s", event)
         if outcome.verdict is Verdict.Refuse:
-            raise DowngradeRefused(peer_str, outcome)
+            raise RefusedError(peer_str, outcome)
         return outcome
 
     def _identity_authenticated(
@@ -555,14 +555,14 @@ class GuardedUpgrader:
         # with role a picr.Role or the strings "initiator"/"responder"
         # and both offers picr.Offer instances. Anything else is
         # malformed carriage metadata: it raises
-        # OfferVerificationFailed and aborts the connection, because
+        # OfferVerificationError and aborts the connection, because
         # spec section 5 R4 says a present-but-malformed binding aborts
         # in every policy mode. In particular a role that is not a real
         # Role is never coerced into the responder branch: without a
         # valid role the adapter cannot know which offer is the
         # initiator's, so no correct verification is possible.
         if not (isinstance(offers, tuple) and len(offers) == 3):
-            raise OfferVerificationFailed(
+            raise OfferVerificationError(
                 peer_str,
                 picr.NegoError(
                     f"malformed picr_offers {offers!r}: expected "
@@ -576,13 +576,13 @@ class GuardedUpgrader:
             elif role == "responder":
                 role = Role.Responder
         if not isinstance(role, Role):
-            raise OfferVerificationFailed(
+            raise OfferVerificationError(
                 peer_str, picr.NegoError(f"bad role {role!r} in picr_offers")
             )
         if not isinstance(local_offer, Offer) or not isinstance(
             remote_offer, Offer
         ):
-            raise OfferVerificationFailed(
+            raise OfferVerificationError(
                 peer_str,
                 picr.NegoError("picr_offers entries are not picr.Offer"),
             )
@@ -590,7 +590,7 @@ class GuardedUpgrader:
             try:
                 offer.validate()
             except (picr.OfferError, TypeError, ValueError) as error:
-                raise OfferVerificationFailed(
+                raise OfferVerificationError(
                     peer_str,
                     picr.NegoError(f"malformed {label} offer in picr_offers: {error}"),
                 ) from error
@@ -611,7 +611,7 @@ class GuardedUpgrader:
                 role, local_offer, remote_offer, protocol_id or "", tls_group
             )
         except picr.NegoError as error:
-            raise OfferVerificationFailed(peer_str, error) from error
+            raise OfferVerificationError(peer_str, error) from error
 
 
 def install(
@@ -631,7 +631,7 @@ def install(
 
     require_group_capture (default False) is opt-in fail-closed handling.
     When True, a QUIC connection whose handshake ran without the aioquic
-    group capture is closed with DowngradeRefused, whatever the pin state,
+    group capture is closed with RefusedError, whatever the pin state,
     and a connection that ran with the capture but recorded no group is a
     reported unknown suite (level 0), refused under a live pin by the
     default policy. The default accepts both as unobservable, as spec
@@ -680,7 +680,7 @@ def install(
     wrapped.quic_transports = install_quic_add_conn_hook(
         network,
         guard,
-        DowngradeRefused,
+        RefusedError,
         require_group_capture=require_group_capture,
     )
     return wrapped
