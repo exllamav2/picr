@@ -226,6 +226,31 @@ func TestPurgeBoundIsRecomputedAfterPurge(t *testing.T) {
 	}
 }
 
+func TestFullStoreIsNotSearchedBeforeAPinCanExpire(t *testing.T) {
+	// Otherwise every new peer costs a look at every record.
+	registry := regressionRegistry(t)
+	store := newRegressionStore(t, regressionPolicy(2, 100))
+	store.Observe("a", regressionSession(0, regressionHybrid5, true), registry)
+	store.Observe("b", regressionSession(10, regressionHybrid5, true), registry)
+	store.Observe("a", regressionSession(50, regressionHybrid5, true), registry)
+	full := func(peer string, time Time) bool {
+		out := store.Observe(peer, regressionSession(time, regressionHybrid5, true), registry)
+		return hasEventKind(out.Events, StoreFull{})
+	}
+	// A search finds nothing at 105, and 110 as the next time.
+	if !full("c", 105) || *store.noStaleBefore != 110 {
+		t.Fatalf("after a search at 105 the next time is %d, want 110", *store.noStaleBefore)
+	}
+	// With a later time, the store does not even see that b has expired.
+	*store.noStaleBefore = 112
+	if !full("d", 111) {
+		t.Fatal("the store searched its records before the next time")
+	}
+	if full("e", 112) {
+		t.Fatal("the store did not search its records at the next time")
+	}
+}
+
 // Review finding: a float64 or complex key compiles under `comparable`
 // but NaN keys write records no lookup can read back. NewPinStore now
 // rejects the float and complex kinds outright.

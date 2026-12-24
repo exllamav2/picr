@@ -1,6 +1,9 @@
 """Runtime validation of domains Rust enforces with fixed width types."""
 
+import array
+import dataclasses
 import sys
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -171,6 +174,12 @@ class PinPolicyValidationTests(unittest.TestCase):
             on_unknown_suite=picr.Action.Refuse,
         ).validate()
 
+    def test_store_needs_a_policy(self) -> None:
+        for bad in ({}, None, picr.PinPolicy):
+            with self.subTest(value=bad):
+                with self.assertRaisesRegex(TypeError, "^policy must be a PinPolicy, got "):
+                    picr.PinStore(bad)
+
     def test_store_copies_policy_at_construction(self) -> None:
         policy = picr.PinPolicy(max_age=100)
         store = picr.PinStore(policy)
@@ -303,10 +312,24 @@ class OfferValidationTests(unittest.TestCase):
 
     def test_decode_rejects_non_bytes_like_input(self) -> None:
         # bytes(4) would be four zero bytes, so ints must not be coerced.
-        for bad in (4, 5, "0002", None, [0, 2, 0, 0]):
+        encoded = array.array("B", picr.Offer.new(0, [HYBRID]).encode())
+        for bad in (4, 5, "0002", None, [0, 2, 0, 0], encoded):
             with self.subTest(value=bad):
-                with self.assertRaises(TypeError):
+                with self.assertRaisesRegex(TypeError, "^offer bytes must be bytes-like, got "):
                     picr.Offer.decode(bad)
+
+    def test_decode_does_not_copy_a_huge_input(self) -> None:
+        huge = bytearray(1 << 22)
+        for view in (huge, memoryview(huge), memoryview(huge)[::2]):
+            with self.subTest(kind=type(view).__name__):
+                tracemalloc.start()
+                try:
+                    with self.assertRaises(picr.OfferError):
+                        picr.Offer.decode(view)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(peak, 1 << 16)
 
     def test_decode_accepts_bytes_like_input(self) -> None:
         offer = picr.Offer.new(0, [HYBRID])
@@ -338,6 +361,15 @@ class SuiteRegistryValidationTests(unittest.TestCase):
         )
         self.assertEqual(reg.pq_level(0), 0)
         self.assertEqual(reg.pq_level(U16_MAX), 5)
+
+    def test_suite_info_says_which_components_a_suite_has(self) -> None:
+        self.assertEqual(picr.SuiteInfo.classical(), picr.SuiteInfo(0, False))
+        self.assertEqual(picr.SuiteInfo.hybrid(3), picr.SuiteInfo(3, True))
+        self.assertEqual(picr.SuiteInfo.pq_only(3), picr.SuiteInfo(3, False))
+
+    def test_private_use_range_is_the_one_of_tls(self) -> None:
+        self.assertEqual(picr.group.PRIVATE_USE_START, 0xFE00)
+        self.assertEqual(picr.group.PRIVATE_USE_END, 0xFEFF)
 
     def test_constructor_rejects_non_suite_info_values(self) -> None:
         with self.assertRaises(TypeError):
@@ -580,6 +612,14 @@ class RestoreValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     store.restore("peer", pin)
 
+    def test_last_suite_rejects_what_is_no_suite_id(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        for bad, error in ((1.5, TypeError), ("1", TypeError), (True, TypeError), (-1, ValueError), (U16_MAX + 1, ValueError)):
+            with self.subTest(value=bad):
+                pin = picr.Pin(level=3, binding=True, last_refreshed=0, last_suite=bad)
+                with self.assertRaises(error):
+                    store.restore("peer", pin)
+
     def test_valid_domain_impossible_records_still_return_false(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
         for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
@@ -646,6 +686,123 @@ class StoreTimeValidationTests(unittest.TestCase):
             store.pin("peer", now)
             store.required_pq_level("peer", now)
             store.binding_expected("peer", now)
+
+
+class ErrorTextTests(unittest.TestCase):
+    """What a host prints, and the fields it reads, when a call fails."""
+
+    def check(self, call, error, text, **fields) -> None:
+        with self.subTest(text=text):
+            with self.assertRaises(error) as cm:
+                call()
+            self.assertIs(type(cm.exception), error)
+            self.assertEqual(str(cm.exception), text)
+            for name, value in fields.items():
+                self.assertEqual(getattr(cm.exception, name), value)
+
+    def test_offer_errors(self) -> None:
+        def decode(encoded: str):
+            return lambda: picr.Offer.decode(bytes.fromhex(encoded))
+
+        def encode(level: int, suites: list):
+            return lambda: picr.Offer.new(level, suites).encode()
+
+        self.check(decode("0002"), picr.OfferTruncatedError, "offer truncated")
+        self.check(
+            decode("00020001001d00"),
+            picr.OfferTrailingBytesError,
+            "trailing bytes after offer",
+        )
+        self.check(
+            decode("00030001001d"),
+            picr.OfferUnsupportedVersionError,
+            "unsupported PICR version 3",
+            version=3,
+        )
+        self.check(encode(0, []), picr.OfferNoSuitesError, "offer lists no suites")
+        self.check(
+            encode(0, list(range(65))),
+            picr.OfferTooManySuitesError,
+            "offer lists 65 suites, more than 64",
+            count=65,
+        )
+        self.check(
+            encode(0, [CLASSICAL, CLASSICAL]),
+            picr.OfferDuplicateSuiteError,
+            "suite 0x001d listed twice",
+            suite=CLASSICAL,
+        )
+        self.check(
+            encode(6, [CLASSICAL]),
+            picr.OfferMinPqLevelOutOfRangeError,
+            "min_pq_level 6 above 5",
+            level=6,
+        )
+
+    def test_negotiation_errors(self) -> None:
+        def verify(initiator: list, responder: list, actual: int):
+            offers = picr.Offer.new(0, initiator), picr.Offer.new(0, responder)
+            return lambda: picr.verify(*offers, actual, registry())
+
+        self.check(
+            verify([], [HYBRID], HYBRID),
+            picr.InitiatorMalformedError,
+            "initiator offer malformed: offer lists no suites",
+        )
+        self.check(
+            verify([HYBRID], [], HYBRID),
+            picr.ResponderMalformedError,
+            "responder offer malformed: offer lists no suites",
+        )
+        self.check(
+            verify([HYBRID], [CLASSICAL], HYBRID),
+            picr.NoMutualSuiteError,
+            "no mutual suite meets both floors",
+        )
+        self.check(
+            verify([HYBRID, CLASSICAL], [HYBRID, CLASSICAL], CLASSICAL),
+            picr.MismatchError,
+            "negotiated 0x001d but the offers imply 0x11ec",
+            expected=HYBRID,
+            actual=CLASSICAL,
+        )
+
+    def test_registry_errors(self) -> None:
+        entry = (CLASSICAL, picr.SuiteInfo.classical())
+        self.check(
+            lambda: picr.SuiteRegistry([entry, entry]),
+            picr.RegistryDuplicateSuiteError,
+            "duplicate suite id 0x001d",
+            suite=CLASSICAL,
+        )
+        self.check(
+            lambda: picr.SuiteRegistry([(CLASSICAL, picr.SuiteInfo.hybrid(6))]),
+            picr.RegistryLevelAboveMaxError,
+            "suite 0x001d has pq_level 6 > 5",
+            suite=CLASSICAL,
+            level=6,
+        )
+        self.check(
+            lambda: registry().check_own_offer([0x0017]),
+            picr.UnknownSuiteError,
+            "suite 0x0017 is not in registry",
+            suite=0x0017,
+        )
+
+
+class RecordTests(unittest.TestCase):
+    def test_events_findings_and_pins_cannot_be_changed(self) -> None:
+        kinds = [
+            kind
+            for kind in vars(picr).values()
+            if dataclasses.is_dataclass(kind)
+            and kind not in (picr.AuditEvent, picr.Offer, picr.Outcome, picr.PinPolicy)
+        ]
+        self.assertIn(picr.SuiteWeakened, kinds)
+        for kind in kinds:
+            with self.subTest(kind=kind.__name__):
+                with self.assertRaises(dataclasses.FrozenInstanceError):
+                    object.__new__(kind).level = 5
 
 
 if __name__ == "__main__":

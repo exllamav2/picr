@@ -9,6 +9,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import List, Optional, Tuple
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1084,6 +1085,27 @@ class PinStoreTests(unittest.TestCase):
         second = store.observe("d", session(150, HYBRID5, True), reg)
         self.assertNotIn(picr.StoreFull(), kinds(second))
         self.assertIsNotNone(store.pin("d", 150))
+
+    def test_full_store_is_not_searched_before_a_pin_can_expire(self) -> None:
+        # Otherwise every new peer costs a look at every record.
+        reg = registry()
+        store = new_store(policy(capacity=2, max_age=100))
+        store.observe("a", session(0, HYBRID5, True), reg)
+        store.observe("b", session(10, HYBRID5, True), reg)
+        store.observe("a", session(50, HYBRID5, True), reg)
+        searches = 0
+
+        def items(pins):
+            nonlocal searches
+            searches += 1
+            return dict.items(pins)
+
+        with patch.object(type(store._pins), "items", items):
+            # The search at 105 finds nothing, and 110 as the next time.
+            for time, expected in ((99, 0), (105, 1), (109, 1), (110, 2)):
+                out = store.observe(f"new-{time}", session(time, HYBRID5, True), reg)
+                self.assertEqual(searches, expected)
+                self.assertEqual(picr.StoreFull() in kinds(out), time < 110)
 
     def test_restore_overwrites_live_higher_pin_with_lower(self) -> None:
         # restore() trusts its storage: a lower record replaces a live

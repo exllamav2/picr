@@ -189,8 +189,8 @@ impl Error for ProtocolListError {}
 /// check keep working. They are counted in `GuardStats::negotiation_absent`.
 ///
 /// `inner` must be the whole security upgrade of the transport, for example a
-/// `SecurityPair`. Do not wrap its parts in `GuardedSecurity`. That would count
-/// every session twice.
+/// `SecurityPair`. Do not wrap its parts in `GuardedSecurity`: the pin store
+/// would then judge a session before the negotiation check.
 ///
 /// The check has no timer of its own. It ends with the timeout of the
 /// transport, like the handshake before it. `SwarmBuilder` sets one.

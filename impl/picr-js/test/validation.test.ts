@@ -6,6 +6,7 @@ import {
   Action,
   GlobalMinAboveMaxError,
   InvalidActionError,
+  OfferNoSuitesError,
   OfferTrailingBytesError,
   PinStore,
   RegistryDuplicateSuiteError,
@@ -26,8 +27,10 @@ import {
   pqOnlySuiteInfo,
   validateOffer,
   validatePinPolicy,
+  verify,
+  verifyAs,
 } from "../src/index.ts";
-import type { Offer, Pin, PinPolicy } from "../src/index.ts";
+import type { Offer, Pin, PinPolicy, Role } from "../src/index.ts";
 import { bytesToHex, jsonDeepEqual, parseJsonExact } from "../src/json_replay.ts";
 
 const CLASSICAL = 0x001d;
@@ -254,6 +257,164 @@ test("session and restore inputs are strictly validated", () => {
   assert.throws(() => store.restore("bad-range", { ...validPin, level: 0x100 }), RangeError);
   assert.throws(() => store.restore("bad-binding", { ...validPin, binding: 1 as unknown as boolean }), TypeError);
   assert.throws(() => store.restore("bad-time", { ...validPin, lastRefreshed: 0 as unknown as bigint }), TypeError);
+});
+
+test("every method of a pin store checks its arguments", () => {
+  const store = new PinStore(validPolicy());
+  const session = Session.unbound(0n, HYBRID);
+  const pin: Pin = { level: 1, binding: true, lastRefreshed: 0n };
+  const reg = registry();
+  const peer = 5 as unknown as string;
+  for (const call of [
+    () => store.setStaticPin(peer, 1),
+    () => store.clearStaticPin(peer),
+    () => store.observe(peer, session, reg),
+    () => store.observeUnauthenticated(peer, session, reg),
+    () => store.reset(peer, 0n),
+    () => store.pin(peer, 0n),
+    () => store.requiredPqLevel(peer, 0n),
+    () => store.bindingExpected(peer, 0n),
+    () => store.restore(peer, pin),
+  ]) {
+    assert.throws(call, { name: "TypeError", message: "peer must be a string, got number" });
+  }
+  const now = 5 as unknown as bigint;
+  for (const call of [
+    () => store.reset("peer", now),
+    () => store.pin("peer", now),
+    () => store.requiredPqLevel("peer", now),
+    () => store.bindingExpected("peer", now),
+  ]) {
+    assert.throws(call, { name: "TypeError", message: /^now must be a bigint/ });
+  }
+  const offer = newOffer(0, [HYBRID]);
+  const table = [] as unknown as SuiteRegistry;
+  for (const call of [
+    () => store.observe("peer", session, table),
+    () => store.observeUnauthenticated("peer", session, table),
+    () => expected(offer, offer, table),
+    () => verify(offer, offer, HYBRID, table),
+  ]) {
+    assert.throws(call, { name: "TypeError", message: "registry must be a SuiteRegistry" });
+  }
+  assert.throws(() => store.restore("peer", null as unknown as Pin), {
+    name: "TypeError",
+    message: "pin must be an object, got null",
+  });
+  assert.throws(() => validateOffer(null as unknown as Offer), {
+    name: "TypeError",
+    message: "offer must be an object, got null",
+  });
+  assert.throws(() => validateOffer({ ...offer, suites: "ab" as unknown as number[] }), {
+    name: "TypeError",
+    message: "suites must be an array",
+  });
+
+  assert.equal(store.isEmpty(), true);
+  assert.equal(store.restore("peer", pin), true);
+  assert.equal(store.isEmpty(), false);
+});
+
+test("errors have a name, a text and fields", () => {
+  const reg = registry();
+  const classical = { id: CLASSICAL, info: classicalSuiteInfo() };
+  const offer = (...suites: number[]): Offer => newOffer(0, suites);
+  const store = new PinStore(validPolicy());
+  const cases: [() => unknown, Record<string, unknown>][] = [
+    [() => decodeOffer(Uint8Array.of(0, 2)), { name: "OfferTruncatedError", kind: "Truncated", message: "offer truncated" }],
+    [
+      () => decodeOffer(Uint8Array.of(0, 2, 0, 1, 0, 0x1d, 0)),
+      { name: "OfferTrailingBytesError", kind: "TrailingBytes", message: "trailing bytes after offer" },
+    ],
+    [
+      () => decodeOffer(Uint8Array.of(0, 3, 0, 1, 0, 0x1d)),
+      { name: "OfferUnsupportedVersionError", kind: "UnsupportedVersion", message: "unsupported PICR version 3", version: 3 },
+    ],
+    [() => encodeOffer(offer()), { name: "OfferNoSuitesError", kind: "NoSuites", message: "offer lists no suites" }],
+    [
+      () => encodeOffer(offer(...Array(65).keys())),
+      { name: "OfferTooManySuitesError", kind: "TooManySuites", message: "offer lists 65 suites, more than 64", count: 65 },
+    ],
+    [
+      () => encodeOffer(offer(CLASSICAL, CLASSICAL)),
+      { name: "OfferDuplicateSuiteError", kind: "DuplicateSuite", message: "suite 0x001d listed twice", suite: CLASSICAL },
+    ],
+    [
+      () => encodeOffer(newOffer(6, [CLASSICAL])),
+      { name: "OfferMinPqLevelOutOfRangeError", kind: "MinPqLevelOutOfRange", message: "min_pq_level 6 above 5", level: 6 },
+    ],
+    [
+      () => expected(offer(), offer(HYBRID), reg),
+      {
+        name: "InitiatorMalformedError",
+        kind: "InitiatorMalformed",
+        message: "initiator offer malformed: offer lists no suites",
+        error: new OfferNoSuitesError(),
+      },
+    ],
+    [
+      () => expected(offer(HYBRID), offer(), reg),
+      {
+        name: "ResponderMalformedError",
+        kind: "ResponderMalformed",
+        message: "responder offer malformed: offer lists no suites",
+        error: new OfferNoSuitesError(),
+      },
+    ],
+    [
+      () => expected(offer(HYBRID), offer(CLASSICAL), reg),
+      { name: "NoMutualSuiteError", kind: "NoMutualSuite", message: "no mutual suite meets both floors" },
+    ],
+    [
+      () => verify(offer(HYBRID, CLASSICAL), offer(HYBRID, CLASSICAL), CLASSICAL, reg),
+      {
+        name: "MismatchError",
+        kind: "Mismatch",
+        message: "negotiated 0x001d but the offers imply 0x11ec",
+        expected: HYBRID,
+        actual: CLASSICAL,
+      },
+    ],
+    [
+      () => verifyAs("observer" as Role, offer(HYBRID), offer(HYBRID), HYBRID, reg),
+      { name: "InvalidRoleError", kind: "InvalidRole", message: "invalid PICR role", role: "observer" },
+    ],
+    [
+      () => new SuiteRegistry([classical, classical]),
+      { name: "RegistryDuplicateSuiteError", kind: "DuplicateSuite", message: "duplicate suite id 0x001d", suite: CLASSICAL },
+    ],
+    [
+      () => new SuiteRegistry([{ id: CLASSICAL, info: hybridSuiteInfo(6) }]),
+      {
+        name: "RegistryLevelAboveMaxError",
+        kind: "LevelAboveMax",
+        message: "suite 0x001d has pq_level 6 > 5",
+        suite: CLASSICAL,
+        level: 6,
+      },
+    ],
+    [
+      () => reg.checkOwnOffer([0x0017]),
+      { name: "UnknownSuiteError", kind: "UnknownSuite", message: "suite 0x0017 is not in registry", suite: 0x0017 },
+    ],
+    [
+      () => validatePinPolicy({ ...validPolicy(), onWeakened: "log" as Action }),
+      {
+        name: "InvalidActionError",
+        message: "onWeakened must be Action.Log or Action.Refuse",
+        field: "onWeakened",
+        action: "log",
+      },
+    ],
+    [
+      () => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: 6 }),
+      { name: "GlobalMinAboveMaxError", message: "globalMinPqLevel 6 above 5", level: 6 },
+    ],
+    [() => store.setStaticPin("peer", 6), { name: "StaticPinAboveMaxError", message: "static pin level 6 above 5", level: 6 }],
+  ];
+  for (const [call, want] of cases) {
+    assert.throws(call, want);
+  }
 });
 
 test("offers outside the fixed width domains are not wrapped as malformed negotiation offers", () => {

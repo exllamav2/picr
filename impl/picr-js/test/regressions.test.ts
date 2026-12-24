@@ -175,6 +175,32 @@ test("purge bound is recomputed after purge", () => {
   assert.notEqual(store.pin("d", 150n), null);
 });
 
+test("a full store is not searched before a pin can expire", () => {
+  // Otherwise every new peer costs a look at every record.
+  const registry = regressionRegistry();
+  const store = newRegressionStore(regressionPolicy(2, 100n));
+  store.observe("a", bound(0n, HYBRID5), registry);
+  store.observe("b", bound(10n, HYBRID5), registry);
+  store.observe("a", bound(50n, HYBRID5), registry);
+
+  const iterate = Map.prototype[Symbol.iterator];
+  let searches = 0;
+  Map.prototype[Symbol.iterator] = function (this: Map<unknown, unknown>) {
+    searches += 1;
+    return iterate.call(this);
+  };
+  try {
+    // The search at 105 finds nothing, and 110 as the next time.
+    for (const [time, want] of [[99n, 0], [105n, 1], [109n, 1], [110n, 2]] as const) {
+      const out = store.observe(`new-${time}`, bound(time, HYBRID5), registry);
+      assert.equal(searches, want);
+      assert.equal(kindNames(out.events).includes("StoreFull"), time < 110n);
+    }
+  } finally {
+    Map.prototype[Symbol.iterator] = iterate;
+  }
+});
+
 function corruptPin(pin: Pin): void {
   pin.level = 0;
   pin.binding = false;

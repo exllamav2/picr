@@ -824,6 +824,39 @@ class PinRecordTests(unittest.TestCase):
             picr.save_pins(path, records(), stamp)
         self.assertTrue(stat.S_ISFIFO(os.stat(path).st_mode))
 
+    def test_wrong_arguments_say_what_is_wrong(self) -> None:
+        path = self.path()
+        store = picr.PinStore(picr.PinPolicy())
+        for call, error, text in (
+            (lambda: picr.save_pins(os.fsencode(path), {}), TypeError, "path must be str or os.PathLike[str]"),
+            (lambda: picr.save_pins(f"{path}/", {}), ValueError, "pin snapshot path has no file name"),
+            (lambda: picr.save_pin_store(path, {}), TypeError, "store must be a PinStore, got dict"),
+            (lambda: picr.load_pin_store(path, {}), TypeError, "policy must be a PinPolicy, got dict"),
+            # The policy is checked first, so a missing file does not hide this.
+            (lambda: picr.load_pin_store(path, picr.PinPolicy(max_age=0)), picr.ZeroMaxAgeError, "max_age must be above zero"),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(error) as raised:
+                    call()
+                self.assertEqual(str(raised.exception), text)
+        self.assertTrue(store.restore(5, picr.Pin(3, True, 1)))
+        with self.assertRaises(picr.PinSnapshotEncodeError) as raised:
+            picr.save_pin_store(path, store)
+        self.assertEqual(raised.exception.reason, "peer key is not a string")
+        self.assertFalse(path.exists())
+
+    def test_the_directory_is_synced_after_the_rename(self) -> None:
+        # Without it, a power loss can bring the old file back.
+        path = self.path()
+        steps = []
+        replace_file, sync = os.replace, picr.persist._fsync_directory
+        with (
+            patch("os.replace", lambda *paths: (replace_file(*paths), steps.append("rename"))),
+            patch("picr.persist._fsync_directory", lambda directory: (sync(directory), steps.append(directory))),
+        ):
+            picr.save_pins(path, records())
+        self.assertEqual(steps, ["rename", os.path.realpath(path.parent)])
+
     def test_save_refuses_records_that_no_store_could_have(self) -> None:
         path = self.path()
         picr.save_pins(path, records())
