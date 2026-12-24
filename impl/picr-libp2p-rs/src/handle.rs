@@ -632,7 +632,7 @@ mod tests {
             .iter()
             .map(|row| row["id"].as_str().expect("transport protocol id"))
             .collect();
-        for required in ["/quic", "/quic-v1", "/webtransport"] {
+        for required in ["/quic", "/quic-v1", "/webtransport", "/webrtc-direct"] {
             assert!(ids.contains(required), "missing transport row {required}");
         }
         for row in rows {
@@ -640,7 +640,7 @@ mod tests {
             let id = row["id"].as_str().expect("transport protocol id");
             let expected = match id {
                 "/quic" | "/quic-v1" => "unobservable",
-                "/webtransport" => "unguarded",
+                "/webtransport" | "/webrtc-direct" => "unguarded",
                 other => panic!("unreviewed Rust support row for {other}"),
             };
             assert_eq!(

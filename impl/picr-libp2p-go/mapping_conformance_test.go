@@ -171,11 +171,17 @@ func TestSharedGuardMappingConformance(t *testing.T) {
 	if len(vector.TransportProtocols) == 0 {
 		t.Fatal("guard mapping vector has no transport protocol rows")
 	}
+	wantTransports := map[string]string{
+		"/quic":          "observed",
+		"/quic-v1":       "observed",
+		"/webtransport":  "observed",
+		"/webrtc-direct": "unguarded",
+	}
 	transportIDs := make(map[string]bool)
 	for _, row := range vector.TransportProtocols {
 		transportIDs[row.ID] = true
 	}
-	for _, required := range []string{"/quic", "/quic-v1", "/webtransport"} {
+	for required := range wantTransports {
 		if !transportIDs[required] {
 			t.Fatalf("missing transport row %s", required)
 		}
@@ -189,8 +195,12 @@ func TestSharedGuardMappingConformance(t *testing.T) {
 				t.Fatalf("transport %s lacks support state for %s", row.ID, implementation)
 			}
 		}
-		if row.Support["go"] != "observed" {
-			t.Fatalf("transport %s Go support is %q; want observed", row.ID, row.Support["go"])
+		want, known := wantTransports[row.ID]
+		if !known {
+			t.Fatalf("unreviewed Go support row for %s", row.ID)
+		}
+		if row.Support["go"] != want {
+			t.Fatalf("transport %s Go support is %q; want %s", row.ID, row.Support["go"], want)
 		}
 	}
 }

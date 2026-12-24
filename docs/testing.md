@@ -113,10 +113,10 @@ positive evidence:
   evidence cannot mint `SuiteWeakened`, refresh a pin, or trigger lazy
   expiry.
 - Transport capability rows are honest inventory. An `unguarded` row
-  means the transport bypasses the guard; it is not permission to guess
-  a suite. Browser QUIC-family transports and other bypassing
-  transports must stay visible as coverage limits until instrumentation
-  exists.
+  means the transport bypasses the guard, and an `unobservable` row means
+  that the guard judges the session without knowing its suite. Neither is
+  permission to guess a suite. Such transports must stay visible as
+  coverage limits until they report the group that ran.
 
 The highest-value failure mode is overstating unknown evidence as
 hybrid evidence. It defeats floor and static-pin refusal and also

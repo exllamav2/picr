@@ -700,6 +700,57 @@ class GuardTest(unittest.TestCase):
             GuardStats(accepted=1, suite_unknown=1, transport_unobserved=1),
         )
 
+    def test_unobservable_handshake_leaves_the_learned_record(self) -> None:
+        guard = self.make_guard()
+        guard.after_handshake("peer", HYBRID, True, False, now=T0)
+        learned = guard.pin("peer", now=T0)
+
+        out = guard.after_unobservable_handshake("peer", True, now=T0 + 1)
+
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(findings(out), [picr.SuiteUnknown()])
+        self.assertIsInstance(out.events[-1].kind, picr.TransportUnobserved)
+        self.assertEqual(guard.pin("peer", now=T0 + 1), learned)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=2, suite_unknown=1, transport_unobserved=1),
+        )
+
+    def test_unobservable_handshake_cannot_pass_a_configured_level(self) -> None:
+        cases = {
+            "global floor": (picr.PinPolicy(global_min_pq_level=1), None),
+            "static pin": (picr.PinPolicy(), 1),
+            "on_unknown_suite": (
+                picr.PinPolicy(on_unknown_suite=picr.Action.Refuse),
+                None,
+            ),
+        }
+        for name, (policy, static_level) in cases.items():
+            with self.subTest(name):
+                guard = DowngradeGuard(policy=policy)
+                if static_level is not None:
+                    guard.set_static_pin("peer", static_level)
+                out = guard.after_unobservable_handshake("peer", True, now=T0)
+                self.assertEqual(out.verdict, picr.Verdict.Refuse)
+                self.assertEqual(guard.stats().refused, 1)
+
+    def test_unobservable_handshake_without_authentication(self) -> None:
+        guard = self.make_guard()
+        guard.set_static_pin("peer", 3)
+        out = guard.after_unobservable_handshake("peer", False, now=T0)
+        # Nobody proved to be this peer, so its static pin does not apply.
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+
+        floor = DowngradeGuard(policy=picr.PinPolicy(global_min_pq_level=1))
+        out = floor.after_unobservable_handshake("peer", False, now=T0)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+
+        for authenticated in (1, None, "yes"):
+            with self.assertRaises(TypeError):
+                guard.after_unobservable_handshake("peer", authenticated)
+        with self.assertRaises(TypeError):
+            guard.after_unobservable_handshake(None, True)
+
     def test_concurrent_observation_and_export_stay_consistent(self) -> None:
         workers = 8
         peers_per_worker = 200

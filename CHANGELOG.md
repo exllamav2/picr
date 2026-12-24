@@ -68,6 +68,20 @@
   does not expose its quic-go connection as unobservable. Before, it was
   skipped, and a global floor or static pin did not apply to it. The stock
   Go constructors reject a protocol id that does not match the transport.
+- The Python guard now judges every connection of a host. WebTransport
+  reports its TLS group like QUIC. WebRTC and any other transport that
+  bypasses the upgrader is unobservable, so global floors, static pins and
+  `on_unknown_suite` apply. Before, these connections were not judged at
+  all. A transport of your own can report such a session with
+  `after_unobservable_handshake`.
+- With Python 3.15 and OpenSSL 3.2 or newer, the Python guard reads the
+  negotiated group of `/tls/1.0.0`. A hybrid TLS session then teaches the
+  learned floor, and a classical one is refused below it. Older versions
+  cannot report the group, and these sessions stay unobservable.
+- JavaScript has `guardedGater`, a connection gater that judges WebRTC,
+  WebTransport and QUIC connections. js-libp2p runs no encrypter for them,
+  so before, no floor and no static pin applied to them. These sessions are
+  unobservable. A host has to install the gater.
 - In Go and JavaScript, queued audit events are independent copies, and
   wrapping a transport twice with one guard counts a handshake once. A
   repeated Python `install` with the same guard also counts it once, and

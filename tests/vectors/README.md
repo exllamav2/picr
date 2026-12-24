@@ -358,12 +358,13 @@ transport ids, and TLS group names map to PICR suite evidence.
   one.
 - `transportProtocols` covers transports such as QUIC that bypass the
   security-upgrade interface. Their per-implementation `support` cells
-  are honest capability statements (for example Rust's
-  `unobservable` QUIC rows, which record sessions as unobservable
-  evidence by default, and JavaScript's `unguarded` browser rows), not
-  permission to guess a suite. An `unguarded` row is inventory of a
-  bypassing transport; it does not require a production mapping key in
-  that implementation.
+  are honest capability statements, not permission to guess a suite.
+  `observed` means that the guard reads the negotiated group.
+  `unobservable` means that the guard judges each session, but cannot
+  name its suite (for example Rust's QUIC rows and all JavaScript rows).
+  `unguarded` means that the sessions never reach the guard. Only an
+  `observed` row requires a production mapping key in that
+  implementation.
 - `tlsGroups` maps runtime TLS group names to IANA suite ids. Only a
   runtime that reports names uses this alias table; runtimes that report
   numeric IANA codepoints pass them through directly. In both cases the

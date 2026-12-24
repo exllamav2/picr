@@ -43,12 +43,12 @@ from picr import (
 
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
 # entries are the normative libp2p mapping in spec draft v0.2 section 3.
-# The two QUIC entries are prototype-local transport keys: draft v0.2
-# does not define QUIC rows yet, but QUIC uses TLS 1.3 for key exchange,
-# so they reuse the same per-session negotiated-group rule. A value of
-# None means the suite is reported per session as tls_group. A protocol
-# id absent from the map is an unknown suite, level 0, which the store
-# reports as SuiteUnknown.
+# The QUIC and WebTransport entries are prototype-local transport keys:
+# draft v0.2 does not define rows for them yet, but both use TLS 1.3 for
+# key exchange, so they reuse the same per-session negotiated-group rule.
+# A value of None means the suite is reported per session as tls_group. A
+# protocol id absent from the map is an unknown suite, level 0, which the
+# store reports as SuiteUnknown.
 DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
     {
         # X25519 only.
@@ -60,10 +60,12 @@ DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
         "/noise-mlkem768-hfs/0.1.0": group.X25519_MLKEM768,
         # The suite is the negotiated TLS group, supplied per session.
         "/tls/1.0.0": None,
-        # QUIC runs TLS 1.3 inside the transport. The suite is likewise the
-        # negotiated TLS group, supplied per session.
+        # QUIC runs TLS 1.3 inside the transport, and WebTransport runs over
+        # QUIC. The suite is likewise the negotiated TLS group, supplied per
+        # session.
         "/quic-v1": None,
         "/quic": None,
+        "/webtransport": None,
     }
 )
 
@@ -386,6 +388,26 @@ class DowngradeGuard:
             self._record_stats(outcome)
         return outcome
 
+    def after_unobservable_handshake(
+        self,
+        peer_id: str,
+        authenticated: bool,
+        now: Optional[int] = None,
+    ) -> Outcome[str]:
+        """Report one handshake of a transport that cannot name its suite.
+
+        Use it for a transport that never reports which key exchange ran,
+        such as WebRTC on py-libp2p. The session is unobservable (spec
+        section 7.2 rule 8): the global floor, the static pin of the peer
+        and on_unknown_suite apply to it, while the learned record is
+        neither read nor written. A transport that reports a suite for some
+        sessions belongs to after_handshake().
+
+        The caller must process the events and close the connection on
+        Verdict.Refuse.
+        """
+        return self._observe_unobservable(peer_id, authenticated, now)
+
     def _unobservable_refusal(
         self,
         peer_id: str,
@@ -397,10 +419,22 @@ class DowngradeGuard:
         """Count one unobservable session as a host-enforced refusal.
 
         The store still produces the ordinary unobservable-session audit
-        events. Because the session is unobservable, it neither reads nor
-        writes learned pin state; the refusal is the host's strict capture
-        policy, not a learned-pin finding.
+        events. The refusal is the host's strict capture policy, not a
+        learned-pin finding.
         """
+        return self._observe_unobservable(
+            peer_id, authenticated, now, refuse=True, superseded=superseded
+        )
+
+    def _observe_unobservable(
+        self,
+        peer_id: str,
+        authenticated: bool,
+        now: Optional[int],
+        *,
+        refuse: bool = False,
+        superseded: Optional[Outcome[str]] = None,
+    ) -> Outcome[str]:
         _require_peer_id(peer_id)
         require_bool("authenticated", authenticated)
         sampled = self._clock() if now is None else now
@@ -414,7 +448,8 @@ class DowngradeGuard:
                 unobservable=True,
             )
             outcome = self.store.observe(peer_id, session, self.registry)
-            outcome.verdict = picr.Verdict.Refuse
+            if refuse:
+                outcome.verdict = picr.Verdict.Refuse
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)

@@ -1,8 +1,8 @@
-"""Integration test for QUIC observation with real py-libp2p hosts.
+"""Integration tests for the transports that do not use the upgrader.
 
-The test uses loopback QUIC, not mocks for the transport, certificate
-verification, or TLS handshake. It is skipped when py-libp2p or aioquic
-cannot be imported.
+The QUIC and WebTransport tests connect real py-libp2p hosts over loopback,
+with no mocks for the transport, peer verification or TLS handshake. They are
+skipped when py-libp2p or aioquic cannot be imported.
 """
 
 import sys
@@ -211,6 +211,100 @@ class QuicIntegrationTest(unittest.TestCase):
                     self.assertEqual(weakened[0].actual, 0)
             finally:
                 tls.Context.__init__ = original_init
+
+    def test_webtransport_reports_its_group_and_obeys_static_pins(self) -> None:
+        from cryptography.hazmat.backends import default_backend
+
+        if not default_backend().mlkem_supported():
+            self.skipTest("cryptography backend does not support ML-KEM")
+        import trio
+
+        trio.run(self._run_webtransport)
+
+    async def _run_webtransport(self) -> None:
+        import multiaddr
+        import trio
+        from libp2p import new_host
+        from libp2p.network.exceptions import SwarmDialAllFailedError
+        from libp2p.peer.peerinfo import PeerInfo
+        from picr_libp2p.adapter import install
+
+        def guarded_host():
+            host = new_host(enable_webtransport=True, enable_tcp=False)
+            host.get_network().retry_config.max_retries = 0
+            guard = RecordingGuard()
+            install(host.get_network(), guard)
+            return host, guard
+
+        dialer, dialer_guard = guarded_host()
+        listener, listener_guard = guarded_host()
+        address = multiaddr.Multiaddr("/ip4/127.0.0.1/udp/0/quic-v1/webtransport")
+        async with listener.run(listen_addrs=[address]), dialer.run(
+            listen_addrs=[]
+        ):
+            target = PeerInfo(listener.get_id(), listener.get_addrs())
+            with trio.fail_after(20):
+                await dialer.connect(target)
+                while not listener_guard.observations:
+                    await trio.sleep(0.02)
+                for guard, peer in (
+                    (dialer_guard, listener.get_id()),
+                    (listener_guard, dialer.get_id()),
+                ):
+                    [(args, kwargs, _)] = guard.observations
+                    self.assertEqual(
+                        args, (str(peer), "/webtransport", True, False)
+                    )
+                    self.assertEqual(kwargs["tls_group"], X25519_MLKEM768)
+                    self.assertEqual(guard.pin(str(peer)).level, 3)
+
+                await dialer.disconnect(listener.get_id())
+                dialer_guard.set_static_pin(str(listener.get_id()), 5)
+                with self.assertRaises(SwarmDialAllFailedError):
+                    await dialer.connect(target)
+        self.assertEqual(dialer_guard.stats().below_static_pin, 1)
+        self.assertEqual(
+            dialer.get_network().get_connections(listener.get_id()), []
+        )
+
+    def test_webrtc_is_judged_in_a_real_swarm(self) -> None:
+        import trio
+
+        trio.run(self._run_webrtc)
+
+    async def _run_webrtc(self) -> None:
+        """py-libp2p's connection class in a real swarm. A real handshake needs
+        aiortc, which is not a dependency of this suite."""
+        import trio
+        from libp2p import new_host
+        from libp2p.crypto.ed25519 import create_new_key_pair
+        from libp2p.peer.id import ID
+        from libp2p.transport.webrtc.connection import WebRTCConnection
+        from picr_libp2p.adapter import DowngradeRefused, install
+
+        def inbound():
+            peer = ID.from_pubkey(create_new_key_pair().public_key)
+            return WebRTCConnection(peer, bridge=None, is_initiator=False)
+
+        host = new_host()
+        network = host.get_network()
+        guard = RecordingGuard()
+        install(network, guard)
+        async with host.run(listen_addrs=[]):
+            with trio.fail_after(20):
+                accepted, refused = inbound(), inbound()
+                guard.set_static_pin(str(refused.peer_id), 1)
+                await network.add_conn(accepted, direction="inbound")
+                self.assertEqual(
+                    len(network.get_connections(accepted.peer_id)), 1
+                )
+                with self.assertRaises(DowngradeRefused):
+                    await network.add_conn(refused, direction="inbound")
+                self.assertTrue(refused.is_closed)
+                self.assertEqual(network.get_connections(refused.peer_id), [])
+        self.assertEqual(guard.stats().accepted, 1)
+        self.assertEqual(guard.stats().refused, 1)
+        self.assertEqual(guard.stats().transport_unobserved, 2)
 
 
 if __name__ == "__main__":

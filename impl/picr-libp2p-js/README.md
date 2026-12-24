@@ -40,6 +40,10 @@ Noise or TLS encrypter. After the inner `secureInbound` or
 7. aborts the secured message stream and throws `PicrRefusedError` when
    the verdict is `Refuse`.
 
+WebRTC, WebTransport and QUIC secure themselves and use no encrypter.
+`guardedGater` puts their connections in front of the same guard, see
+[below](#transports-that-secure-themselves).
+
 `identityAuthenticated` is hardcoded to true only because stock Noise and
 TLS authenticate the libp2p peer identity before returning. Never wrap
 plaintext, an insecure development encrypter, or any encrypter that does
@@ -78,16 +82,16 @@ Run `npm ci --ignore-scripts` in `impl/picr-libp2p-js`. Save the first
 block there as `host.ts` and run `node host.ts`. This starts a loopback
 listener. Call `await node.stop()` when finished.
 
-Install one wrapped factory per security arm. Both factories can share
-one guard and therefore one pin store. Put TLS first when local policy
-prefers it.
+Install one wrapped factory per security arm, and the gater for the
+transports that use neither. All of them can share one guard and therefore
+one pin store. Put TLS first when local policy prefers it.
 
 ```ts
 import { createLibp2p } from "libp2p";
 import { tcp } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
 import { defaultPinPolicy } from "picr-js";
-import { Guard, guardedNoise, guardedTls } from "picr-libp2p-js";
+import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
 
 // The default refuses a live pinned peer that weakens. Set
 // onWeakened to Action.Log explicitly for a measurement-only migration.
@@ -104,6 +108,8 @@ const node = await createLibp2p({
     guardedTls(guard),
     guardedNoise(guard),
   ],
+  // Pass the application's own gater as the second argument.
+  connectionGater: guardedGater(guard),
 });
 ```
 
@@ -334,27 +340,36 @@ message 2 and before message 3. Research note 015 records a possible
 transactional-send prototype hack, but it is unverified and is not used
 here.
 
-### Browser-native transports bypass the wrapper
+### Transports that secure themselves
 
-WebTransport and WebRTC do not use the configured connection encrypter
-for the transport that protects application data. They either instantiate
-their own Noise object for authentication over one stream or bypass this
-path entirely, then upgrade with native security. This wrapper never
-observes those sessions, and this package intentionally provides no
-observe-as-unknown setting for them yet: the pre-muxer gater hook and
-transport classification are unproven for these browser transports, the
-authentication shape differs by path, and CI cannot drive the browser
-WebTransport stack.
+WebTransport, WebRTC and QUIC do not use the configured connection
+encrypters. They authenticate the peer in their own way and protect the
+data with native security. js-libp2p still asks the connection gater about
+each of these connections, after the peer is authenticated and before the
+muxer is set up. `guardedGater` judges them there. A refusal closes the
+connection, and `node.dial` throws the `PicrRefusedError` itself, not only
+its text.
 
-The browsers also do not provide the needed key exchange evidence today.
-WebTransport has no negotiated-group API. WebRTC has only the very new
+The guard cannot name the key exchange of such a connection. WebTransport
+has no API for the negotiated group. WebRTC has only the very new
 `RTCTransportStats.tlsGroup` specification field, it was absent in the
-Firefox probe in research note 015, and js-libp2p does not read it. Do
-not read protection for TCP-style connections as protection for browser
-transports. Treat them as unguarded: the global floor, static pins and
-learned pins do not apply to them (spec section 7.6). js-libp2p in Node
-has no QUIC transport, so on Node the unguarded transports are
-WebTransport and WebRTC only.
+Firefox probe in research note 015, and js-libp2p does not read it. The
+sessions are therefore unobservable:
+
+- the global floor, static pins and `onUnknownSuite` apply, so
+  `globalMinPqLevel: 1` refuses all of them;
+- they neither read nor change the learned pin. A peer with a learned
+  level can still connect over WebRTC with a classical key exchange. Do
+  not read learned protection for TCP-style connections as protection for
+  these transports. Set a floor or a static pin, or do not enable them.
+
+Without `guardedGater` these connections are unguarded: no floor and no
+pin applies to them (spec section 7.6).
+
+js-libp2p takes one gater. Pass the gater of the application as the second
+argument. It is asked after the guard, and its other methods work as
+before. A connection that a wrapped encrypter has already judged is not
+judged again.
 
 ### The wrapper sees only the outcome
 
@@ -412,6 +427,7 @@ here. Test coverage:
 | the learned floor still refuses a peer that has no TLS any more | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
 | broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
 | an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
+| `test/gater.test.ts` | Two real js-libp2p nodes over loopback TCP. Floors, static pins and unknown-suite refusal on both sides, one judgement per connection, and the gater of the application | The transport. It skips the encrypters like a native one, and its connection is not encrypted |
 | protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
 
 On the test host, the real TLS client observation was
@@ -420,6 +436,14 @@ TLS server observation on Node v26.13.1 reported no group, producing
 `TransportUnobserved` and a `SuiteUnknown` finding, for the reason
 documented above. The integration test checks the `TransportUnobserved`
 event.
+
+The native transports themselves are not in the test suite. A manual run on
+24 December 2026 used `guardedGater` with `@chainsafe/libp2p-quic` 2.1.7 and
+with `@libp2p/webrtc` 8.0.4 in Node, and with the newest js-libp2p packages
+of that day. QUIC and WebRTC-direct connected without a floor and were
+refused on both sides with `globalMinPqLevel: 3`. WebRTC over a relay was
+judged once per connection. WebTransport needs a browser and was not run;
+it asks the gater through the same upgrader call.
 
 ## Exact versions
 

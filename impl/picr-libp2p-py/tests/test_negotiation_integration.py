@@ -4,6 +4,7 @@ session. Skipped when py-libp2p cannot be imported."""
 
 import contextlib
 import functools
+import ssl
 import sys
 import time
 import unittest
@@ -47,8 +48,15 @@ HEADER = b"\x13/multistream/1.0.0\n"
 TLS_EXPECTED = (
     f"both peers support {TLS}, but the connection was secured with {NOISE}"
 )
-# Python cannot read the group of a TLS connection.
-TLS_SESSION = {"suite_unknown": 1, "transport_unobserved": 1}
+# Whether Python can read the group of a TLS connection.
+TLS_GROUP_REPORTED = (
+    hasattr(ssl.SSLObject, "group") and ssl.OPENSSL_VERSION_INFO >= (3, 2)
+)
+TLS_SESSION = (
+    {}
+    if TLS_GROUP_REPORTED
+    else {"suite_unknown": 1, "transport_unobserved": 1}
+)
 
 
 def tls(key_pair):
@@ -336,7 +344,8 @@ class NegotiationIntegrationTest(unittest.TestCase):
             async with running(stock, peer):
                 await self.assert_connects(stock, peer, protocol)
                 await self.assert_connects(peer, stock, protocol)
-                unknown = 2 if protocol == TLS else 0
+                measured = protocol == NOISE or TLS_GROUP_REPORTED
+                unknown = 0 if measured else 2
                 await self.assert_stats(
                     peer,
                     accepted=2,
