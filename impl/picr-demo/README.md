@@ -87,13 +87,15 @@ learned floor.
 5. **Dialer prevention via `min_pq_level`.** The peer has rolled back
    to a classical-only build while keeping its identity and key, so
    its bound offer is truthful and `verify` passes. With the default
-   floor of 0 the session is accepted with no finding: both offers were
-   bound and verified, so a lower result is the peers' honest choice,
-   not an attack. (Only unbound sessions below the pin are flagged.)
-   With the dialer's offer `min_pq_level` set from
-   `required_pq_level`, the offers allow no mutually acceptable suite
-   and the negotiation itself aborts after message 2: prevention, not
-   detection.
+   floor of 0 the handshake completes, and then the pin store reports
+   `SuiteWeakened`: a verified binding covers only the suites its offers
+   list, so a bound session below the pin is compared with the level
+   like an unbound one. Alice still runs the log-only posture of
+   scenario 3, so the session is logged; the default policy refuses
+   it. With the dialer's offer
+   `min_pq_level` set from `required_pq_level`, the offers allow no
+   mutually acceptable suite and the negotiation itself aborts after
+   message 2: the handshake never settles below the floor.
 
 6. **Tampering on the wire.** The attacker flips one bit of Noise
    message 2, which carries the responder's bound offer. The AEAD

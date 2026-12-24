@@ -73,9 +73,9 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(weakened.actual, 0)
 
     def test_honest_bound_classical_no_finding(self) -> None:
-        """A bound, verified session on a classical suite is not a
-        finding: both offers were authenticated. It still sets the
-        binding latch, so a later unbound session reports BindingLost
+        """On first contact a bound, verified session on a classical
+        suite is not a finding: there is no level to fall below. It sets
+        the binding latch, so a later unbound session reports BindingLost
         but not SuiteWeakened."""
         guard = self.make_guard()
         peer = "peer-bound"

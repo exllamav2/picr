@@ -720,14 +720,32 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(snapshot(store), before)
         self.assertEqual(store.pin("peer", 50).last_refreshed, 0)
 
-    def test_bound_session_below_watermark_is_not_a_finding(self) -> None:
+    def test_bound_session_below_watermark_is_weakened(self) -> None:
         reg = registry()
-        store = new_store(policy(max_age=10))
+        store = new_store(policy(max_age=10, on_weakened=Action.Log))
 
         store.observe("peer", session(0, HYBRID3, True, False), reg)
+        # A verified binding covers only what its offers list, so a bound
+        # session below the pin is compared against the level too.
         low_bound = store.observe("peer", session(5, CLASSICAL, True, True), reg)
-        self.assertEqual(kinds(low_bound), [picr.BindingPinned()])
+        self.assertEqual(
+            kinds(low_bound),
+            [
+                picr.FindingEvent(
+                    finding=picr.SuiteWeakened(pinned=3, actual=0),
+                    action=Action.Log,
+                ),
+                picr.BindingPinned(),
+            ],
+        )
         self.assertEqual(store.pin("peer", 5).last_refreshed, 0)
+
+        refused = new_store(policy(max_age=10))
+        refused.observe("peer", session(0, HYBRID3, True, False), reg)
+        before = refused.pin("peer", 0)
+        low_bound = refused.observe("peer", session(5, CLASSICAL, True, True), reg)
+        self.assertEqual(low_bound.verdict, Verdict.Refuse)
+        self.assertEqual(refused.pin("peer", 5), before)
 
         at_expiry = store.observe("peer", session(10, HYBRID3, True, False), reg)
         self.assertEqual(
@@ -910,7 +928,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(outcome, fresh_outcome)
         self.assertEqual(store.pin("peer", 2), fresh.pin("peer", 2))
 
-    def test_honest_preference_order_is_not_a_downgrade(self) -> None:
+    def test_different_preference_orders_refuse_below_the_pin(self) -> None:
         reg = registry()
         alice = new_store(policy(on_weakened=Action.Refuse))
         alice_offer = Offer.new(0, [CLASSICAL, HYBRID3])
@@ -922,19 +940,24 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(first.verdict, Verdict.Accept)
         self.assertEqual(alice.pin("bob", 0).level, 3)
 
-        # Alice dials: her own order honestly picks classical. Both
-        # offers are bound and verified, so this is not a finding and
-        # is not refused.
+        # Alice dials: her own order honestly picks classical. The offers
+        # verify, but a binding covers only what the offers list, so the
+        # store cannot tell this from a downgrade and refuses it.
         picked = picr.verify_as(Role.Initiator, alice_offer, bob_offer, CLASSICAL, reg)
         second = alice.observe("bob", session(1, picked, True, True), reg)
-        self.assertEqual(second.verdict, Verdict.Accept)
-        self.assertEqual(finding_actions(second), [])
+        self.assertEqual(second.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(second),
+            [(picr.SuiteWeakened(pinned=3, actual=0), Action.Refuse)],
+        )
 
-        # The same classical result without the binding could be an
-        # attacker, so it is still flagged and, under this policy,
-        # refused.
-        third = alice.observe("bob", session(2, CLASSICAL, True, False), reg)
-        self.assertEqual(third.verdict, Verdict.Refuse)
+        # With both offers ordered strongest first, either side's order
+        # picks the hybrid, and the session is accepted.
+        alice_offer = Offer.new(0, [HYBRID3, CLASSICAL])
+        picked = picr.verify_as(Role.Initiator, alice_offer, bob_offer, HYBRID3, reg)
+        third = alice.observe("bob", session(2, picked, True, True), reg)
+        self.assertEqual(third.verdict, Verdict.Accept)
+        self.assertEqual(finding_actions(third), [])
 
     def test_audit_events_carry_session_context(self) -> None:
         reg = registry()

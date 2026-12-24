@@ -65,7 +65,7 @@ type PinPolicy struct {
 	// Zero means no global floor. A violation always refuses.
 	GlobalMinPQLevel uint8
 	// OnWeakened applies when a live pin says the peer reached a higher
-	// level than this unbound session.
+	// level than this session, bound or not.
 	OnWeakened Action
 	// OnBindingLost applies when a live pin says the peer has bound its
 	// offer before, and this time it did not.
@@ -459,7 +459,7 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 				Level:   record.Level,
 				Binding: record.Binding,
 			}))
-			if !bound && level < record.Level {
+			if level < record.Level {
 				s.flag(&out, peer, session, PostExpiryBelowPrior{
 					Prior:  record.Level,
 					Actual: level,
@@ -469,11 +469,11 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 				s.flag(&out, peer, session, PostExpiryBindingLost{}, ActionLog)
 			}
 		} else {
-			// A bound, verified session below the pin is not a downgrade:
-			// both offers are authenticated, so the result is what the two
-			// peers honestly offered. Only an unbound session is compared
-			// against the level.
-			if !bound && level < record.Level {
+			// A bound session is compared against the level too. Its offers
+			// may cover only some of the choices (BP-T covers Noise, not
+			// the choice between Noise and TLS), so a verified binding
+			// cannot show that a lower result was the peers' own choice.
+			if level < record.Level {
 				s.flag(&out, peer, session, SuiteWeakened{
 					Pinned: record.Level,
 					Actual: level,

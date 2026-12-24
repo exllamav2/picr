@@ -142,7 +142,7 @@ test("the store refuses everything that is not a session", () => {
   assert.deepEqual(store.export(), before);
 });
 
-test("a proof explains a suite below the learned pin", () => {
+test("a proof does not explain a suite below the learned pin", () => {
   const store = new PinStore(defaultPinPolicy());
   store.observe("peer", Session.unbound(1n, HYBRID), registry);
 
@@ -150,12 +150,14 @@ test("a proof explains a suite below the learned pin", () => {
   assert.equal(unproven.verdict, Verdict.Refuse);
   assert.deepEqual(names(unproven.events), ["SuiteWeakened"]);
 
+  // A proof covers only the suites its offers list, not the earlier
+  // choice that led to them, so it is compared against the level too.
   const binding = verifyBinding(initiator, responder, CLASSICAL, registry);
   const proven = store.observe("peer", Session.bound(3n, binding), registry);
-  assert.equal(proven.verdict, Verdict.Accept);
-  assert.deepEqual(names(proven.events), ["BindingPinned"]);
+  assert.equal(proven.verdict, Verdict.Refuse);
+  assert.deepEqual(names(proven.events), ["SuiteWeakened"]);
   assert.equal(store.pin("peer", 3n)?.level, 3);
-  assert.equal(store.bindingExpected("peer", 3n), true);
+  assert.equal(store.bindingExpected("peer", 3n), false);
 });
 
 test("a proof for a suite that the store's registry does not know is no binding", () => {

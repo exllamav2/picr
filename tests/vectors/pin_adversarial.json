@@ -2308,7 +2308,7 @@
     },
     {
       "name": "adv_same_timestamp_binding_order_changes_refusal_outcome",
-      "comment": "Arrival order is semantically significant once strict binding-loss enforcement is armed. Strong-then-bound-classical accepts both and latches binding on the strong pin; bound-classical-then-strong refuses the unbound strong session as BindingLost and leaves only a level-0 pin. This is intended latch behavior, not timestamp reconciliation.",
+      "comment": "Arrival order is semantically significant once strict binding-loss enforcement is armed. Strong-then-bound-classical accepts both (the bound classical one with a logged SuiteWeakened) and latches binding on the strong pin; bound-classical-then-strong refuses the unbound strong session as BindingLost and leaves only a level-0 pin. This is intended latch behavior, not timestamp reconciliation.",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -2355,6 +2355,17 @@
           "expect": {
             "verdict": "Accept",
             "events": [
+              {
+                "peer": "peer-binding-strong-first",
+                "time": 10,
+                "suite": "0x001d",
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Log"
+              },
               {
                 "peer": "peer-binding-strong-first",
                 "time": 10,

@@ -365,7 +365,7 @@ export class PinStore {
           level: record.level,
           binding: record.binding,
         }));
-        if (!bound && level < record.level) {
+        if (level < record.level) {
           flag(out, peer, session, {
             kind: "PostExpiryBelowPrior",
             prior: record.level,
@@ -376,7 +376,11 @@ export class PinStore {
           flag(out, peer, session, { kind: "PostExpiryBindingLost" }, Action.Log);
         }
       } else {
-        if (!bound && level < record.level) {
+        // A bound session is compared against the level too. Its offers
+        // may cover only some of the choices (BP-T covers Noise, not the
+        // choice between Noise and TLS), so a verified binding cannot show
+        // that a lower result was the peers' own choice.
+        if (level < record.level) {
           flag(out, peer, session, {
             kind: "SuiteWeakened",
             pinned: record.level,

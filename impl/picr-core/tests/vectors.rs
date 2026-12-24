@@ -685,10 +685,11 @@ fn pin_bound_classical_refreshes_level_zero_binding_pin() {
 }
 
 #[test]
-fn pin_bound_session_below_watermark_is_not_a_finding_and_does_not_refresh() {
+fn pin_bound_session_below_watermark_is_weakened_and_does_not_refresh() {
     let reg = registry();
     let mut store = new_store(PinPolicy {
         max_age: 10,
+        on_weakened: Action::Log,
         ..PinPolicy::default()
     });
 
@@ -697,14 +698,26 @@ fn pin_bound_session_below_watermark_is_not_a_finding_and_does_not_refresh() {
         &session(&reg, 0, Some(HYBRID3), false),
         &reg,
     );
-    // Both offers were authenticated, so classical here is the peers'
-    // honest choice (for example the initiator prefers it), not a downgrade.
+    // A verified binding covers only what its offers list, not the earlier
+    // choice that led to them, so it is compared against the level too.
     let low_bound = store.observe(
         &auth_peer("peer"),
         &session(&reg, 5, Some(CLASSICAL), true),
         &reg,
     );
-    assert_eq!(kinds(&low_bound), vec![EventKind::BindingPinned]);
+    assert_eq!(
+        kinds(&low_bound),
+        vec![
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0,
+                },
+                action: Action::Log,
+            },
+            EventKind::BindingPinned,
+        ]
+    );
     assert_eq!(store.pin(&"peer", 5).unwrap().last_refreshed, 0);
 
     let at_expiry = store.observe(
@@ -791,7 +804,6 @@ fn pin_refused_session_changes_nothing() {
     store.observe(&auth_peer("peer"), &first, &reg);
     let before = snapshot(&store);
 
-    // Unbound: a bound, verified session below the pin is never a finding.
     let weakened = session(&reg, 1, Some(HYBRID1), false);
     let outcome = store.observe(&auth_peer("peer"), &weakened, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
