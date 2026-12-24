@@ -4,6 +4,7 @@ The first seven tests of PinFileTest are the seven that every guard has.
 """
 
 import json
+import logging
 import os
 import random
 import signal
@@ -369,6 +370,57 @@ class PinFileSaveTest(PinFileCase):
             self.assertTrue(self.unsaved(guard))
         self.assertEqual(list(pins_in(path)), [pid("a")])
 
+    def test_the_pause_after_a_slow_save_is_bounded(self) -> None:
+        path = self.new_pin_file()
+        save_pins = picr.save_pins
+
+        def slow(*arguments):
+            time.sleep(0.1)
+            return save_pins(*arguments)
+
+        guard = self.open(path, delays=_Delays(save=0.01, slow=0.2))
+        with patch.object(picr, "save_pins", slow):
+            learn(guard, "a")
+            wait_until(lambda: not self.unsaved(guard), "the first save")
+            # Without the bound the pause is a hundred times the 100 ms.
+            learn(guard, "b")
+            wait_until(lambda: not self.unsaved(guard), "the second save")
+
+    def test_a_first_pin_and_a_first_binding_are_saved_soon(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path)
+        # TLS and QUIC bind no offer, so this is how most pins start.
+        guard.after_handshake(pid("a"), HYBRID, True, False)
+        wait_until(lambda: not self.unsaved(guard), "the first pin")
+        self.assertFalse(pins_in(path)[pid("a")].binding)
+        # A first binding at the same level protects more, too.
+        learn(guard, "a")
+        wait_until(lambda: not self.unsaved(guard), "the first binding")
+        self.assertTrue(pins_in(path)[pid("a")].binding)
+
+    def test_a_newer_time_does_not_hold_back_a_new_pin(self) -> None:
+        path = self.new_pin_file()
+        save_pins = picr.save_pins
+        running = threading.Event()
+        go_on = threading.Event()
+
+        def blocked(*arguments):
+            running.set()
+            go_on.wait(5)
+            return save_pins(*arguments)
+
+        guard = self.open(path)
+        with patch.object(picr, "save_pins", blocked):
+            learn(guard, "a")
+            self.assertTrue(running.wait(5))
+            # Both arrive while a save runs, which plans the next one.
+            learn(guard, "b")
+            self.now += 5
+            learn(guard, "a")
+            go_on.set()
+            wait_until(lambda: not self.unsaved(guard), "the new pin")
+        self.assertEqual(len(pins_in(path)), 2)
+
     def test_no_save_is_planned_while_one_runs(self) -> None:
         path = self.new_pin_file()
         save_pins = picr.save_pins
@@ -570,20 +622,121 @@ class PinFileSaveTest(PinFileCase):
         guard.flush()
         self.assertEqual(list(pins_in(path)), [pid("a")])
 
-    def test_a_missing_thread_leaves_the_change_for_the_next_one(self) -> None:
+    def test_a_missing_thread_is_a_failed_save(self) -> None:
         path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=0.01, retry=0.05, slow=0.0))
+        none = RuntimeError("can't start new thread")
+        with self.assertLogs(LOGGER) as logs:
+            with patch.object(threading.Timer, "start", side_effect=none):
+                for name in ("a", "b", "c"):
+                    self.assertEqual(learn(guard, name), picr.Verdict.Accept)
+            status = guard.pin_file_status()
+            self.assertEqual((status.failed_saves, status.unsaved), (3, True))
+            self.assertIs(status.last_error, none)
+            # The next change tries again.
+            learn(guard, "d")
+            wait_until(lambda: not self.unsaved(guard), "the next save")
+        self.assertEqual(len(pins_in(path)), 4)
+        self.assertEqual(
+            logs.output,
+            [
+                f"ERROR:{LOGGER}:picr: saving the pins failed path={path} "
+                'error="can\'t start new thread"',
+                f"WARNING:{LOGGER}:picr: saving the pins works again "
+                f"path={path}",
+            ],
+        )
+
+    def test_a_missing_thread_after_a_save_gets_a_line(self) -> None:
+        path = self.new_pin_file()
+        save_pins = picr.save_pins
+        running = threading.Event()
+        go_on = threading.Event()
+
+        def blocked(*arguments):
+            running.set()
+            go_on.wait(5)
+            return save_pins(*arguments)
+
         guard = self.open(path)
         with self.assertLogs(LOGGER, "ERROR"):
-            with patch.object(
-                threading.Timer,
-                "start",
-                side_effect=RuntimeError("can't start new thread"),
-            ):
-                self.assertEqual(learn(guard, "a"), picr.Verdict.Accept)
+            with patch.object(picr, "save_pins", blocked):
+                learn(guard, "a")
+                self.assertTrue(running.wait(5))
+                learn(guard, "b")
+                with patch.object(
+                    threading.Timer,
+                    "start",
+                    side_effect=RuntimeError("can't start new thread"),
+                ):
+                    go_on.set()
+                    wait_until(
+                        lambda: guard.pin_file_status().failed_saves == 1,
+                        "the plan of the next save",
+                    )
         self.assertTrue(self.unsaved(guard))
-        learn(guard, "b")
-        wait_until(lambda: not self.unsaved(guard), "the next save")
-        self.assertEqual(len(pins_in(path)), 2)
+
+    def test_a_broken_log_handler_stops_no_save(self) -> None:
+        class Broken(logging.Handler):
+            def emit(self, record):
+                raise RuntimeError("the log is gone")
+
+        handler = Broken()
+        logger = logging.getLogger(LOGGER)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=3600.0, retry=3600.0))
+        learn(guard, "a")
+        full = OSError(28, "No space left on device")
+        with patch.object(picr, "save_pins", side_effect=full):
+            with self.assertRaises(OSError) as raised:
+                guard.flush()
+        self.assertIs(raised.exception, full)
+        guard.flush()
+        self.assertFalse(self.unsaved(guard))
+
+    def test_a_failed_automatic_save_raises_nowhere(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=0.2, retry=3600.0))
+        raised = []
+        full = OSError(28, "No space left on device")
+        with patch.object(threading, "excepthook", raised.append):
+            with patch.object(picr, "save_pins", side_effect=full):
+                with self.assertLogs(LOGGER, "ERROR"):
+                    learn(guard, "a")
+                    guard._file._timer.join(5)
+        self.assertEqual(raised, [])
+
+    def test_a_timer_that_waited_for_a_save_writes_nothing(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=0.3, slow=0.0))
+        save_pins = picr.save_pins
+        calls = []
+
+        def busy(*arguments):
+            calls.append(len(arguments[1]))
+            if len(calls) == 1:
+                # A change during the save, whose own save is far away.
+                guard._file.delays = _Delays(save=3600.0)
+                learn(guard, "b")
+            return save_pins(*arguments)
+
+        with patch.object(picr, "save_pins", busy):
+            learn(guard, "a")
+            due = guard._file._timer
+            manual = threading.Thread(target=guard.flush)
+            with guard._lock:
+                # flush() holds the right to write and waits for the guard,
+                # so the timer that fires now waits behind it.
+                manual.start()
+                wait_until(guard._file._saving.locked, "the manual save")
+                time.sleep(0.6)
+            manual.join(5)
+            due.join(5)
+        self.assertEqual(calls, [1])
+        self.assertTrue(self.unsaved(guard))
 
     def test_a_process_that_ends_without_close_saves_first(self) -> None:
         program = """if True:
@@ -654,6 +807,15 @@ class PinFileRecordTest(PinFileCase):
         status = guard.pin_file_status()
         self.assertFalse(status.unsaved)
         self.assertTrue(before <= status.last_saved <= time.time())
+
+    def test_a_normal_start_writes_no_line(self) -> None:
+        path = self.new_pin_file()
+        first = self.open(path)
+        learn(first, "a")
+        first.close()
+        # The pin was refreshed in this very second.
+        with self.assertNoLogs(LOGGER, "WARNING"):
+            self.open(path)
 
     def test_a_key_that_is_not_base58_is_an_error(self) -> None:
         vectors = json.loads(

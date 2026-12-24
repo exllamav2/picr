@@ -123,18 +123,33 @@ loads its pins when it starts and saves every change by itself. The rules
 are the same in all four languages, see `docs/design/pin-files.md`.
 
 ```python
+import signal
+
+import trio
 from picr_libp2p import DowngradeGuard, create_pin_file, install
 
 # Once, in the same step that creates the identity key of the node:
 create_pin_file("pins.picr")
 
-# At every start, before the node listens or dials:
-guard = DowngradeGuard.open("pins.picr")
-try:
-    install(host.get_network(), guard)
-    ...  # run the node
-finally:
-    guard.close()
+
+async def stop_on_sigterm(nursery):
+    with trio.open_signal_receiver(signal.SIGTERM) as signals:
+        async for _ in signals:
+            nursery.cancel_scope.cancel()
+            return
+
+
+async def serve(host, listen_addrs):
+    # At every start, before the node listens or dials:
+    guard = DowngradeGuard.open("pins.picr")
+    try:
+        install(host.get_network(), guard)
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(stop_on_sigterm, nursery)
+            async with host.run(listen_addrs=listen_addrs):
+                await trio.sleep_forever()  # or the work of the node
+    finally:
+        guard.close()
 ```
 
 A node that already has its key needs the first step once by hand.
@@ -147,9 +162,16 @@ language works, too.
 
 The guard saves a new or stronger pin and a reset about a second after the
 change, and a pin that only got newer within an hour. A save that is due
-for the first kind delays the exit of the process until it has run. Other
-saves do not, so call `close()` when the node stops. `close()` raises when
-its save fails.
+for the first kind delays the exit of the process until it has run, which
+after slow saves can take up to a minute. Other saves do not, so call
+`close()` when the node stops. `close()` raises when its save fails.
+
+The node has to get to `close()`. Without a handler, SIGTERM ends Python
+without running `finally`, so `systemctl stop` would never reach it. Do not
+call the guard from a function given to `signal.signal()` either: that
+function runs in the main thread, which may be inside the guard at that
+moment, and then `close()` hangs for ever. Take the signal in a task, as
+above.
 
 - `flush()` saves at once.
 - `pin_file_status()` returns the number of pins, the expired ones, the

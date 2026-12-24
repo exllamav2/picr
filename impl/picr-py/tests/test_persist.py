@@ -741,6 +741,17 @@ class PinRecordTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             picr.load_pins(self.path(), 10)
 
+    def test_save_keeps_a_file_that_has_grown(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        # The checksum is still where it was.
+        with path.open("ab") as file:
+            file.write(b"\0")
+        grown = path.read_bytes()
+        with self.assertRaises(picr.PinSnapshotChangedError):
+            picr.save_pins(path, records(200), stamp)
+        self.assertEqual(path.read_bytes(), grown)
+
     def test_save_keeps_the_content_of_another_writer(self) -> None:
         path = self.path()
         stamp = picr.save_pins(path, records())

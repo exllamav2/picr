@@ -33,6 +33,9 @@ SAVE_WORKS = "picr: saving the pins works again"
 # that saving takes about 1 % of the time or less.
 _SLOW_SAVE_SHARE = 100
 
+# The error of a failed save and the one of the save before it, for the log.
+_Failure = Tuple[Exception, Optional[Exception]]
+
 
 @dataclass
 class _Delays:
@@ -241,24 +244,30 @@ class PinFile:
         return timer
 
     def start(self, timer: Optional[threading.Timer]) -> None:
-        """Start a timer that note_locked() returned."""
+        """Start a timer that note_locked() returned. Call it without the
+        lock of the guard."""
+        failed = self._start(timer)
+        if failed is not None:
+            self._log_save(*failed)
+
+    def _start(self, timer: Optional[threading.Timer]) -> Optional[_Failure]:
+        """Start timer. When there is no thread to be had, that is a failed
+        save, whose errors this returns for _log_save()."""
         if timer is None:
-            return
+            return None
         try:
             timer.start()
         except RuntimeError as error:
-            # There is no thread to be had. The change stays unsaved, and the
-            # next one, flush() or close() tries again.
+            # The change stays unsaved, and the next one, flush() or close()
+            # tries again.
             with self._guard._lock:
                 if self._timer is timer:
                     self._timer = None
-            _log(
-                logging.ERROR,
-                SAVE_FAILED,
-                "path=%s error=%s",
-                log_field(self.path),
-                json.dumps(str(error)),
-            )
+                previous = self._last_error
+                self._failed_saves += 1
+                self._last_error = error
+            return error, previous
+        return None
 
     def save(self, *, automatic: bool) -> None:
         """Write the pins if the file lacks a change. A manual save raises
@@ -268,17 +277,22 @@ class PinFile:
             written = self._write(automatic)
         if written is None:
             return
-        error, previous = written
-        # The line is written after the locks have been released.
+        error, previous, unstarted = written
+        # The lines are written after the locks have been released.
         self._log_save(error, previous)
+        if unstarted is not None:
+            self._log_save(*unstarted)
         if error is not None and not automatic:
             raise error
 
     def _write(
         self, automatic: bool
-    ) -> Optional[Tuple[Optional[Exception], Optional[Exception]]]:
+    ) -> Optional[
+        Tuple[Optional[Exception], Optional[Exception], Optional[_Failure]]
+    ]:
         """One save, under _saving. Returns None when there was nothing to
-        write, and otherwise the errors of this save and of the one before."""
+        write, and otherwise the errors of this save and of the one before,
+        and what _start() said about the next one."""
         guard = self._guard
         with guard._lock:
             # A timer that was waiting for _saving while another save ran.
@@ -325,8 +339,8 @@ class PinFile:
                 if isinstance(error, picr.PinSnapshotChangedError):
                     self._changed = self._stopped = True
                 timer = self._plan_locked()
-            self.start(timer)
-        return error, previous
+            unstarted = self._start(timer)
+        return error, previous, unstarted
 
     def _log_save(
         self, error: Optional[Exception], previous: Optional[Exception]
