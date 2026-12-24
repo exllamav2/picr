@@ -86,6 +86,8 @@ const pins = loadPinStore("picr-pins.bin", defaultPinPolicy());
 savePinStore("picr-pins.bin", pins);
 ```
 
+- `createPinFile` never replaces a file. If there is one, it throws an error with the
+  code `EEXIST`.
 - Later, a missing file (`PinSnapshotNotFoundError`) is an error that somebody has
   to look at. Do not go on with an empty store, because it protects nobody.
 - Only one process may write a file. A save replaces the whole file.

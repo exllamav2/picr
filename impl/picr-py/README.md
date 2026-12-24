@@ -81,6 +81,8 @@ pins = picr.load_pin_store("picr-pins.bin", picr.PinPolicy())
 picr.save_pin_store("picr-pins.bin", pins)
 ```
 
+- `create_pin_file` never replaces a file. If there is one, it raises
+  `FileExistsError`.
 - Later, a missing file (`FileNotFoundError`) is an error that somebody has to look
   at. Do not go on with an empty store, because it protects nobody.
 - Only one process may write a file. A save replaces the whole file.

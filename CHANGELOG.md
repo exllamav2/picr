@@ -92,6 +92,9 @@ Gone without a new name:
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- All four cores can create an empty pin file: `create_pin_file` in Rust and
+  Python, `CreatePinFile` in Go and `createPinFile` in `picr-js/persist`. It
+  never replaces a file, so a host that calls it again cannot lose its pins.
 - Python has `load_pins` and `save_pins` for hosts that have pin records but
   no store. The stamp that `load_pins` returns lets `save_pins` refuse to
   overwrite a file that another program has written
@@ -106,7 +109,7 @@ Gone without a new name:
   when it sees the changed file — writes through the real path of a
   link, passes the stamp through `save_pins` so a concurrent write is
   not overwritten, and keeps the owner and mode of the file when run as
-  root. `create_pin_file` is exported from `picr` for the libp2p layer.
+  root.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count

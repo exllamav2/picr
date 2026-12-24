@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -206,5 +207,82 @@ func TestSavePinsWithoutAStampReplacesAnything(t *testing.T) {
 	pins, _, err := LoadPins(path, 1)
 	if err != nil || len(pins) != 0 {
 		t.Fatalf("got %d pins, %v", len(pins), err)
+	}
+}
+
+func TestCreatePinFileMakesAnEmptyFileAndReplacesNothing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins")
+	if err := CreatePinFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if pins, _, err := LoadPins(path, 1); err != nil || len(pins) != 0 {
+		t.Fatalf("got the pins %v, %v, want an empty file", pins, err)
+	}
+	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+		t.Fatalf("got %v, %v, want mode 0600", info, err)
+	}
+
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	before := readTestFile(t, path)
+	if err := CreatePinFile(path); !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("create over a file: got %v, want fs.ErrExist with the path", err)
+	}
+	if !bytes.Equal(readTestFile(t, path), before) {
+		t.Fatal("create changed the file")
+	}
+
+	gone, link := filepath.Join(dir, "gone"), filepath.Join(dir, "link")
+	if err := os.Symlink(gone, link); err != nil {
+		t.Skip(err)
+	}
+	if err := CreatePinFile(link); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("create over a link that leads nowhere: got %v, want fs.ErrExist", err)
+	}
+	if target, err := os.Readlink(link); err != nil || target != gone {
+		t.Fatalf("create changed the link: %q, %v", target, err)
+	}
+	if _, err := os.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("create made the file behind the link: %v", err)
+	}
+	requireNoSnapshotTempFiles(t, dir)
+}
+
+func TestAFailedCreatePinFileLeavesNothingBehind(t *testing.T) {
+	dir := t.TempDir()
+	if err := CreatePinFile(filepath.Join(dir, "missing", "pins")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("create in a missing directory: got %v, want fs.ErrNotExist", err)
+	}
+	// A name can have 255 bytes. That is enough for the file, but not for the
+	// temporary file next to it, so the create fails half way.
+	if err := CreatePinFile(filepath.Join(dir, strings.Repeat("p", 250))); err == nil {
+		t.Fatal("create had room for its temporary file")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("a failed create left %v, %v", entries, err)
+	}
+}
+
+func TestOnlyOneOfManyCreatorsSucceeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	results := make(chan error, 16)
+	for range cap(results) {
+		go func() { results <- CreatePinFile(path) }()
+	}
+	created := 0
+	for range cap(results) {
+		if err := <-results; err == nil {
+			created++
+		} else if !errors.Is(err, fs.ErrExist) {
+			t.Fatal(err)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("%d creators succeeded, want 1", created)
+	}
+	if pins, _, err := LoadPins(path, 1); err != nil || len(pins) != 0 {
+		t.Fatalf("got the pins %v, %v, want an empty file", pins, err)
 	}
 }

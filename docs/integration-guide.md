@@ -525,6 +525,10 @@ v1](../tests/vectors/README.md#pin_snapshotjson), for stores whose keys are
 strings. If your peers are libp2p peers, use the base58 text of the peer ID as
 the key. Then the guards and `python -m picr.pin_file` can read the file too.
 
+- **Create the file once**, in the step that creates the identity key of the
+  host: `create_pin_file` in Rust and Python, `CreatePinFile` in Go,
+  `createPinFile` in TypeScript. It makes an empty file with mode 0600 and never
+  replaces one. Do not call it at every start.
 - **One writer for each path**, also across processes. A save replaces the
   whole file, so it can undo what another writer saved.
 - **A private directory and a fixed path.** Load follows symbolic links. Save

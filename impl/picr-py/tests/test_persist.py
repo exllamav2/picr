@@ -728,6 +728,16 @@ class PinRecordTests(unittest.TestCase):
             sorted(records().items()),
         )
 
+    def test_a_failed_create_leaves_nothing_behind(self) -> None:
+        directory = self.path().parent
+        with self.assertRaises(FileNotFoundError):
+            picr.create_pin_file(directory / "missing" / "pins")
+        # A name can have 255 bytes. That is enough for the file, but not for
+        # the temporary file next to it, so the create fails half way.
+        with self.assertRaises(OSError):
+            picr.create_pin_file(directory / ("p" * 250))
+        self.assertEqual(os.listdir(directory), [])
+
     def test_load_refuses_more_records_than_the_capacity(self) -> None:
         path = self.path()
         picr.save_pins(path, records())
