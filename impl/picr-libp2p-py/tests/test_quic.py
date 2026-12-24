@@ -386,15 +386,25 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=None)
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
-            with self.assertRaises(DowngradeRefused) as refused:
-                run(
-                    enforce_connection(
-                        conn,
-                        guard,
-                        DowngradeRefused,
-                        require_group_capture=True,
+            with self.assertLogs("picr_libp2p", "WARNING") as logs:
+                with self.assertRaises(DowngradeRefused) as refused:
+                    run(
+                        enforce_connection(
+                            conn,
+                            guard,
+                            DowngradeRefused,
+                            require_group_capture=True,
+                        )
                     )
-                )
+        # One line, from the guard.
+        [record] = logs.records
+        self.assertEqual(record.name, "picr_libp2p.refusal")
+        self.assertIn(" protocol=/quic-v1 ", record.getMessage())
+        self.assertIn(
+            "reason=\"require_group_capture is set and the connection cannot "
+            "report its TLS group\"",
+            record.getMessage(),
+        )
         self.assertTrue(conn.closed)
         self.assertEqual(refused.exception.outcome.verdict, picr.Verdict.Refuse)
         self.assertIn(

@@ -515,17 +515,12 @@ async def enforce_connection(
                             cached.protocol_id is None
                             or not cached.capture_at_handshake
                         ):
-                            logger.warning(
-                                "refusing QUIC session with %s: it cannot "
-                                "report its TLS group and "
-                                "require_group_capture is set",
-                                peer_str,
-                            )
                             corrected = guard._unobservable_refusal(
                                 cached.peer_id,
                                 cached.authenticated,
                                 now=cached.time,
                                 superseded=cached.outcome,
+                                protocol_id=cached.protocol_id,
                             )
                             cached.replace_outcome(corrected, strict=True)
                             log_observation = True
@@ -551,18 +546,17 @@ async def enforce_connection(
                     if require_group_capture and (
                         protocol_id is None or not capture_at_handshake
                     ):
-                        logger.warning(
-                            "refusing QUIC session with %s: it cannot report "
-                            "its TLS group and require_group_capture is set",
-                            peer_str,
-                        )
                         fresh = guard._unobservable_refusal(
-                            peer_str, authenticated, now=sampled
+                            peer_str,
+                            authenticated,
+                            now=sampled,
+                            protocol_id=protocol_id,
                         )
                     else:
                         if (
                             capture_at_handshake
                             and not require_group_capture
+                            and protocol_id is not None
                             and group is None
                         ):
                             logger.warning(

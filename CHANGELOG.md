@@ -103,6 +103,9 @@
   `tests/vectors/peer_ids.json`.
 - The Python and JavaScript guards count the sessions whose new peer got no
   pin because the store was full (`store_full`, `storeFull`).
+- The Python guard logs a warning for each refused session and negotiation
+  check, with the peer, the protocol, the reason and what to do, at most once
+  per peer in 10 minutes.
 
 ### Experimental BP-T Noise
 

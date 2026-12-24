@@ -42,6 +42,7 @@ from picr import (
 )
 
 from .peer_id import canonical_peer_id
+from .refusal import RefusalLog, describe_refusal
 
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
 # entries are the normative libp2p mapping in spec draft v0.2 section 3.
@@ -170,6 +171,9 @@ class DowngradeGuard:
     canonical_peer_id() accepts and keys the store by the base58 form.
     Other text raises ValueError.
 
+    A refused session writes a warning to the picr_libp2p.refusal logger,
+    at most one per peer in 10 minutes.
+
     The methods of this class can be called from several threads. The
     store attribute is the unsynchronized picr PinStore: do not use it
     directly while other threads use the guard.
@@ -211,6 +215,7 @@ class DowngradeGuard:
         self._lock = threading.Lock()
         self._stats = GuardStats()
         self._last_applied_time = 0
+        self._refusals = RefusalLog()
 
     def suite_for(
         self, protocol_id: str, tls_group: Optional[int] = None
@@ -405,6 +410,7 @@ class DowngradeGuard:
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
+        self._log_refusal(peer_id, protocol_id or "unknown", outcome, superseded)
         return outcome
 
     def after_unobservable_handshake(
@@ -434,6 +440,7 @@ class DowngradeGuard:
         now: Optional[int] = None,
         *,
         superseded: Optional[Outcome[str]] = None,
+        protocol_id: Optional[str] = None,
     ) -> Outcome[str]:
         """Count one unobservable session as a host-enforced refusal.
 
@@ -442,7 +449,13 @@ class DowngradeGuard:
         learned-pin finding.
         """
         return self._observe_unobservable(
-            peer_id, authenticated, now, refuse=True, superseded=superseded
+            peer_id,
+            authenticated,
+            now,
+            refused_because="require_group_capture is set and the connection "
+            "cannot report its TLS group",
+            superseded=superseded,
+            protocol_id=protocol_id,
         )
 
     def _observe_unobservable(
@@ -451,8 +464,9 @@ class DowngradeGuard:
         authenticated: bool,
         now: Optional[int],
         *,
-        refuse: bool = False,
+        refused_because: Optional[str] = None,
         superseded: Optional[Outcome[str]] = None,
+        protocol_id: Optional[str] = None,
     ) -> Outcome[str]:
         require_bool("authenticated", authenticated)
         peer_id = _session_peer_id(peer_id, authenticated)
@@ -467,12 +481,34 @@ class DowngradeGuard:
                 unobservable=True,
             )
             outcome = self.store.observe(peer_id, session, self.registry)
-            if refuse:
+            if refused_because is not None:
                 outcome.verdict = picr.Verdict.Refuse
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
+        self._log_refusal(
+            peer_id, protocol_id or "native", outcome, superseded, refused_because
+        )
         return outcome
+
+    def _log_refusal(
+        self,
+        peer_id: str,
+        protocol: str,
+        outcome: Outcome[str],
+        superseded: Optional[Outcome[str]],
+        host_reason: Optional[str] = None,
+    ) -> None:
+        """Write the line for a session that this observation newly refused.
+
+        Call it without the lock, so that a slow log holds up no handshake.
+        """
+        if outcome.verdict is not picr.Verdict.Refuse:
+            return
+        if superseded is not None and superseded.verdict is picr.Verdict.Refuse:
+            return
+        reason, advice = describe_refusal(outcome, host_reason)
+        self._refusals.write("session", peer_id, protocol, reason, advice)
 
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""
@@ -531,6 +567,19 @@ class DowngradeGuard:
     def _subtract_stats(self, outcome: Outcome[str]) -> None:
         self._apply_stats_increments(self._stats_increments(outcome), -1)
 
+    def _refused_negotiation(
+        self, peer_id: str, protocol: str, reason: str
+    ) -> None:
+        """Count and log one refusal of the negotiation check."""
+        self._count_negotiation("refused")
+        self._refusals.write(
+            "negotiation check",
+            peer_id,
+            protocol,
+            reason,
+            "a reset does not help against a refused negotiation check",
+        )
+
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
         peer_id = canonical_peer_id(peer_id)
@@ -552,8 +601,10 @@ class DowngradeGuard:
         """Operator action: forget everything learned about this peer.
         Static pins are configuration and are left alone. Returns the
         Reset audit event, or None when there was no record; the host
-        should persist it like the events in an observe outcome."""
+        should persist it like the events in an observe outcome. The next
+        refusal of this peer is logged again."""
         peer_id = canonical_peer_id(peer_id)
+        self._refusals.forget(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
