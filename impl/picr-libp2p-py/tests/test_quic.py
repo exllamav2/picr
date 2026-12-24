@@ -1047,6 +1047,39 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().refused, 1)
         self.assertIsNone(guard.pin("peer-quic", now=T0))
 
+    def test_unrecognised_quic_type_is_refused_whatever_it_recorded(
+        self,
+    ) -> None:
+        # What an update of py-libp2p can cause: the handshake ran inside the
+        # capture, but the connection lost the shape that the adapter knows.
+        for group in (X25519_MLKEM768, None):
+            for seen_before in (False, True):
+                with self.subTest(group=group, seen_before=seen_before):
+                    guard = DowngradeGuard(clock=lambda: T0)
+                    mystery = QuicLookalike()
+                    mystery._quic = FakeNativeQuic(group)
+                    mystery._quic.tls.picr_capture_participated = True
+                    if seen_before:
+                        run(
+                            enforce_connection(
+                                mystery, guard, DowngradeRefused
+                            )
+                        )
+                        self.assertEqual(guard.stats().accepted, 1)
+                    with self.assertRaises(DowngradeRefused):
+                        run(
+                            enforce_connection(
+                                mystery,
+                                guard,
+                                DowngradeRefused,
+                                require_group_capture=True,
+                            )
+                        )
+                    self.assertTrue(mystery.closed)
+                    self.assertEqual(guard.stats().accepted, 0)
+                    self.assertEqual(guard.stats().refused, 1)
+                    self.assertEqual(guard.export_pins(), ())
+
     def test_non_quic_type_name_is_not_flagged(self) -> None:
         network = FakeSwarm()
         guard = DowngradeGuard(clock=lambda: T0)
@@ -1175,6 +1208,15 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
         self.add(FakeWebTransportConnection(peer=None))
         self.assertEqual(guard.export_pins(), ())
         self.assertEqual(guard.stats().accepted, 1)
+
+    def test_webtransport_without_its_private_peer_field(self) -> None:
+        # The public peer ID still selects the static pin.
+        guard = self.install()
+        guard.set_static_pin("peer-wt", 3)
+        conn = FakeWebTransportConnection()
+        del conn._remote_peer_id
+        self.assert_refused(conn, picr.BelowStaticPin)
+        self.assertEqual(guard.export_pins(), ())
 
     def test_other_transports_are_unobservable(self) -> None:
         guard = self.install()

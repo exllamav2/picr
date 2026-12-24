@@ -200,7 +200,7 @@ const node = await createLibp2p({
 ## TLS suite reporting on Node 26
 
 `@libp2p/tls` does not expose the `TLSSocket` through a public accessor.
-In the emitted JavaScript for version 3.1.17 the returned message stream
+In the emitted JavaScript for version 3.1.18 the returned message stream
 has a normal `socket` property, and this prototype reads it. That is a
 private implementation detail, not a stable upstream API.
 
@@ -368,8 +368,10 @@ pin applies to them (spec section 7.6).
 
 js-libp2p takes one gater. Pass the gater of the application as the second
 argument. It is asked after the guard, and its other methods work as
-before. A connection that a wrapped encrypter has already judged is not
-judged again.
+before. Do not put your own `denyInboundEncryptedConnection` or
+`denyOutboundEncryptedConnection` over those of the result, because the
+guard judges in these two. A connection that a wrapped encrypter has
+already judged is not judged again.
 
 ### The wrapper sees only the outcome
 
@@ -455,15 +457,15 @@ Research note 015 read js-libp2p `main` at commit
 | Node.js used for the tests | v26.13.1 |
 | OpenSSL used by that Node runtime | 4.1.1 |
 | `libp2p` | 3.5.6 |
-| `@libp2p/interface` | 3.4.0 |
+| `@libp2p/interface` | 3.5.0 |
 | `@libp2p/noise` | 17.0.13 |
-| `@libp2p/tls` | 3.1.17 |
+| `@libp2p/tls` | 3.1.18 |
 | `@libp2p/utils` | 7.4.7 |
-| `@libp2p/tcp` | 11.0.35 |
-| `@libp2p/yamux` | 8.0.13 |
+| `@libp2p/tcp` | 11.0.36 |
+| `@libp2p/yamux` | 8.0.14 |
 | `@libp2p/crypto` | 5.2.1 |
 | `@multiformats/multiaddr` | 13.0.3 |
-| `typescript` | 7.0.2 |
+| `typescript` | 7.1.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
