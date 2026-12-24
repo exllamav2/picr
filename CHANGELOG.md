@@ -159,7 +159,8 @@ Gone without a new name:
   close error. Rust and Go stop on a failed file type check before opening
   a path that could block.
 - On Windows a save tries again for about a second while another program, such
-  as a virus scanner, has one of its two files open.
+  as a virus scanner, has one of its two files open. It stops when the pin file
+  has changed by then.
 - On macOS a save in Python empties the cache of the drive, like a save in the
   other three languages.
 - Snapshot loads report `count_over_remaining` for a record count the file

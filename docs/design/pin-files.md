@@ -292,8 +292,9 @@ shorten the pauses.
   its folder, also after each save. So protect the folder, not the file.
 - Windows does not rename or replace a file that another program has open, unless
   that program allows it. A virus scanner may open every new file for a moment,
-  so a save tries again there for about a second. Then it fails like any other:
-  the guard tries again by itself, and Flush and Close return the error, so call
-  them again. The temporary file can stay in the folder after such a failure.
+  so a save tries again there for about a second, unless the pin file changes in
+  the meantime. Then it fails like any other: the guard tries again by itself,
+  and Flush and Close return the error, so call them again. The temporary file
+  can stay in the folder after such a failure.
 - Windows cannot sync a folder. After a power failure, the file can be the one
   from before the last save.

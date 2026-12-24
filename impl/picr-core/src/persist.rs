@@ -599,14 +599,20 @@ impl std::fmt::Display for SaveCheckError {
 impl std::error::Error for SaveCheckError {}
 
 fn save_check_io(error: PinStoreSaveError) -> io::Error {
-    io::Error::other(SaveCheckError(error))
+    match error {
+        PinStoreSaveError::Io { source, .. } => source,
+        error => io::Error::other(SaveCheckError(error)),
+    }
+}
+
+fn is_save_check(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<SaveCheckError>())
 }
 
 fn save_write_error(path: &Path, error: io::Error) -> PinStoreSaveError {
-    if error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<SaveCheckError>())
-    {
+    if is_save_check(&error) {
         let inner = error
             .into_inner()
             .expect("checked above")
@@ -620,24 +626,37 @@ fn save_write_error(path: &Path, error: io::Error) -> PinStoreSaveError {
     }
 }
 
+/// Tells the versions of a file apart by their size and time. Unlike the stamp,
+/// this needs no right to read the file.
+fn file_version(path: &Path) -> Option<(u64, SystemTime)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 /// Replace `target` with `temp` unless `check` fails. Windows refuses that
 /// while another program has one of the two files open, and a virus scanner may
 /// open every new file for a moment. So there this tries again for about a
-/// second. It checks before every try, because `target` can change in the
-/// meantime.
+/// second. It stops when `target` has changed by then, because another save can
+/// have put newer pins there.
 fn rename_snapshot(
     temp: &Path,
     target: &Path,
     mut check: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
+    let before = file_version(target);
     let mut pause = Duration::from_millis(10);
     loop {
-        check()?;
-        let renamed = fs::rename(temp, target);
-        if renamed.is_ok() || !cfg!(windows) || pause > Duration::from_secs(1) {
-            return renamed;
+        let Err(error) = check().and_then(|()| fs::rename(temp, target)) else {
+            return Ok(());
+        };
+        if !cfg!(windows) || is_save_check(&error) || pause > Duration::from_secs(1) {
+            return Err(error);
         }
         thread::sleep(pause);
+        if file_version(target) != before {
+            check()?;
+            return Err(error);
+        }
         pause *= 2;
     }
 }
@@ -736,6 +755,94 @@ fn a_save_waits_for_a_virus_scanner() {
     }
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+// Another program can let nobody read the file while it has it open. The stamp
+// cannot be compared then.
+#[test]
+fn a_save_waits_for_a_file_that_nobody_may_read() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-unread")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    let stamp = save_pins(&path, &BTreeMap::new(), None).unwrap();
+    #[cfg(windows)]
+    {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let file = options.open(&path).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(file);
+        });
+    }
+    save_pins(&path, &BTreeMap::new(), Some(stamp)).unwrap();
+    // Elsewhere the first failed check before the rename ends the save.
+    let mut checks = 0;
+    let check = || {
+        checks += 1;
+        if checks < 4 {
+            return Err(io::Error::other("in use"));
+        }
+        Ok(())
+    };
+    let result = write_atomic(&path, b"replacement", close_snapshot, check);
+    assert_eq!(result.is_ok(), cfg!(windows), "{result:?}");
+    assert_eq!(checks, if cfg!(windows) { 4 } else { 1 });
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+// While a save waits, another one can put newer pins into the file.
+#[test]
+fn a_save_that_waits_keeps_newer_pins() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-newer")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    let pin = Pin {
+        level: 3,
+        binding: false,
+        last_refreshed: 1,
+        last_suite: None,
+    };
+    let newer = BTreeMap::from([("peer".to_string(), pin)]);
+    for with_stamp in [true, false] {
+        let stamp = save_pins(&path, &BTreeMap::new(), None).unwrap();
+        let last = if with_stamp { Some(stamp) } else { None };
+        let older = fs::read(&path).unwrap();
+        let mut other = None;
+        let check = || {
+            if other.is_none() {
+                let scanned = fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|name| *name != path)
+                    .unwrap();
+                let mut options = OpenOptions::new();
+                options.read(true);
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+                let file = options.open(scanned).unwrap();
+                let (path, newer) = (path.clone(), newer.clone());
+                other = Some(thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(20));
+                    save_pins(path, &newer, None).unwrap();
+                    drop(file);
+                }));
+            }
+            check_snapshot_stamp(&path, last.unwrap_or_default()).map_err(save_check_io)
+        };
+        let result = write_atomic(&path, &older, close_snapshot, check);
+        other.unwrap().join().unwrap();
+        assert_eq!(result.is_err(), cfg!(windows), "{result:?}");
+        if let Err(error) = result {
+            assert_eq!(is_save_check(&error), with_stamp, "{error}");
+        }
+        assert_eq!(load_pins(&path, 10).unwrap().0, newer);
+    }
+    fs::remove_file(path).unwrap();
+    // Windows cannot remove a temporary file that is still open.
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -935,7 +1042,11 @@ pub fn save_pins(
         },
     })?;
     let last = last.unwrap_or_default();
-    check_snapshot_stamp(path, last)?;
+    // The check before the rename decides about any other error, which can be
+    // gone by then.
+    if let Err(error @ PinStoreSaveError::Changed { .. }) = check_snapshot_stamp(path, last) {
+        return Err(error);
+    }
     let check_path = path.to_path_buf();
     let result = write_atomic(path, &encoded, close_snapshot, || {
         check_snapshot_stamp(&check_path, last).map_err(save_check_io)
