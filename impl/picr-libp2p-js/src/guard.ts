@@ -16,6 +16,7 @@ import type {
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
 import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
+import { canonicalPeerId } from "./peer-id.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -83,8 +84,9 @@ export interface GuardOptions {
 
 export type PeerKey = PeerId | string;
 
+/** The store key of a peer: its peer ID in base58. Throws for other text. */
 export function peerKey(peer: PeerKey): string {
-  return typeof peer === "string" ? peer : peer.toString();
+  return canonicalPeerId(typeof peer === "string" ? peer : peer.toString());
 }
 
 function monotonicSystemClock(): () => Time {
@@ -113,6 +115,9 @@ function validateAuditCapacity(capacity: number): void {
  * kept. The handshake never waits for an audit
  * consumer, so an application that needs a complete trail must drain the
  * queue often enough and size it for bursts.
+ *
+ * Every method that takes a peer accepts a PeerId, its base58 text or its CID
+ * form, and keys the store by the base58 text. Other text throws a RangeError.
  */
 export class Guard {
   readonly #store: PinStore;

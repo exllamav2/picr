@@ -131,6 +131,11 @@ The guard also exposes `requiredPqLevel`, `bindingExpected`, `pin`,
 process-local unless the host persists the exported values and restores
 them later.
 
+A peer is a `PeerId`, its base58 text, as in `12D3KooW…` or `Qm…`, or its
+CID form, as in `bafz…` or `k51…`. Pins are stored under the base58 text.
+Other text throws a `RangeError`. `canonicalPeerId()` does the same
+conversion for your own use.
+
 For another authenticated encrypter, wrap the object with
 `wrapConnectionEncrypter(inner, guard)` or wrap its components factory
 with `wrapConnectionEncrypterFactory(factory, guard)`. A custom suite
