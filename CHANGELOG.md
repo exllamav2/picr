@@ -290,9 +290,13 @@ Gone without a new name:
   by the name of the protocol. A session of any other protocol that the host
   does not wrap, such as plaintext, counts as level 0 against every pin of the
   peer that it claims, and it changes no pin. Its log line says to wrap every
-  protocol. A relayed connection through a QUIC relay is observed once, with
-  its own key exchange. Before, the gater judged it a second time by the
-  address of the relay, and a global floor refused it.
+  protocol. go-libp2p does not show the protocol of a connection that the host
+  has dialed through a relay. When the guard wraps TLS, such a session without
+  a guard counts as level 0 too. Otherwise it is unobservable, so a host whose
+  guard wraps no TLS does not hold a dial through a relay against the learned
+  pin. A relayed connection through a QUIC relay is observed once, with its own
+  key exchange. Before, the gater judged it a second time by the address of
+  the relay, and a global floor refused it.
 - The Python guard now judges every connection of a host. WebTransport
   reports its TLS group like QUIC. WebRTC and any other transport that
   bypasses the upgrader is unobservable, so global floors, static pins and
@@ -318,7 +322,10 @@ Gone without a new name:
   their names in the address. Every other connection that reaches it unjudged
   comes from an encrypter that the host does not wrap, which can be plaintext.
   It counts as level 0 against every pin of the peer that it claims, and it
-  changes no pin. A host has to install the gater.
+  changes no pin. js-libp2p does not say which encrypter ran, so TLS that the
+  host does not wrap counts as level 0 too, even when it was hybrid. WebRTC
+  through a relay needs wrapped encrypters for a peer with a pin, because its
+  signalling connection runs over the relay. A host has to install the gater.
 - In Go and JavaScript, queued audit events are independent copies, and
   wrapping a transport twice with one guard counts a handshake once. A
   repeated Python `install` with the same guard also counts it once, and
