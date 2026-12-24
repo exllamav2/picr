@@ -10,10 +10,11 @@ import { generateKeyPair } from "@libp2p/crypto/keys";
 import type { ConnectionEncrypter, MultiaddrConnection, PeerId, PrivateKey } from "@libp2p/interface";
 import { noise } from "@libp2p/noise";
 import { peerIdFromPrivateKey } from "@libp2p/peer-id";
-import { Action, Verdict, defaultPinPolicy, reportOnlyPolicy } from "picr-js";
-import type { Pin } from "picr-js";
+import { multiaddr } from "@multiformats/multiaddr";
+import { Action, GROUP, Verdict, defaultPinPolicy, reportOnlyPolicy } from "picr-js";
+import type { Pin, SuiteId } from "picr-js";
 
-import { Guard, RefusedError, guardedGater, guardedTls } from "../src/index.ts";
+import { Guard, RefusedError, guardedGater, guardedTls, wrapConnectionEncrypter } from "../src/index.ts";
 import type { GuardStats } from "../src/index.ts";
 import { connectNodes, guardStats, startNode, waitFor } from "../test-support/helpers.ts";
 
@@ -184,4 +185,41 @@ test("a session without a guard is held against every pin and changes nothing", 
       assert.equal(await ask(), false, "a static pin that was taken back still refuses");
     }
   }
+});
+
+// An encrypter of the application may hand out one peer ID object for two sessions
+// that overlap. The gater must let both through, and no connection that nothing
+// has judged.
+test("the sessions of one peer ID object are counted", async () => {
+  let suite: SuiteId = GROUP.X25519_MLKEM768;
+  const guard = new Guard(defaultPinPolicy(), {
+    clock: () => NOW,
+    suiteMapper: () => suite,
+    logger: { warn: () => {}, error: assert.fail },
+  });
+  const peer = peerIdFromPrivateKey(await generateKeyPair("Ed25519"));
+  const session = async <T>(connection: T) => ({ connection, remotePeer: peer });
+  const inner = { protocol: "/caching/1.0.0", secureInbound: session, secureOutbound: session };
+  const encrypter = wrapConnectionEncrypter(inner as unknown as ConnectionEncrypter, guard);
+  const gater = guardedGater(guard);
+  const connection = {
+    remoteAddr: multiaddr("/ip4/127.0.0.1/tcp/4001"),
+    abort: () => {},
+  } as unknown as MultiaddrConnection;
+  const secure = async () => encrypter.secureInbound(connection as never);
+  const upgrade = async () => gater.denyInboundEncryptedConnection?.(peer, connection);
+
+  await secure();
+  await secure();
+  assert.equal(await upgrade(), false);
+  assert.equal(await upgrade(), false);
+  // Nothing has judged this one. It is held against the pin of the sessions above.
+  await assert.rejects(upgrade, RefusedError);
+  await secure();
+  assert.equal(await upgrade(), false);
+  // A session that the encrypter refuses leaves no mark for a later connection.
+  suite = GROUP.X25519;
+  await assert.rejects(secure, RefusedError);
+  await assert.rejects(upgrade, RefusedError);
+  assert.deepEqual(guard.stats(), guardStats({ accepted: 3, refused: 3, suiteUnknown: 2, suiteWeakened: 3 }));
 });

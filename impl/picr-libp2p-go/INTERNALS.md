@@ -54,7 +54,8 @@ mutex. go-libp2p has no global order for them.
 for the peer, and the upgraded connection returns the same object. The wrapped
 transport marks it, and the gater takes the mark. This also works for a relayed
 connection: its remote address starts with the address of the relay, but its key
-exchange is its own.
+exchange is its own. A transport of your own may hand out one key object for sessions
+that overlap. The marks of an object are counted, so each of these sessions has one.
 
 `NewTransport` on a transport that already has this guard returns the existing
 wrapper. A wrapper for another guard is rejected. `TLSConstructor` and
