@@ -29,6 +29,7 @@ pub type SelfSecuringTransportError<E> = either::Either<E, PicrError<Infallible>
 /// Wire bytes can reach the local transport stack before this policy decision.
 /// The guarantee is refusal before normal libp2p swarm registration and
 /// protocol-handler dispatch, not prevention of wire input.
+#[allow(clippy::type_complexity)]
 pub fn self_securing_transport<T, C>(
     transport: T,
     handle: PicrHandle,
@@ -55,6 +56,7 @@ where
     self_securing_transport_with_protocol(transport, handle, move |_| protocol_id)
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn self_securing_transport_with_protocol<T, C, P>(
     transport: T,
     handle: PicrHandle,

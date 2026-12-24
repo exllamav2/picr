@@ -114,6 +114,7 @@ where
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn finish<D, E>(
     peer: PeerId,
     stream: D,
