@@ -97,19 +97,19 @@ static NEXT_GUARD_ID: AtomicU64 = AtomicU64::new(1);
 type ProtocolMapper = dyn Fn(&str) -> ProtocolSuite + Send + Sync;
 type Clock = dyn Fn() -> Time + Send + Sync;
 
-const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const REFUSAL_LOG_PEERS: usize = 100;
+const LOG_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const LOG_PEERS: usize = 100;
 
-// refusalLog limits the lines about refused sessions. It belongs to the
-// shared guard lock.
-struct RefusalLog {
+// Limits the lines of one kind: about refusals, or about weaker sessions that
+// were accepted. It belongs to the shared guard lock.
+struct LineLimit {
     // Time of the last line of each peer.
     lines: HashMap<PeerId, Instant>,
-    // Refusals without a line since the last line.
+    // Lines that were left out since the last line.
     left_out: u64,
 }
 
-impl RefusalLog {
+impl LineLimit {
     fn new() -> Self {
         Self {
             lines: HashMap::new(),
@@ -117,21 +117,19 @@ impl RefusalLog {
         }
     }
 
-    // Report whether this refusal gets a line now, and how many refusals got
-    // none since the last line. The peer count does not apply to a peer the
+    // Report whether this peer gets a line now, and how many lines were left
+    // out since the last one. The peer count does not apply to a peer the
     // operator named in a static pin.
     fn allow(&mut self, peer: PeerId, named: bool, now: Instant) -> (u64, bool) {
-        if self.lines.len() >= REFUSAL_LOG_PEERS {
+        if self.lines.len() >= LOG_PEERS {
             self.lines
-                .retain(|_, last| now.duration_since(*last) < REFUSAL_LOG_INTERVAL);
+                .retain(|_, last| now.duration_since(*last) < LOG_INTERVAL);
         }
         let recent = self
             .lines
             .get(&peer)
-            .is_some_and(|last| now.duration_since(*last) < REFUSAL_LOG_INTERVAL);
-        if recent
-            || (!self.lines.contains_key(&peer) && !named && self.lines.len() >= REFUSAL_LOG_PEERS)
-        {
+            .is_some_and(|last| now.duration_since(*last) < LOG_INTERVAL);
+        if recent || (!self.lines.contains_key(&peer) && !named && self.lines.len() >= LOG_PEERS) {
             self.left_out = self.left_out.saturating_add(1);
             return (0, false);
         }
@@ -150,7 +148,10 @@ struct Shared {
     stats: GuardStats,
     last_applied_time: Time,
     pin_file: Option<pinfile::PinFileShared>,
-    refusals: RefusalLog,
+    // Lines about accepted weaker sessions have a limit of their own, so they
+    // never use up the line of a refusal.
+    refusals: LineLimit,
+    weaker: LineLimit,
 }
 
 impl Shared {
@@ -312,7 +313,8 @@ impl Guard {
                 stats: GuardStats::default(),
                 last_applied_time: 0,
                 pin_file: None,
-                refusals: RefusalLog::new(),
+                refusals: LineLimit::new(),
+                weaker: LineLimit::new(),
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
@@ -456,8 +458,9 @@ impl Guard {
         if let Some(event) = &event {
             shared.queue(event.clone());
         }
-        // The next refusal of this peer is news.
+        // The next refusal or weaker session of this peer is news.
         shared.refusals.lines.remove(peer);
+        shared.weaker.lines.remove(peer);
         event
     }
 
@@ -584,7 +587,8 @@ impl Guard {
         outcome
     }
 
-    /// Write the log line of a refused session and return the error for it.
+    /// Write the log line of a refused session and return the error for it. An
+    /// accepted session gets a line if it is below the learned pin.
     // The error is large, and a connection returns it once.
     #[allow(clippy::result_large_err)]
     pub(crate) fn check_verdict(
@@ -594,6 +598,7 @@ impl Guard {
         outcome: picr_core::Outcome<PeerId>,
     ) -> Result<(), RefusedError> {
         if outcome.verdict == Verdict::Accept {
+            self.log_weaker_session(peer, &protocol, &outcome);
             return Ok(());
         }
         self.log_refused_session(peer, &protocol, &outcome);
@@ -629,8 +634,28 @@ impl Guard {
         );
     }
 
-    // The caller must not hold the shared guard lock, so a slow tracing
-    // subscriber does not hold up other handshakes.
+    fn log_weaker_session(
+        &self,
+        peer: PeerId,
+        protocol: &str,
+        outcome: &picr_core::Outcome<PeerId>,
+    ) {
+        let Some(reason) = describe_weaker(outcome) else {
+            return;
+        };
+        let (left_out, ok) = lock(&self.shared).weaker.allow(peer, false, Instant::now());
+        if ok {
+            warn_about(
+                "picr: weaker session accepted",
+                peer,
+                protocol,
+                &reason,
+                "the default policy would refuse this session",
+                left_out,
+            );
+        }
+    }
+
     fn log_refusal(
         &self,
         message: &'static str,
@@ -643,20 +668,11 @@ impl Guard {
         // their line. Otherwise strangers could use up the lines and hide the
         // one that matters.
         let named = advice == "a reset does not help against a static pin";
-        let (left_out, ok) = {
-            let mut shared = lock(&self.shared);
-            shared.refusals.allow(peer, named, Instant::now())
-        };
+        let (left_out, ok) = lock(&self.shared)
+            .refusals
+            .allow(peer, named, Instant::now());
         if ok {
-            tracing::warn!(
-                peer = %peer,
-                protocol,
-                reason,
-                advice,
-                left_out,
-                "{}",
-                message
-            );
+            warn_about(message, peer, protocol, reason, advice, left_out);
         }
     }
 
@@ -678,14 +694,62 @@ impl Guard {
     }
 }
 
+// Write one line. The caller must not hold the shared guard lock, so a slow
+// tracing subscriber does not hold up other handshakes.
+fn warn_about(
+    message: &'static str,
+    peer: PeerId,
+    protocol: &str,
+    reason: &str,
+    advice: &'static str,
+    left_out: u64,
+) {
+    tracing::warn!(
+        peer = %peer,
+        protocol,
+        reason,
+        advice,
+        left_out,
+        "{}",
+        message
+    );
+}
+
+const NOTE_UNOBSERVED: &str = " (the transport cannot report its key exchange)";
+const NOTE_UNKNOWN_SUITE: &str = " (the suite is unknown)";
+
+fn below_learned_pin(actual: u8, pinned: u8, note: &str) -> String {
+    format!("level {actual} is below the learned pin {pinned}{note}")
+}
+
+// The reason for the line about a session that the pin store accepted although
+// it is below the learned pin. The counters and the audit events have the
+// findings of other kinds.
+fn describe_weaker(outcome: &picr_core::Outcome<PeerId>) -> Option<String> {
+    use picr_core::{EventKind, Finding};
+
+    let mut note = "";
+    for event in &outcome.events {
+        match event.kind {
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                ..
+            } => note = NOTE_UNKNOWN_SUITE,
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened { pinned, actual },
+                ..
+            } => return Some(below_learned_pin(actual, pinned, note)),
+            _ => {}
+        }
+    }
+    None
+}
+
 // Describe a session that the pin store refused. Findings that the policy
 // only logs are no reason. They can explain one: an unknown suite has level 0,
 // whatever it is. The texts are the same in the guards of all four languages.
 pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String, &'static str) {
     use picr_core::{Action, EventKind, Finding};
-
-    const NOTE_UNOBSERVED: &str = " (the transport cannot report its key exchange)";
-    const NOTE_UNKNOWN_SUITE: &str = " (the suite is unknown)";
 
     let mut refusing = Vec::new();
     let mut note = "";
@@ -724,9 +788,7 @@ pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String,
                 advice = "a reset does not help against a static pin";
             }
             Finding::SuiteWeakened { pinned, actual } => {
-                reasons.push(format!(
-                    "level {actual} is below the learned pin {pinned}{note}"
-                ));
+                reasons.push(below_learned_pin(actual, pinned, note));
                 if note == NOTE_UNKNOWN_SUITE
                     && advice == "if the peer changed on purpose, call reset(peer)"
                 {
@@ -826,7 +888,8 @@ pub(crate) mod testlog {
         fn event(&self, event: &Event<'_>) {
             let mut fields = FieldText::default();
             event.record(&mut fields);
-            self.lines.lock().unwrap().push(fields.text);
+            let line = format!("{} {}", event.metadata().level(), fields.text);
+            self.lines.lock().unwrap().push(line);
         }
 
         fn enter(&self, _: &span::Id) {}
@@ -2147,30 +2210,206 @@ mod tests {
         let named = PeerId::random();
         let guard = guard(policy);
 
-        for _ in 0..REFUSAL_LOG_PEERS {
+        for _ in 0..LOG_PEERS {
             let peer = PeerId::random();
             let outcome = guard.observe(&peer, NOISE, &NoEvidence);
             guard.log_refused_session(peer, NOISE, &outcome);
         }
-        assert_eq!(lines.lock().unwrap().len(), REFUSAL_LOG_PEERS);
+        assert_eq!(lines.lock().unwrap().len(), LOG_PEERS);
 
         let stranger = PeerId::random();
         let outcome = guard.observe(&stranger, NOISE, &NoEvidence);
         guard.log_refused_session(stranger, NOISE, &outcome);
-        assert_eq!(lines.lock().unwrap().len(), REFUSAL_LOG_PEERS);
+        assert_eq!(lines.lock().unwrap().len(), LOG_PEERS);
 
         guard.set_static_pin(named, 3).unwrap();
         let outcome = guard.observe(&named, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         guard.log_refused_session(named, NOISE, &outcome);
         let lines = lines.lock().unwrap();
-        assert_eq!(lines.len(), REFUSAL_LOG_PEERS + 1);
-        let line = &lines[REFUSAL_LOG_PEERS];
+        assert_eq!(lines.len(), LOG_PEERS + 1);
+        let line = &lines[LOG_PEERS];
         assert!(line.contains("level 0 is below the static pin 3"), "{line}");
         assert!(
             line.contains("a reset does not help against a static pin"),
             "{line}"
         );
+    }
+
+    /// Judge one session as the transports do. This writes its line.
+    fn judge(guard: &Guard, peer: PeerId, protocol: &str) -> Verdict {
+        let outcome = guard.observe(&peer, protocol, &NoEvidence);
+        let verdict = outcome.verdict;
+        let checked = guard.check_verdict(peer, protocol.to_owned(), outcome);
+        assert_eq!(checked.is_ok(), verdict == Verdict::Accept);
+        verdict
+    }
+
+    fn pin(level: u8, binding: bool, last_refreshed: Time) -> Pin {
+        Pin {
+            level,
+            binding,
+            last_refreshed,
+            last_suite: None,
+        }
+    }
+
+    #[test]
+    fn weaker_session_log_line_names_reason_and_advice() {
+        for (protocol, reason) in [
+            (NOISE, "level 0 is below the learned pin 3"),
+            (
+                "/future/1.0.0",
+                "level 0 is below the learned pin 3 (the suite is unknown)",
+            ),
+        ] {
+            let (subscriber, lines) = capture();
+            let _default = tracing::subscriber::set_default(subscriber);
+            let guard = guard(PinPolicy::report_only());
+            let peer = PeerId::random();
+            // The session loses the binding too. That is not in the line.
+            assert!(guard.restore_pin(peer, pin(3, true, T0)));
+
+            assert_eq!(judge(&guard, peer, protocol), Verdict::Accept);
+            assert_eq!(
+                *lines.lock().unwrap(),
+                [format!(
+                    "WARN message=picr: weaker session accepted peer={peer} protocol={protocol:?} \
+                     reason={reason:?} advice=\"the default policy would refuse this session\" \
+                     left_out=0"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn weaker_session_log_ignores_other_findings() {
+        let policy = PinPolicy {
+            max_age: 10,
+            ..PinPolicy::report_only()
+        };
+        for (protocol, last_refreshed, expected) in [
+            // First contact.
+            (NOISE, None, GuardStats::default()),
+            (
+                HYBRID_NOISE,
+                Some(T0),
+                GuardStats {
+                    binding_lost: 1,
+                    ..GuardStats::default()
+                },
+            ),
+            (
+                "/future/1.0.0",
+                None,
+                GuardStats {
+                    suite_unknown: 1,
+                    ..GuardStats::default()
+                },
+            ),
+            (
+                "unobservable",
+                Some(T0),
+                GuardStats {
+                    suite_unknown: 1,
+                    transport_unobserved: 1,
+                    ..GuardStats::default()
+                },
+            ),
+            // The pin has expired.
+            (
+                NOISE,
+                Some(T0 - 10),
+                GuardStats {
+                    post_expiry_below_prior: 1,
+                    post_expiry_binding_lost: 1,
+                    ..GuardStats::default()
+                },
+            ),
+        ] {
+            let (subscriber, lines) = capture();
+            let _default = tracing::subscriber::set_default(subscriber);
+            let guard = guard(policy.clone());
+            let peer = PeerId::random();
+            if let Some(last_refreshed) = last_refreshed {
+                assert!(guard.restore_pin(peer, pin(3, true, last_refreshed)));
+            }
+
+            if protocol == "unobservable" {
+                let outcome = guard.observe_unobservable(&peer);
+                assert!(
+                    guard
+                        .check_verdict(peer, "native".to_owned(), outcome)
+                        .is_ok()
+                );
+            } else {
+                assert_eq!(judge(&guard, peer, protocol), Verdict::Accept);
+            }
+            // The counters show that the session had the finding.
+            assert_eq!(
+                guard.stats(),
+                GuardStats {
+                    accepted: 1,
+                    ..expected
+                }
+            );
+            assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
+        }
+    }
+
+    // Lines about accepted sessions must never use up the line of a refusal.
+    #[test]
+    fn weaker_session_log_has_limits_of_its_own() {
+        // The policy refuses an unknown suite here and only logs the lower
+        // level.
+        let policy = PinPolicy {
+            on_unknown_suite: Action::Refuse,
+            ..PinPolicy::report_only()
+        };
+        const WEAKER: &str = "picr: weaker session accepted";
+        const REFUSED: &str = "picr: refused session";
+        let connect = |guard: &Guard, peer: PeerId, message: &str| {
+            if message == WEAKER {
+                guard.restore_pin(peer, pin(3, false, T0));
+                assert_eq!(judge(guard, peer, NOISE), Verdict::Accept);
+            } else {
+                assert_eq!(judge(guard, peer, "/future/1.0.0"), Verdict::Refuse);
+            }
+        };
+        // The end of each line with this message.
+        let left_out = |lines: &Mutex<Vec<String>>, message: &str| -> Vec<String> {
+            let lines = lines.lock().unwrap();
+            lines
+                .iter()
+                .filter(|line| line.contains(message))
+                .map(|line| line.rsplit(' ').next().unwrap().to_owned())
+                .collect()
+        };
+
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let first = guard(policy.clone());
+        let peer = PeerId::random();
+        for expected in [vec!["left_out=0"], vec!["left_out=0", "left_out=2"]] {
+            for _ in 0..3 {
+                connect(&first, peer, WEAKER);
+                connect(&first, peer, REFUSED);
+            }
+            assert_eq!(left_out(&lines, WEAKER), expected);
+            assert_eq!(left_out(&lines, REFUSED), expected);
+            first.reset(&peer);
+        }
+
+        for (many, late) in [(WEAKER, REFUSED), (REFUSED, WEAKER)] {
+            lines.lock().unwrap().clear();
+            let guard = guard(policy.clone());
+            for _ in 0..=LOG_PEERS {
+                connect(&guard, PeerId::random(), many);
+            }
+            assert_eq!(left_out(&lines, many).len(), LOG_PEERS);
+            connect(&guard, PeerId::random(), late);
+            assert_eq!(left_out(&lines, late), ["left_out=0"]);
+        }
     }
 
     #[test]

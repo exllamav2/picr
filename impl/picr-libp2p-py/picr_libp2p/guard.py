@@ -47,10 +47,13 @@ from .negotiation import NegotiationError
 from picr.peer_id import canonical_peer_id
 from .pinfile import PinFile, PinFileStatus
 from .refusal import (
+    ADVICE_ACCEPTED,
     CAPTURE_REASON,
     REFUSED_NEGOTIATION,
-    RefusalLog,
+    WEAKER_SESSION,
+    SessionLog,
     describe_refusal,
+    describe_weaker,
     negotiation_advice,
     protocol_name,
 )
@@ -183,7 +186,8 @@ class Guard:
     Other text raises ValueError.
 
     A refused session writes a warning to the picr_libp2p.refusal logger,
-    at most one per peer in 10 minutes.
+    at most one per peer in 10 minutes. So does an accepted session below
+    the learned pin, when the policy only logs weaker sessions.
 
     open() makes a guard that keeps its learned pins in a file, so that
     they survive a restart. A guard made with the constructor keeps them in
@@ -231,7 +235,10 @@ class Guard:
         self._lock = threading.Lock()
         self._stats = GuardStats()
         self._last_applied_time = 0
-        self._refusals = RefusalLog()
+        # Lines about accepted weaker sessions have limits of their own, so
+        # they never use up the line of a refusal.
+        self._refusals = SessionLog()
+        self._weaker = SessionLog()
         # Set by open().
         self._file: Optional[PinFile] = None
 
@@ -534,7 +541,7 @@ class Guard:
             self._record_stats(outcome)
         if file is not None:
             file.start(timer)
-        self._log_refusal(peer_id, protocol_id, outcome, superseded)
+        self._log_session(peer_id, protocol_id, outcome, superseded)
         return outcome
 
     def _observe_session(
@@ -618,12 +625,12 @@ class Guard:
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
-        self._log_refusal(
+        self._log_session(
             peer_id, protocol_id, outcome, superseded, refused_because
         )
         return outcome
 
-    def _log_refusal(
+    def _log_session(
         self,
         peer_id: str,
         protocol_id: Optional[str],
@@ -631,11 +638,21 @@ class Guard:
         superseded: Optional[Outcome[str]],
         host_reason: Optional[str] = None,
     ) -> None:
-        """Write the line for a session that this observation newly refused.
+        """Write the line for a session that this observation newly refused,
+        or that it accepted below the learned pin.
 
         Call it without the lock, so that a slow log holds up no handshake.
         """
         if outcome.verdict is not picr.Verdict.Refuse:
+            weaker = describe_weaker(outcome)
+            if weaker is not None:
+                self._weaker.write(
+                    peer_id,
+                    protocol_name(protocol_id),
+                    weaker,
+                    ADVICE_ACCEPTED,
+                    WEAKER_SESSION,
+                )
             return
         if superseded is not None and superseded.verdict is picr.Verdict.Refuse:
             return
@@ -737,6 +754,7 @@ class Guard:
         refusal of this peer is logged again."""
         peer_id = canonical_peer_id(peer_id)
         self._refusals.forget(peer_id)
+        self._weaker.forget(peer_id)
         sampled = self._clock() if now is None else now
         file = self._file
         timer = None

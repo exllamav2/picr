@@ -54,7 +54,7 @@ func (l *testLog) find(part string) []map[string]any {
 	}
 }
 
-func requireRefusalLine(t *testing.T, line map[string]any, message string, peerID peer.ID, protocol, reason, advice string, leftOut int) {
+func requireLine(t *testing.T, line map[string]any, message string, peerID peer.ID, protocol, reason, advice string, leftOut int) {
 	t.Helper()
 	delete(line, "time")
 	want := map[string]any{
@@ -145,21 +145,119 @@ func TestRefusedSessionsAreLogged(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("got the lines %v, want one", lines)
 			}
-			requireRefusalLine(t, lines[0], "picr: refused session", peerID, test.protocol, test.reason, test.advice, 0)
+			requireLine(t, lines[0], "picr: refused session", peerID, test.protocol, test.reason, test.advice, 0)
 		})
 	}
 }
 
-func TestAcceptedSessionsAreNotLogged(t *testing.T) {
-	log := new(testLog)
+func TestWeakerAcceptedSessionsAreLogged(t *testing.T) {
+	for protocol, reason := range map[string]string{
+		plainNoiseProtocol: "level 0 is below the learned pin 3",
+		"/private/1.0.0":   "level 0 is below the learned pin 3 (the suite is unknown)",
+	} {
+		log := new(testLog)
+		guard := newTestGuard(t, picr.ReportOnlyPolicy(), WithLogger(log.logger()))
+		peerID := randomPeerID(t)
+		// The session loses the binding too. That is not in the line.
+		if !guard.RestorePin(peerID, picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime}) {
+			t.Fatal("restore refused the pin")
+		}
+		requireVerdict(t, guard, peerID, protocol, picr.VerdictAccept)
+		lines := log.find("")
+		if len(lines) != 1 {
+			t.Fatalf("%s: got the lines %v, want one", protocol, lines)
+		}
+		requireLine(t, lines[0], "picr: weaker session accepted", peerID, protocol, reason,
+			"the default policy would refuse this session", 0)
+	}
+}
+
+// The counters show that each session had the finding.
+func TestOtherAcceptedSessionsAreNotLogged(t *testing.T) {
 	policy := picr.ReportOnlyPolicy()
+	policy.MaxAge = 10
+	bound := &picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime}
+	expired := &picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime - 10}
+	for _, test := range []struct {
+		name     string
+		pin      *picr.Pin
+		protocol string
+		want     GuardStats
+	}{
+		{"first contact", nil, plainNoiseProtocol, GuardStats{Accepted: 1}},
+		{"lost binding", bound, hybridNoiseProtocol, GuardStats{Accepted: 1, BindingLost: 1}},
+		{"unknown suite", nil, "/private/1.0.0", GuardStats{Accepted: 1, SuiteUnknown: 1}},
+		{"transport that cannot report", bound, "/tls/1.0.0", GuardStats{Accepted: 1, SuiteUnknown: 1, TransportUnobserved: 1}},
+		{"expired pin", expired, plainNoiseProtocol, GuardStats{Accepted: 1, PostExpiryBelowPrior: 1, PostExpiryBindingLost: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			log := new(testLog)
+			guard := newTestGuard(t, policy, WithLogger(log.logger()))
+			peerID := randomPeerID(t)
+			if test.pin != nil && !guard.RestorePin(peerID, *test.pin) {
+				t.Fatal("restore refused the pin")
+			}
+			requireVerdict(t, guard, peerID, test.protocol, picr.VerdictAccept)
+			if got := guard.Stats(); got != test.want {
+				t.Errorf("got the counters %+v, want %+v", got, test.want)
+			}
+			if lines := log.find(""); len(lines) != 0 {
+				t.Errorf("got the lines %v, want none", lines)
+			}
+		})
+	}
+}
+
+// The lines about accepted sessions must never use up the line of a refusal.
+func TestWeakerSessionsHaveTheirOwnLimits(t *testing.T) {
+	policy := picr.ReportOnlyPolicy()
+	policy.OnUnknownSuite = picr.ActionRefuse
+	type kind struct {
+		message string
+		connect func(*Guard, peer.ID)
+	}
+	weaker := kind{"picr: weaker session accepted", func(guard *Guard, peerID peer.ID) {
+		guard.RestorePin(peerID, picr.Pin{Level: 3, LastRefreshed: testTime})
+		requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictAccept)
+	}}
+	refused := kind{"picr: refused session", func(guard *Guard, peerID peer.ID) {
+		requireVerdict(t, guard, peerID, "/private/1.0.0", picr.VerdictRefuse)
+	}}
+	// requireLines wants this many lines of a kind, and leftOut in the last one.
+	requireLines := func(log *testLog, kind kind, want, leftOut int) {
+		t.Helper()
+		lines := log.find(kind.message)
+		if len(lines) != want || lines[want-1]["left_out"] != float64(leftOut) {
+			t.Fatalf("got %d lines %q, want %d and %d left out in the last of %v", len(lines), kind.message, want, leftOut, lines)
+		}
+	}
+
+	log := new(testLog)
 	guard := newTestGuard(t, policy, WithLogger(log.logger()))
 	peerID := randomPeerID(t)
-	for _, protocol := range []string{hybridNoiseProtocol, plainNoiseProtocol, "/tls/1.0.0", "/private/1.0.0"} {
-		requireVerdict(t, guard, peerID, protocol, picr.VerdictAccept)
+	connect := func() {
+		for range 3 {
+			weaker.connect(guard, peerID)
+			refused.connect(guard, peerID)
+		}
 	}
-	if lines := log.find(""); len(lines) != 0 {
-		t.Fatalf("got the lines %v, want none", lines)
+	connect()
+	requireLines(log, weaker, 1, 0)
+	requireLines(log, refused, 1, 0)
+	guard.Reset(peerID)
+	connect()
+	requireLines(log, weaker, 2, 2)
+	requireLines(log, refused, 2, 2)
+
+	for _, kinds := range [][2]kind{{weaker, refused}, {refused, weaker}} {
+		log := new(testLog)
+		guard := newTestGuard(t, policy, WithLogger(log.logger()))
+		for range 101 {
+			kinds[0].connect(guard, randomPeerID(t))
+		}
+		requireLines(log, kinds[0], 100, 0)
+		kinds[1].connect(guard, randomPeerID(t))
+		requireLines(log, kinds[1], 1, 0)
 	}
 }
 
@@ -182,7 +280,7 @@ func TestRefusedNegotiationsAreLogged(t *testing.T) {
 		if len(lines) == 0 {
 			t.Fatalf("%s: no line", kind)
 		}
-		requireRefusalLine(t, lines[len(lines)-1], "picr: refused negotiation check", peerID, plainNoiseProtocol, want[0], want[1], 0)
+		requireLine(t, lines[len(lines)-1], "picr: refused negotiation check", peerID, plainNoiseProtocol, want[0], want[1], 0)
 	}
 	before := len(log.find(""))
 	guard.recordNegotiation(randomPeerID(t), plainNoiseProtocol, true, nil)
@@ -214,7 +312,7 @@ func TestRefusalLinesAreLimited(t *testing.T) {
 		if len(lines) != want {
 			t.Fatalf("got %d lines, want %d", len(lines), want)
 		}
-		requireRefusalLine(t, lines[want-1], "picr: refused session", peerID, plainNoiseProtocol,
+		requireLine(t, lines[want-1], "picr: refused session", peerID, plainNoiseProtocol,
 			"level 0 is below the global floor 1", "a reset does not help against the global floor", leftOut)
 	}
 
@@ -262,7 +360,7 @@ func TestRefusalLinesAreLimited(t *testing.T) {
 	if len(lines) != 104 {
 		t.Fatalf("got %d lines, want one more for the named peer", len(lines))
 	}
-	requireRefusalLine(t, lines[103], "picr: refused session", named, plainNoiseProtocol,
+	requireLine(t, lines[103], "picr: refused session", named, plainNoiseProtocol,
 		"level 0 is below the global floor 1; level 0 is below the static pin 3", "a reset does not help against a static pin", 1)
 	if got := len(guard.refusals.lines); got != 101 {
 		t.Fatalf("the limiter remembers %d peers, want 101", got)
@@ -398,7 +496,7 @@ func TestRefusedNativeConnectionsAreLogged(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("got the lines %v, want one", lines)
 			}
-			requireRefusalLine(t, lines[0], "picr: refused session", remote.ID(), test.protocol,
+			requireLine(t, lines[0], "picr: refused session", remote.ID(), test.protocol,
 				test.reason, "a reset does not help against a static pin", 0)
 		})
 	}

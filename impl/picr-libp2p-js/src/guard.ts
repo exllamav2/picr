@@ -20,7 +20,15 @@ import { consoleLogger } from "./log.ts";
 import type { GuardLogger } from "./log.ts";
 import { canonicalPeerId } from "./peer-id.ts";
 import type { NegotiationError } from "./negotiation.ts";
-import { REFUSED_NEGOTIATION, RefusalLog, describeRefusal, negotiationAdvice } from "./refusal.ts";
+import {
+  ADVICE_ACCEPTED,
+  REFUSED_NEGOTIATION,
+  SessionLog,
+  WEAKER_SESSION,
+  describeRefusal,
+  describeWeaker,
+  negotiationAdvice,
+} from "./refusal.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -89,8 +97,9 @@ export interface GuardOptions {
   auditCapacity?: number;
   /**
    * Gets a warning for each refused session and negotiation check, at most one
-   * per peer in 10 minutes, and the log lines about the pin file. The default
-   * writes one line to the console.
+   * per peer in 10 minutes, and the log lines about the pin file. If the policy
+   * only logs weaker sessions, each accepted one below the learned pin gets a
+   * warning too, with the same limit. The default writes one line to the console.
    */
   logger?: GuardLogger;
 }
@@ -186,7 +195,10 @@ export class Guard {
   readonly #events: AuditEvent[] = [];
   readonly #stats: GuardStats = zeroGuardStats();
   readonly #observed = new WeakSet<PeerId>();
-  readonly #refusals: RefusalLog;
+  // Lines about accepted weaker sessions have limits of their own, so they never
+  // use up the line of a refusal.
+  readonly #refusals: SessionLog;
+  readonly #weaker: SessionLog;
   #droppedEvents = 0;
 
   static {
@@ -224,7 +236,8 @@ export class Guard {
     this.#suiteMapper = suiteMapper ?? defaultSuiteMapper;
     this.#clock = clock ?? monotonicSystemClock();
     this.#auditCapacity = auditCapacity;
-    this.#refusals = new RefusalLog(logger ?? consoleLogger);
+    this.#refusals = new SessionLog(logger ?? consoleLogger);
+    this.#weaker = new SessionLog(logger ?? consoleLogger);
   }
 
   beforeDial(peer: PeerKey): DialAdvice {
@@ -256,6 +269,7 @@ export class Guard {
   reset(peer: PeerKey): AuditEvent | null {
     const key = peerKey(peer);
     this.#refusals.forget(key);
+    this.#weaker.forget(key);
     const event = this.#store.reset(key, this.#clock());
     if (event !== null) {
       this.#enqueue([event]);
@@ -363,6 +377,11 @@ export class Guard {
     if (outcome.verdict === Verdict.Refuse) {
       const { reason, advice } = describeRefusal(outcome);
       this.#refusals.write(key, protocol, reason, advice);
+    } else {
+      const reason = describeWeaker(outcome);
+      if (reason !== null) {
+        this.#weaker.write(key, protocol, reason, ADVICE_ACCEPTED, WEAKER_SESSION);
+      }
     }
     return outcome;
   }

@@ -118,7 +118,8 @@ guard.close()?;
 
 - **The log.** The guard writes one `tracing` warning, `picr: refused session`, with the
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
-  line in 10 minutes, and `left_out` counts the refusals without a line.
+  line in 10 minutes, and `left_out` counts the refusals without a line. If the policy
+  only logs weaker sessions, they get the line `picr: weaker session accepted` instead.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** `guard.drain_events()` returns them and empties the queue. The

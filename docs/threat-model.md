@@ -100,7 +100,8 @@ and Noise and between two peers that run it.
 | `PostExpiryBelowPrior`, `PostExpiryBindingLost` | Always logged | None |
 
 *Logged* means that the session goes on. The guard counts the finding and adds an
-audit event with the peer. [Refusal by
+audit event with the peer. For `SuiteWeakened` it also writes a warning to the log
+of the program. [Refusal by
 default](design/learned-pin-default-enforcement.md) has the reasons for these
 settings.
 
@@ -170,7 +171,8 @@ at the same point.
 guard refuses before libp2p registers the connection and before a stream handler
 runs. Bytes of the peer can have reached the transport by then.
 
-**With `on_weakened = Log`** nothing is refused, and the weaker session goes on.
+**With `on_weakened = Log`** a session below the learned pin goes on, and the
+guard only writes a warning. Floors and static pins still refuse.
 
 **Audit events can get lost.** Go, Rust and JavaScript keep up to 1,024 of them
 and then drop the oldest. Python hands them to the caller and to the log. The

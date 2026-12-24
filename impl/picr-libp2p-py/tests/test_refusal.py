@@ -1,4 +1,4 @@
-"""The warning for a refused session."""
+"""The warnings for a refused session and for an accepted weaker one."""
 
 import logging
 import sys
@@ -13,7 +13,12 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import Guard, OfferVerificationError, RefusedError
+from picr_libp2p import (
+    Guard,
+    GuardStats,
+    OfferVerificationError,
+    RefusedError,
+)
 from picr_libp2p.negotiation import (
     NegotiationError,
     NegotiationErrorKind,
@@ -120,11 +125,11 @@ class RefusalLineTest(unittest.TestCase):
     def make_guard(self, **options) -> Guard:
         self.seconds = 0.0
         guard = Guard(clock=lambda: T0, **options)
-        guard._refusals.clock = lambda: self.seconds
+        guard._refusals.clock = guard._weaker.clock = lambda: self.seconds
         return guard
 
     def lines(self, action) -> list:
-        """The refusal lines that action writes."""
+        """The lines that action writes."""
         with self.assertLogs(LOGGER, "DEBUG") as logs:
             logging.getLogger(LOGGER).debug("start")
             action()
@@ -163,12 +168,104 @@ class RefusalLineTest(unittest.TestCase):
             ],
         )
 
-    def test_an_accepted_session_writes_nothing(self) -> None:
-        guard = self.make_guard(policy=picr.PinPolicy(on_weakened=picr.Action.Log))
-        self.observe(guard, pid("peer"), HYBRID)
-        self.assertEqual(
-            self.lines(lambda: self.observe(guard, pid("peer"), NOISE)), []
-        )
+    def test_an_accepted_session_below_the_learned_pin(self) -> None:
+        for protocol, reason in (
+            (NOISE, "level 0 is below the learned pin 3"),
+            (
+                "/future/1.0.0",
+                "level 0 is below the learned pin 3 (the suite is unknown)",
+            ),
+        ):
+            guard = self.make_guard(policy=picr.PinPolicy.report_only())
+            # The session loses the binding too. That is not in the line.
+            guard.restore_pin(pid("peer"), picr.Pin(3, True, T0))
+            self.assertEqual(
+                self.lines(lambda: self.observe(guard, pid("peer"), protocol)),
+                [
+                    f"picr: weaker session accepted peer={pid('peer')} "
+                    f'protocol={protocol} reason="{reason}" '
+                    'advice="the default policy would refuse this session" '
+                    "left_out=0"
+                ],
+            )
+            self.assertEqual(guard.stats().accepted, 1)
+
+    def test_other_accepted_sessions_write_nothing(self) -> None:
+        policy = picr.PinPolicy(on_weakened=picr.Action.Log, max_age=10)
+        bound = picr.Pin(3, True, T0)
+        expired = picr.Pin(3, True, T0 - 10)
+        for name, pin, protocol, counters in (
+            ("first contact", None, NOISE, {}),
+            ("lost binding", bound, HYBRID, {"binding_lost": 1}),
+            ("unknown suite", None, "/future/1.0.0", {"suite_unknown": 1}),
+            (
+                "transport that cannot report",
+                bound,
+                "/tls/1.0.0",
+                {"suite_unknown": 1, "transport_unobserved": 1},
+            ),
+            (
+                "expired pin",
+                expired,
+                NOISE,
+                {"post_expiry_below_prior": 1, "post_expiry_binding_lost": 1},
+            ),
+        ):
+            with self.subTest(name):
+                guard = self.make_guard(policy=policy)
+                if pin is not None:
+                    self.assertTrue(guard.restore_pin(pid("peer"), pin))
+                self.assertEqual(
+                    self.lines(
+                        lambda: self.observe(guard, pid("peer"), protocol)
+                    ),
+                    [],
+                )
+                # The counters show that the session had the finding.
+                self.assertEqual(
+                    guard.stats(), GuardStats(accepted=1, **counters)
+                )
+
+    def test_weaker_sessions_have_limits_of_their_own(self) -> None:
+        # Lines about accepted sessions must never use up the line of a
+        # refusal. The policy refuses an unknown suite here and only logs
+        # the lower level.
+        def make_guard() -> Guard:
+            return self.make_guard(
+                policy=picr.PinPolicy(
+                    on_weakened=picr.Action.Log,
+                    on_unknown_suite=picr.Action.Refuse,
+                )
+            )
+
+        def weaker(guard: Guard, name: str) -> list:
+            guard.restore_pin(pid(name), picr.Pin(3, False, T0))
+            return self.lines(lambda: self.observe(guard, pid(name), NOISE))
+
+        def refused(guard: Guard, name: str) -> list:
+            return self.lines(
+                lambda: self.observe(guard, pid(name), "/future/1.0.0")
+            )
+
+        guard = make_guard()
+        for left_out in (0, 2):
+            for connect, message in (
+                (weaker, "picr: weaker session accepted "),
+                (refused, "picr: refused session "),
+            ):
+                [line] = connect(guard, "peer")
+                self.assertTrue(line.startswith(message), line)
+                self.assertTrue(line.endswith(f" left_out={left_out}"), line)
+                self.assertEqual(connect(guard, "peer"), [])
+                self.assertEqual(connect(guard, "peer"), [])
+            guard.reset(pid("peer"), now=T0)
+
+        for first, second in ((weaker, refused), (refused, weaker)):
+            guard = make_guard()
+            lines = [first(guard, f"peer-{i}") for i in range(MAX_PEERS + 1)]
+            self.assertEqual(len(sum(lines, [])), MAX_PEERS)
+            [line] = second(guard, "late")
+            self.assertTrue(line.endswith(" left_out=0"), line)
 
     def assert_says(self, line: str, reason: str, advice: str) -> None:
         self.assertIn(f' reason="{reason}" advice="{advice}" ', line)
@@ -415,23 +512,26 @@ class RefusalLineTest(unittest.TestCase):
         self.assertEqual(self.refuse(guard, pid("named")), [])
 
     def test_the_line_is_written_without_the_locks(self) -> None:
-        guard = self.make_guard()
+        guard = self.make_guard(policy=picr.PinPolicy.report_only())
         free = []
 
         class Probe(logging.Handler):
             def emit(self, record: logging.LogRecord) -> None:
-                for lock in (guard._lock, guard._refusals._lock):
-                    free.append(lock.acquire(blocking=False))
+                for log in (guard, guard._refusals, guard._weaker):
+                    free.append(log._lock.acquire(blocking=False))
                     if free[-1]:
-                        lock.release()
+                        log._lock.release()
 
         logger = logging.getLogger(LOGGER)
         probe = Probe()
         logger.addHandler(probe)
         self.addCleanup(logger.removeHandler, probe)
+        guard.restore_pin(pid("peer"), picr.Pin(3, False, T0))
+        self.observe(guard, pid("peer"), NOISE)
+        self.assertEqual(free, [True] * 3)
         guard.set_static_pin(pid("peer"), 3)
         self.observe(guard, pid("peer"), NOISE)
-        self.assertEqual(free, [True, True])
+        self.assertEqual(free, [True] * 6)
 
     def test_no_value_can_start_a_new_line(self) -> None:
         guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))

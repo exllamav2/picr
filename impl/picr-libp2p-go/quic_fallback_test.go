@@ -168,9 +168,10 @@ func TestQUICPinThenTCP(t *testing.T) {
 	})
 
 	t.Run("ReportOnlyAcceptsAndLogs", func(t *testing.T) {
+		log := new(testLog)
 		policy := picr.DefaultPinPolicy()
 		policy.OnWeakened = picr.ActionLog
-		dialer, guard, listenerID, err := learnQUICPinThenDialTCP(t, policy, noiseOnly)
+		dialer, guard, listenerID, err := learnQUICPinThenDialTCP(t, policy, noiseOnly, WithLogger(log.logger()))
 		if err != nil {
 			t.Fatalf("report-only TCP Noise dial refused: %v", err)
 		}
@@ -181,6 +182,12 @@ func TestQUICPinThenTCP(t *testing.T) {
 		}) {
 			t.Fatalf("report-only policy did not log SuiteWeakened: %#v", events)
 		}
+		lines := log.find("")
+		if len(lines) != 1 {
+			t.Fatalf("got the lines %v, want one", lines)
+		}
+		requireLine(t, lines[0], "picr: weaker session accepted", listenerID, noise.ID,
+			"level 0 is below the learned pin 3", "the default policy would refuse this session", 0)
 		requirePinLevel(t, guard, listenerID, 3)
 	})
 }

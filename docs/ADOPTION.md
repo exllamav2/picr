@@ -40,9 +40,12 @@ Four rules hold for every node:
 2. **Only log first.** Start with the policy that logs weaker sessions instead
    of refusing them: `ReportOnlyPolicy()` in Go, `PinPolicy::report_only()` in
    Rust, `reportOnlyPolicy()` in TypeScript and `PinPolicy.report_only()` in
-   Python. Floors and static pins still refuse. The counters then show how many
-   sessions were weaker than their pin, how many ran a suite that the registry
-   does not know, and how many could not report their suite.
+   Python. Floors and static pins still refuse. For a session that is weaker
+   than its pin the guard writes the warning `picr: weaker session accepted`,
+   with the peer and the reason, at most once per peer in 10 minutes. The
+   counters show how many sessions were weaker than their pin, how many ran a
+   suite that the registry does not know, and how many could not report their
+   suite.
 3. **Keep the pins, and practise a reset.** Open the guard from a pin file that
    only the node can write, because the guard trusts it. On a stopped node,
    `python -m picr.pin_file reset FILE PEER` removes one pin. On a running one,

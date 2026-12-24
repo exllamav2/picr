@@ -1,12 +1,13 @@
-"""The warning for a refused session or a refused negotiation check.
+"""The warning for a refused session or a refused negotiation check, and
+for an accepted session below the learned pin.
 
-A refusal shows up in the log without any setup: one line with the peer,
-the protocol, the reason and the advice. At most one line per peer in 10
+It shows up in the log without any setup: one line with the peer, the
+protocol, the reason and the advice. At most one line per peer in 10
 minutes, and lines for at most 100 peers in that time, so a peer that
 keeps trying cannot fill the log. A peer below its static pin gets its
 line even after 100 others. Each line says how many were left out since
-the last one. The guards in all four languages use the same messages,
-fields and texts.
+the last one. Refusals and accepted sessions are counted apart. The guards
+in all four languages use the same messages, fields and texts.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ MAX_PEERS = 100
 
 REFUSED_SESSION = "picr: refused session"
 REFUSED_NEGOTIATION = "picr: refused negotiation check"
+WEAKER_SESSION = "picr: weaker session accepted"
 
 # Peer IDs and protocol ids are written as they are. Anything else is quoted,
 # so that no value can start a new line in the log.
@@ -58,6 +60,7 @@ _ADVICE_CAPTURE = (
 )
 _ADVICE_REGISTRY = "add the suite to the registry if it is strong enough"
 _ADVICE_RESET = "if the peer changed on purpose, call reset(peer)"
+ADVICE_ACCEPTED = "the default policy would refuse this session"
 # Several findings can refuse one session. The first of their texts in this
 # order is the advice, because it holds even if the others are solved.
 _ADVICE_ORDER = (
@@ -110,10 +113,7 @@ def describe_refusal(
             )
             advices.add(_ADVICE_STATIC_PIN)
         elif isinstance(finding, picr.SuiteWeakened):
-            reasons.append(
-                f"level {finding.actual} is below the learned pin "
-                f"{finding.pinned}{note}"
-            )
+            reasons.append(_below_learned_pin(finding, note))
             # A reset would give up the pin of a peer that has moved to a
             # suite which this registry does not have.
             advices.add(
@@ -133,6 +133,31 @@ def describe_refusal(
         (text for text in _ADVICE_ORDER if text in advices), _ADVICE_RESET
     )
     return "; ".join(reasons), advice
+
+
+def describe_weaker(outcome: picr.Outcome[str]) -> Optional[str]:
+    """The reason for the line about a session that the pin store accepted
+    although it is below the learned pin, or None for any other session.
+
+    The counters and the audit events have the findings of other kinds.
+    """
+    note = ""
+    for event in outcome.events:
+        if not isinstance(event.kind, picr.FindingEvent):
+            continue
+        finding = event.kind.finding
+        if isinstance(finding, picr.SuiteUnknown):
+            note = _NOTE_UNKNOWN_SUITE
+        elif isinstance(finding, picr.SuiteWeakened):
+            return _below_learned_pin(finding, note)
+    return None
+
+
+def _below_learned_pin(finding: picr.SuiteWeakened, note: str) -> str:
+    return (
+        f"level {finding.actual} is below the learned pin "
+        f"{finding.pinned}{note}"
+    )
 
 
 def refusal_text(outcome: picr.Outcome[str]) -> str:
@@ -164,8 +189,8 @@ def negotiation_advice(kind: NegotiationErrorKind) -> str:
     return "a reset does not help against a refused negotiation check"
 
 
-class RefusalLog:
-    """Writes the refusal lines and counts the ones that are left out."""
+class SessionLog:
+    """Writes the lines of one kind and counts the ones that are left out."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
@@ -175,7 +200,7 @@ class RefusalLog:
         self._left_out = 0
 
     def forget(self, peer_id: str) -> None:
-        """Let the next refusal of this peer write a line again."""
+        """Let this peer have its next line at once."""
         with self._lock:
             self._written.pop(peer_id, None)
 

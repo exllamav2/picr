@@ -1,4 +1,4 @@
-// The warning for a refused session.
+// The warnings for a refused session and for an accepted weaker one.
 
 import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
@@ -7,12 +7,12 @@ import type { TestContext } from "node:test";
 
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 import type { MessageStream } from "@libp2p/interface";
-import { Action, Verdict, defaultPinPolicy } from "picr-js";
-import type { AuditEvent, PinPolicy } from "picr-js";
+import { Action, Verdict, defaultPinPolicy, reportOnlyPolicy } from "picr-js";
+import type { AuditEvent, Pin, PinPolicy } from "picr-js";
 
 import { Guard, NegotiationError, RefusedError, wrapConnectionEncrypter } from "../src/index.ts";
 import { refuseNegotiation } from "../src/guard.ts";
-import type { GuardLogger } from "../src/index.ts";
+import type { GuardLogger, GuardStats } from "../src/index.ts";
 import { pid } from "../test-support/peer-ids.ts";
 
 const HYBRID = "/noise-mlkem768-hfs/0.1.0";
@@ -116,11 +116,91 @@ test("the error has the text of all four languages", () => {
   }
 });
 
-test("an accepted session writes nothing", () => {
-  const { guard, lines } = makeGuard({ ...defaultPinPolicy(), onWeakened: Action.Log });
-  observe(guard, HYBRID, "peer");
-  assert.equal(observe(guard, NOISE, "peer").verdict, Verdict.Accept);
-  assert.deepEqual(lines, []);
+test("an accepted session below the learned pin gets a line", () => {
+  for (const [protocol, reason] of [
+    [NOISE, "level 0 is below the learned pin 3"],
+    ["/future/1.0.0", "level 0 is below the learned pin 3 (the suite is unknown)"],
+  ]) {
+    const { guard, lines } = makeGuard(reportOnlyPolicy());
+    // The session loses the binding too. That is not in the line.
+    guard.restorePin(pid("peer"), { level: 3, binding: true, lastRefreshed: 1_000n });
+    assert.equal(observe(guard, protocol, "peer").verdict, Verdict.Accept);
+    assert.deepEqual(lines, [{
+      message: "picr: weaker session accepted",
+      peer: pid("peer"),
+      protocol,
+      reason,
+      advice: "the default policy would refuse this session",
+      left_out: 0,
+    }]);
+  }
+});
+
+test("other accepted sessions write nothing", () => {
+  const bound = { level: 3, binding: true, lastRefreshed: 1_000n };
+  const cases: [string, Pin | null, string, Partial<GuardStats>][] = [
+    ["first contact", null, NOISE, {}],
+    ["lost binding", bound, HYBRID, { bindingLost: 1 }],
+    ["unknown suite", null, "/future/1.0.0", { suiteUnknown: 1 }],
+    ["transport that cannot report", bound, "unobservable", { suiteUnknown: 1, transportUnobserved: 1 }],
+    ["expired pin", { ...bound, lastRefreshed: 990n }, NOISE, { postExpiryBelowPrior: 1, postExpiryBindingLost: 1 }],
+  ];
+  for (const [name, pin, protocol, counters] of cases) {
+    const { guard, lines } = makeGuard({ ...reportOnlyPolicy(), maxAge: 10n });
+    const before = guard.stats();
+    if (pin !== null) {
+      assert.ok(guard.restorePin(pid("peer"), pin), name);
+    }
+    const { verdict } = protocol === "unobservable"
+      ? guard.observeUnobservableConnection(pid("peer"))
+      : observe(guard, protocol, "peer");
+    assert.equal(verdict, Verdict.Accept, name);
+    // The counters show that the session had the finding.
+    assert.deepEqual(guard.stats(), { ...before, accepted: 1, ...counters }, name);
+    assert.deepEqual(lines, [], name);
+  }
+});
+
+test("weaker sessions have limits of their own", () => {
+  // Lines about accepted sessions must never use up the line of a refusal.
+  const policy = { ...reportOnlyPolicy(), onUnknownSuite: Action.Refuse };
+  const weaker = {
+    message: "picr: weaker session accepted",
+    connect: (guard: Guard, name: string) => {
+      guard.restorePin(pid(name), { level: 3, binding: false, lastRefreshed: 1_000n });
+      assert.equal(observe(guard, NOISE, name).verdict, Verdict.Accept);
+    },
+  };
+  // The policy refuses the unknown suite and only logs the lower level.
+  const refused = {
+    message: "picr: refused session",
+    connect: (guard: Guard, name: string) => {
+      assert.equal(observe(guard, "/future/1.0.0", name).verdict, Verdict.Refuse);
+    },
+  };
+  const leftOut = (lines: Line[], { message }: { message: string }) =>
+    lines.filter((line) => line.message === message).map((line) => line.left_out);
+
+  const { guard, lines } = makeGuard(policy);
+  for (const expected of [[0], [0, 2]]) {
+    for (let i = 0; i < 3; i += 1) {
+      weaker.connect(guard, "peer");
+      refused.connect(guard, "peer");
+    }
+    assert.deepEqual(leftOut(lines, weaker), expected);
+    assert.deepEqual(leftOut(lines, refused), expected);
+    guard.reset(pid("peer"));
+  }
+
+  for (const [first, second] of [[weaker, refused], [refused, weaker]]) {
+    const { guard, lines } = makeGuard(policy);
+    for (let i = 0; i < 101; i += 1) {
+      first.connect(guard, `peer-${i}`);
+    }
+    assert.equal(lines.length, 100);
+    second.connect(guard, "late");
+    assert.deepEqual(leftOut(lines, second), [0]);
+  }
 });
 
 test("the advice fits the reason", () => {
