@@ -1168,20 +1168,18 @@ mod tests {
         let (subscriber, lines) = capture();
         {
             let _default = tracing::subscriber::set_default(subscriber);
-            assert!(guard.flush().is_err());
-            assert!(guard.flush().is_err());
-        }
-        {
-            let lines = lines.lock().unwrap();
-            assert_eq!(
-                lines
-                    .iter()
-                    .filter(|line| line.contains("message=picr: saving the pins failed"))
-                    .count(),
-                1,
-                "{lines:?}"
-            );
-            assert!(lines[0].contains(DENIED), "{}", lines[0]);
+            // Only the first failure of a series gets a line, and at once.
+            for _ in 0..3 {
+                assert!(guard.flush().is_err());
+                let lines = lines.lock().unwrap();
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                assert!(
+                    lines[0].contains("message=picr: saving the pins failed")
+                        && lines[0].contains(DENIED),
+                    "{}",
+                    lines[0]
+                );
+            }
         }
 
         repair();
