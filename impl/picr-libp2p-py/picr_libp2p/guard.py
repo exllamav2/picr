@@ -18,11 +18,12 @@ py-libp2p specific wrapper lives in picr_libp2p.adapter.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Callable, Dict, Literal, Mapping, Optional, Tuple
+from typing import Callable, Dict, Literal, Mapping, Optional, Tuple, Union
 
 import picr
 from picr._validation import require_bool, require_u64
@@ -43,6 +44,7 @@ from picr import (
 
 from .negotiation import NegotiationError
 from .peer_id import canonical_peer_id
+from .pinfile import PinFile, PinFileStatus
 from .refusal import (
     REFUSED_NEGOTIATION,
     RefusalLog,
@@ -183,9 +185,14 @@ class DowngradeGuard:
     A refused session writes a warning to the picr_libp2p.refusal logger,
     at most one per peer in 10 minutes.
 
+    open() makes a guard that keeps its learned pins in a file, so that
+    they survive a restart. A guard made with the constructor keeps them in
+    memory only.
+
     The methods of this class can be called from several threads. The
     store attribute is the unsynchronized picr PinStore: do not use it
-    directly while other threads use the guard.
+    directly while other threads use the guard. A change made on it is not
+    saved to a pin file by itself.
     """
 
     def __init__(
@@ -225,6 +232,92 @@ class DowngradeGuard:
         self._stats = GuardStats()
         self._last_applied_time = 0
         self._refusals = RefusalLog()
+        # Set by open().
+        self._file: Optional[PinFile] = None
+
+    @classmethod
+    def open(
+        cls,
+        path: Union[str, os.PathLike[str]],
+        *,
+        policy: Optional[PinPolicy] = None,
+        registry: Optional[SuiteRegistry] = None,
+        protocol_suites: Optional[Mapping[str, Optional[SuiteId]]] = None,
+        clock: Optional[Callable[[], int]] = None,
+    ) -> DowngradeGuard:
+        """A guard with the learned pins of the pin file at path. It saves
+        every change of its pins to the same file: a new or stronger pin and
+        a reset within about a second, a pin that only got newer within an
+        hour. Call this before the node listens or dials, and close() after
+        it has stopped. The other arguments are those of the constructor.
+
+        A missing file raises FileNotFoundError. Create the file once with
+        create_pin_file(), in the step that creates the identity key of the
+        node. A damaged file raises a picr.PinSnapshotError. Do not go on
+        with a guard from the constructor after an error: every peer would
+        then be a first contact.
+
+        Only one guard may use a file at a time, see flush().
+        """
+        guard = cls(
+            policy=policy,
+            registry=registry,
+            protocol_suites=protocol_suites,
+            clock=clock,
+        )
+        guard._file = PinFile.load(guard, path)
+        return guard
+
+    def flush(self) -> None:
+        """Save every change to the pin file now. Without a pin file this
+        does nothing.
+
+        It raises when the write fails, and the guard then tries again by
+        itself. picr.PinSnapshotChangedError means that something else has
+        changed the file. The guard leaves the file alone and ends its
+        automatic saves, because one of the two states would be lost, and
+        flush() and close() keep raising. Restart the node to go on with the
+        changed file.
+        """
+        if self._file is not None:
+            self._file.save(automatic=False)
+
+    def close(self) -> None:
+        """Save every change and end the automatic saves. It raises like
+        flush(). The guard still judges sessions after this, but keeps what
+        it learns in memory. Without a pin file this does nothing."""
+        if self._file is not None:
+            self._file.close()
+
+    def pin_file_status(self) -> PinFileStatus:
+        """The pins in memory and the state of the pin file. It works
+        without a pin file too. It looks at every pin, so do not call it for
+        every session."""
+        sampled = self._clock()
+        with self._lock:
+            now = self._apply_time("now", sampled)
+            policy = self.store.policy()
+            pins = self.store.pins()
+            status = PinFileStatus(
+                path="",
+                pins=len(pins),
+                capacity=policy.capacity,
+                expired=0,
+                future=0,
+                unsaved=False,
+                last_saved=None,
+                failed_saves=0,
+                last_error=None,
+            )
+            if self._file is not None:
+                status = self._file.status_locked(status)
+        expired = future = 0
+        for pin in pins.values():
+            if pin.last_refreshed > now:
+                future += 1
+            elif now - pin.last_refreshed >= policy.max_age:
+                expired += 1
+        return replace(status, expired=expired, future=future)
 
     def suite_for(
         self, protocol_id: str, tls_group: Optional[int] = None
@@ -404,6 +497,8 @@ class DowngradeGuard:
             if protocol_id is not None and not unobservable
             else None
         )
+        file = self._file
+        timer = None
         with self._lock:
             t = self._apply_time("time", sampled)
             session = Session(
@@ -415,10 +510,15 @@ class DowngradeGuard:
                 binding_verified=binding_verified and not unobservable,
                 unobservable=unobservable,
             )
+            before = None if file is None else self.store.pin(peer_id, t)
             outcome = self.store.observe(peer_id, session, self.registry)
+            if file is not None:
+                timer = file.note_session_locked(peer_id, before, outcome, t)
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
+        if file is not None:
+            file.start(timer)
         self._log_refusal(peer_id, protocol_id or "native", outcome, superseded)
         return outcome
 
@@ -620,9 +720,16 @@ class DowngradeGuard:
         peer_id = canonical_peer_id(peer_id)
         self._refusals.forget(peer_id)
         sampled = self._clock() if now is None else now
+        file = self._file
+        timer = None
         with self._lock:
             t = self._apply_time("now", sampled)
-            return self.store.reset(peer_id, t)
+            event = self.store.reset(peer_id, t)
+            if file is not None and event is not None:
+                timer = file.note_locked(urgent=True)
+        if file is not None:
+            file.start(timer)
+        return event
 
     def export_pins(self) -> Tuple[Tuple[str, Pin], ...]:
         """All pin records, for persistence across restarts."""
@@ -632,5 +739,12 @@ class DowngradeGuard:
     def restore_pin(self, peer_id: str, pin: Pin) -> bool:
         """Load a persisted pin (spec section 7.5)."""
         peer_id = canonical_peer_id(peer_id)
+        file = self._file
+        timer = None
         with self._lock:
-            return self.store.restore(peer_id, pin)
+            restored = self.store.restore(peer_id, pin)
+            if file is not None and restored:
+                timer = file.note_locked(urgent=True)
+        if file is not None:
+            file.start(timer)
+        return restored

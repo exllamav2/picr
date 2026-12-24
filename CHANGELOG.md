@@ -124,6 +124,10 @@
   `@libp2p/peer-id` at run time.
 - The Python and JavaScript guards count the sessions whose new peer got no
   pin because the store was full (`store_full`, `storeFull`).
+- The Python guard can keep its learned pins in a file. `create_pin_file`
+  makes it once, `DowngradeGuard.open` loads it at every start and saves
+  every change by itself, and `flush`, `close` and `pin_file_status` do what
+  they say. The rules are in `docs/design/pin-files.md`.
 - The Python and JavaScript guards log a warning for each refused session
   and negotiation check, with the peer, the protocol, the reason and what to
   do, at most once per peer in 10 minutes and for at most 100 peers in that

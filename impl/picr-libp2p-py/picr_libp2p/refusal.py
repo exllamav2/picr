@@ -179,8 +179,8 @@ class RefusalLog:
             logger.warning(
                 message + " peer=%s protocol=%s reason=%s advice=%s "
                 "left_out=%d",
-                _field(peer_id),
-                _field(protocol),
+                log_field(peer_id),
+                log_field(protocol),
                 json.dumps(reason),
                 json.dumps(advice),
                 left_out,
@@ -191,5 +191,6 @@ class RefusalLog:
             pass
 
 
-def _field(value: str) -> str:
+def log_field(value: str) -> str:
+    """A value of a log line, quoted unless it is plain."""
     return value if _PLAIN.fullmatch(value) else json.dumps(value)

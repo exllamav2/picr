@@ -40,6 +40,7 @@ unobservable session. It neither reads nor changes the learned pin.
 | Path | What |
 |---|---|
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
+| `picr_libp2p/pinfile.py` | `create_pin_file()` and the pin file behind `DowngradeGuard.open()`: loading, the delayed saves and `PinFileStatus`. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only the `read()` and `write()` methods of a secure connection. The adapter runs it. |
 | `picr_libp2p/quic.py` | Every connection that does not use the upgrader, and the aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so these connections are judged before swarm registration and application stream dispatch. |
@@ -113,6 +114,56 @@ Every method that takes a peer ID accepts base58, as in `12D3KooW…` or
 `Qm…`, and the CID form, as in `bafz…` or `k51…`. Pins are stored under
 the base58 form. Other text raises `ValueError`. `canonical_peer_id()`
 does the same conversion for your own use.
+
+## Keeping pins across restarts
+
+A guard from `DowngradeGuard()` keeps its pins in memory. After a restart
+the next weak session looks like a first contact. With a pin file the guard
+loads its pins when it starts and saves every change by itself. The rules
+are the same in all four languages, see `docs/design/pin-files.md`.
+
+```python
+from picr_libp2p import DowngradeGuard, create_pin_file, install
+
+# Once, in the same step that creates the identity key of the node:
+create_pin_file("pins.picr")
+
+# At every start, before the node listens or dials:
+guard = DowngradeGuard.open("pins.picr")
+try:
+    install(host.get_network(), guard)
+    ...  # run the node
+finally:
+    guard.close()
+```
+
+A node that already has its key needs the first step once by hand.
+
+`open()` takes the arguments of the constructor. It raises
+`FileNotFoundError` for a missing file and a `picr.PinSnapshotError` for a
+damaged one. Do not go on with `DowngradeGuard()` after that: every peer
+would then be a first contact. A file written by the guard of another
+language works, too.
+
+The guard saves a new or stronger pin and a reset about a second after the
+change, and a pin that only got newer within an hour. A save that is due
+for the first kind delays the exit of the process until it has run. Other
+saves do not, so call `close()` when the node stops. `close()` raises when
+its save fails.
+
+- `flush()` saves at once.
+- `pin_file_status()` returns the number of pins, the expired ones, the
+  ones dated ahead of the clock, whether the file lacks a change, and the
+  last error.
+- A failed save leaves the old file, and the guard tries again every
+  10 seconds. The logger `picr_libp2p.pinfile` gets an error for the first
+  failure and a warning when it works again.
+- When another program has changed the file, the guard does not overwrite
+  it. `flush()` and `close()` then raise `picr.PinSnapshotChangedError`
+  until you restart. So stop the node before a tool changes its pins.
+
+A guard with a pin file saves the changes that go through its own methods.
+A change made on `guard.store` is not saved by itself.
 
 ## Experimental negotiation check
 
@@ -433,11 +484,11 @@ log-only unless separately configured, and an unobservable session is not
 refused as weakened (see the top of this file). The learned floor cannot
 protect first contact. Before history exists, only a static pin, a global
 floor or the [negotiation check](#experimental-negotiation-check) prevents
-a downgrade. Pins live in
-memory; persist them with `export_pins`/`restore_pin` or protection
-ends at restart. The default clock clamps backwards steps of the system
-clock within one process; a host that persists pins must also supply a
-clock that does not go backwards across restarts. Audit events are not
+a downgrade. Without a
+[pin file](#keeping-pins-across-restarts) the pins live in memory and
+protection ends at restart. The default clock clamps backwards steps of
+the system clock within one process; a host that persists pins must also
+supply a clock that does not go backwards across restarts. Audit events are not
 queued: each `after_handshake` outcome and each `reset` return value
 carries them, and the installed adapter only logs them at INFO, so a
 host that needs a durable audit trail must record them itself.
