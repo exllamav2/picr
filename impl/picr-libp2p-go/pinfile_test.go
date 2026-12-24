@@ -609,6 +609,43 @@ func TestPinFileBehindARelativePathOrALink(t *testing.T) {
 	}
 }
 
+// "link/.." is the parent of the link's target, except on Windows. The link can also be
+// in the name of the working directory.
+func TestCreateAndOpenMeanTheSameFile(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"app", "releases/5"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "releases", "5"), filepath.Join(root, "app", "current")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ dir, path string }{
+		{"app/current", "../pins-1"},
+		{"app", "current/../pins-2"},
+		{"", root + "/app/current/../pins-3"},
+	} {
+		t.Run(filepath.Base(c.path), func(t *testing.T) {
+			t.Chdir(filepath.Join(root, c.dir))
+			if err := CreatePinFile(c.path); err != nil {
+				t.Fatal(err)
+			}
+			guard := openTestGuard(t, c.path)
+			peerID := randomPeerID(t)
+			observeForTest(guard, peerID, hybridNoiseProtocol)
+			if err := guard.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			requirePinsInFile(t, c.path, peerID)
+			got := guard.PinFileStatus().Path
+			if real, err := filepath.EvalSymlinks(got); err != nil || got != real {
+				t.Fatalf("path is %s, want %s: %v", got, real, err)
+			}
+		})
+	}
+}
+
 func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 	path := newPinFile(t)
 	now := picr.Time(1000)
@@ -836,7 +873,7 @@ func TestPinFileRetriesAFailedSave(t *testing.T) {
 	}
 	waitUntil(t, 30*time.Second, "both lines", func() bool { return len(log.find("picr: saving the pins works again")) == 1 })
 	failures := log.find("picr: saving the pins failed")
-	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != path || !strings.Contains(fmt.Sprint(failures[0]["error"]), cause.Error()) {
+	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != status.Path || !strings.Contains(fmt.Sprint(failures[0]["error"]), cause.Error()) {
 		t.Fatalf("lines about the failures: %v, want one", failures)
 	}
 }

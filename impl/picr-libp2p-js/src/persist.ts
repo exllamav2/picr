@@ -60,7 +60,9 @@ function realPath(path: string): string {
     throw new TypeError("path must be well-formed Unicode");
   }
   try {
-    return realpathSync(path);
+    // "link/.." is the parent of the link's target. Windows removes both words, and so
+    // does realpathSync everywhere.
+    return process.platform === "win32" ? realpathSync(path) : realpathSync.native(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new PinSnapshotNotFoundError(

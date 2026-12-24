@@ -65,6 +65,8 @@ store could have (`level_above_maximum`, `no_evidence`).
 - Static pins, counters and audit events are not in the file.
 - Open follows links once and then uses the real absolute path. A save
   therefore replaces the file and not a link to it.
+- Create and open must mean the same file. For the system, `link/..` is the
+  parent of the link's target. Windows removes both words before it looks.
 
 ### Create and open
 
@@ -239,7 +241,7 @@ policy only logs get no line. The counters and the audit events have them.
 
 ## Tests
 
-Every guard has these seven tests. They use the public functions and real
+Every guard has these eight tests. They use the public functions and real
 files.
 
 | | Test | It passes when |
@@ -251,6 +253,7 @@ files.
 | 5 | Two guards on one file, both learn, both save | The second save fails with `PinSnapshotChangedError`, and the first guard's pin is in the file |
 | 6 | Learn, restart with the clock in 1970, learn from another peer, save, correct the clock, restart | The weaker session is refused at every step |
 | 7 | Observe, reset and flush from several threads at once, then close | The file has exactly the pins in memory. In Go the race detector runs |
+| 8 | Create and open `link/../pins`, where the link leads to another folder | Both mean the same file |
 
 [`tools/interop`](../../tools/interop/README.md#pin-files) also starts every
 guard with the file of every other guard.
