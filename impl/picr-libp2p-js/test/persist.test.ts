@@ -786,6 +786,31 @@ test("a closed guard still protects and saves only when asked", async (t) => {
   assert.equal(pinsIn(file).length, 1);
 });
 
+test("close leaves no planned save behind", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  let now = NOW;
+  const guard = await open(file, { clock: () => now });
+  observe(guard, "a", HYBRID);
+  await guard.flush();
+  // A newer time plans a save in an hour, and a new pin brings it forward.
+  now += 5n;
+  observe(guard, "a", HYBRID);
+  observe(guard, "b", HYBRID);
+  await guard.close();
+
+  const writeFile = fsModule.writeFile;
+  let writes = 0;
+  mockFileMethod(t, "writeFile", (...args: Parameters<typeof writeFile>) => {
+    writes += 1;
+    writeFile(...args);
+  });
+  observe(guard, "c", HYBRID);
+  tick(3_600_000);
+  await settle();
+  assert.equal(writes, 0, "writes after close");
+});
+
 test("a process that ends without close still saves its last pin", async (t) => {
   const file = await newPinFile(t);
   const { status, stderr } = spawnSync(process.execPath, [WRITER, "once", file], { encoding: "utf8", timeout: 20_000 });
