@@ -78,6 +78,7 @@ def connect(
                 dial,
                 implementation,
                 directory / "registered",
+                ping=role == "dialer",
             )
             if checks:
                 command.append("--negotiation-check")
@@ -107,8 +108,10 @@ def check_side(case: Case, found: str | None, local: SideResult, remote: SideRes
     require(local.summary is not None, f"{name}: no summary")
     refused = found == "refused"
     remote_peer = remote.ready["peer"]
+    pinged = True if local.ready["role"] == "dialer" and not refused else None
     expected = {
         "connected": not refused,
+        "pinged": pinged,
         "refused": refused,
         "security": case.security,
         "remote_peer": remote_peer,

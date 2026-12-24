@@ -383,7 +383,8 @@ Gone without a new name:
   a dialer sends after the exchange then no longer depend on the answer.
   No release had the check, so the id stays `/picr/negotiation/0.1.0`. A
   build from before this change expects a second header after a verified
-  check, so it cannot connect to a newer build when both run the check.
+  check. When both run the check, it cannot connect to a newer build that
+  listens in Go, Rust or Python; a JavaScript listener accepts both.
   The verified cases of `tests/vectors/bp_c_libp2p.json` have `replay`
   now, and `tools/test_negotiation_check.py` models the continued
   negotiation. A Python dialer now loses no time with the check, also
@@ -409,6 +410,9 @@ Gone without a new name:
   the new case `first-contact-checked` and 70 cases in total.
 - `tools/interop/round_trips.py` measures the cost. A new connection is ready
   up to two round trips later, depending on the two implementations.
+- Every accepted connection in `tools/interop` now has to bring a libp2p ping
+  back. A Rust dialer has its connection before the listener has answered the
+  muxer proposal, so `connected` alone did not show that both peers can use it.
 
 ### Tests and documentation
 

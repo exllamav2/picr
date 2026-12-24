@@ -28,6 +28,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
 	tptu "github.com/libp2p/go-libp2p/p2p/net/upgrader"
+	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
@@ -44,6 +45,7 @@ type config struct {
 	onWeakened       string
 	staticPinLevel   int
 	negotiationCheck bool
+	ping             bool
 	timeout          time.Duration
 }
 
@@ -108,6 +110,7 @@ type summaryLine struct {
 	ObservedSuite    *picr.SuiteID   `json:"observed_suite"`
 	ObservedSuiteHex string          `json:"observed_suite_hex,omitempty"`
 	Pin              *pinLine        `json:"pin"`
+	Pinged           *bool           `json:"pinged,omitempty"`
 	Negotiation      negotiationLine `json:"negotiation"`
 	Error            string          `json:"error,omitempty"`
 }
@@ -239,8 +242,10 @@ type sessionOutcome struct {
 	remote    peer.ID
 	security  *protocol.ID
 	connected bool
-	refused   bool
-	errText   string
+	// pinged is nil if the dialer has not sent a ping.
+	pinged  *bool
+	refused bool
+	errText string
 }
 
 func main() {
@@ -332,7 +337,7 @@ func run() error {
 			err = waitForMarker(ctx, cfg.registeredFile, false)
 		}
 	} else {
-		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected, cfg.registeredFile)
+		outcome, err = dialOutcome(ctx, h, cfg, connected, disconnected)
 	}
 	if err != nil {
 		return err
@@ -368,6 +373,7 @@ func parseFlagArgs(args []string) (config, error) {
 	flags.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
 	flags.IntVar(&cfg.staticPinLevel, "static-pin-level", 0, "required static pin level for the dialed peer")
 	flags.BoolVar(&cfg.negotiationCheck, "negotiation-check", false, "run the experimental negotiation check")
+	flags.BoolVar(&cfg.ping, "ping", false, "ping the listener and report whether the answer came back")
 	flags.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flags.Usage = func() {
 		fmt.Fprintln(&usage, "Usage of picr-interop:")
@@ -397,6 +403,9 @@ func parseFlagArgs(args []string) (config, error) {
 	}
 	if cfg.staticPinLevel != 0 && cfg.role != "dialer" {
 		return cfg, errors.New("static pin level is supported for dialers")
+	}
+	if cfg.ping && cfg.role != "dialer" {
+		return cfg, errors.New("ping is supported for dialers")
 	}
 	if cfg.timeout <= 0 {
 		return cfg, fmt.Errorf("timeout must be positive, got %s", cfg.timeout)
@@ -492,7 +501,6 @@ func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, cfg config, recorder *
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
 		libp2p.DisableRelay(),
-		libp2p.Ping(false),
 	}
 	var protocols []picrlibp2p.SecurityProtocol
 	if cfg.mode != "noise" {
@@ -599,8 +607,18 @@ func waitForMarker(ctx context.Context, path string, exists bool) error {
 	}
 }
 
-func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice, disconnected <-chan peer.ID, registeredFile string) (sessionOutcome, error) {
-	address, err := ma.NewMultiaddr(dial)
+// pingPeer reports whether a ping came back over the connection that is there. A
+// dialer can have its connection before the listener has answered the muxer
+// proposal, so only data that comes back shows that both peers can use it.
+func pingPeer(ctx context.Context, h host.Host, peerID peer.ID) bool {
+	ctx, cancel := context.WithCancel(network.WithNoDial(ctx, "ping"))
+	defer cancel()
+	result, ok := <-ping.Ping(ctx, h, peerID)
+	return ok && result.Error == nil
+}
+
+func dialOutcome(ctx context.Context, h host.Host, cfg config, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
+	address, err := ma.NewMultiaddr(cfg.dial)
 	if err != nil {
 		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
 	}
@@ -635,11 +653,15 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 	if len(conns) != 0 {
 		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
-	if registeredFile != "" {
-		if err := waitForMarker(ctx, registeredFile, true); err != nil {
+	if cfg.ping {
+		pinged := pingPeer(ctx, h, info.ID)
+		outcome.pinged = &pinged
+	}
+	if cfg.registeredFile != "" {
+		if err := waitForMarker(ctx, cfg.registeredFile, true); err != nil {
 			return sessionOutcome{}, err
 		}
-		if err := os.Remove(registeredFile); err != nil {
+		if err := os.Remove(cfg.registeredFile); err != nil {
 			return sessionOutcome{}, fmt.Errorf("remove registration marker: %w", err)
 		}
 	} else {
@@ -700,6 +722,7 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 		ObservedSuite:    observed,
 		ObservedSuiteHex: suiteHex,
 		Pin:              pin,
+		Pinged:           outcome.pinged,
 		Negotiation: negotiationLine{
 			Verified: stats.NegotiationVerified,
 			Absent:   stats.NegotiationAbsent,

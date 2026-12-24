@@ -165,6 +165,12 @@ harness synchronization only; it carries no protocol evidence. When the
 helpers are run manually without `--registered-file`, they fall back to the
 older brief wait for connection close.
 
+`connected` does not prove that both peers can use the connection. A dialer can
+have its connection before the listener has answered the muxer proposal, as in
+rust-libp2p. So the scripts start the dialer with `--ping`. It then sends a
+libp2p ping over the new connection, and `pinged` in its summary says whether the
+answer came back. Every accepted connection of the three scripts needs that.
+
 ## Pin files
 
 `pin_file_runner.py` checks that a node can move to another language and keep
@@ -201,9 +207,10 @@ TLS and then Noise, unless the table says something else.
 | `attacked-unchecked-listener`, `attacked-unchecked-dialer` | The same attack, but one peer does not run the check. | Noise. The connection is accepted, and the other peer counts an absent check. This is the limit of the check: it needs both peers. |
 
 For each peer, the script compares the outcome, the security protocol, the
-remote peer id, the three counters of the check and the exit code. For a
-refusal it also compares the reason, which has the same text in every
-implementation.
+remote peer id, the three counters of the check and the exit code. The dialer of
+an accepted connection has to get its ping back, because after a verified check
+the muxer negotiation continues where the check ended. For a refusal the script
+also compares the reason, which has the same text in every implementation.
 
 js-libp2p 3.5.6 rejects the TLS certificates of py-libp2p 0.8.3, with and
 without PICR. It reads only the first extension of a certificate, and
