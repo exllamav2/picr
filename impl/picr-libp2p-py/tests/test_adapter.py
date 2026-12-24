@@ -335,6 +335,44 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(conn.closed)
         self.assertIsNone(guard.pin(pid("peer-plain"), now=T0))
 
+    def test_an_unproven_session_cannot_pass_for_a_pinned_peer(self) -> None:
+        """Whoever answers can claim any peer over plaintext, or over TLS
+        without a certificate, also with a strong key exchange."""
+        peer = pid("peer-pinned")
+        pin = picr.Pin(3, False, T0, X25519_MLKEM768)
+        for conn in (
+            FakeSecureConn("/plaintext/2.0.0", peer),
+            FakeSecureConn("/new-protocol/1.0.0", peer),
+            FakeSecureConn(
+                TLS,
+                peer,
+                conn=FakeTlsIo(None),
+                picr_tls_group=X25519_MLKEM768,
+            ),
+        ):
+            protocol = conn.negotiated_security_protocol
+            for is_initiator in (True, False):
+                with self.subTest(protocol, is_initiator=is_initiator):
+                    conn.closed = False
+                    guard = Guard(clock=lambda: T0)
+                    guard.restore_pin(peer, pin)
+                    wrapped, _ = self.wrap(conn, guard)
+                    with self.assertRaises(RefusedError) as refused:
+                        run(
+                            wrapped.upgrade_security(
+                                object(), is_initiator, peer
+                            )
+                        )
+                    self.assertEqual(
+                        str(refused.exception),
+                        f"picr pin store refused session with {peer} "
+                        f"negotiated as {protocol}: level 0 is below the "
+                        "learned pin 3 (the connection does not prove who the "
+                        "peer is) [SuiteWeakened]",
+                    )
+                    self.assertTrue(conn.closed)
+                    self.assertEqual(guard.pin(peer), pin)
+
     def test_picr_offers_verified(self) -> None:
         """A conn carrying picr_offers has them verified by the guard;
         a passing verify produces a bound session."""

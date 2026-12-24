@@ -126,9 +126,15 @@ So a `/tls/1.0.0` session counts as authenticated only when the adapter can chec
 
 These are the checks of py-libp2p's `verify_certificate_chain`. The last one also finds a valid certificate of
 another peer. Everything that the adapter cannot check counts as unauthenticated, also a missing py-libp2p. Such a
-session reads and writes no pin (specification, section 7.2 rule 1), but the global floor applies. A host that needs
-authenticated peers has to reject it itself. `picr_identity_authenticated` overrides the result, and a custom
-`authenticating` set of `GuardedUpgrader` with `/tls/1.0.0` in it brings back the blanket assumption.
+session writes no pin (specification, section 7.2 rule 1), and the global floor applies to it as to any other.
+
+py-libp2p hands the connection to the application as the peer that it claims. So for the pins of this peer the guard
+counts it as level 0 (section 7.6): a static pin refuses it, and by default a learned one does too. This can tell an
+attacker whether the host has a pin for a peer. Without a pin the session is accepted. A host that needs authenticated
+peers leaves out plaintext and AutoTLS; `install()` writes a warning when it has them.
+
+`picr_identity_authenticated` overrides the result, and a custom `authenticating` set of `GuardedUpgrader` with
+`/tls/1.0.0` in it brings back the blanket assumption.
 
 ## The negotiation check
 
@@ -188,7 +194,7 @@ run and prints the stack of every thread, and so does a run that does not exit a
 
 | Tests | What they need |
 |---|---|
-| `test_integration.py`, `test_negotiation_integration.py`, `test_relay.py`, the rest of `test_adapter.py` | py-libp2p. Real hosts in one process |
+| `test_integration.py`, `test_negotiation_integration.py`, `test_relay.py`, `test_unproven_peer.py`, the rest of `test_adapter.py` | py-libp2p. Real hosts in one process |
 | `test_quic_integration.py` | py-libp2p, aioquic and a cryptography backend with ML-KEM. Real QUIC and WebTransport hosts |
 | The two-host test in `test_tls_group.py` | Python 3.15 for the group |
 | `test_pinfile.py` | Real files. `tools/small_disk.sh` for the full disk |

@@ -221,6 +221,18 @@ class QuicObservationTest(unittest.TestCase):
         self.assertIn(picr.Unauthenticated, event_kinds(outcome))
         self.assertEqual(guard.export_pins(), ())
 
+    def test_an_unverified_peer_cannot_pass_for_a_pinned_one(self) -> None:
+        peer = pid("peer-quic")
+        conn = FakeQuicConnection(peer=peer, verified=False)
+        guard = Guard(clock=lambda: T0)
+        self.assertEqual(
+            observe_connection(conn, guard).verdict, picr.Verdict.Accept
+        )
+        guard.set_static_pin(peer, 3)
+        outcome = observe_connection(conn, guard)
+        self.assertEqual(outcome.verdict, picr.Verdict.Refuse)
+        self.assertIn(picr.Unauthenticated, event_kinds(outcome))
+
     def test_fallback_peer_id_does_not_authenticate(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         conn._peer = None

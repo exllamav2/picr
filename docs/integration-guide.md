@@ -338,7 +338,9 @@ Every session fact is a host security assertion, not a transport claim
   token. In libp2p this is the peer ID check inside the handshake,
   never "we dialed this peer". If the identity was not authenticated,
   call `observe_unauthenticated`; it reads and writes no per-peer
-  state. In TypeScript the same transport result decides between
+  state. Then close the connection, or hold it against the pins of the
+  peer that it claims yourself (spec §7.6): an attacker can claim any
+  peer. In TypeScript the same transport result decides between
   `observe` and `observeUnauthenticated`, in Python between `observe` and
   `observe_unauthenticated`, and in Go between `Observe` and
   `ObserveUnauthenticated`.
