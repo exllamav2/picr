@@ -42,6 +42,11 @@ earlier protocol selection.
    binding. By default a later observable, unbound session below a live
    floor is refused. Losing a binding is logged. An unobservable session
    skips the learned record. A verified binding can allow a lower suite.
+3. **Compare the security protocols.** Experimental. Two libp2p peers that
+   both run the [negotiation check](spec/bp-c-libp2p.md) tell each other,
+   inside the secured channel, which security protocols they support. If
+   someone removed TLS from their plaintext negotiation, both close the
+   connection, also on first contact.
 
 Learned pins cannot protect first contact. For a minimum that must hold
 even on first contact or on a bound session, set a static pin for the
@@ -107,6 +112,10 @@ also carries and verifies offers between participating peers. The
 checks the same bytes without changing the stock handshake. Neither
 provides a binding for TLS or for the choice between TLS and Noise.
 
+The experimental negotiation check covers that choice. All four libp2p
+integrations have it, and they run it with each other. A host has to turn
+it on, and it has an effect only when both peers run it.
+
 To run the four [integration examples](docs/integration-guide.md#run-the-examples)
 against this checkout, run `tools/check_docs.sh --examples` from the root.
 The examples use simulated handshake results. The loopback proof below
@@ -129,6 +138,7 @@ Nothing is published to crates.io, npm, or PyPI.
 | `docs/design/learned-pin-default-enforcement.md` | Decision, rationale, exact implementation behavior, and measurement opt-out for fail-closed learned-pin enforcement. |
 | `SECURITY.md` | Security status, reporting guidance, and scope. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |
+| `spec/bp-t-noise.md`, `spec/bp-c-libp2p.md` | Experimental profiles outside the draft: offers inside the Noise handshake, and the negotiation check for the choice between TLS and Noise. |
 | `impl/picr-core` | Reference implementation of the check and the pin store. |
 | `impl/picr-demo` | The attack demo. |
 | `impl/picr-py` | Python port of the core, checked against the same vectors. |
@@ -138,9 +148,9 @@ Nothing is published to crates.io, npm, or PyPI.
 | `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later unbound classical Noise session is refused by default while the pin is live. |
 | `impl/picr-libp2p-js` | Experimental js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. |
 | `impl/picr-libp2p-py` | Wraps the py-libp2p security upgrader and observes QUIC through a separate swarm hook. |
-| `tests/vectors/` | Shared JSON vectors for the cores, guard mappers and experimental Noise codecs. |
-| `tools/interop/` | Exercises all six directions between Go, Rust and JavaScript, including Noise downgrades after hybrid TLS. Node 26 listeners cannot measure the TLS group. |
-| `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof and TOFU controls. |
+| `tests/vectors/` | Shared JSON vectors for the cores, guard mappers, experimental Noise codecs and the negotiation check. |
+| `tools/interop/` | Exercises all six directions between Go, Rust and JavaScript, including Noise downgrades after hybrid TLS. Node 26 listeners cannot measure the TLS group. Also runs the negotiation check between all four integrations. |
+| `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof, TOFU controls, and first contact under attack with and without the negotiation check. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
 | `docs/release-checklist.md` | Checklist for the 0.2.0-alpha source release. |
@@ -187,8 +197,9 @@ pin exists. The same evidence is accepted with action `log` when enforcement
 is explicitly off and refused before muxer or application use when
 enforcement is on. The matrix also proves the boundaries: a TLS
 ClientHello rewrite fails transcript integrity rather than becoming a
-classical session, first contact under the attacker is accepted under TOFU,
-and a legitimately classical-only peer produces no false alert. Byte-level
+classical session, first contact under the attacker is accepted under TOFU
+unless both peers run the negotiation check, and a legitimately
+classical-only peer produces no false alert. Byte-level
 proxy logs and machine-readable assertions are written under
 `tools/mitm/out/`; details and threat-model limits are in
 [`tools/mitm/README.md`](tools/mitm/README.md).
@@ -198,7 +209,8 @@ proxy logs and machine-readable assertions are written under
 TLS protects the handshake it runs. If negotiation falls back to Noise
 before TLS starts, TLS has no transcript to check. PICR can compare
 the result with an earlier session only when both observations use
-the same authenticated peer key. See the
+the same authenticated peer key. The negotiation check needs no earlier
+session, but both peers have to run it. See the
 [threat model](docs/threat-model.md) for transport coverage and limits.
 
 ## About

@@ -171,6 +171,7 @@ without and two with the negotiation check, and 20 classical-only controls.
 A successful run prints one `PASS strip-guard-off-...` line and one
 `PASS strip-guard-on-...` line in each direction, followed by explicit
 `PASS guard-contrast-...` lines.
+
 The runner passes a 30-second timeout to each helper. This limit
 applies to one invocation. Allow extra time for the build and the
 remaining cases.

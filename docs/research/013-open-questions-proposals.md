@@ -288,6 +288,10 @@ test asserts `VerifiedBinding()` raises.
 
 ## 3. A concrete BP-C profile: BP-C-TLS1
 
+*Later: [spec/bp-c-libp2p.md](../../spec/bp-c-libp2p.md) uses the capability
+negotiation below for another question. It checks the choice between TLS and
+Noise, not the TLS group, and all four guards implement it.*
+
 ### Problem
 
 Spec section 6 names BP-C for transports where the offer cannot ride

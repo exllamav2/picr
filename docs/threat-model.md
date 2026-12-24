@@ -51,12 +51,23 @@ its removal. Use the stock wrapper for the learned-floor behavior
 tested in the loopback proof. A global floor or static pin can also
 reject classical Noise even when bound.
 
-The accurate operational description is therefore **detect-on-change with
-trust on first use (TOFU)**, not first-contact downgrade detection. In the
+**The negotiation check covers that choice.** It is EXPERIMENTAL and applies
+the first mechanism to protocol ids instead of suites
+([spec](../spec/bp-c-libp2p.md)). Two peers that both run it send each other
+their lists of security protocols inside the secured channel, directly after
+the handshake. If the lists select another protocol than the one that ran,
+both close the connection. This needs no history. All four guards have the
+check, and all four leave it off unless the host turns it on.
+
+The accurate operational description of the default guards is therefore
+**detect-on-change with trust on first use (TOFU)**, not first-contact
+downgrade detection. In the
 short form used by the milestone acceptance: **detect-on-change (TOFU), not
 detect-downgrade**. PICR can compare later evidence with authenticated
 evidence it has already pinned. It cannot know whether a weak first session
-is the peer's honest maximum or an attacker's imposed minimum.
+is the peer's honest maximum or an attacker's imposed minimum. Only the
+negotiation check can tell these two apart, for the choice between TLS and
+Noise and between two peers that run it.
 
 This positioning matters because strict transport controls already exist in
 some stacks. rust-libp2p's `require_post_quantum` mode
@@ -119,7 +130,9 @@ are in [the enforcement decision](design/learned-pin-default-enforcement.md).
 | Case | Current result |
 |---|---|
 | A bound offer is altered and the checked result no longer matches what ran | The core verification API rejects the session, and a transport using it must abort. The demo and experimental Go BP-T Noise path check offers. Stock libp2p paths do not. |
-| First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade. A weak peer and a stripped peer are indistinguishable without prior state; the default policy accepts classical first contact without a static pin. |
+| First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade by the pin store. A weak peer and a stripped peer are indistinguishable without prior state; the default policy accepts classical first contact without a static pin. |
+| TLS is removed from the plaintext multistream-select negotiation, and both peers run the experimental negotiation check | Both peers refuse the connection, also on first contact, and before the pin store sees the session. `tools/mitm` demonstrates it with the attack that succeeds without the check. |
+| The negotiation check finds a peer that does not run it | Accepted by default and counted as absent. An attacker cannot cause this state, because the peer's answer comes through the secured channel. Such a peer has the same protection as without the check. A host can refuse it. |
 | A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; refused by default, or logged and accepted when the host explicitly sets `on_weakened = Log`. The guards demonstrate refusal with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates both the log-only and refusing outcomes when an active loopback proxy forces the multistream-select fallback. |
 | A session uses a suite the registry does not know, or the transport reports no suite for it | On a measurable path `SuiteUnknown` logs by default. The session counts as unbound at level 0. A live positive learned pin also produces `SuiteWeakened` and default refusal. Static pins, the global floor and unknown-suite policy can independently refuse. |
 | The runtime or transport class cannot report what ran for this session (for example inbound TLS on Node 26) | `TransportUnobserved` plus `SuiteUnknown`. Global floors, static pins and the unknown-suite action still apply; the learned pin is neither read nor written. Unobservable is not a measured downgrade. |
@@ -153,7 +166,8 @@ authenticated the peer but before the connection is exposed to muxer or
 application use. Early muxer negotiation can already have selected a muxer
 inside the security handshake, but no muxer or application data is accepted
 for use. That is the useful enforcement point: a refused downgrade does
-not become a normal libp2p connection.
+not become a normal libp2p connection. The negotiation check refuses at the
+same point.
 
 QUIC-family transports are less clean. The Go gater, Python `add_conn`
 hook, and optional Rust transport hook run before normal swarm
@@ -178,10 +192,14 @@ a durable security record.
 These are not implementation accidents; they are explicit limits of the
 current design or deployment state:
 
-- **First contact.** PICR is detect-on-change/TOFU, not a first-contact
-  downgrade detector. An attacker present since the first connection is
-  indistinguishable from a peer that never upgraded. Static pins or a
-  nonzero global floor are the only current pre-history prevention.
+- **First contact.** The pin store is detect-on-change/TOFU, not a
+  first-contact downgrade detector. An attacker present since the first
+  connection is indistinguishable from a peer that never upgraded. Static
+  pins, a nonzero global floor and the experimental negotiation check are the
+  only current pre-history prevention. The check needs both peers. It covers
+  the choice between security protocols on connections that use
+  multistream-select for it, not QUIC, WebTransport or WebRTC, and not the
+  choice between transports.
 - **Honest weak peers.** PICR does not force the ecosystem to upgrade. It
   detects regression against evidence, not weakness that was always
   there.

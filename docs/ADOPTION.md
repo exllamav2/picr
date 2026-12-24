@@ -16,7 +16,8 @@ PICR has two separate mechanisms:
    expected suite and aborts when the negotiated suite does not match.
    Stock libp2p Noise/TLS carries no PICR offers. Go has an experimental
    [Noise binding](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
-   that does not cover a prior choice between TLS and Noise.
+   that does not cover a prior choice between TLS and Noise. The experimental
+   [negotiation check](#negotiation-check-experimental) covers that choice.
 2. **Cross-session evidence pinning.** After an authenticated session,
    the host records positive evidence about the suite that actually ran.
    Positive evidence means a registry-known suite at PQ level 1 or above,
@@ -28,8 +29,8 @@ PICR has two separate mechanisms:
 
 The operational claim is **detect-on-change with trust on first use**.
 PICR does not know whether a weak first contact is an honest weak peer or
-an attacker. Static pins and nonzero global floors are pre-history policy,
-not evidence.
+an attacker, unless both peers run the negotiation check. Static pins and
+nonzero global floors are pre-history policy, not evidence.
 
 ## Pick the integration path
 
@@ -85,6 +86,28 @@ QUIC needs `quic_transport`. This hook observes by default and reports sessions 
 unobservable because quinn exposes no stable negotiated-group API. That is
 useful for global/static refusal policy, but it is not positive suite
 evidence and does not refresh learned pins.
+
+### Negotiation check (experimental)
+
+libp2p peers choose between TLS and Noise in plaintext, so an attacker can
+remove TLS before any key exchange. The pins catch that only after an earlier
+hybrid session. Two peers that both run the
+[negotiation check](../spec/bp-c-libp2p.md) refuse such a connection from the
+first contact on. All four integrations have it, and it works between them:
+
+| Host | Turn it on | Refuse peers without it |
+| --- | --- | --- |
+| [Go](../impl/picr-libp2p-go/README.md#experimental-negotiation-check) | `picrlibp2p.Security(guard)` in place of the two `libp2p.Security` options | `RequireNegotiationCheck()` |
+| [Rust](../impl/picr-libp2p-rs/README.md#experimental-negotiation-check) | `security_config` in place of `tls_config` and `noise_config` | `require_negotiation_check()` |
+| [JavaScript](../impl/picr-libp2p-js/README.md#experimental-negotiation-check) | `connectionEncrypters: checkedEncrypters(guard)` | `requireNegotiationCheck: true` |
+| [Python](../impl/picr-libp2p-py/README.md#experimental-negotiation-check) | `install(network, guard, negotiation_check=True)` and a security list without plaintext | `require_negotiation_check=True` |
+
+Turn it on without the requirement first. Peers that do not run it still
+connect, and the guard counts them as absent. Require it when that counter no
+longer grows, for example in a fleet where you control every host. A new
+connection is ready up to two round trips later;
+[`tools/interop`](../tools/interop/README.md#cost) has the numbers for every
+pair. The message format may still change.
 
 ### CometBFT-style or custom peer-to-peer transport
 
@@ -349,8 +372,9 @@ The one-command reproduction uses real go-libp2p and rust-libp2p endpoints.
 Its default acceptance matrix runs 20 hybrid controls in each direction,
 performs the multistream-select strip in both directions once with
 enforcement off and once with enforcement on, checks the TLS
-transcript-negative proof, checks first contact under the attacker, and runs
-20 legitimate classical-only controls. Success is exact:
+transcript-negative proof, checks first contact under the attacker with and
+without the negotiation check, and runs 20 legitimate classical-only
+controls. Success is exact:
 `cases passed: 70/70` followed by `all mitm checks passed`.
 
 The central proof is intentionally narrow. Control connections negotiate
@@ -360,10 +384,11 @@ negotiation and both sides fall back to authenticated end-to-end Noise
 (`0x001d`). PICR emits exactly `SuiteWeakened{pinned:3,actual:0}` in both
 policy modes. With the documented measurement opt-out (`on_weakened = Log`)
 the downgrade succeeds; with enforcement on (`Refuse`, now the default) the
-connection closes before muxer or application use. The proof does not claim
-first-contact downgrade detection: the first-contact-under-MITM case is
+connection closes before muxer or application use. The pins do not detect a
+downgrade on first contact: the `first-contact-under-mitm` case is
 accepted at level 0 by design, and the classical-only control measures that
-this honest weak peer produces no false alert.
+this honest weak peer produces no false alert. In `first-contact-checked`
+both peers also run the negotiation check, and both refuse the same attack.
 
 Use the demo as a semantics oracle, not as a substitute for testing your own
 adapter. It does not exercise your transport hook, identity type, pin
@@ -382,6 +407,9 @@ With the integration wired correctly:
   `SuiteWeakened` and is refused by default unless the host explicitly
   selects the log-only measurement posture;
 - an observable unbound session against a live binding pin emits `BindingLost`;
+- two peers that both run the experimental negotiation check refuse a
+  connection when someone changed their choice between TLS and Noise, also on
+  first contact;
 - unknown or unreported suites emit `SuiteUnknown` and never create
   positive learned evidence;
 - static pins and global floors refuse below their configured level;
@@ -392,7 +420,8 @@ With the integration wired correctly:
 
 ## What PICR does not claim
 
-- first-contact downgrade detection;
+- first-contact downgrade detection, unless both peers run the experimental
+  negotiation check;
 - detection of a peer that was always weak;
 - protection on transports that bypass the observation point;
 - verified-binding protection in stock libp2p today, because no stock

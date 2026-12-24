@@ -16,6 +16,7 @@ PICR's assurance comes from layering several independent checks:
 | Guard-mapping vectors | Protocol ids, transport capability rows, TLS group names, and unknown inputs receive the same honest suite evidence in every guard. |
 | Randomized differential traces | Python, Go, and TypeScript reproduce Rust behavior over generated pin-store, negotiation, and decode cases, including migrations, hostile imports, and transport-unobservable evidence. |
 | Generative and model checking | Random or bounded-exhaustive operation sequences preserve state-machine invariants independent of any fixed vector list. |
+| Negotiation check model | A separate Python model of the experimental check agrees with the shared vectors, and no tampering with the plaintext negotiation gives a wrong result for any combination of short protocol lists. |
 | Live transport and MITM tests | Refusal happens at the documented integration point on real libp2p sessions, and the active downgrade demonstration distinguishes guard-off acceptance from guard-on refusal. |
 
 A green implementation is not one that merely accepts the expected
@@ -35,6 +36,9 @@ effects, and persistence effects are all part of the oracle.
   sixteen writer/reader pairs with the same snapshot fixture.
 - `tools/difftest.sh` replays Rust traces. Set `PICR_REQUIRE_ALL_REPLAYS=1`
   to require Go and Node as well as Python.
+- `python3 -m unittest tools/test_negotiation_check.py` runs the model of the
+  negotiation check. `tools/interop/run.sh` runs the check between the real
+  libp2p stacks, with and without an attacker.
 
 ## Pin-store persistence invariants
 
@@ -119,6 +123,26 @@ hybrid evidence. It defeats floor and static-pin refusal and also
 poisons learned-pin state with positive evidence the transport never
 measured.
 
+## Negotiation check invariants
+
+The check of [spec/bp-c-libp2p.md](../spec/bp-c-libp2p.md) has the same shared
+vectors in all four guards. Keep these properties when you change it:
+
+- A refused check never reaches the pin store. It makes no pin, and the
+  store's counters do not move.
+- A verified check is not binding evidence. The learned floor still refuses a
+  peer that truthfully dropped TLS.
+- A peer that does not run the check is counted as absent. An error in the
+  exchange is never counted as absent, and a connection that ends is never
+  counted as a refusal.
+- The listener answers before it checks, so that both peers can report the
+  same reason.
+- With an absent peer, the local muxer negotiation gets every byte that the
+  exchange read, and the TLS state and the binding evidence of the session
+  stay readable.
+- The result does not depend on how the received bytes are split into reads.
+- Each peer ends an exchange that stalls, at every point of it.
+
 ## Generative pin-store checking
 
 `impl/picr-core/tests/pin_fuzz.rs` drives randomized sequences of
@@ -166,6 +190,9 @@ analysis is useful when reviewing coverage:
   count is currently dead arithmetic because no caller consumes it.
   Equivalent mutants should be documented rather than used to weaken
   assertions.
+- Hand-written faults found gaps in the tests of the negotiation check. A Go
+  version that lost the binding evidence of an absent peer, and one that left
+  its own deadline on the connection, passed every test at first.
 - Mutation coverage is scoped. A pin-store/negotiation mutation pass
   does not prove guard wiring, live transports, or non-Rust ports.
   Compile-killed mutants in a typed API are type-system evidence, not
