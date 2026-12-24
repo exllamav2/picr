@@ -1,63 +1,48 @@
 # Alpha decisions for the owner
 
-This is the advice recorded before the source release. The repository
-now has the `v0.2.0-alpha` tag and both Go module tags. The alpha kept
-learned-pin refusal as the default. Registry publication would be a
-separate decision. See the [release checklist](release-checklist.md).
+This note collects the decisions that only Reddux can make before
+`v0.3.0-alpha` is cut. The `v0.2.0-alpha` equivalents were: keep
+learned-pin refusal as the default, keep the release source-only, and
+make the repository public. Those stand. See the
+[release checklist](release-checklist.md) for the mechanics.
 
 ## 1. Whether to publish package artifacts
 
-Decision for Reddux: should any `0.2.0-alpha` artifacts be published to
+Decision for Reddux: should any `0.3.0-alpha` artifacts be published to
 package registries, and if so which ecosystems and in what order?
 
-**Recommendation: do not publish registry artifacts for this alpha.**
-Keep `0.2.0-alpha` source-only unless Reddux explicitly chooses a later
-registry pre-release.
+**Recommendation: do not publish registry artifacts for this alpha
+either.** Keep `0.3.0-alpha` source-only unless Reddux explicitly
+chooses a later registry pre-release.
 
-Reasoning: the implementation is still research/prototype software with
-uneven transport binding coverage. Registry publication creates install
-artifacts users may treat as supported packages, claims or collides with
-package names, and imposes core-before-guard ordering. The local artifact
-rehearsal is useful preparation, but it is not a reason to publish. If
-Reddux overrides this recommendation, core artifacts must be available
-before guard artifacts, npm dependency wiring must be rewritten for
-publication, Go module-prefixed tags must exist for normal Go resolution,
-and the exact selected commit must be rechecked before upload.
+Reasoning: unchanged from 0.2.0-alpha — the implementation is still
+research/prototype software and registry publication creates install
+artifacts users may treat as supported packages. If Reddux overrides
+this recommendation, the ordering constraints in the release checklist
+apply: core artifacts before guard artifacts, npm dependency wiring
+rewritten for publication, the Go module-prefixed tags in place for
+normal resolution, and the exact selected commit rechecked before
+upload.
 
-## 2. Whether and how to make the repository public
+## 2. Whether the draft GitHub release gets published
 
-Decision for Reddux: should the alpha source become visible outside this
-machine, and if so through which repository/branch/tag/release mechanism?
+Decision for Reddux: after `release.yml` has built the draft for
+`v0.3.0-alpha`, publish it or discard it?
 
-**Recommendation: if Reddux wants the alpha shared, make it public as a
-source snapshot first, not as a package-registry release.** Do that only
-after Reddux reviews the security boundary, coverage table, verification
-evidence, and commit lineage.
+**Recommendation: publish it once the draft's four assets check out.**
+The workflow only prepares a draft: the tarball, its checksum, the SBOM
+and the Sigstore bundle. Publishing is the same visibility step the
+repository already took for `v0.2.0-alpha`; it shares source, not
+installable packages, and the README "Verifying a release" flow is
+written for exactly these assets.
 
-Reasoning: the source documentation is explicit that this is a
-detect-on-change/TOFU prototype, not a first-contact downgrade-defense
-system or production libp2p integration. A public source snapshot can be
-useful for review with those limits visible. Repository visibility,
-branch visibility, tags, and GitHub release text are all owner-controlled
-external actions and are outside the local preparation performed here.
-If Go module use is intended from the public source, module-prefixed tag
-placement is a required consequence rather than a separate design choice.
+## 3. Whether PICRPINS v1 becomes a compatibility promise
 
-## 3. Whether the default-block learned-pin posture stays
+Decision for Reddux: the snapshot format freezes as v1 with this
+release. Loading v1 must keep working in later versions; changing the
+format afterwards needs a v2.
 
-Decision for Reddux: should `on_weakened = Refuse` remain the default for
-a live learned pin, with `Log` only as an explicit measurement/migration
-opt-out?
-
-**Recommendation: keep default-block.** Once an authenticated peer has a
-live learned pin, later measurably weaker evidence should continue to be
-refused by default.
-
-Reasoning: the downgrade this design is meant to stop can succeed in one
-session. A report-only default depends on operators noticing audit output
-quickly; many deployments will not. Failing closed is the safer alpha
-posture, while the explicit `Log` setting still supports measurement-first
-migration. The important boundary remains documented: unobservable
-sessions do not weaken or refresh learned pins, unknown-suite and
-binding-loss handling are separate policy decisions, and first contact
-with an honestly weak peer is not claimed as detected.
+**Recommendation: freeze it.** The 0.3.0 changes deliberately landed
+before the freeze. Every version from 0.3.0-alpha on must read what an
+earlier 0.3.0-alpha wrote; that is the only way "a node keeps its
+protection over a restart" means anything to an operator.
