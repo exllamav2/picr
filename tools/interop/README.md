@@ -116,7 +116,8 @@ without PICR. It reads only the first extension of a certificate, and
 py-libp2p puts the extension with the peer's key after two others. A [fix is
 merged](https://github.com/libp2p/js-libp2p/pull/3805), but 3.5.6 does not have
 it. So JavaScript and Python are combined only in the cases that end with Noise.
-That leaves 78 connections, or 42 without Python.
+That leaves 78 connections, or 42 without Python. With the fix put in by hand,
+the cases with TLS passed as well on 24 December 2026.
 
 ### Cost
 
