@@ -345,5 +345,5 @@ JavaScript helpers. The first line is `picr-pins-v1`. Each later line is:
 ```
 
 This test format omits `last_suite`. It cannot be loaded by the
-[core snapshot helpers](../../docs/ADOPTION.md#file-backed-pin-persistence),
+[core snapshot helpers](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart),
 which use a binary `PICRPINS` file with a checksum.

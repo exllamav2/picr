@@ -94,7 +94,7 @@ symlinks. Saves replace the link itself. Atomic replacement needs
 filesystem support. Directory sync is best effort and interrupted
 saves can leave temporary files. The example assumes a missing file
 means first use. If a snapshot is expected, stop on missing or invalid
-input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+input and [investigate before saving](../../docs/integration-guide.md#recovery-after-a-failed-load).
 
 `savePinStore` and `loadPinStore`, exported from `picr-js/persist`, persist the learned records of a string-keyed `PinStore`. The format is the PICRPINS v1 deterministic binary snapshot shared byte-for-byte with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. On Unix the new file replaces any wider old mode.
 

@@ -121,7 +121,7 @@ shape suggests.
 
 The snapshot CRC detects accidental damage. It provides no authenticity
 or rollback protection. Use a trusted directory and one writer per path.
-[Snapshot handling](docs/ADOPTION.md#file-backed-pin-persistence) covers
+[Snapshot handling](docs/integration-guide.md#5-keep-the-pins-over-a-restart) covers
 links, load failures and recovery.
 
 ## Known dependency disclosure
