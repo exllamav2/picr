@@ -23,6 +23,18 @@ libp2p = { version = "=0.57.1", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+libp2p = { version = "=0.57.1", default-features = false, features = [
+    "tcp",
+    "noise",
+    "tls",
+    "quic",
+    "yamux",
+    "tokio",
+    "websocket",
+    "relay",
+    "dns",
+    "macros",
+] }
 serde_json = "1"
 tokio = { version = "1.54.1", default-features = false, features = [
     "io-util",
