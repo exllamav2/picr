@@ -948,6 +948,7 @@ mod tests {
         assert_eq!(one_peer.allow(peer, false, start), (0, true));
         assert_eq!(one_peer.allow(peer, false, at(599)), (0, false));
         assert_eq!(one_peer.allow(peer, false, at(600)), (1, true));
+        assert_eq!(one_peer.allow(peer, false, at(1200)), (0, true));
 
         let mut many_peers = LineLimit::new();
         for _ in 0..100 {
