@@ -53,8 +53,8 @@ For example:
 - a session that does not prove who the peer is changes a pin, or is not held
   against the pins of the peer that it claims;
 - the gater of the Go or the JavaScript guard lets a session past a pin because
-  the host has not wrapped its security protocol, except on the path that the
-  [threat model](docs/threat-model.md#what-the-current-guards-cover) names;
+  the host has not wrapped its security protocol, except where the
+  [threat model](docs/threat-model.md#what-the-current-guards-cover) says so;
 - a guard uses the address that was dialed instead of the authenticated peer;
 - a guard reports a suite that was offered or configured instead of the one that
   ran;
@@ -73,11 +73,15 @@ These are documented, so they are not vulnerabilities by themselves:
   [threat model](docs/threat-model.md#what-the-current-guards-cover) says so;
 - a change between two suites of the same level;
 - peer identities that rest on classical signatures;
-- an attacker who can write the pin file, set the clock of the host back, or has
+- a push back to an older version of PICR, once there is a newer one;
+- an attacker who can write the pin file, change the clock of the host, or has
   taken over one of the peers;
+- an attacker who prevents every strong session until the pin expires, or who
+  fills the store with new identities, so that new peers get no pin;
 - traffic analysis, and breaks of the cryptographic algorithms;
 - audit events that were lost because the queue was full;
-- an honest peer that is refused because it has really become weaker.
+- a refusal that an attacker causes by blocking the strong suites, and an honest
+  peer that is refused because it has really become weaker.
 
 Report a fault in libp2p, TLS, QUIC or a language to its own project. Report it
 here too when PICR uses that part wrongly.
