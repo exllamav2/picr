@@ -424,7 +424,9 @@ Gone without a new name:
 ### Tests and documentation
 
 - `tools/try_libp2p_version.py` runs the tests of one guard with other
-  versions of its libp2p packages, in a copy of the checkout.
+  versions of its libp2p packages, in a copy of the checkout. The tests
+  include the generated cases of the negotiation check, which the CI job
+  of each guard skips because another job runs them.
   `docs/add-picr-to-a-node.md` has a table of the versions that passed:
   every go-libp2p release from v0.51.0 to v0.55.0, libp2p 0.57.0 and 0.57.1
   for Rust, five sets of js-libp2p from 3.3.12 to 3.6.1, and py-libp2p
