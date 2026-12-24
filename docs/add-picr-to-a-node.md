@@ -6,17 +6,22 @@ weakens is refused. The four guard packages wrap the security layer of
 an existing node. They change nothing on the wire and need nothing
 from the peer.
 
-Each program below is complete: it brings up a guarded node that
-listens on loopback and exits. These are the same programs CI runs
-against this tree, and `tools/check_docs.sh` verifies the page shows
-them word for word. Pins learned this way live in the process; a
-restart forgets them.
+Each program below is complete: the Go, Rust and JavaScript ones bring
+up a guarded node that listens on loopback and exits, and the Python
+one wraps the host and reports — py-libp2p listens only inside its
+async runner. These are the same programs CI runs against this tree,
+and `tools/check_docs.sh` verifies the page shows them word for word.
+Pins learned this way live in the process; a restart forgets them.
+Only connections that pass through the guard are judged: a transport
+the program did not wrap is unguarded, not merely unmeasured.
 
 ## Go
 
 `impl/picr-libp2p-go` wraps `go-libp2p` secure transports and adds a
 connection gater; see its [README](../impl/picr-libp2p-go/README.md)
-for every knob.
+for every knob. The package is not published; depend on it from a
+checkout with a `replace` directive, the way
+`tools/interop/browser/server/go.mod` does.
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
 ```go
@@ -84,7 +89,10 @@ func main() {
 
 `impl/picr-libp2p-rs` turns `tls_config` and `noise_config` into
 guarded security upgrades for `SwarmBuilder`; see its
-[README](../impl/picr-libp2p-rs/README.md).
+[README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
+`quic_transport` wrapper, shown below: a `with_quic()` node without it
+is unguarded. The crate is not published; depend on it from a checkout
+with `picr-libp2p = { path = "<checkout>/impl/picr-libp2p-rs" }`.
 
 <!-- snippet: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```rust
@@ -92,7 +100,7 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, SwarmBuilder, identity, tcp, yamux};
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{PicrHandle, noise_config, tls_config};
+use picr_libp2p::{PicrHandle, noise_config, quic_transport, tls_config};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
@@ -100,6 +108,7 @@ async fn main() -> Result<(), String> {
     // The default refuses a live pinned peer that weakens.
     let handle = PicrHandle::new(PinPolicy::default()).map_err(|error| error.to_string())?;
     let tls_handle = handle.clone();
+    let quic_handle = handle.clone();
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
@@ -112,6 +121,10 @@ async fn main() -> Result<(), String> {
             yamux::Config::default,
         )
         .map_err(|error| format!("security config: {error}"))?
+        .with_other_transport(move |keypair| {
+            quic_transport(libp2p::quic::Config::new(keypair), quic_handle)
+        })
+        .map_err(|error| format!("quic transport: {error}"))?
         .with_behaviour(|_| dummy::Behaviour)
         .expect("dummy behaviour")
         .build();
@@ -120,14 +133,28 @@ async fn main() -> Result<(), String> {
         .listen_on(
             "/ip4/127.0.0.1/tcp/0"
                 .parse::<Multiaddr>()
-                .map_err(|error| format!("parse listen multiaddr: {error}"))?,
+                .map_err(|error| format!("parse tcp multiaddr: {error}"))?,
         )
         .map_err(|error| format!("start tcp listener: {error}"))?;
+    swarm
+        .listen_on(
+            "/ip4/127.0.0.1/udp/0/quic-v1"
+                .parse::<Multiaddr>()
+                .map_err(|error| format!("parse quic multiaddr: {error}"))?,
+        )
+        .map_err(|error| format!("start quic listener: {error}"))?;
 
+    // Wait until both listeners report an address, then print them all.
+    let mut new_addrs = 0;
     loop {
-        if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
-            println!("peer {} listening on {address}", swarm.local_peer_id());
-            return Ok(());
+        if let SwarmEvent::NewListenAddr { .. } = swarm.select_next_some().await {
+            new_addrs += 1;
+            if new_addrs == 2 {
+                for address in swarm.listeners() {
+                    println!("peer {} listening on {address}", swarm.local_peer_id());
+                }
+                return Ok(());
+            }
         }
     }
 }
@@ -137,7 +164,10 @@ async fn main() -> Result<(), String> {
 
 `impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
 connection gater; see its [README](../impl/picr-libp2p-js/README.md).
-Node 26 runs the file directly.
+Node 26 runs the file directly. The package is not published; depend
+on it from a checkout with `"picr-libp2p-js":
+"file:<checkout>/impl/picr-libp2p-js"`, which pulls in `picr-js` the
+same way.
 
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
 ```ts
@@ -176,7 +206,9 @@ await node.stop();
 
 `impl/picr-libp2p-py` wraps the py-libp2p `TransportUpgrader` and hooks
 the swarm for connections the upgrader never sees; see its
-[README](../impl/picr-libp2p-py/README.md).
+[README](../impl/picr-libp2p-py/README.md). The package is not
+published; depend on it from a checkout with `pip install
+<checkout>/impl/picr-py <checkout>/impl/picr-libp2p-py`.
 
 <!-- snippet: impl/picr-libp2p-py/examples/add_picr.py -->
 ```python
@@ -200,9 +232,43 @@ print("peer", host.get_id(), "guarded; stats:", guard.stats())
 
 Every completed security session is judged against what the peer did
 before: a peer that once ran a post-quantum group and now offers only
-classical Noise is refused, a first contact is accepted and learned,
-and static pins set through the API are enforced. The `beforeDial`
-query (`BeforeDial` in Go) tells the dialer the floor and whether a
-binding is expected, so the application can pick a transport that can
-meet it. The policy defaults to refusal; switch `on_weakened`
-(`OnWeakened`) to `Action.Log` only for a measurement-only migration.
+classical Noise is refused, and static pins set through the API are
+enforced. A first contact is always accepted; only a post-quantum one
+is learned, so a classical first contact leaves nothing to compare
+later sessions against and a man in the middle present from the start
+is not noticed. The `beforeDial` query (`BeforeDial` in Go) tells the
+dialer the floor and whether a binding is expected, so the application
+can pick a transport that can meet it. The policy defaults to refusal;
+switch `on_weakened` (`OnWeakened`) to `Action.Log` only for a
+measurement-only migration.
+
+## When a session is refused
+
+A refusal surfaces as a connection error that names the peer, the
+security protocol it negotiated and the finding: `RefusedError` in Go,
+`PicrRefusedError` in JavaScript, `PicrError::Refused` in Rust,
+`DowngradeRefused` in Python. Go and JavaScript say, in this shape,
+
+```text
+picr pin store refused session with <peer> negotiated as <protocol>: <findings>
+```
+
+Rust capitalizes the product name (`PICR pin store refused session …`),
+and Python raises `downgrade guard refused session with <peer>:
+[<finding names>]`. The guard's `stats()` and drained audit events
+count the same refusal. The finding names the rule that fired and the
+advice differs:
+
+| Finding | Meaning | What to do |
+| --- | --- | --- |
+| `BelowGlobalFloor` | The session's measured level is below the configured `globalMinPqLevel` floor. | Policy, not history. Lower the floor only if it was set too high. |
+| `BelowStaticPin` | The session is below a static pin you set for this peer. | Check that the peer still is who the pin assumed. Remove or lower the pin. |
+| `SuiteWeakened` | The peer proved a stronger suite before and now ran a weaker one. | The learned floor worked. If the peer's stack changed on purpose, call `reset(peer)` (`Reset` in Go) to forget the learned pin. |
+| `BindingLost` | A previous session verified a PICR offer binding and this one did not. | The peer may have lost its PICR keys; treat it like a weakening until explained. |
+| `SuiteUnknown` | The transport did not report which group it negotiated. | Logged by default; only refuses when a floor or static pin also fails. |
+
+If the peer changed on purpose — it moved to a stack without PICR, or
+its identity legitimately changed — `reset(peer)` forgets the learned
+pin and the next session is judged as a first contact. Without a new
+post-quantum session, a pin expires after the default `maxAge` of 180
+days.

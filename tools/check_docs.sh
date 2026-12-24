@@ -157,9 +157,11 @@ for markdown in scoped_files():
 def check_snippets() -> None:
     """A <!-- snippet: path --> marker must be followed by a fenced block
     whose body is the file's content, so documentation shows exactly the
-    programs CI runs."""
+    programs CI runs. Every impl/*/examples file named *add*picr* must be
+    shown on some page this way."""
     global checked
     marker = re.compile(r"^<!--\s*snippet:\s*(\S+)\s*-->\s*$")
+    shown_paths = set()
     for markdown in scoped_files():
         lines = markdown.read_text(encoding="utf-8", errors="replace").splitlines()
         for index, line in enumerate(lines):
@@ -173,6 +175,7 @@ def check_snippets() -> None:
             except ValueError:
                 problems.append(f"{label}: snippet path escapes the repository")
                 continue
+            shown_paths.add(target.relative_to(root).as_posix())
             if not target.is_file():
                 problems.append(f"{label}: snippet file not found: {match.group(1)}")
                 continue
@@ -192,6 +195,13 @@ def check_snippets() -> None:
                     f"{label}: snippet block does not match {match.group(1)}"
                 )
             checked += 1
+    for example in sorted(root.glob("impl/*/examples/*add*picr*")):
+        rel = example.relative_to(root).as_posix()
+        covered = rel in shown_paths if example.is_file() else any(
+            path.startswith(rel + "/") for path in shown_paths
+        )
+        if not covered:
+            problems.append(f"{rel}: example not shown on any page (no snippet marker)")
 
 
 def check_js_versions() -> None:
