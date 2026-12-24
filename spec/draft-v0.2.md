@@ -60,7 +60,11 @@ the BP-T profile for Noise made a host accept classical Noise below a
 learned hybrid TLS level that it refused without the profile. A binding
 claim for a missing or unknown suite, and a suite or binding on an
 unobservable session, must now be rejected; implementations may no
-longer discard them (§7, §7.2 rule 8).
+longer discard them (§7, §7.2 rule 8). The text now also states two
+rules that every implementation already followed: a suite id must not
+appear twice in an offer (§4), and a bound session whose suite the
+registry of the store does not know counts as unbound, with an unknown
+suite (§7, §7.2 rule 2).
 
 ## 1. Scope
 
