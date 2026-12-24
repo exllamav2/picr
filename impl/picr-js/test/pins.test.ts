@@ -107,8 +107,13 @@ test("savePins refuses records that no snapshot can have, and keeps the old file
       return true;
     });
   }
-  await assert.rejects(savePins(file, [["a", { ...PIN, lastRefreshed: 7 as unknown as bigint }]]), TypeError);
-  await assert.rejects(savePins(file, [[7 as unknown as string, PIN]]), TypeError);
+  // Without the check of the types, the first three would be saved as other records.
+  const wrong = { level: Number.NaN, binding: "no", lastSuite: 2.5, lastRefreshed: 7 };
+  for (const [field, value] of Object.entries(wrong)) {
+    const named = (error: Error) => error.message.startsWith(`pin.${field} `);
+    await assert.rejects(savePins(file, [["a", { ...PIN, [field]: value } as Pin]]), named);
+  }
+  await assert.rejects(savePins(file, [[7 as unknown as string, PIN]]), /^TypeError: peer /);
   await assert.rejects(savePins(file, [["\ud800", PIN]]), /not valid UTF-8/);
   assert.deepEqual(fs.readFileSync(file), old);
   assert.deepEqual(fs.readdirSync(dir), ["pins"]);
@@ -324,6 +329,22 @@ test("no file stays open", async (t) => {
     loadPins(file, CAPACITY);
   }
   assert.equal(fs.readdirSync(list).length, before);
+});
+
+test("a pin file is private under any umask", { skip: process.platform === "win32" }, async (t) => {
+  const dir = tempDir(t);
+  const [created, store, pins] = ["created", "store", "pins"].map((name) => path.join(dir, name));
+  const mask = process.umask(0o777);
+  try {
+    await createPinFile(created!);
+    savePinStore(store!, new PinStore(defaultPinPolicy()));
+    await savePins(pins!, []);
+  } finally {
+    process.umask(mask);
+  }
+  for (const file of [created!, store!, pins!]) {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, file);
+  }
 });
 
 test("createPinFile makes an empty snapshot and replaces nothing", async (t) => {

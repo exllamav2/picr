@@ -129,3 +129,27 @@ func TestNoFileStaysOpen(t *testing.T) {
 		t.Fatalf("%d files are open, %d before", after, before)
 	}
 }
+
+func TestPinFileIsPrivateUnderAnyUmask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	private := func() {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("mode %o, want 600", mode)
+		}
+	}
+	// The umask takes the rights of the owner too.
+	defer syscall.Umask(syscall.Umask(0o777))
+	if err := CreatePinFile(path); err != nil {
+		t.Fatal(err)
+	}
+	private()
+	if _, err := SavePins(path, nil, PinSnapshotStamp{}); err != nil {
+		t.Fatal(err)
+	}
+	private()
+}
