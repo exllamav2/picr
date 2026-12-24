@@ -22,6 +22,7 @@ mod handle;
 mod negotiation;
 mod quic;
 mod security;
+mod transport;
 mod upgrade;
 
 pub use picr_core;
@@ -33,6 +34,8 @@ pub use handle::{
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
 pub use quic::{QuicOutput, QuicTransportError, quic_transport};
+pub use transport::{SelfSecuringTransportError, self_securing_transport};
+
 pub use security::{
     CheckedSecurity, CheckedSecurityError, ProtocolListError, SecurityConfigError, SecurityPair,
     security_config,
