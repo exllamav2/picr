@@ -8,7 +8,7 @@ peer needs no PICR, and nothing changes on the wire.
 
 ## Use
 
-Rust 1.88 or newer, for libp2p 0.57.1:
+Rust 1.88 or newer, for libp2p 0.57.1 or a newer 0.57 release ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }

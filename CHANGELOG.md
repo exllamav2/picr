@@ -413,6 +413,14 @@ Gone without a new name:
 
 ### Tests and documentation
 
+- `tools/try_libp2p_version.py` runs the tests of one guard with other
+  versions of its libp2p packages, in a copy of the checkout.
+  `docs/add-picr-to-a-node.md` has a table of the versions that passed:
+  every go-libp2p release from v0.51.0 to v0.55.0, libp2p 0.57.0 and 0.57.1
+  for Rust, five sets of js-libp2p from 3.3.12 to 3.6.1, and py-libp2p
+  0.8.3 with aioquic 1.9.2, 1.9.3 and 1.10.0. `tools/check_docs.sh` now
+  compares the version table of the JavaScript guard with
+  `package-lock.json`, not with `package.json`.
 - `spec/requirements.md` lists every MUST, MUST NOT, SHOULD and SHOULD NOT
   of draft-v0.2, the Noise profile and the negotiation check, with the
   tests in each language that fail when the requirement is broken.
