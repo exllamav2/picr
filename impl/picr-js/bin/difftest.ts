@@ -20,15 +20,18 @@ import {
   pqOnlySuiteInfo,
   verify,
 } from "../src/index.ts";
-import type { Offer, Pin, PinPolicy, Session, SuiteEntry } from "../src/index.ts";
+import type { Offer, Pin, PinPolicy, SuiteEntry } from "../src/index.ts";
 import {
   auditEventToJson,
   compareJsonValues,
   hexToBytes,
   negoErrorToJson,
+  observeRecorded,
   offerErrorToJson,
   parseJsonExact,
   parseSuiteHex,
+  recordedExpectation,
+  recordedSession,
   suiteHex,
 } from "../src/json_replay.ts";
 import type { JsonValue } from "../src/json_replay.ts";
@@ -128,20 +131,6 @@ function makePolicy(value: JsonValue): PinPolicy {
   };
 }
 
-function makeSession(value: JsonValue): Session {
-  const object = asObject(value, "session");
-  const suite = object.suite;
-  return {
-    time: asU64(object.time, "session.time"),
-    identityAuthenticated: asBoolean(object.identity_authenticated, "session.identity_authenticated"),
-    suite: suite === null ? null : parseSuiteHex(asString(suite, "session.suite")),
-    bindingVerified: asBoolean(object.binding_verified, "session.binding_verified"),
-    unobservable: object.unobservable === undefined
-      ? false
-      : asBoolean(object.unobservable, "session.unobservable"),
-  };
-}
-
 function makePin(value: JsonValue, context: string): Pin {
   const object = asObject(value, context);
   const lastSuite = object.last_suite;
@@ -236,13 +225,12 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
     const op = asString(step.op, `pin case ${name} step ${index} op`);
     const context = `pin case ${name} step ${index} (${op})`;
     let actual: JsonValue;
+    let expect = step.expect;
     let replacementStore: PinStore | null = null;
     if (op === "observe") {
-      const outcome = store.observe(
-        asString(step.peer, `${context} peer`),
-        makeSession(step.session),
-        registry,
-      );
+      const recorded = recordedSession(step.session, registry);
+      expect = recordedExpectation(expect, recorded);
+      const outcome = observeRecorded(store, asString(step.peer, `${context} peer`), recorded, registry);
       actual = {
         verdict: outcome.verdict,
         events: outcome.events.map((event) => auditEventToJson(event)),
@@ -258,7 +246,6 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         ok: store.restore(
           asString(step.peer, `${context} peer`),
           makePin(step.pin, `${context} pin`),
-          asU64(step.time, `${context} time`),
         ),
       };
     } else if (op === "query") {
@@ -271,7 +258,6 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
     } else if (op === "check_pins") {
       actual = { pins: exportPinsJson(store) };
     } else if (op === "export_restore") {
-      const now = asU64(step.time, `${context} time`);
       const exported: { [key: string]: JsonValue } = Object.create(null);
       const migrated = new PinStore(makePolicy(pinCase.policy));
       for (const [peer, level] of Object.entries(staticPins)) {
@@ -284,7 +270,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         exported[peer] = pinToJson(pin);
         restore.push({
           peer,
-          ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`), now),
+          ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`)),
         });
       }
       const extraPins = asArray(step.extra_pins, `${context} extra_pins`);
@@ -293,13 +279,16 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         const peer = asString(extra.peer, `${context} extra_pins[${extraIndex}].peer`);
         restore.push({
           peer,
-          ok: migrated.restore(peer, makePin(extra.pin, `${context} extra_pins[${extraIndex}].pin`), now),
+          ok: migrated.restore(peer, makePin(extra.pin, `${context} extra_pins[${extraIndex}].pin`)),
         });
       }
 
-      const outcome = migrated.observe(
+      const recorded = recordedSession(step.probe, registry);
+      expect = recordedExpectation(expect, recorded);
+      const outcome = observeRecorded(
+        migrated,
         asString(step.probe_peer, `${context} probe_peer`),
-        makeSession(step.probe),
+        recorded,
         registry,
       );
       actual = {
@@ -313,7 +302,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
     } else {
       throw new Error(`${context}: unknown op`);
     }
-    compareStep(step.expect, actual, context);
+    compareStep(expect, actual, context);
     if (replacementStore !== null) {
       store = replacementStore;
     }

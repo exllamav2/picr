@@ -644,14 +644,16 @@ func (s *PinStore[K]) Pins() map[K]Pin {
 
 // Restore loads a persisted record. It refuses a record Observe could
 // never have produced (level above the maximum, neither level nor
-// binding, refreshed in the future relative to now) or one that would
-// exceed capacity. Otherwise restoring trusts the storage it reads
-// from: anyone who can write it can lower pins.
-func (s *PinStore[K]) Restore(peer K, pin Pin, now Time) bool {
+// binding) or one that would exceed capacity. Otherwise restoring trusts
+// the storage it reads from: anyone who can write it can lower pins.
+//
+// LastRefreshed is kept as stored, also when it is ahead of the host's
+// clock. A host can start before its clock is right, and it must not lose
+// its pins then. Such a pin lasts until the clock has passed that time by
+// MaxAge. Reset removes it earlier.
+func (s *PinStore[K]) Restore(peer K, pin Pin) bool {
 	pin = clonePin(pin)
-	impossible := pin.Level > MaxPQLevel ||
-		(pin.Level == 0 && !pin.Binding) ||
-		pin.LastRefreshed > now
+	impossible := pin.Level > MaxPQLevel || (pin.Level == 0 && !pin.Binding)
 	if impossible {
 		return false
 	}

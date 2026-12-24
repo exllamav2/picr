@@ -1,10 +1,10 @@
 # Typed session evidence
 
-Status: implemented in the Rust core; implementation design note, not
-normative spec language. Python, Go, and TypeScript still expose the
-legacy portable session shape described by spec draft v0.2. This note
-records the Rust API semantics independently of the development process
-that produced them. The migration recipe is in
+Status: implemented in the Rust and TypeScript cores; implementation
+design note, not normative spec language. Python and Go still expose
+the legacy portable session shape described by spec draft v0.2. This
+note uses the Rust names. [TypeScript](#typescript) lists the
+differences there. The migration recipe for Rust is in
 `../../impl/picr-core/MIGRATION.md`.
 
 ## Problem
@@ -88,10 +88,29 @@ pins without a live `VerifiedBinding`. A forged level or binding flag can
 change later verdicts. A forged `last_suite` alone can only change the
 audit trail. Protect the snapshot and its directory.
 
+## TypeScript
+
+The compiler checks the types, and the package checks them again at run
+time, because plain JavaScript callers have no compiler. A `Session` and
+a `VerifiedBinding` have private constructors and cannot be changed. The
+pin store throws a `TypeError` for everything else, including the plain
+objects of version 0.2.0-alpha:
+
+| Before | Now |
+|---|---|
+| `verifyAs(...)`, then `bindingVerified: true` | `Session.bound(time, verifyBindingAs(...))` |
+| `bindingVerified: false` | `Session.unbound(time, suite)` |
+| `unobservable: true` | `Session.unobservable(time)` |
+| `observe` with `identityAuthenticated: true` | `observe` |
+| `observe` with `identityAuthenticated: false` | `observeUnauthenticated` |
+
+There is no `AuthenticatedPeer` in TypeScript. A host that must choose
+between two methods has to answer the same question, and a peer ID stays
+a string.
+
 ## Port and vector status
 
 All four ports run the shared `"unobservable": true` cases in
 [the pin vectors](../../tests/vectors/pin.json) and differential traces.
-Python, Go and TypeScript use boolean fields. Rust uses separate
-session constructors and an authenticated peer token. These API choices
-do not change the wire format.
+Python and Go use boolean fields. Rust and TypeScript use separate
+session constructors. These API choices do not change the wire format.

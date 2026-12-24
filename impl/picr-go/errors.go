@@ -38,6 +38,7 @@ var (
 	ErrPinSnapshotUnsupportedVersion = errors.New("unsupported pin snapshot version")
 	ErrPinSnapshotNotRegularFile     = errors.New("pin snapshot is not a regular file")
 	ErrPinSnapshotTooLarge           = errors.New("pin snapshot is too large")
+	ErrPinSnapshotChanged            = errors.New("pin snapshot was changed by another program")
 )
 
 // RegistryDuplicateSuiteError is returned when a registry table lists a
@@ -358,6 +359,20 @@ func (e *PinSnapshotTooLargeError) Error() string {
 
 func (e *PinSnapshotTooLargeError) Is(target error) bool {
 	return target == ErrPinSnapshotTooLarge
+}
+
+// PinSnapshotChangedError reports that the file no longer has the content of
+// the stamp that was passed to SavePins. Nothing was written.
+type PinSnapshotChangedError struct {
+	Path string
+}
+
+func (e *PinSnapshotChangedError) Error() string {
+	return "pin snapshot " + e.Path + " was changed by another program, so it was not overwritten"
+}
+
+func (e *PinSnapshotChangedError) Is(target error) bool {
+	return target == ErrPinSnapshotChanged
 }
 
 func errorString(err error) string {

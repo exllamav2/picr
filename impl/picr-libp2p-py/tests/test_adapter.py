@@ -229,7 +229,6 @@ class AdapterTest(unittest.TestCase):
         guard.store.restore(
             "peer-ref",
             picr.Pin(level=3, binding=True, last_refreshed=T0 - 10),
-            T0 - 10,
         )
         wrapped, _ = self.wrap(conn, guard)
         with self.assertRaises(DowngradeRefused) as ctx:
@@ -391,7 +390,7 @@ class AdapterTest(unittest.TestCase):
             last_refreshed=T0 - 1,
             last_suite=X25519_MLKEM768,
         )
-        self.assertTrue(guard.restore_pin(peer, victim_pin, T0 - 1))
+        self.assertTrue(guard.restore_pin(peer, victim_pin))
         wrapped, _ = self.wrap(conn, guard)
 
         with self.assertRaises(OfferVerificationFailed):
@@ -589,7 +588,7 @@ class AdapterTest(unittest.TestCase):
         )
         guard = DowngradeGuard(clock=lambda: T0)
         pin = picr.Pin(level=3, binding=False, last_refreshed=T0)
-        self.assertTrue(guard.restore_pin(peer, pin, T0))
+        self.assertTrue(guard.restore_pin(peer, pin))
         wrapped, _ = self.wrap(conn, guard)
         with self.assertRaises(DowngradeRefused) as refused:
             run(wrapped.upgrade_security(object(), True, peer))

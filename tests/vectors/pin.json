@@ -941,13 +941,6 @@
           "pin": { "level": 0, "binding": false, "last_refreshed": 0 },
           "expect": { "ok": false }
         },
-        {
-          "op": "restore",
-          "peer": "peer-future",
-          "time": 10,
-          "pin": { "level": 3, "binding": false, "last_refreshed": 11 },
-          "expect": { "ok": false }
-        },
         { "op": "check_pins", "time": 10, "expect": { "pins": {} } },
         {
           "op": "restore",
@@ -981,6 +974,78 @@
           "peer-ok": { "level": 2, "binding": false, "last_refreshed": 1, "last_suite": null },
           "peer-bind": { "level": 0, "binding": true, "last_refreshed": 0, "last_suite": null }
         } } }
+      ]
+    },
+    {
+      "name": "restore_keeps_future_refresh",
+      "comment": "A host whose clock is behind keeps its pins. The stored time never moves back, and max_age counts from it.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Refuse",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 2
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "restore",
+          "peer": "peer-future",
+          "time": 10,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 1000 },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "restore",
+          "peer": "peer-max",
+          "time": 10,
+          "pin": { "level": 5, "binding": true, "last_refreshed": 18446744073709551615 },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-future",
+          "session": { "time": 10, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
+          "expect": { "verdict": "Refuse", "events": [
+            { "peer": "peer-future", "time": 10, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Refuse" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "peer-future",
+          "session": { "time": 20, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [] }
+        },
+        { "op": "check_pins", "time": 20, "expect": { "pins": {
+          "peer-future": { "level": 3, "binding": false, "last_refreshed": 1000, "last_suite": "0x11ec" },
+          "peer-max": { "level": 5, "binding": true, "last_refreshed": 18446744073709551615, "last_suite": null }
+        } } },
+        { "op": "query", "peer": "peer-future", "time": 1099, "expect": {
+          "required_pq_level": 3,
+          "binding_expected": false
+        } },
+        { "op": "query", "peer": "peer-future", "time": 1100, "expect": {
+          "required_pq_level": 0,
+          "binding_expected": false
+        } },
+        {
+          "op": "observe",
+          "peer": "peer-future",
+          "session": { "time": 1100, "identity_authenticated": true, "suite": "0x001d", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "peer-future", "time": 1100, "suite": "0x001d", "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "peer-future", "time": 1100, "suite": "0x001d", "binding_verified": false, "kind": "Finding", "finding": "PostExpiryBelowPrior", "prior": 3, "actual": 0, "action": "Log" }
+          ] }
+        },
+        { "op": "query", "peer": "peer-max", "time": 18446744073709551615, "expect": {
+          "required_pq_level": 5,
+          "binding_expected": true
+        } },
+        { "op": "reset", "peer": "peer-max", "time": 1100, "expect": { "events": [
+          { "peer": "peer-max", "time": 1100, "suite": null, "binding_verified": false, "kind": "Reset", "level": 5, "binding": true }
+        ] } },
+        { "op": "check_pins", "time": 1100, "expect": { "pins": {} } }
       ]
     },
     {

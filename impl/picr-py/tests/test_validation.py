@@ -504,7 +504,7 @@ class RestoreValidationTests(unittest.TestCase):
     def test_pin_must_be_a_pin(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
         with self.assertRaises(TypeError):
-            store.restore("peer", object(), 0)
+            store.restore("peer", object())
 
     def test_level_rejects_non_integers_and_bools(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -512,7 +512,7 @@ class RestoreValidationTests(unittest.TestCase):
             with self.subTest(value=bad):
                 pin = picr.Pin(level=bad, binding=True, last_refreshed=0)
                 with self.assertRaises(TypeError):
-                    store.restore("peer", pin, 0)
+                    store.restore("peer", pin)
 
     def test_level_rejects_values_outside_u8(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -520,7 +520,7 @@ class RestoreValidationTests(unittest.TestCase):
             with self.subTest(value=bad):
                 pin = picr.Pin(level=bad, binding=True, last_refreshed=0)
                 with self.assertRaises(ValueError):
-                    store.restore("peer", pin, 0)
+                    store.restore("peer", pin)
 
     def test_binding_rejects_non_bools(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -528,7 +528,7 @@ class RestoreValidationTests(unittest.TestCase):
             with self.subTest(value=bad):
                 pin = picr.Pin(level=3, binding=bad, last_refreshed=0)
                 with self.assertRaises(TypeError):
-                    store.restore("peer", pin, 0)
+                    store.restore("peer", pin)
 
     def test_last_refreshed_rejects_non_integers_and_bools(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -536,7 +536,7 @@ class RestoreValidationTests(unittest.TestCase):
             with self.subTest(value=bad):
                 pin = picr.Pin(level=3, binding=True, last_refreshed=bad)
                 with self.assertRaises(TypeError):
-                    store.restore("peer", pin, 0)
+                    store.restore("peer", pin)
 
     def test_last_refreshed_rejects_values_outside_u64(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -544,19 +544,7 @@ class RestoreValidationTests(unittest.TestCase):
             with self.subTest(value=bad):
                 pin = picr.Pin(level=3, binding=True, last_refreshed=bad)
                 with self.assertRaises(ValueError):
-                    store.restore("peer", pin, 0)
-
-    def test_now_rejects_non_integers_bools_and_values_outside_u64(self) -> None:
-        store = picr.PinStore(picr.PinPolicy())
-        pin = picr.Pin(level=3, binding=True, last_refreshed=0)
-        for bad in (1.5, "1", None, True, False):
-            with self.subTest(value=bad):
-                with self.assertRaises(TypeError):
-                    store.restore("peer", pin, bad)
-        for bad in (-1, U64_MAX + 1):
-            with self.subTest(value=bad):
-                with self.assertRaises(ValueError):
-                    store.restore("peer", pin, bad)
+                    store.restore("peer", pin)
 
     def test_valid_domain_impossible_records_still_return_false(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -566,21 +554,12 @@ class RestoreValidationTests(unittest.TestCase):
                     store.restore(
                         f"level-{level}",
                         picr.Pin(level=level, binding=True, last_refreshed=0),
-                        0,
                     )
                 )
         self.assertFalse(
             store.restore(
                 "empty",
                 picr.Pin(level=0, binding=False, last_refreshed=0),
-                0,
-            )
-        )
-        self.assertFalse(
-            store.restore(
-                "future",
-                picr.Pin(level=3, binding=True, last_refreshed=2),
-                1,
             )
         )
 
@@ -591,8 +570,10 @@ class RestoreValidationTests(unittest.TestCase):
             binding=False,
             last_refreshed=U64_MAX,
         )
-        self.assertTrue(store.restore("peer", pin, U64_MAX))
-        self.assertEqual(store.pin("peer", U64_MAX), pin)
+        self.assertTrue(store.restore("peer", pin))
+        for now in (0, U64_MAX):
+            with self.subTest(now=now):
+                self.assertEqual(store.pin("peer", now), pin)
 
 
 class StoreTimeValidationTests(unittest.TestCase):

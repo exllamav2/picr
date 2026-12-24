@@ -13,13 +13,26 @@
   file cap, a 1024-byte key cap, and canonical strictly sorted keys.
   Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
   and impossible records are rejected without producing a partially
-  restored store; future refresh timestamps are clamped and counted in
-  load reports. All four implementations consume the shared
-  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  restored store. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and future cases,
   and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- **Changed rule:** a pin with a refresh time ahead of the clock is kept as
+  stored. `restore` rejected such a record until now, so a host that started
+  before its clock was right lost the pin. File loads keep it too and count
+  such records in their report (`future_records`). The specification
+  (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** `restore` has no time argument any more, because the store
+  does not need the clock to accept a record. The same goes for
+  `restore_pin` of the Python guard. File loads take the time only in the
+  form that reports `future_records`.
+- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
+  in Go. Load returns a stamp of the content, its length and checksum. A save
+  with that stamp fails instead of overwriting a file that another program
+  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
+  that no store could have.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
@@ -33,11 +46,32 @@
   they validate, so later changes by the caller cannot alter them.
   TypeScript also decodes a `Uint8Array` from another realm, exports pins
   in UTF-8 key order and rejects ill-formed snapshot paths.
+- **Breaking:** TypeScript takes typed session evidence, like Rust.
+  `Session` is now a class. `Session.bound` needs the `VerifiedBinding`
+  that only `verifyBinding` and `verifyBindingAs` return, so a host cannot
+  claim a check that did not run. `Session.unbound` and
+  `Session.unobservable` are for all other handshakes. `observe` is for
+  authenticated peers, and `observeUnauthenticated` for the rest. The store
+  throws a `TypeError` for the plain objects of 0.2.0-alpha.
+  [The design note](docs/design/typed-evidence.md#typescript) lists the old
+  and the new calls.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 
 ### libp2p guard prototypes
 
+- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
+  file once, `OpenGuard` loads it at every start, and the guard saves every
+  change by itself. Until now a restart lost all protection unless the host
+  exported the pins. A missing or damaged file is an error, a file that
+  another program changed is never overwritten, and saving does not hold up
+  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Go guard writes one warning when it refuses a session or a negotiation
+  check, with the peer, the reason and what helps, at most one line per peer in
+  10 minutes. Before, a refusal was only visible as a failed connection and in
+  the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- `GuardStats` in Go counts sessions of new peers that got no pin because the
+  store was full (`StoreFull`).
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of

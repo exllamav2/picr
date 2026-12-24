@@ -329,10 +329,13 @@ func TestQUICStreamBytesCanArriveBeforeUpgradedGateReturns(t *testing.T) {
 type fakeUpgradedConn struct {
 	network.Conn
 	remote ma.Multiaddr
+	state  network.ConnectionState
 }
 
 // As never yields a *quic.Conn, so the gater cannot find a quic-go connection.
 func (c *fakeUpgradedConn) As(any) bool { return false }
+
+func (c *fakeUpgradedConn) ConnState() network.ConnectionState { return c.state }
 
 func (c *fakeUpgradedConn) RemoteMultiaddr() ma.Multiaddr { return c.remote }
 

@@ -68,13 +68,10 @@ func addPinSnapshotFuzzSeeds(f *testing.F) {
 	addPinSnapshotFuzzSeed(f, 30, seeds[1], true)
 }
 
-func checkDecodedPinSnapshot(t *testing.T, pins map[string]Pin, clamped int, now Time, capacity int) {
+func checkDecodedPinSnapshot(t *testing.T, pins map[string]Pin, capacity int) {
 	t.Helper()
 	if len(pins) > capacity {
 		t.Fatalf("decoded %d records with capacity %d", len(pins), capacity)
-	}
-	if clamped > len(pins) {
-		t.Fatalf("clamped count %d exceeds %d decoded records", clamped, len(pins))
 	}
 	for peer, pin := range pins {
 		if !utf8.ValidString(peer) {
@@ -89,9 +86,6 @@ func checkDecodedPinSnapshot(t *testing.T, pins map[string]Pin, clamped int, now
 		if pin.Level == 0 && !pin.Binding {
 			t.Fatalf("decoded a record with neither level nor binding evidence")
 		}
-		if pin.LastRefreshed > now {
-			t.Fatalf("decoded future last_refreshed %d at now %d", pin.LastRefreshed, now)
-		}
 	}
 }
 
@@ -101,25 +95,22 @@ func FuzzDecodePinSnapshot(f *testing.F) {
 	path := filepath.Join(dir, "snapshot.bin")
 	f.Fuzz(func(t *testing.T, input []byte) {
 		snapshot, now, capacity, useFile := pinSnapshotFuzzInput(input)
-		pins, clamped, err := decodePinSnapshot("fuzz", snapshot, now, capacity)
+		pins, err := decodePinSnapshot("fuzz", snapshot, capacity)
 		if err != nil {
 			return
 		}
-		checkDecodedPinSnapshot(t, pins, clamped, now, capacity)
+		checkDecodedPinSnapshot(t, pins, capacity)
 
 		encoded, err := marshalPinSnapshot("fuzz", pins)
 		if err != nil {
 			t.Fatalf("decoded snapshot does not encode: %v", err)
 		}
-		if clamped == 0 && !bytes.Equal(encoded, snapshot) {
-			t.Fatalf("unclamped snapshot round trip changed bytes: input %x, encoded %x", snapshot, encoded)
+		if !bytes.Equal(encoded, snapshot) {
+			t.Fatalf("snapshot round trip changed bytes: input %x, encoded %x", snapshot, encoded)
 		}
-		reparsed, reparsedClamped, err := decodePinSnapshot("fuzz", encoded, now, capacity)
+		reparsed, err := decodePinSnapshot("fuzz", encoded, capacity)
 		if err != nil {
 			t.Fatalf("encoded snapshot does not decode: %v", err)
-		}
-		if reparsedClamped != 0 {
-			t.Fatalf("encoded snapshot clamps %d records", reparsedClamped)
 		}
 		if !reflect.DeepEqual(reparsed, pins) {
 			t.Fatalf("snapshot round trip changed records: got %#v, want %#v", reparsed, pins)
@@ -137,8 +128,14 @@ func FuzzDecodePinSnapshot(f *testing.F) {
 		if err != nil {
 			t.Fatalf("file reader rejected a snapshot the byte decoder accepted: %v", err)
 		}
-		if report.ClampedRecords != clamped {
-			t.Fatalf("file reader clamped %d records, byte decoder clamped %d", report.ClampedRecords, clamped)
+		future := 0
+		for _, pin := range pins {
+			if pin.LastRefreshed > now {
+				future++
+			}
+		}
+		if report.FutureRecords != future {
+			t.Fatalf("file reader counted %d future records, want %d", report.FutureRecords, future)
 		}
 		if !reflect.DeepEqual(report.Store.Pins(), pins) {
 			t.Fatalf("file reader records differ: got %#v, want %#v", report.Store.Pins(), pins)

@@ -598,7 +598,6 @@ class GuardTest(unittest.TestCase):
                     last_refreshed=T0,
                     last_suite=X25519,
                 ),
-                now=T0,
             )
         )
 
@@ -621,7 +620,6 @@ class GuardTest(unittest.TestCase):
                     last_refreshed=T0,
                     last_suite=X25519_MLKEM768,
                 ),
-                now=T0,
             )
         )
 
@@ -644,7 +642,6 @@ class GuardTest(unittest.TestCase):
                     last_refreshed=T0,
                     last_suite=X25519,
                 ),
-                now=T0,
             )
         )
 
@@ -660,7 +657,7 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(policy=policy)
         peer = "stats-retries"
         pin = picr.Pin(level=3, binding=True, last_refreshed=T0)
-        self.assertTrue(guard.restore_pin(peer, pin, now=T0))
+        self.assertTrue(guard.restore_pin(peer, pin))
 
         # The global floor refuses even when TLS cannot report a group.
         for _ in range(2):
@@ -912,7 +909,7 @@ class GuardTest(unittest.TestCase):
         pin = picr.Pin(3, False, T0)
         for call in (
             lambda: guard.set_static_pin(b"peer", 3),
-            lambda: guard.restore_pin(b"peer", pin, now=T0),
+            lambda: guard.restore_pin(b"peer", pin),
             lambda: guard.after_handshake(b"peer", HYBRID, True, False, now=T0),
             lambda: guard.before_dial(b"peer", now=T0),
             lambda: guard.pin(b"peer", now=T0),
@@ -928,7 +925,7 @@ class GuardTest(unittest.TestCase):
         guard.after_handshake(peer, HYBRID, True, True, now=T0)
         pins = dict(guard.export_pins())
         fresh = self.make_guard()
-        self.assertTrue(fresh.restore_pin(peer, pins[peer], now=T0 + 1))
+        self.assertTrue(fresh.restore_pin(peer, pins[peer]))
         self.assertEqual(fresh.before_dial(peer, now=T0 + 1).required_pq_level, 3)
 
     def test_pin_boundaries_are_immutable(self) -> None:
@@ -948,7 +945,7 @@ class GuardTest(unittest.TestCase):
             last_refreshed=T0,
             last_suite=X25519_MLKEM768,
         )
-        self.assertTrue(guard.restore_pin(peer, source, now=T0))
+        self.assertTrue(guard.restore_pin(peer, source))
 
         exported = dict(guard.export_pins())[peer]
         returned = guard.pin(peer, now=T0)

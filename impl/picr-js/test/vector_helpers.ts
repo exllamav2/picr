@@ -12,7 +12,6 @@ import type {
   AuditEvent,
   Pin,
   PinPolicy,
-  Session,
   SuiteEntry,
 } from "../src/index.ts";
 import {
@@ -106,20 +105,6 @@ export function policyFromJson(value: JsonValue): PinPolicy {
     onUnknownSuite: parseAction(object.on_unknown_suite, "policy.on_unknown_suite"),
     maxAge: asU64(object.max_age, "policy.max_age"),
     capacity: asNumber(object.capacity, "policy.capacity"),
-  };
-}
-
-export function sessionFromJson(value: JsonValue): Session {
-  const object = asObject(value, "session");
-  const suite = object.suite;
-  return {
-    time: asU64(object.time, "session.time"),
-    identityAuthenticated: asBoolean(object.identity_authenticated, "session.identity_authenticated"),
-    suite: suite === null ? null : parseSuiteHex(asString(suite, "session.suite")),
-    bindingVerified: asBoolean(object.binding_verified, "session.binding_verified"),
-    unobservable: object.unobservable === undefined
-      ? false
-      : asBoolean(object.unobservable, "session.unobservable"),
   };
 }
 

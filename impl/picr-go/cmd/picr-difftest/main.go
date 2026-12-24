@@ -719,11 +719,10 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			if err != nil {
 				return err
 			}
-			now, err := required(context, "time", step.Time)
-			if err != nil {
+			if _, err := required(context, "time", step.Time); err != nil {
 				return err
 			}
-			ok := store.Restore(peer, pin, now)
+			ok := store.Restore(peer, pin)
 			actual = map[string]any{"ok": ok}
 		case "query":
 			peer, err := required(context, "peer", step.Peer)
@@ -741,8 +740,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 		case "check_pins":
 			actual = map[string]any{"pins": pinsJSON(store.Pins())}
 		case "export_restore":
-			now, err := required(context, "time", step.Time)
-			if err != nil {
+			if _, err := required(context, "time", step.Time); err != nil {
 				return err
 			}
 			exportedPins := store.Pins()
@@ -764,7 +762,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			sort.Strings(peers)
 			restore := make([]map[string]any, 0, len(peers))
 			for _, peer := range peers {
-				ok := migrated.Restore(peer, exportedPins[peer], now)
+				ok := migrated.Restore(peer, exportedPins[peer])
 				restore = append(restore, map[string]any{"peer": peer, "ok": ok})
 			}
 			extraPins, err := required(context, "extra_pins", step.ExtraPins)
@@ -785,7 +783,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 				if err != nil {
 					return err
 				}
-				ok := migrated.Restore(peer, pin, now)
+				ok := migrated.Restore(peer, pin)
 				restore = append(restore, map[string]any{"peer": peer, "ok": ok})
 			}
 

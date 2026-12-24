@@ -218,7 +218,9 @@ current design or deployment state:
   A forward jump expires pins early; a far-future refresh keeps them
   alive too long; backwards movement is treated as no time passing. The
   default process-local clocks cannot prove monotonic time across
-  restarts.
+  restarts. A restart with a clock that is behind does not weaken stored
+  pins, because they keep their stored time. A pin that is first learned
+  then can expire as soon as the clock is corrected.
 - **Decay.** An attacker who can keep strong evidence from completing
   for `max_age` lets the pin expire. While the pin is live, the default
   `on_weakened = Refuse` blocks a weakened unbound session. After expiry,

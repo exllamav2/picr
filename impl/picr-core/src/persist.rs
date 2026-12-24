@@ -206,9 +206,10 @@ impl std::error::Error for PinStoreLoadError {
 pub struct PinStoreLoadReport {
     /// The freshly constructed pin store.
     pub store: PinStore<String>,
-    /// Number of records whose future `last_refreshed` timestamps were
-    /// clamped to the supplied `now` value.
-    pub clamped_records: usize,
+    /// Number of records with a `last_refreshed` after the supplied `now`.
+    /// They are kept as stored. A count above zero means that this clock or
+    /// the clock of the host that wrote the file was wrong.
+    pub future_records: usize,
 }
 
 enum ValidationError {
@@ -301,9 +302,8 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeEr
 
 fn decode_snapshot_body(
     input: &[u8],
-    now: Time,
     capacity: usize,
-) -> Result<(Vec<(String, Pin)>, usize), ValidationError> {
+) -> Result<Vec<(String, Pin)>, ValidationError> {
     let mut reader = Reader { input, offset: 0 };
     let magic = reader.take(MAGIC.len())?;
     if magic != MAGIC {
@@ -326,7 +326,6 @@ fn decode_snapshot_body(
 
     let mut records = Vec::new();
     let mut previous_key: Option<&[u8]> = None;
-    let mut clamped_records = 0usize;
     for _ in 0..count {
         let key_len = reader.u64()?;
         if key_len > MAX_KEY_BYTES {
@@ -351,7 +350,7 @@ fn decode_snapshot_body(
             1 => true,
             _ => return Err(ValidationError::Corrupt("binding_not_boolean")),
         };
-        let mut last_refreshed = reader.u64()?;
+        let last_refreshed = reader.u64()?;
         let last_suite = match reader.u8()? {
             TAG_NO_SUITE => None,
             TAG_SUITE => Some(reader.u16()?),
@@ -362,10 +361,6 @@ fn decode_snapshot_body(
         }
         if level == 0 && !binding {
             return Err(ValidationError::Corrupt("no_evidence"));
-        }
-        if last_refreshed > now {
-            last_refreshed = now;
-            clamped_records += 1;
         }
 
         records.push((
@@ -381,14 +376,10 @@ fn decode_snapshot_body(
     if reader.remaining() != 0 {
         return Err(ValidationError::Corrupt("trailing_bytes"));
     }
-    Ok((records, clamped_records))
+    Ok(records)
 }
 
-fn decode_snapshot(
-    input: &[u8],
-    now: Time,
-    capacity: usize,
-) -> Result<(Vec<(String, Pin)>, usize), ValidationError> {
+fn decode_snapshot(input: &[u8], capacity: usize) -> Result<Vec<(String, Pin)>, ValidationError> {
     if input.len() < HEADER_LEN + CRC_LEN {
         return Err(ValidationError::Corrupt("truncated"));
     }
@@ -401,7 +392,7 @@ fn decode_snapshot(
     if crc32(&input[..body_len]) != expected {
         return Err(ValidationError::Corrupt("checksum_mismatch"));
     }
-    decode_snapshot_body(&input[..body_len], now, capacity)
+    decode_snapshot_body(&input[..body_len], capacity)
 }
 
 fn temp_path(target: &Path) -> io::Result<PathBuf> {
@@ -634,58 +625,55 @@ impl PinStore<String> {
 
     /// Load a learned-pin snapshot from `path` into a fresh store.
     ///
-    /// This is the convenience form of [`PinStore::load_from_file_with_report`]
-    /// that discards load metadata.
-    pub fn load_from_file(
-        path: impl AsRef<Path>,
-        policy: PinPolicy,
-        now: Time,
-    ) -> Result<Self, PinStoreLoadError> {
-        Ok(Self::load_from_file_with_report(path, policy, now)?.store)
-    }
-
-    /// Load a learned-pin snapshot from `path` into a fresh store and
-    /// return validation metadata.
-    ///
     /// The checksum is verified before the complete file is parsed and
     /// validated, so corrupt, truncated, malformed, wrong-version,
     /// over-capacity, unsorted, or impossible records reject the load
-    /// without producing a partially restored store. Records with
-    /// `last_refreshed` after `now` are clamped to `now`; the number of
-    /// clamped records is returned in [`PinStoreLoadReport::clamped_records`].
-    /// A missing file returns [`PinStoreLoadError::NotFound`]. Static pins
-    /// are configuration and are not restored.
-    pub fn load_from_file_with_report(
+    /// without producing a partially restored store. Every timestamp is
+    /// kept as stored, also when it is ahead of the host's clock. A missing
+    /// file returns [`PinStoreLoadError::NotFound`]. Static pins are
+    /// configuration and are not restored.
+    pub fn load_from_file(
         path: impl AsRef<Path>,
         policy: PinPolicy,
-        now: Time,
-    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
+    ) -> Result<Self, PinStoreLoadError> {
         policy
             .validate()
             .map_err(PinStoreLoadError::InvalidPolicy)?;
         let path = path.as_ref();
         let input = read_regular_file(path, |p| fs::metadata(p))?;
-        let (records, clamped_records) =
-            decode_snapshot(&input, now, policy.capacity).map_err(|err| match err {
-                ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
-                    path: path.to_path_buf(),
-                    reason,
-                },
-                ValidationError::UnsupportedVersion(version) => {
-                    PinStoreLoadError::UnsupportedVersion {
-                        path: path.to_path_buf(),
-                        version,
-                    }
-                }
-            })?;
+        let records = decode_snapshot(&input, policy.capacity).map_err(|err| match err {
+            ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
+                path: path.to_path_buf(),
+                reason,
+            },
+            ValidationError::UnsupportedVersion(version) => PinStoreLoadError::UnsupportedVersion {
+                path: path.to_path_buf(),
+                version,
+            },
+        })?;
         let mut store = PinStore::new(policy).map_err(PinStoreLoadError::InvalidPolicy)?;
         for (peer, pin) in records {
-            let restored = store.restore(peer, pin, now);
+            let restored = store.restore(peer, pin);
             debug_assert!(restored, "validated snapshot record was rejected");
         }
+        Ok(store)
+    }
+
+    /// Load a snapshot like [`PinStore::load_from_file`] and count the
+    /// records dated after `now`, see [`PinStoreLoadReport::future_records`].
+    pub fn load_from_file_with_report(
+        path: impl AsRef<Path>,
+        policy: PinPolicy,
+        now: Time,
+    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
+        let store = Self::load_from_file(path, policy)?;
+        let future_records = store
+            .iter()
+            .filter(|(_, pin)| pin.last_refreshed > now)
+            .count();
         Ok(PinStoreLoadReport {
             store,
-            clamped_records,
+            future_records,
         })
     }
 }
