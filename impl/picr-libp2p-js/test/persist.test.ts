@@ -110,6 +110,12 @@ const realNow = performance.now.bind(performance);
 function stopTime(t: TestContext): (milliseconds: number) => void {
   let now = 0;
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Also for the core, which imports its timer. A save on Windows can pause.
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.timers.reset();
+    syncBuiltinESMExports();
+  });
   t.mock.method(performance, "now", () => now);
   return (milliseconds) => {
     now += milliseconds;
@@ -255,9 +261,9 @@ test("open refuses a path that Node would change, and keeps the system's other e
   const dir = tempDir(t);
   // Node would replace the lone surrogate and report another file as missing.
   await assert.rejects(open(path.join(dir, "pins\ud800")), { name: "TypeError", message: /well-formed/ });
-  const file = path.join(dir, "file");
-  fs.writeFileSync(file, "");
-  await assert.rejects(open(path.join(file, "pins")), { code: "ENOTDIR" });
+  const loop = path.join(dir, "loop");
+  fs.symlinkSync("loop", loop);
+  await assert.rejects(open(loop), { code: "ELOOP" });
 });
 
 test("open refuses every file that is not a complete pin file", async (t) => {
@@ -610,11 +616,18 @@ test("a file that cannot be replaced loses no pin", {
   const guard = await open(file, { logger });
   const code = process.platform === "win32" ? "EBUSY" : "EACCES";
   const release = blockFile(file);
+  // On Windows a save tries again for about a second before it fails.
+  const failures = (count: number) => until(() => {
+    tick(10);
+    return guard.pinFileStatus().failedSaves === count;
+  }, `failure ${count}`);
   try {
     observe(guard, "a", HYBRID);
-    await assert.rejects(guard.flush(), { code });
+    const flushed = assert.rejects(guard.flush(), { code });
+    await failures(1);
+    await flushed;
     tick(10_000);
-    await until(() => guard.pinFileStatus().failedSaves === 2, "the second try");
+    await failures(2);
     await setImmediate();
     assert.equal(observe(guard, "a", CLASSICAL), Verdict.Refuse);
   } finally {
