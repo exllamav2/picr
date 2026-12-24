@@ -8,7 +8,7 @@ and nothing changes on the wire.
 
 ## Use
 
-Go 1.26 or newer, tested with go-libp2p v0.52.0:
+Go 1.26 or newer, with go-libp2p v0.52.0 or newer ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
 
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha

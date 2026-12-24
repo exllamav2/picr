@@ -8,7 +8,7 @@ no PICR, and nothing changes on the wire.
 
 ## Use
 
-Python 3.11 or newer, for py-libp2p 0.8.3:
+Python 3.11 or newer, for py-libp2p 0.8.3 ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
 
 ```sh
 pip install \

@@ -8,7 +8,7 @@ and nothing changes on the wire.
 
 ## Use
 
-Node 26.5 or newer, tested with js-libp2p 3.5.6:
+Node 26.5 or newer, with js-libp2p 3 ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
 
 ```sh
 npm install \

@@ -18,6 +18,9 @@ PICR is research software, and no outside expert has reviewed it. Read the
 | py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. Set a security list with TLS first, because the default starts with Noise. TLS reports its group from Python 3.15 on. |
 | Something else | A core: [Rust](../impl/picr-core/README.md), [Go](../impl/picr-go/README.md), [TypeScript](../impl/picr-js/README.md) or [Python](../impl/picr-py/README.md) | See [Other transports](#cometbft-and-other-transports) below. |
 
+[Tested libp2p versions](add-picr-to-a-node.md#tested-libp2p-versions) lists
+the versions of each stack that the guards work with, and how to test another.
+
 Four rules hold for every node:
 
 - **One guard for the whole node.** If TLS and Noise had a guard each, a peer

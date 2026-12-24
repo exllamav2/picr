@@ -170,6 +170,9 @@ through the same call.
 
 Note 015 read js-libp2p `main` at `10bcfec23330f7ff2aaf92dbf1b137f4924ceab5`. The versions
 below come from this checkout. The committed `package-lock.json` has the complete tree.
+The packages needed at run time ask for the version below or a newer one with the same major
+version, so that the guard and the application can share one copy. The lock file keeps the
+tests on the versions below.
 
 | Package or runtime | Version |
 |---|---|

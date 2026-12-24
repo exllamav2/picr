@@ -21,6 +21,7 @@ the code.
 | Under attack | A proxy removes TLS between real Go and Rust nodes. The result fits the policy in every case, and a classical peer causes no alarm. | [`tools/mitm/run.sh`](../tools/mitm/README.md) |
 | In a browser | The JavaScript guard works in Chrome. | [The browser check](../tools/interop/README.md#browser-check) |
 | Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Seven tests](design/pin-files.md#tests) in each guard |
+| libp2p versions | Each guard passes its tests with older and newer versions of its libp2p packages. | `python3 tools/try_libp2p_version.py GUARD NAME=VERSION`, by hand, with the network; [the results](add-picr-to-a-node.md#tested-libp2p-versions) |
 | Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
 | Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
 

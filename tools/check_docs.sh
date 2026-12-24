@@ -249,8 +249,11 @@ def check_changes() -> None:
 
 
 def check_js_versions() -> None:
+    """The version table names each package of package.json with the version
+    that package-lock.json installs, which is the version the tests use."""
     package = root / "impl/picr-libp2p-js"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    installed = json.loads((package / "package-lock.json").read_text(encoding="utf-8"))["packages"]
     page = (package / "INTERNALS.md").read_text(encoding="utf-8")
     table = page.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
     versions = {}
@@ -266,9 +269,11 @@ def check_js_versions() -> None:
                 path = version.removeprefix("file:")
                 local = json.loads((package / path / "package.json").read_text(encoding="utf-8"))
                 version = f"local `{path}`, version {local['version']}"
+            else:
+                version = installed.get(f"node_modules/{name}", {}).get("version", "nothing")
             actual = versions.pop(name, "no version row")
             if actual != version:
-                problems.append(f"{label}: expected {name} {version} from package.json, found {actual}")
+                problems.append(f"{label}: expected {name} {version} from package-lock.json, found {actual}")
     for name in versions:
         problems.append(f"{label}: no dependency named {name} in package.json")
 

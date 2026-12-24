@@ -19,7 +19,9 @@ the program did not wrap is unguarded, not merely unmeasured.
 
 No package is on crates.io, npm or PyPI. The lines below install a release
 straight from GitHub. To work with a checkout instead, see [Use a
-checkout](#use-a-checkout).
+checkout](#use-a-checkout). [Tested libp2p
+versions](#tested-libp2p-versions) says which versions of libp2p each guard
+works with.
 
 ## Go
 
@@ -290,6 +292,47 @@ folders instead:
   `file:` package but does not install what it depends on.
 - **Python:** `pip install <checkout>/impl/picr-py
   <checkout>/impl/picr-libp2p-py`.
+
+## Tested libp2p versions
+
+CI tests each guard with the versions in its lock file. On 24 December
+2026 the whole test suite of each guard, with the negotiation check, also
+passed with the versions in the second column. The runs used Go 1.27,
+Rust 1.100, Node 26.13 and Python 3.15.
+
+| Guard | Tests pass with | The package accepts |
+|---|---|---|
+| Go | go-libp2p v0.51.0, v0.52.0, v0.53.0, v0.54.0 and v0.55.0. CI uses v0.52.0. | v0.52.0 or newer. Go builds with the newest version that a module of your program asks for. |
+| Rust | libp2p 0.57.0 and 0.57.1. CI uses 0.57.1. | 0.57.1 or a newer 0.57 release. |
+| JavaScript | Five sets from libp2p 3.3.12 to 3.6.1. CI uses 3.5.6. | For the five `@libp2p` packages that the guard needs at run time: the version that CI uses, or a newer one with the same major version. |
+| Python | py-libp2p 0.8.3 with aioquic 1.9.2, 1.9.3 and 1.10.0. CI uses aioquic 1.9.3. | With the extra `[libp2p]`: py-libp2p 0.8.3 and aioquic from 1.9.3 up to, not including, 1.11. Without the extra, pip leaves your versions alone. |
+
+- go-libp2p v0.54.0 needs quic-go v0.66.0, and v0.55.0 needs v0.67.0.
+- The Rust guard does not work with libp2p 0.56.0. A TLS session there
+  gives the guard no evidence.
+- The five JavaScript sets are libp2p 3.3.12, 3.5.1, 3.5.5, 3.5.6 and
+  3.6.1, each with the `@libp2p` packages of about the same date. The
+  oldest set has `@libp2p/noise` 17.0.4 and `@libp2p/tls` 3.1.11, the
+  newest 17.0.15 and 3.1.19.
+- The JavaScript guard reads `socket`, a property of the stream that
+  `@libp2p/tls` returns. It is not documented. If a later release drops
+  it, TLS sessions are unobservable.
+- The Python guard patches private methods of aioquic and reads private
+  parts of py-libp2p, so the extra accepts only versions that passed.
+  py-libp2p 0.8.1 and 0.8.2 do not install on Python 3.14 or 3.15. On
+  Python 3.13, 0.8.2 failed a test with real QUIC connections.
+
+To test another version, run the tests of one guard with it:
+
+```sh
+python3 tools/try_libp2p_version.py go github.com/libp2p/go-libp2p=<version>
+python3 tools/try_libp2p_version.py rust libp2p=<version>
+python3 tools/try_libp2p_version.py js @libp2p/noise=<version>
+python3 tools/try_libp2p_version.py python aioquic=<version> --python python3.15
+```
+
+The script needs a checkout and the network. It changes the version in a
+copy of the checkout, runs the tests as CI does, and prints PASS or FAIL.
 
 ## Keep the pins over a restart
 
