@@ -103,7 +103,7 @@ export function defaultPinPolicy(): PinPolicy {
  * pinned-peer weakening refuses, while unknown-suite and binding-loss
  * findings are logged.
  */
-export function enforce(): PinPolicy {
+export function enforcePolicy(): PinPolicy {
   return defaultPinPolicy();
 }
 
@@ -112,7 +112,7 @@ export function enforce(): PinPolicy {
  * accepted instead of refused. Every other field keeps the reference
  * default, so global floors and static pins still refuse.
  */
-export function reportOnly(): PinPolicy {
+export function reportOnlyPolicy(): PinPolicy {
   return { ...defaultPinPolicy(), onWeakened: Action.Log };
 }
 

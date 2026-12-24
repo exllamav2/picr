@@ -52,6 +52,8 @@ finding or event does.
 | `picr` (Python) | `ZeroCapacity` | `ZeroCapacityError` |
 | `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
 | `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
+| `picr-js` | `enforce()` | `enforcePolicy()` |
+| `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
 
 Gone without a new name:
 

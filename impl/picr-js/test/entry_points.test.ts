@@ -56,8 +56,8 @@ test("the main entry exports these names and no others", () => {
     "ResponderMalformedError", "Role", "STANDARD_REGISTRY_VERSION", "Session",
     "StaticPinAboveMaxError", "SuiteRegistry", "UnknownSuiteError", "Verdict", "VerifiedBinding",
     "ZeroCapacityError", "ZeroMaxAgeError", "classicalSuiteInfo", "decodeOffer", "defaultPinPolicy",
-    "encodeOffer", "enforce", "expected", "hybridSuiteInfo", "newOffer", "pqOnlySuiteInfo",
-    "reportOnly", "standardRegistry", "standardRegistryWith", "validateOffer", "validatePinPolicy",
+    "encodeOffer", "enforcePolicy", "expected", "hybridSuiteInfo", "newOffer", "pqOnlySuiteInfo",
+    "reportOnlyPolicy", "standardRegistry", "standardRegistryWith", "validateOffer", "validatePinPolicy",
     "verify", "verifyAs", "verifyBinding", "verifyBindingAs",
   ]);
   assert.deepEqual(Object.getOwnPropertyNames(main.PinStore.prototype).sort(), [
