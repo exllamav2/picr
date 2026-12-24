@@ -41,6 +41,8 @@ from picr import (
     verify_as,
 )
 
+from .peer_id import canonical_peer_id
+
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
 # entries are the normative libp2p mapping in spec draft v0.2 section 3.
 # The QUIC and WebTransport entries are prototype-local transport keys:
@@ -70,9 +72,20 @@ DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
 )
 
 
-def _require_peer_id(peer_id: object) -> None:
+def _session_peer_id(peer_id: object, authenticated: bool) -> str:
+    """The store key for one session.
+
+    A session that proved no identity changes no record, so its peer may
+    be any text, such as the "unknown" of a connection without one.
+    """
     if not isinstance(peer_id, str):
         raise TypeError(f"peer_id must be a str, got {type(peer_id).__name__}")
+    try:
+        return canonical_peer_id(peer_id)
+    except ValueError:
+        if authenticated:
+            raise
+        return peer_id
 
 
 @dataclass(frozen=True)
@@ -151,6 +164,10 @@ class DowngradeGuard:
     data, and close the connection when the returned outcome's verdict
     is picr.Verdict.Refuse.
 
+    Every method that takes a peer ID accepts the forms that
+    canonical_peer_id() accepts and keys the store by the base58 form.
+    Other text raises ValueError.
+
     The methods of this class can be called from several threads. The
     store attribute is the unsynchronized picr PinStore: do not use it
     directly while other threads use the guard.
@@ -214,7 +231,7 @@ class DowngradeGuard:
         self, peer_id: str, now: Optional[int] = None
     ) -> DialAdvice:
         """Query the store before dialling (spec section 7.4)."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -346,8 +363,8 @@ class DowngradeGuard:
         *,
         superseded: Optional[Outcome[str]] = None,
     ) -> Outcome[str]:
-        _require_peer_id(peer_id)
         require_bool("authenticated", authenticated)
+        peer_id = _session_peer_id(peer_id, authenticated)
         require_bool("binding_verified", binding_verified)
         require_bool("group_capture", group_capture)
         require_bool("group_reported", group_reported)
@@ -435,8 +452,8 @@ class DowngradeGuard:
         refuse: bool = False,
         superseded: Optional[Outcome[str]] = None,
     ) -> Outcome[str]:
-        _require_peer_id(peer_id)
         require_bool("authenticated", authenticated)
+        peer_id = _session_peer_id(peer_id, authenticated)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("time", sampled)
@@ -512,7 +529,7 @@ class DowngradeGuard:
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -521,7 +538,7 @@ class DowngradeGuard:
     def set_static_pin(self, peer_id: str, level: int) -> None:
         """Operator configuration: this peer must always run at least
         `level`. A violation always refuses."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         with self._lock:
             self.store.set_static_pin(peer_id, level)
 
@@ -532,7 +549,7 @@ class DowngradeGuard:
         Static pins are configuration and are left alone. Returns the
         Reset audit event, or None when there was no record; the host
         should persist it like the events in an observe outcome."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -545,7 +562,7 @@ class DowngradeGuard:
 
     def restore_pin(self, peer_id: str, pin: Pin, now: Optional[int] = None) -> bool:
         """Load a persisted pin (spec section 7.5)."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)

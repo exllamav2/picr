@@ -21,6 +21,7 @@ from .guard import (
     GuardStats,
 )
 from .negotiation import NegotiationError, NegotiationErrorKind
+from .peer_id import canonical_peer_id
 
 __all__ = [
     "AUTHENTICATING_PROTOCOLS",
@@ -33,5 +34,6 @@ __all__ = [
     "NegotiationError",
     "NegotiationErrorKind",
     "OfferVerificationFailed",
+    "canonical_peer_id",
     "install",
 ]

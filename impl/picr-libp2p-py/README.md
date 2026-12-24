@@ -105,6 +105,11 @@ PY
 The counters start at zero. This checks installation without dialing.
 The integration tests above exercise the hooks with real connections.
 
+Every method that takes a peer ID accepts base58, as in `12D3KooW…` or
+`Qm…`, and the CID form, as in `bafz…` or `k51…`. Pins are stored under
+the base58 form. Other text raises `ValueError`. `canonical_peer_id()`
+does the same conversion for your own use.
+
 ## Experimental negotiation check
 
 py-libp2p peers choose between TLS and Noise in plaintext. An attacker

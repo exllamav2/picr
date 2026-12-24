@@ -13,6 +13,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
 from picr_libp2p import (
     AUTHENTICATING_PROTOCOLS,
@@ -30,6 +31,7 @@ from picr_libp2p.negotiation import (
     replay,
     run_negotiation,
 )
+from peer_ids import pid
 
 VECTORS = json.loads(
     (ROOT.parents[1] / "tests/vectors/bp_c_libp2p.json").read_text()
@@ -322,7 +324,7 @@ class ConfigurationTest(unittest.TestCase):
         inner.security_multistream.transports["/plaintext/2.0.0"] = object()
         for is_initiator in (True, False):
             with self.assertRaisesRegex(ValueError, "/plaintext/2.0.0"):
-                run(wrapped.upgrade_security(object(), is_initiator, "peer"))
+                run(wrapped.upgrade_security(object(), is_initiator, pid("peer")))
         self.assertEqual(inner.upgrades, 0)
 
     def test_a_rejected_repeat_changes_nothing(self) -> None:

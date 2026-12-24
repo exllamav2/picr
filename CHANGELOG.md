@@ -97,6 +97,9 @@
   before the capture was installed is refused and counted as refused.
   The host clock no longer runs while the QUIC hook holds its lock.
 - Shrinking the Rust audit queue drops and counts the oldest events.
+- The Python guard stores pins under the base58 form of a peer ID. It
+  converts a CID and rejects other text. Before, a static pin written as a
+  CID never applied. The shared vector is `tests/vectors/peer_ids.json`.
 
 ### Experimental BP-T Noise
 
