@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -74,27 +73,10 @@ type pinFile struct {
 }
 
 // CreatePinFile creates an empty pin file for OpenGuard. Call it once, in the
-// step that creates the identity key of the node, and not at every start: a
-// node whose file got lost must not go on as if it had never met a peer.
-//
-// It fails when path exists, also as a link that leads nowhere, and never
-// replaces anything.
+// step that creates the identity key of the node, and not at every start. It is
+// picr.CreatePinFile, which has the details.
 func CreatePinFile(path string) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		// The path is ours now. SavePins replaces the file as a whole and syncs
-		// the directory.
-		if err = file.Close(); err == nil {
-			_, err = picr.SavePins(path, nil, picr.PinSnapshotStamp{})
-		}
-		if err != nil {
-			_ = os.Remove(path)
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("picr cannot create the pin file: %w", err)
-	}
-	return nil
+	return picr.CreatePinFile(path)
 }
 
 // OpenGuard is NewGuard with the learned pins of the file at path. The guard

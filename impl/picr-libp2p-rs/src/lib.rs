@@ -32,13 +32,14 @@ mod transport;
 mod upgrade;
 
 pub use picr_core;
+#[doc(inline)]
+pub use picr_core::create_pin_file;
 
 pub use error::{GuardError, RefusedError};
 pub use evidence::{GuardedStream, StreamEvidence};
 pub use handle::{
-    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, PinFileCreateError,
-    PinFileOpenError, PinFileStatus, ProtocolSuite, SuiteReport, create_pin_file,
-    default_protocol_suite,
+    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, PinFileOpenError,
+    PinFileStatus, ProtocolSuite, SuiteReport, default_protocol_suite,
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
 pub use quic::{QuicOutput, quic_transport};

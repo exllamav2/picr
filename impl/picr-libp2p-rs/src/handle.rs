@@ -14,7 +14,7 @@ use crate::{RefusedError, StreamEvidence};
 
 mod pinfile;
 
-pub use pinfile::{PinFileCreateError, PinFileOpenError, PinFileStatus, create_pin_file};
+pub use pinfile::{PinFileOpenError, PinFileStatus};
 
 /// How a negotiated libp2p security protocol maps to a PICR suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

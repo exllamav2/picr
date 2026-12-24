@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"io/fs"
@@ -433,6 +434,31 @@ func readPinSnapshotFile(path string, stat func(string) (os.FileInfo, error)) ([
 		return nil, &PinSnapshotTooLargeError{Path: path, Size: int64(len(input))}
 	}
 	return input, nil
+}
+
+// CreatePinFile creates an empty pin file with mode 0600. Call it once, in the
+// step that creates the identity key of the host, and not at every start: a
+// host whose file got lost must not go on as if it had never met a peer.
+//
+// It fails when path exists, also as a link that leads nowhere, and never
+// replaces anything. The error then matches fs.ErrExist. When it fails half
+// way, it removes what it made.
+func CreatePinFile(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		// The path is ours now. SavePins replaces the file as a whole and syncs
+		// the directory.
+		if err = file.Close(); err == nil {
+			_, err = SavePins(path, nil, PinSnapshotStamp{})
+		}
+		if err != nil {
+			_ = os.Remove(path)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("picr cannot create the pin file: %w", err)
+	}
+	return nil
 }
 
 // SavePinStore atomically saves all learned records in store to path.

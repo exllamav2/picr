@@ -62,8 +62,8 @@ pub use nego::{
 pub use offer::{MAX_SUITES, Offer, OfferError, PICR_VERSION};
 pub use persist::{
     MAX_PIN_SNAPSHOT_BYTES, MAX_PIN_SNAPSHOT_KEY_BYTES, PIN_SNAPSHOT_VERSION, PinSnapshotStamp,
-    PinStoreEncodeError, PinStoreLoadError, PinStoreLoadReport, PinStoreSaveError, load_pins,
-    save_pins,
+    PinStoreEncodeError, PinStoreLoadError, PinStoreLoadReport, PinStoreSaveError, create_pin_file,
+    load_pins, save_pins,
 };
 pub use pin::{
     Action, AuditEvent, AuthenticatedPeer, ConfigError, DAY, EventKind, Finding, Outcome, Pin,

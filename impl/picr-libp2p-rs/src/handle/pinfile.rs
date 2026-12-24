@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -202,81 +202,6 @@ fn pin_file_worker(writer: Arc<PinFileWriter>) {
         };
         let _ = save_pin_file(&shared, &writer, true);
     }
-}
-
-/// Error returned by [`create_pin_file`].
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum PinFileCreateError {
-    /// Creating the empty file failed.
-    Io {
-        /// Path that was created.
-        path: PathBuf,
-        /// Underlying filesystem error.
-        source: io::Error,
-    },
-    /// Writing the empty snapshot failed.
-    Save(PinStoreSaveError),
-}
-
-impl fmt::Display for PinFileCreateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io { path, source } => {
-                write!(
-                    f,
-                    "picr cannot create the pin file {}: {source}",
-                    path.display()
-                )
-            }
-            Self::Save(error) => write!(
-                f,
-                "picr cannot initialise the pin file: {}",
-                error_with_sources(error)
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PinFileCreateError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { source, .. } => Some(source),
-            Self::Save(error) => Some(error),
-        }
-    }
-}
-
-/// Create an empty pin file for [`PicrHandle::open`]. Call it once, in the
-/// step that creates the node identity, not at every start. It fails when
-/// the path exists, including as a dangling link, and never replaces it.
-pub fn create_pin_file(path: impl AsRef<Path>) -> Result<(), PinFileCreateError> {
-    let path = path.as_ref();
-    let mut created = false;
-    let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options
-            .open(path)
-            .map_err(|source| PinFileCreateError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        created = true;
-        drop(file);
-        save_pins(path, &BTreeMap::new(), None)
-            .map(|_| ())
-            .map_err(PinFileCreateError::Save)
-    })();
-    if result.is_err() && created {
-        let _ = fs::remove_file(path);
-    }
-    result
 }
 
 /// Error returned by [`PicrHandle::open`].
@@ -662,7 +587,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use picr_core::{Pin, PinPolicy, Verdict, load_pins, save_pins};
+    use picr_core::{Pin, PinPolicy, Verdict, create_pin_file, load_pins, save_pins};
 
     use super::*;
     use crate::StreamEvidence;
@@ -1694,14 +1619,10 @@ stderr:
 
         let second = dir.join("second.bin");
         let error = create_pin_file(&second).unwrap_err();
-        assert!(error.to_string().contains("No space left"), "{error}");
-        assert!(match error {
-            PinFileCreateError::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
-            PinFileCreateError::Save(PinStoreSaveError::Io { source, .. }) => {
-                source.kind() == io::ErrorKind::StorageFull
-            }
-            other => panic!("creating on a full disk: {other:?}"),
-        });
+        assert!(
+            error_with_sources(&error).contains("No space left"),
+            "{error:?}"
+        );
         assert!(!second.exists());
 
         fs::remove_file(filler).unwrap();

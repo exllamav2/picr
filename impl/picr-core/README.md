@@ -69,15 +69,15 @@ evidence](../../docs/design/typed-evidence.md) has the reasons.
 
 ## Keep the pins in a file
 
-`save_to_file` and `load_from_file` keep a `PinStore<String>` over a restart:
+`load_from_file` and `save_to_file` keep a `PinStore<String>` over a restart:
 
 <!-- run -->
 ```rust
-use picr_core::{PinPolicy, PinStore};
+use picr_core::{PinPolicy, PinStore, create_pin_file};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Only at the very first start:
-    PinStore::<String>::new(PinPolicy::default())?.save_to_file("picr-pins.bin")?;
+    create_pin_file("picr-pins.bin")?;
 
     // At every start:
     let pins = PinStore::<String>::load_from_file("picr-pins.bin", PinPolicy::default())?;
@@ -87,8 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- Later, a missing file is an error that somebody has to look at. Do not go on
-  with an empty store, because it protects nobody.
+- `create_pin_file` never replaces a file. If there is one, it returns
+  `PinStoreSaveError::AlreadyExists`.
+- Later, a missing file (`PinStoreLoadError::NotFound`) is an error that somebody
+  has to look at. Do not go on with an empty store, because it protects nobody.
 - Only one process may write a file. A save replaces the whole file.
 - `load_from_file_with_report` also counts the pins that are dated ahead of the
   clock.

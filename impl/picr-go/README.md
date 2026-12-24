@@ -85,7 +85,7 @@ calls.
 
 ## Keep the pins in a file
 
-`SavePinStore` and `LoadPinStore` keep a `PinStore[string]` over a restart:
+`LoadPinStore` and `SavePinStore` keep a `PinStore[string]` over a restart:
 
 <!-- run -->
 ```go
@@ -97,16 +97,6 @@ import (
 	picr "github.com/exllamav2/picr/impl/picr-go"
 )
 
-// Only at the very first start.
-func create(path string) error {
-	empty, err := picr.NewPinStore[string](picr.DefaultPinPolicy())
-	if err != nil {
-		return err
-	}
-	return picr.SavePinStore(path, empty)
-}
-
-// At every start.
 func run(path string) error {
 	pins, err := picr.LoadPinStore(path, picr.DefaultPinPolicy())
 	if err != nil {
@@ -117,15 +107,19 @@ func run(path string) error {
 }
 
 func main() {
-	if err := create("picr-pins.bin"); err != nil {
+	// Only at the very first start:
+	if err := picr.CreatePinFile("picr-pins.bin"); err != nil {
 		log.Fatal(err)
 	}
+	// At every start:
 	if err := run("picr-pins.bin"); err != nil {
 		log.Fatal(err)
 	}
 }
 ```
 
+- `CreatePinFile` never replaces a file. If there is one, it returns an error
+  that `errors.Is(err, fs.ErrExist)` finds.
 - Later, a missing file (`errors.Is(err, fs.ErrNotExist)`) is an error that
   somebody has to look at. Do not go on with an empty store, because it protects
   nobody.

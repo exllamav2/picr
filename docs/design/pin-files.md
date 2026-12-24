@@ -38,9 +38,10 @@ A node that already has its key needs the first step once by hand.
 Open takes the options of the normal constructor. In JavaScript everything
 that needs the file system has its own entry point.
 
-The last row belongs to the cores, for tools and for hosts with their own
-storage. Load returns the records and a stamp. Save takes the stamp of the
-content that the records are based on and returns the new one:
+The first and the last row belong to the cores, for tools and for hosts with
+their own storage. The guards pass the create function on. Load returns the
+records and a stamp. Save takes the stamp of the content that the records are
+based on and returns the new one:
 
 ```go
 pins, stamp, err := picr.LoadPins(path, capacity)

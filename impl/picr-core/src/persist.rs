@@ -522,6 +522,11 @@ pub enum PinStoreSaveError {
         /// Path that was saved.
         path: PathBuf,
     },
+    /// The path exists, and [`create_pin_file`] does not replace anything.
+    AlreadyExists {
+        /// Path that was to be created.
+        path: PathBuf,
+    },
     /// A record is not one a pin store could have produced.
     InvalidRecord {
         /// Path that was saved.
@@ -551,6 +556,11 @@ impl std::fmt::Display for PinStoreSaveError {
             Self::Changed { path } => write!(
                 f,
                 "pin snapshot {} was changed by another program, so it was not overwritten",
+                path.display()
+            ),
+            Self::AlreadyExists { path } => write!(
+                f,
+                "pin snapshot {} exists already, so it was not overwritten",
                 path.display()
             ),
             Self::InvalidRecord { path, reason } => {
@@ -793,6 +803,44 @@ fn validate_snapshot_pin(path: &Path, pin: &Pin) -> Result<(), PinStoreSaveError
         });
     }
     Ok(())
+}
+
+/// Create an empty pin file with mode 0600.
+///
+/// Call it once, in the step that creates the identity key of the host, and
+/// not at every start: a host whose file got lost must not go on as if it had
+/// never met a peer.
+///
+/// It fails with [`PinStoreSaveError::AlreadyExists`] when `path` exists, also
+/// as a link that leads nowhere, and never replaces anything. When it fails
+/// half way, it removes what it made.
+pub fn create_pin_file(path: impl AsRef<Path>) -> Result<(), PinStoreSaveError> {
+    let path = path.as_ref();
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    match options.open(path) {
+        Ok(file) => drop(file),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(PinStoreSaveError::AlreadyExists {
+                path: path.to_path_buf(),
+            });
+        }
+        Err(source) => {
+            return Err(PinStoreSaveError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    // The path is ours now. save_pins replaces the file as a whole and syncs
+    // the directory.
+    let saved = save_pins(path, &BTreeMap::new(), None);
+    if saved.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    saved.map(|_| ())
 }
 
 /// Write records to `path` in the same atomic snapshot format as

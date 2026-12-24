@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use picr_core::{
-    Pin, PinPolicy, PinStore, PinStoreLoadError, PinStoreSaveError, group, load_pins, save_pins,
+    Pin, PinPolicy, PinStore, PinStoreLoadError, PinStoreSaveError, create_pin_file, group,
+    load_pins, save_pins,
 };
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -172,6 +173,92 @@ fn records_round_trip_with_stamps_and_detect_a_changed_file() {
     assert_eq!(loaded_second, second);
     assert_eq!(loaded_second_stamp, second_stamp);
     assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn create_makes_an_empty_file_and_replaces_nothing() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    create_pin_file(&path).unwrap();
+    assert!(load_pins(&path, 1).unwrap().0.is_empty());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    seed_store(100, 90).save_to_file(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let error = create_pin_file(&path).unwrap_err();
+    assert!(
+        matches!(&error, PinStoreSaveError::AlreadyExists { path: named } if *named == path),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "pin snapshot {} exists already, so it was not overwritten",
+            path.display()
+        )
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    #[cfg(unix)]
+    {
+        let gone = dir.path().join("gone");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&gone, &link).unwrap();
+        let error = create_pin_file(&link).unwrap_err();
+        assert!(
+            matches!(error, PinStoreSaveError::AlreadyExists { .. }),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), gone);
+        assert!(!gone.exists());
+    }
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn a_failed_create_leaves_nothing_behind() {
+    let dir = TestDir::new();
+    let missing = dir.path().join("missing").join("pins.bin");
+    let error = create_pin_file(&missing).unwrap_err();
+    assert!(
+        matches!(&error, PinStoreSaveError::Io { source, .. }
+            if source.kind() == std::io::ErrorKind::NotFound),
+        "{error:?}"
+    );
+
+    // A name can have 255 bytes. That is enough for the file, but not for the
+    // temporary file next to it, so the create fails half way.
+    let path = dir.path().join("p".repeat(250));
+    let error = create_pin_file(&path).unwrap_err();
+    assert!(matches!(error, PinStoreSaveError::Io { .. }), "{error:?}");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn only_one_of_many_creators_succeeds() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let creators: Vec<_> = (0..16)
+        .map(|_| {
+            let path = path.clone();
+            thread::spawn(move || create_pin_file(path))
+        })
+        .collect();
+    let mut created = 0;
+    for creator in creators {
+        match creator.join().unwrap() {
+            Ok(()) => created += 1,
+            Err(PinStoreSaveError::AlreadyExists { .. }) => {}
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+    assert_eq!(created, 1);
+    assert!(load_pins(&path, 1).unwrap().0.is_empty());
 }
 
 #[test]
