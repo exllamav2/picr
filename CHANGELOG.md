@@ -154,9 +154,9 @@
   seconds on each pull request plus a longer weekly run, and repeats the
   unit tests on macOS. The Python guard job runs on Python 3.15 with an
   OpenSSL new enough to name the negotiated TLS group.
-- `tools/check_release_version.sh` compares a release version against
-  every package manifest, lockfile, Go module requirement and the
-  changelog, and `release.yml` runs it on the pushed tag before building.
+- `tools/check_release_version.sh` compares a release version with every
+  package manifest, lock file, README, the Go module requirement and the
+  changelog. `release.yml` runs it on the pushed tag before it builds.
 - `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
   in each language. CI runs exactly those programs in each guard job, and
   the documentation check verifies the page against them word for word.
