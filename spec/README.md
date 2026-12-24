@@ -5,6 +5,7 @@
 | [`draft-v0.2.md`](draft-v0.2.md) | **Current working draft** | The offer, the negotiation check, the rules for carrying offers in a handshake, the pin store, and the conformance cases |
 | [`bp-c-libp2p.md`](bp-c-libp2p.md) | Experimental, not normative | The negotiation check of the guards: two libp2p peers compare which security protocols they support |
 | [`bp-t-noise.md`](bp-t-noise.md) | Experimental, not normative | Offers inside the libp2p Noise handshake |
+| [`requirements.md`](requirements.md) | Checked by a test | Every MUST, MUST NOT, SHOULD and SHOULD NOT of the three files above, with the tests that prove it |
 | [`draft-v0.1.md`](draft-v0.1.md) | Superseded | Kept for history |
 | [`draft-v0.md`](draft-v0.md) | Superseded | Kept for history |
 

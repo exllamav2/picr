@@ -107,8 +107,9 @@ to separate identity and offer evidence. The other three use
 The default policy has global floor 0, Refuse on weakening, Log on
 binding loss and unknown suites, 180 days of lifetime and 100,000
 records. Policy and Static reject levels above 5. Lifetime and capacity
-must be positive. For §7.2 rule 8, the draft permits either rejecting
-an inconsistent unobservable session or discarding its claims.
+must be positive. For §7.2 rule 8, an interface makes an unobservable
+session with a suite or a binding impossible, or the implementation
+rejects it.
 
 | Native coverage | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
