@@ -41,6 +41,8 @@ _negotiation_spec = importlib.util.spec_from_file_location(
     ROOT / "impl" / "picr-libp2p-py" / "picr_libp2p" / "negotiation.py",
 )
 negotiation_module = importlib.util.module_from_spec(_negotiation_spec)
+# dataclasses resolves string annotations through sys.modules[cls.__module__].
+sys.modules[_negotiation_spec.name] = negotiation_module
 _negotiation_spec.loader.exec_module(negotiation_module)
 
 
@@ -128,7 +130,13 @@ class CoverageMonitor:
     def close(self):
         for code in self.codes:
             self.monitoring.set_local_events(self.tool, code, 0)
-        self.monitoring.clear_tool_id(self.tool)
+        if hasattr(self.monitoring, "clear_tool_id"):
+            self.monitoring.clear_tool_id(self.tool)
+        else:
+            for event in (self.monitoring.events.LINE,
+                          getattr(self.monitoring.events, "BRANCH", None)):
+                if event is not None:
+                    self.monitoring.register_callback(self.tool, event, None)
         self.monitoring.free_tool_id(self.tool)
 
 
