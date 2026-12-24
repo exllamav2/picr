@@ -414,7 +414,9 @@ PICR does not specify one wire encoding. It specifies the invariant
   preserved iff the abort precedes application data; handshake
   metadata leakage and abort-loop denial of service are out of scope
   for this profile and MUST be documented per transport. No BP-C
-  profile is specified for any transport yet.
+  profile is part of this draft. A separate
+  [experimental profile](bp-c-libp2p.md) checks the choice between TLS
+  and Noise in libp2p.
 - **BP-P (pre-positioned)**: non-interactive settings (DTN, mesh,
   store-and-forward). Signed capability bulletins with monotone
   serials, valid_from/valid_to windows, dual-carry migration

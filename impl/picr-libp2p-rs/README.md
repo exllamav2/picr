@@ -152,6 +152,60 @@ rust-libp2p 0.57.1 has no offer on the wire in which to place
 `required_pq_level`. The query is still useful for local policy, address
 selection and future offer support.
 
+### Experimental negotiation check
+
+rust-libp2p peers choose between TLS and Noise in plaintext. An attacker who
+is present on the first connection can remove TLS, and the learned floor has
+no history to compare with. The EXPERIMENTAL negotiation check of
+[spec/bp-c-libp2p.md](../../spec/bp-c-libp2p.md) closes this gap between two
+peers that both run it. After the security handshake, each peer sends the
+protocols it was willing to use through the secured channel. If the lists
+select another protocol than the one that ran, both close the connection
+before the muxer starts.
+
+`security_config` replaces the pair of `tls_config` and `noise_config` in the
+example above:
+
+```rust
+use picr_libp2p::security_config;
+
+let security_handle = handle.clone();
+let swarm = SwarmBuilder::with_new_identity()
+    .with_tokio()
+    .with_tcp(
+        tcp::Config::default(),
+        // TLS and then Noise, both observed by the pin store, with the check.
+        move |key: &libp2p::identity::Keypair| security_config(key, security_handle.clone()),
+        yamux::Config::default,
+    )?
+    .with_behaviour(|_| my_behaviour)?
+    .build();
+```
+
+- **A refusal is a `NegotiationError`.** It names the protocol that both peers
+  support and the one that ran. libp2p wraps it several times on the way to
+  `SwarmEvent::OutgoingConnectionError` and `IncomingConnectionError`. Follow
+  `Error::source` from the inner error of the `io::Error` and downcast, as
+  `find` in `tests/negotiation.rs` does.
+- **Peers without the check still connect.** They are counted in
+  `GuardStats::negotiation_absent`. An attacker cannot fake this state,
+  because the answer comes through the secured channel. Against such a peer,
+  first contact stays unprotected. `require_negotiation_check()` refuses these
+  peers instead. Use it when every peer of the host runs the check.
+- **The learned floor works as before.** The check adds no evidence to the
+  pin store and lifts no pin. A peer that drops TLS on purpose passes the
+  check and is still refused below its pin.
+- **`CheckedSecurity` wraps the whole security upgrade.** The check needs the
+  complete list of protocols. For another list or order, combine the upgrades
+  with `SecurityPair` and pass them to `CheckedSecurity::new`. Put post-quantum
+  protocols first, because the dialer's order decides. Do not wrap the parts in
+  `PicrSecurity`, or the pin store counts every session twice.
+- **The check costs one round trip.**
+  [`tools/interop`](../../tools/interop/README.md#cost) has measurements. It ends
+  with the connection timeout of the transport, like the handshake before it.
+- It covers transports that take a security upgrade. QUIC and WebRTC do not
+  choose their security protocol this way.
+
 ### Default unobservable QUIC observation
 
 QUIC does not use the security-upgrade wrapper: libp2p-quic authenticates
@@ -230,8 +284,9 @@ that can be patched around in this crate.
 Current rust-libp2p Noise does not carry a PICR offer in
 `NoiseHandshakePayload`, does not run `verify_binding_as` inside the XX
 message sequence, and does not surface a verification result or the
-remote Noise extensions. TLS has no PICR BP-T or BP-C profile either.
-Therefore this wrapper always uses `Session::unbound`. The
+remote Noise extensions. TLS carries no PICR offers either, and the
+negotiation check compares protocol ids, not offers. Therefore this wrapper
+always uses `Session::unbound`. The
 `bp_t_noise` module described above implements the experimental byte codec
 and verifier, but the stock rust-libp2p API never supplies the
 authenticated bytes at the required point, so the wrapper cannot use them
@@ -244,8 +299,9 @@ Consequences:
   `binding_expected` remains false and `BindingLost` cannot occur.
 - An attacker who would strip only the binding extension is
   indistinguishable from the current honest network.
-- First contact is unprotected by construction. A static pin or a
-  nonzero global floor is the only prevention before history exists.
+- The learned floor cannot protect first contact. Before history exists,
+  only a static pin, a nonzero global floor or the
+  [negotiation check](#experimental-negotiation-check) prevents a downgrade.
 - The useful protection today is the learned floor: once a peer has run
   a suite at PQ level 1 or above, a later unbound session below that
   level produces `SuiteWeakened`, and can be refused.
@@ -352,6 +408,14 @@ Test coverage:
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
+| `negotiation::tests::*` | The message code, the check, one side of the exchange and the stream that hides it, against `../../tests/vectors/bp_c_libp2p.json` | The channel is a recorded byte stream, read in pieces of 1, 7 and 4096 bytes |
+| `first_contact_attack_succeeds_without_the_check`, `first_contact_attack_is_refused_by_both_peers` | Two peers that have never met, and an attacker between them on loopback TCP that removes TLS from the plaintext negotiation. Without the check they connect with Noise and exchange data over yamux. With it both refuse and give the reason | Nothing |
+| `honest_peers_are_verified`, `different_honest_lists_are_verified` | Undisturbed connections with TLS or Noise, and data over yamux, with `Version::V1` and `V1Lazy` where noted in the test | Nothing |
+| `stock_peers_still_connect`, `required_check_refuses_stock_peers` | A checked peer and an unmodified libp2p-tls or libp2p-noise peer, in both directions | Nothing |
+| `learned_floor_still_refuses_a_peer_without_tls` | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
+| `broken_peers_are_refused_and_disconnected`, `stalled_peers_end_with_the_transport_timeout`, `a_lost_connection_is_not_a_refusal` | A real Noise handshake over loopback TCP, then a peer that sends invalid data, stops or hangs up | Nothing |
+| `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in this README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
+| `unusable_protocol_lists_are_rejected` | Configuration errors | No network I/O |
 | `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default handles connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |

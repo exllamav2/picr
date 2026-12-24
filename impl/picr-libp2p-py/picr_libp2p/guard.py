@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Callable, Dict, Mapping, Optional, Tuple
+from typing import Callable, Dict, Literal, Mapping, Optional, Tuple
 
 import picr
 from picr._validation import require_bool, require_u64
@@ -102,6 +102,10 @@ class GuardStats:
     whether they were accepted or refused; such a session never touches the
     learned record. Stats are not audit events and are never dropped;
     counting never changes a verdict.
+
+    The negotiation fields count the results of the experimental
+    negotiation check of spec/bp-c-libp2p.md. A refused connection never
+    reaches the pin store, so it is not in refused.
     """
 
     accepted: int = 0
@@ -114,6 +118,9 @@ class GuardStats:
     post_expiry_below_prior: int = 0
     post_expiry_binding_lost: int = 0
     transport_unobserved: int = 0
+    negotiation_verified: int = 0
+    negotiation_absent: int = 0
+    negotiation_refused: int = 0
 
 
 def _monotonic_wall_clock() -> Callable[[], int]:
@@ -454,6 +461,13 @@ class DowngradeGuard:
                 for field, count in increments.items()
             },
         )
+
+    def _count_negotiation(
+        self, result: Literal["verified", "absent", "refused"]
+    ) -> None:
+        """Count one result of the negotiation check."""
+        with self._lock:
+            self._apply_stats_increments({f"negotiation_{result}": 1}, 1)
 
     def _record_stats(self, outcome: Outcome[str]) -> None:
         self._apply_stats_increments(self._stats_increments(outcome), 1)

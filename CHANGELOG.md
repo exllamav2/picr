@@ -106,6 +106,29 @@
   session is still accepted or refused as before. It also rejects a local
   offer that contains a suite its registry does not know.
 
+### Experimental negotiation check
+
+- Added `spec/bp-c-libp2p.md`, a check of the choice between TLS and Noise.
+  An attacker can remove TLS from the plaintext multistream-select
+  negotiation, and the pin store notices that only after an earlier hybrid
+  session. Two peers that both run the check send each other their lists of
+  security protocols inside the secured channel. If the lists select another
+  protocol than the one that ran, both close the connection, also on first
+  contact.
+- All four libp2p guards have the check and leave it off by default: Go
+  `Security`, Rust `security_config` and `CheckedSecurity`, JavaScript
+  `checkedEncrypters`, and Python `install(..., negotiation_check=True)`.
+  Peers that do not run it still connect, and an option refuses them. The
+  guard statistics count verified, absent and refused checks.
+- `tests/vectors/bp_c_libp2p.json` holds shared cases for all four guards.
+  `tools/test_negotiation_check.py` runs them against a separate model of the
+  specification.
+- `tools/interop/run.sh` runs the check between every two implementations,
+  with and without an attacker. py-libp2p takes part in CI. `tools/mitm` has
+  the new case `first-contact-checked` and 70 cases in total.
+- `tools/interop/round_trips.py` measures the cost. A new connection is ready
+  up to two round trips later, depending on the two implementations.
+
 ### Tests and documentation
 
 - Seeded checks compare offers, snapshots and every pin-store transition

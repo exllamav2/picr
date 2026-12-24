@@ -7,6 +7,12 @@ any application data) it feeds the negotiated protocol and the
 authenticated remote peer into the guard, and closes the connection
 with DowngradeRefused when the pin store verdicts Refuse.
 
+The EXPERIMENTAL negotiation check of spec/bp-c-libp2p.md is off by
+default. When it is on, it runs between the security upgrade and the
+pin store: both peers compare their security protocol lists inside the
+secured channel (picr_libp2p.negotiation), and a connection whose
+negotiation was changed is closed with NegotiationError.
+
 What the secure connection reports, and where it comes from:
 
 - ``negotiated_security_protocol``: str, set by
@@ -67,6 +73,14 @@ from picr._validation import require_bool
 
 from ._cleanup import close_best_effort
 from .guard import DowngradeGuard
+from .negotiation import (
+    NegotiationError,
+    NegotiationErrorKind,
+    NegotiationRole,
+    NegotiationSession,
+    encode_message,
+    run_negotiation,
+)
 from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
 
@@ -148,6 +162,21 @@ class GuardedUpgrader:
     authenticating-protocol set returns the existing wrapper, so one
     handshake is observed once. Re-wrapping for a different guard or a
     different authenticating set raises ValueError.
+
+    negotiation_check (default False) switches on the EXPERIMENTAL
+    negotiation check of spec/bp-c-libp2p.md. Two peers that run it
+    refuse a connection when someone on the path changed their choice
+    between TLS and Noise, also on first contact. The refusal is a
+    NegotiationError. Peers that do not run the check are accepted as
+    before and counted in GuardStats.negotiation_absent;
+    require_negotiation_check switches the check on and refuses them.
+    Wrapping again keeps the strictest setting.
+
+    Every security protocol of the host must be /tls/1.0.0 without
+    AutoTLS or in the authenticating set. An attacker could steer both
+    peers to any other one and then forge the lists. ValueError reports
+    a list that the check cannot use. The default list of new_host() is
+    one, because it contains /plaintext/2.0.0.
     """
 
     def __new__(
@@ -156,6 +185,8 @@ class GuardedUpgrader:
         guard: DowngradeGuard,
         *,
         authenticating: Optional[frozenset[str]] = None,
+        negotiation_check: bool = False,
+        require_negotiation_check: bool = False,
     ) -> "GuardedUpgrader":
         if isinstance(upgrader, GuardedUpgrader):
             if upgrader.guard is not guard:
@@ -181,17 +212,23 @@ class GuardedUpgrader:
         guard: DowngradeGuard,
         *,
         authenticating: Optional[frozenset[str]] = None,
+        negotiation_check: bool = False,
+        require_negotiation_check: bool = False,
     ) -> None:
-        if self.__dict__.get("_picr_initialized", False):
-            return
-        self._upgrader = upgrader
-        self.guard = guard
-        self._authenticating = (
-            AUTHENTICATING_PROTOCOLS
-            if authenticating is None
-            else frozenset(authenticating)
+        if not self.__dict__.get("_picr_initialized", False):
+            self._upgrader = upgrader
+            self.guard = guard
+            self._authenticating = (
+                AUTHENTICATING_PROTOCOLS
+                if authenticating is None
+                else frozenset(authenticating)
+            )
+            self._negotiation_check = False
+            self._require_negotiation_check = False
+            self._picr_initialized = True
+        self._tighten_negotiation_check(
+            negotiation_check, require_negotiation_check
         )
-        self._picr_initialized = True
 
     def __getattr__(self, name: str) -> Any:
         # Swarm and callers may reach for other TransportUpgrader
@@ -202,8 +239,9 @@ class GuardedUpgrader:
     async def upgrade_security(
         self, raw_conn: Any, is_initiator: bool, peer_id: Any = None
     ) -> Any:
-        """upgrade_security plus one pin-store observation, before the
-        muxer upgrade."""
+        """upgrade_security plus the negotiation check, if it is on, and
+        one pin-store observation, before the muxer upgrade."""
+        own = self._checked_protocols() if self._negotiation_check else None
         if is_initiator:
             secure_conn = await self._upgrader.upgrade_security(
                 raw_conn, True, peer_id
@@ -211,6 +249,10 @@ class GuardedUpgrader:
         else:
             secure_conn = await self._upgrader.upgrade_security(raw_conn, False)
         try:
+            if own is not None:
+                await self._negotiate(
+                    secure_conn, "dialer" if is_initiator else "listener", own
+                )
             self._observe(secure_conn)
         except BaseException:
             await close_best_effort(secure_conn)
@@ -219,6 +261,80 @@ class GuardedUpgrader:
 
     async def upgrade_connection(self, conn: Any, peer_id: Any) -> Any:
         return await self._upgrader.upgrade_connection(conn, peer_id)
+
+    def _tighten_negotiation_check(self, check: bool, required: bool) -> None:
+        """Apply the settings of one more call. The strictest one stays."""
+        require_bool("negotiation_check", check)
+        require_bool("require_negotiation_check", required)
+        if check or required:
+            self._checked_protocols()
+            self._negotiation_check = True
+        if required:
+            self._require_negotiation_check = True
+
+    def _checked_protocols(self) -> Tuple[str, ...]:
+        """The security protocols of this host, in the order that
+        multistream-select uses. Raises ValueError when the negotiation
+        check cannot use them (spec sections 2 and 6)."""
+        transports = self._upgrader.security_multistream.transports
+        own = tuple(transports)
+        try:
+            # The message of a listener is the longer one.
+            encode_message("listener", own)
+            for protocol, transport in transports.items():
+                if (
+                    protocol != "/tls/1.0.0"
+                    and protocol not in self._authenticating
+                ):
+                    raise ValueError(
+                        f"{protocol} is not known to authenticate the peer"
+                    )
+                # The certificate proves the peer ID, but AutoTLS also
+                # accepts sessions without it (_tls_peer_authenticated).
+                if getattr(transport, "enable_autotls", False):
+                    raise ValueError(
+                        f"{protocol} with AutoTLS does not always "
+                        "authenticate the peer"
+                    )
+                muxers = getattr(transport, "get_preferred_muxers", None)
+                if muxers is not None and muxers():
+                    raise ValueError(
+                        f"{protocol} offers muxers inside the handshake"
+                    )
+        except ValueError as error:
+            raise ValueError(f"picr negotiation check: {error}") from error
+        return own
+
+    async def _negotiate(
+        self, secure_conn: Any, role: NegotiationRole, own: Tuple[str, ...]
+    ) -> None:
+        """Run the negotiation check on a session that was just secured."""
+        # Imported here, because this module must load without py-libp2p.
+        import trio
+
+        session = NegotiationSession(
+            peer_id=str(secure_conn.get_remote_peer()),
+            role=role,
+            own=own,
+            ran=secure_conn.negotiated_security_protocol,
+        )
+        try:
+            with trio.fail_after(
+                self._upgrader.muxer_multistream.negotiate_timeout
+            ):
+                verified = await run_negotiation(secure_conn, session)
+            if not verified and self._require_negotiation_check:
+                raise NegotiationError(NegotiationErrorKind.Absent, session)
+        except NegotiationError:
+            self.guard._count_negotiation("refused")
+            raise
+        except Exception as error:
+            # Not a refusal: the connection was lost or the peer stalled.
+            raise ConnectionError(
+                f"picr negotiation check with {session.peer_id}: "
+                f"{str(error) or type(error).__name__}"
+            ) from error
+        self.guard._count_negotiation("verified" if verified else "absent")
 
     def _observe(self, secure_conn: Any) -> Outcome[str]:
         protocol_id = getattr(secure_conn, "negotiated_security_protocol", None)
@@ -480,6 +596,8 @@ def install(
     guard: DowngradeGuard,
     *,
     require_group_capture: bool = False,
+    negotiation_check: bool = False,
+    require_negotiation_check: bool = False,
 ) -> GuardedUpgrader:
     """Wrap the upgrader on a libp2p Swarm (host.get_network()).
 
@@ -497,10 +615,16 @@ def install(
     rule 8 allows; the capture-installed-but-no-group case is logged as a
     warning.
 
+    negotiation_check and require_negotiation_check (default False) switch
+    on the EXPERIMENTAL negotiation check, see GuardedUpgrader. A security
+    list that it cannot use raises ValueError before the network is
+    changed. QUIC connections do not make this choice, so the check does
+    not run there.
+
     A repeat install() on the same network with the same guard keeps the
-    strictest setting: require_group_capture is the OR of all calls. A
-    repeat install() with a different guard raises ValueError before the
-    network is changed, since the QUIC hook can only enforce one guard.
+    strictest setting: each option is the OR of all calls. A repeat
+    install() with a different guard raises ValueError before the network
+    is changed, since the QUIC hook can only enforce one guard.
     """
     require_bool("require_group_capture", require_group_capture)
     from libp2p.network.swarm import Swarm
@@ -518,8 +642,16 @@ def install(
                 "DowngradeGuard; a repeat install() must pass the same guard"
             )
         wrapped = existing_upgrader
+        wrapped._tighten_negotiation_check(
+            negotiation_check, require_negotiation_check
+        )
     else:
-        wrapped = GuardedUpgrader(network.upgrader, guard)
+        wrapped = GuardedUpgrader(
+            network.upgrader,
+            guard,
+            negotiation_check=negotiation_check,
+            require_negotiation_check=require_negotiation_check,
+        )
         network.upgrader = wrapped
     wrapped.quic_transports = install_quic_add_conn_hook(
         network,

@@ -504,7 +504,9 @@ Two port details to keep in mind:
 - `set_static_pin(peer, level)` applies from first contact with an
   authenticated peer. It never expires, survives `reset` and always
   refuses a violation. This is the answer for peers that matter before any
-  history exists; first contact is otherwise unprotected (spec §9).
+  history exists; first contact is otherwise unprotected (spec §9). For the
+  choice between TLS and Noise, the experimental negotiation check of
+  [section 6](#6-per-stack-notes) is another one.
 - `max_age` and `capacity`: pins expire lazily after `max_age`
   unrefreshed; a longer value protects longer and also keeps lockout
   risk longer. Identities are cheap, so an attacker can fill the
@@ -593,11 +595,12 @@ Then run the conformance vectors in `tests/vectors/`
 normative text). Run `cargo test -p picr-core` in `impl/` for the Rust
 reference, and `go test ./...` in `impl/picr-go` runs the same vector
 files against the Go port. Guard implementations also check
-`tests/vectors/guard_mapping.json`. Go and Rust also check the experimental BP-T codec against
-`tests/vectors/bp_t_noise.json`. Run `tools/difftest.sh` for Rust traces
-replayed in Python, Go and TypeScript. A new port needs its own replayer. `docs/testing.md` summarizes
-the invariants behind the adversarial, fuzz, mutation, and guard-edge
-coverage.
+`tests/vectors/guard_mapping.json`. Go and Rust also check the experimental
+BP-T codec against `tests/vectors/bp_t_noise.json`, and all four guards run
+the negotiation check cases of `tests/vectors/bp_c_libp2p.json`. Run
+`tools/difftest.sh` for Rust traces replayed in Python, Go and TypeScript. A
+new port needs its own replayer. `docs/testing.md` summarizes the invariants
+behind the adversarial, fuzz, mutation, and guard-edge coverage.
 
 ## 6. Per-stack notes
 
@@ -619,6 +622,21 @@ can verify offers within Noise. It cannot bind a choice between Noise
 and TLS. A verified classical Noise session can therefore pass below a
 learned TLS level. Use a static pin or global floor if that must fail.
 The Rust codec alone supplies no handshake hook.
+
+The experimental [negotiation check](../spec/bp-c-libp2p.md) covers the
+choice between Noise and TLS between two peers that both run it. All four
+guards have it, and the [adoption guide](ADOPTION.md#negotiation-check-experimental)
+shows how to turn it on. An adapter of your own has to follow these rules:
+
+- Run it in the secured channel, after the handshake has authenticated the
+  peer and before the muxer starts. Give the session to the pin store only
+  when the check has not refused it.
+- Send the same list that the plaintext negotiation uses, in the same order.
+  Every protocol in it has to authenticate the peer. Run the check whichever
+  protocol was selected.
+- Do not offer muxers inside the security handshake.
+- Count peers that do not run the check. Report them as absent, not as
+  verified.
 
 For the timing of refusal see the
 [threat model](threat-model.md#what-refusal-means). The

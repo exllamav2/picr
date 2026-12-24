@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -7,6 +8,7 @@ use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use either::Either;
 use libp2p::core::UpgradeInfo;
 use libp2p::core::transport::TransportError;
 use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
@@ -16,7 +18,10 @@ use libp2p::multiaddr::Protocol;
 use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
-use picr_libp2p::{PicrError, PicrHandle, SessionEvidence, noise_config, tls_config};
+use picr_libp2p::{
+    CheckedSecurity, NegotiationError, PicrError, PicrHandle, SecurityPair, SessionEvidence,
+    noise_config, tls_config,
+};
 
 type InteropSwarm = Swarm<dummy::Behaviour>;
 
@@ -29,6 +34,7 @@ struct Args {
     registered_file: Option<String>,
     on_weakened: String,
     static_pin_level: u8,
+    negotiation_check: bool,
     timeout_secs: u64,
 }
 
@@ -246,7 +252,12 @@ async fn run() -> Result<(), RunFailure> {
     }
 
     let security_protocols = SecurityProtocols::new();
-    let mut swarm = build_swarm(
+    let build = if args.negotiation_check {
+        checked_swarm
+    } else {
+        build_swarm
+    };
+    let mut swarm = build(
         &args.mode,
         keypair,
         handle.clone(),
@@ -270,6 +281,9 @@ async fn run() -> Result<(), RunFailure> {
             && let Some(path) = args.registered_file.as_deref()
         {
             write_registered_file(path, &outcome)?;
+            tokio::time::timeout(timeout, wait_for_marker(path, false))
+                .await
+                .map_err(|_| "listener timed out waiting for the dialer".to_owned())?;
         }
         outcome
     } else {
@@ -277,14 +291,21 @@ async fn run() -> Result<(), RunFailure> {
             .dial
             .as_deref()
             .ok_or_else(|| "dialer requires --dial".to_owned())?;
-        dial_outcome(
+        let outcome = dial_outcome(
             &mut swarm,
             timeout,
             dial,
             &security_protocols,
             args.registered_file.as_deref(),
         )
-        .await?
+        .await?;
+        if outcome.connected
+            && let Some(path) = args.registered_file.as_deref()
+        {
+            fs::remove_file(path)
+                .map_err(|error| format!("remove registration marker {path}: {error}"))?;
+        }
+        outcome
     };
     print_outcome(&handle, &args, &local_peer, &outcome)?;
     if outcome.refused {
@@ -302,6 +323,7 @@ fn parse_args() -> Result<Args, String> {
     let mut registered_file = None;
     let mut on_weakened = "refuse".to_owned();
     let mut static_pin_level = 0_u8;
+    let mut negotiation_check = false;
     let mut timeout_secs = 12_u64;
 
     let mut arguments = env::args().skip(1);
@@ -322,6 +344,7 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| format!("--static-pin-level must be a level, got {value:?}"))?;
             }
+            "--negotiation-check" => negotiation_check = true,
             "--timeout" => {
                 let value = next_value("--timeout", &mut arguments)?;
                 timeout_secs = value
@@ -330,7 +353,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--static-pin-level level] [--timeout seconds]"
+                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--static-pin-level level] [--negotiation-check] [--timeout seconds]"
                         .to_owned(),
                 );
             }
@@ -376,6 +399,7 @@ fn parse_args() -> Result<Args, String> {
         registered_file,
         on_weakened,
         static_pin_level,
+        negotiation_check,
         timeout_secs,
     })
 }
@@ -642,6 +666,41 @@ fn noise_swarm(
         .build())
 }
 
+/// Like `build_swarm`, with the experimental negotiation check.
+fn checked_swarm(
+    mode: &str,
+    keypair: identity::Keypair,
+    handle: PicrHandle,
+    protocols: SecurityProtocols,
+) -> Result<InteropSwarm, String> {
+    let tls = tls::Config::new(&keypair).map_err(|error| format!("tls config: {error}"))?;
+    let noise = noise::Config::new(&keypair).map_err(|error| format!("noise config: {error}"))?;
+    // Every mode has another type.
+    macro_rules! swarm {
+        ($security:expr) => {{
+            let checked = CheckedSecurity::new($security, handle.clone())
+                .map_err(|error| error.to_string())?;
+            let recording = RecordingSecurity::new(checked, protocols, handle);
+            let Ok(builder) = SwarmBuilder::with_existing_identity(keypair)
+                .with_tokio()
+                .with_tcp(
+                    tcp::Config::default(),
+                    |_: &identity::Keypair| Ok::<_, Infallible>(recording),
+                    yamux::Config::default,
+                );
+            builder
+                .with_behaviour(|_| dummy::Behaviour)
+                .expect("dummy behaviour")
+                .build()
+        }};
+    }
+    Ok(match mode {
+        "tls" => swarm!(tls),
+        "noise" => swarm!(noise),
+        _ => swarm!(SecurityPair::new(tls, noise)),
+    })
+}
+
 async fn listen_addr(swarm: &mut InteropSwarm, timeout: Duration) -> Result<Multiaddr, String> {
     let bind: Multiaddr = "/ip4/127.0.0.1/tcp/0"
         .parse()
@@ -681,7 +740,7 @@ async fn listener_outcome(
                     };
                 }
                 SwarmEvent::IncomingConnectionError { error, peer_id, .. } => {
-                    last_error = format!("{error} {error:?}");
+                    last_error = format!("{} {error:?}", error_text(&error));
                     let typed_refusal = picr_refusal_in_listen_error(&error);
                     let Some(peer) = peer_id.or_else(|| {
                         typed_refusal
@@ -726,6 +785,16 @@ async fn listener_outcome(
     })
 }
 
+/// An error followed by its causes. A `ListenError` does not print them.
+fn error_text(mut error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    while let Some(source) = error.source() {
+        text.push_str(&format!(": {source}"));
+        error = source;
+    }
+    text
+}
+
 fn write_registered_file(path: &str, outcome: &SessionOutcome) -> Result<(), String> {
     let peer = outcome
         .remote
@@ -735,11 +804,9 @@ fn write_registered_file(path: &str, outcome: &SessionOutcome) -> Result<(), Str
         .map_err(|error| format!("write listener registration marker {path}: {error}"))
 }
 
-async fn wait_for_registered_file(path: &str) {
-    loop {
-        if FsPath::new(path).exists() {
-            return;
-        }
+/// Wait until the registration marker exists, or until it is gone.
+async fn wait_for_marker(path: &str, exists: bool) {
+    while FsPath::new(path).exists() != exists {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -779,7 +846,7 @@ async fn dial_outcome(
                 SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == target => {
                     let recorded = protocols.get(&target);
                     if let Some(path) = registered_file {
-                        wait_for_registered_file(path).await;
+                        wait_for_marker(path, true).await;
                     } else {
                         wait_for_close(swarm, target).await;
                     }
@@ -875,6 +942,12 @@ fn find_picr_refusal(mut error: &(dyn Error + 'static)) -> Option<(PeerId, Strin
         if let Some(refusal) = picr_refusal::<tls::UpgradeError>(error) {
             return Some(refusal);
         }
+        if let Some(refusal) = picr_refusal::<Either<tls::UpgradeError, noise::Error>>(error) {
+            return Some(refusal);
+        }
+        if let Some(refusal) = error.downcast_ref::<NegotiationError>() {
+            return Some((refusal.peer, refusal.ran.clone()));
+        }
         error = error.source()?;
     }
 }
@@ -925,8 +998,13 @@ fn print_outcome(
         .as_deref()
         .map(|text| format!(",\"error\":{}", quote(text)))
         .unwrap_or_default();
+    let stats = handle.stats();
+    let negotiation = format!(
+        "{{\"verified\":{},\"absent\":{},\"refused\":{}}}",
+        stats.negotiation_verified, stats.negotiation_absent, stats.negotiation_refused
+    );
     print_json_line(format!(
-        "{{\"type\":\"summary\",\"implementation\":\"rust\",\"role\":{},\"mode\":{},\"peer\":{},\"remote_peer\":{},\"connected\":{},\"refused\":{},\"security\":{},\"observed_suite\":{},\"observed_suite_hex\":{},\"pin\":{}{}}}",
+        "{{\"type\":\"summary\",\"implementation\":\"rust\",\"role\":{},\"mode\":{},\"peer\":{},\"remote_peer\":{},\"connected\":{},\"refused\":{},\"security\":{},\"observed_suite\":{},\"observed_suite_hex\":{},\"pin\":{},\"negotiation\":{}{}}}",
         quote(&args.role),
         quote(&args.mode),
         quote(&local_peer.to_string()),
@@ -937,6 +1015,7 @@ fn print_outcome(
         number_or_null_u16(observed_suite),
         hex_or_null(observed_suite),
         pin_json,
+        negotiation,
         error
     ));
     export_pins(args.pins_file.as_deref(), handle)

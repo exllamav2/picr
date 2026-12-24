@@ -50,12 +50,22 @@ const (
 	// spec/bp-t-noise.md section 6: visible, unbound, and distinct from a
 	// learned-pin BindingLost finding.
 	TransportAuditBindingAbsent TransportAuditKind = iota + 1
+	// TransportAuditNegotiationAbsent means that the peer does not run the
+	// negotiation check of spec/bp-c-libp2p.md.
+	TransportAuditNegotiationAbsent
+	// TransportAuditNegotiationRefused means that the negotiation check
+	// refused the connection. TransportAuditEvent.Negotiation has the reason.
+	TransportAuditNegotiationRefused
 )
 
 func (k TransportAuditKind) String() string {
 	switch k {
 	case TransportAuditBindingAbsent:
 		return "BindingAbsent"
+	case TransportAuditNegotiationAbsent:
+		return "NegotiationAbsent"
+	case TransportAuditNegotiationRefused:
+		return "NegotiationRefused"
 	default:
 		return fmt.Sprintf("TransportAuditKind(%d)", uint8(k))
 	}
@@ -63,7 +73,8 @@ func (k TransportAuditKind) String() string {
 
 // TransportAuditEvent is transport evidence outside the pin store's audit
 // vocabulary. Suite is owned by the event; mutating it does not rewrite the
-// guard or any other delivered event.
+// guard or any other delivered event. Events of the negotiation check have no
+// Suite.
 type TransportAuditEvent struct {
 	Peer            peer.ID
 	Protocol        protocol.ID
@@ -71,6 +82,8 @@ type TransportAuditEvent struct {
 	Suite           *picr.SuiteID
 	BindingVerified bool
 	Kind            TransportAuditKind
+	// Negotiation is set only for TransportAuditNegotiationRefused.
+	Negotiation *NegotiationError
 }
 
 // GuardStats counts session verdicts and findings seen by a guard. Accepted
@@ -78,6 +91,12 @@ type TransportAuditEvent struct {
 // one session can increase several fields. TransportUnobserved counts
 // sessions whose transport could not report a suite, whether they were
 // accepted or refused; such a session never touches the learned record.
+//
+// The Negotiation fields count the results of the negotiation check of
+// spec/bp-c-libp2p.md. A refused check is not in Refused, because the pin store
+// never sees that session. An exchange that ends with a connection error is not
+// counted.
+//
 // Stats are not audit events and are never dropped.
 type GuardStats struct {
 	Accepted              uint64
@@ -90,6 +109,9 @@ type GuardStats struct {
 	PostExpiryBelowPrior  uint64
 	PostExpiryBindingLost uint64
 	TransportUnobserved   uint64
+	NegotiationVerified   uint64
+	NegotiationAbsent     uint64
+	NegotiationRefused    uint64
 }
 
 // Guard is shared access to the pin store used by every wrapped security
@@ -328,7 +350,8 @@ func (g *Guard) DroppedEvents() uint64 {
 // TransportEvents returns the bounded transport-level audit channel.
 // BP-T Noise uses it for the named BindingAbsent state, which is not a
 // learned-pin BindingLost finding and therefore cannot be represented by
-// the pin store event vocabulary.
+// the pin store event vocabulary. The negotiation check uses it for peers
+// that do not run the check and for connections that it refused.
 func (g *Guard) TransportEvents() <-chan TransportAuditEvent {
 	return g.transportEvents
 }
@@ -448,6 +471,33 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *pi
 	g.stats.record(outcome)
 	g.enqueueLocked(outcome.Events)
 	return outcome
+}
+
+// recordNegotiation counts one result of the negotiation check and reports it
+// on the transport audit channel. Errors other than NegotiationError are
+// connection failures, which are neither.
+func (g *Guard) recordNegotiation(peerID peer.ID, protocolID protocol.ID, verified bool, err error) {
+	var refused *NegotiationError
+	if err != nil && !errors.As(err, &refused) {
+		return
+	}
+	event := TransportAuditEvent{Peer: peerID, Protocol: protocolID}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case refused != nil:
+		g.stats.NegotiationRefused++
+		reason := *refused
+		event.Kind, event.Negotiation = TransportAuditNegotiationRefused, &reason
+	case verified:
+		g.stats.NegotiationVerified++
+		return
+	default:
+		g.stats.NegotiationAbsent++
+		event.Kind = TransportAuditNegotiationAbsent
+	}
+	event.Time = g.now()
+	g.enqueueTransportAuditLocked(event)
 }
 
 func suitePointer(suite picr.SuiteID, known bool) *picr.SuiteID {

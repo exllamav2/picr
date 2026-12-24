@@ -365,6 +365,55 @@ Interop limits:
   vectors. The stock rust-libp2p transport has no hook to carry or
   verify the field at the required time.
 
+## Experimental negotiation check
+
+go-libp2p peers choose between TLS and Noise in plaintext. An attacker who
+is present on the first connection can remove TLS, and the learned floor has
+no history to compare with. The EXPERIMENTAL negotiation check of
+[spec/bp-c-libp2p.md](../../spec/bp-c-libp2p.md) closes this gap between two
+peers that both run it. After the security handshake, each peer sends the
+protocols it was willing to use through the secured channel. If the lists
+select another protocol than the one that ran, both close the connection
+before the muxer starts.
+
+`Security` replaces the two `libp2p.Security` options of the example above:
+
+```go
+h, err := libp2p.New(
+	libp2p.Identity(key),
+	libp2p.Transport(tcp.NewTCPTransport),
+	libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
+	// TLS and then Noise, both wrapped by guard, with the check.
+	picrlibp2p.Security(guard),
+)
+```
+
+- **A refusal is a `NegotiationError`.** `errors.Is(err, ErrNegotiation)`
+  finds it in a dial error. Its text names the protocol that both peers
+  support and the one that ran. go-libp2p does not report inbound failures to
+  the application, so a listener finds them in `guard.TransportEvents()` as
+  `TransportAuditNegotiationRefused`.
+- **Peers without the check still connect.** They are counted in
+  `GuardStats.NegotiationAbsent` and reported as
+  `TransportAuditNegotiationAbsent`. An attacker cannot fake this state,
+  because the answer comes through the secured channel. Against such a peer,
+  first contact stays unprotected. `RequireNegotiationCheck()` refuses these
+  peers instead. Use it when every peer of the host runs the check.
+- **The learned floor works as before.** The check adds no evidence to the
+  pin store and lifts no pin. A peer that drops TLS on purpose passes the
+  check and is still refused below its pin.
+- **`Security` must be the only security option.** The check needs the
+  complete list, so the host does not start when another option adds a
+  protocol. `WithSecurityProtocols` sets another list or order. Put
+  post-quantum protocols first, because the dialer's order decides.
+- **The muxer is negotiated after the check.** go-libp2p normally selects it
+  inside the security handshake when the other peer supports that. A
+  connection takes one more round trip for that, and a dialer takes another
+  one for the check. [`tools/interop`](../../tools/interop/README.md#cost) has
+  measurements.
+- It covers TCP, WebSocket and relayed connections. QUIC, WebTransport and
+  WebRTC do not choose their security protocol this way.
+
 ## What it cannot see or do
 
 These are protocol and upstream API limits, not implementation choices
@@ -373,10 +422,11 @@ that can be patched around in this module.
 ### Stock constructors have no binding
 
 Current go-libp2p Noise does not carry a PICR offer in
-`NoiseHandshakePayload`, and neither TCP TLS nor QUIC TLS has a PICR BP-T
-or BP-C profile. The default `NoiseConstructor`, `TLSConstructor` and the
-QUIC gater never run `Verify`, so they always report `BindingVerified` as
-false. The experimental BP-T Noise profile does run it (see
+`NoiseHandshakePayload`, and neither TCP TLS nor QUIC TLS carries PICR
+offers. The negotiation check compares protocol ids, not offers. The default
+`NoiseConstructor`, `TLSConstructor` and the QUIC gater never run `Verify`,
+so they always report `BindingVerified` as false. The experimental BP-T Noise
+profile does run it (see
 [Experimental BP-T Noise profile](#experimental-bp-t-noise-profile)), but
 only between peers that both run it.
 
@@ -388,8 +438,9 @@ Consequences for the default constructors and the gater:
   occur.
 - An attacker who strips only a future binding extension is
   indistinguishable from the current honest network.
-- The learned floor cannot protect first contact. A static pin or a
-  nonzero global floor is the only prevention before history exists.
+- The learned floor cannot protect first contact. Before history exists,
+  only a static pin, a nonzero global floor or the
+  [negotiation check](#experimental-negotiation-check) prevents a downgrade.
 - The useful protection today is the learned floor: once a peer has run
   a suite at PQ level 1 or above, a later unbound session below that
   level produces `SuiteWeakened` and can be refused.
@@ -436,7 +487,9 @@ negotiation. The experimental BP-T Noise profile (`BindNoiseConstructor`)
 does install its own handler, so it composes the muxer handling. It sends
 the same muxer list and sets the negotiated muxer in `ConnState()`, which
 keeps early muxer negotiation. Note 014 explains that replacing the handler
-without this composition silently loses early muxer negotiation.
+without this composition silently loses early muxer negotiation. Transports
+installed by `Security` have it turned off, because the negotiation check
+runs before the muxer is chosen.
 
 ### The integration sees only the outcome
 
@@ -445,7 +498,9 @@ during multistream negotiation. It sees the protocol that won. The QUIC
 gater likewise sees the TLS group that ran, not the groups that were
 offered. Neither piece can distinguish an attacker stripping a strong
 proposal from a peer that never supported it on first contact. The learned
-floor is what makes a later weaker outcome visible.
+floor is what makes a later weaker outcome visible. The
+[negotiation check](#experimental-negotiation-check) can tell the two apart,
+because it asks the peer inside the secured channel.
 
 ### TLS setting caveats
 
@@ -524,6 +579,13 @@ go test -race ./...
 | `TestRealTLSHybridPinsDialer` | Two real go-libp2p hosts over loopback TCP complete TLS and yamux through the wrapper, including ALPN early muxer negotiation | Nothing |
 | `TestRealTLSHybridPinMakesLaterPlainNoiseRefuse` | A real TLS session with wrapped TLS and Noise arms pins X25519MLKEM768 at level 3, then the same listener identity offering only Noise is refused by the dialer guard | Nothing. This is cross-transport evidence, not a claim that hybrid Noise exists |
 | `TestConcurrentTLSConnectionsShareGuard` | Many parallel real loopback TLS connections share one dialer guard under the race detector | Nothing |
+| `TestNegotiationMessageVectors`, `TestNegotiationMalformedVectors`, `TestNegotiationCheckVectors`, `TestNegotiationExchangeVectors` | The message code, the check and one side of the exchange, against `../../tests/vectors/bp_c_libp2p.json` | The channel is a recorded byte stream, read in pieces of 1, 7 and 4096 bytes |
+| `TestNegotiationCheckRefusesStripOnFirstContact` | Two real go-libp2p hosts that have never met, and an attacker between them on loopback TCP that removes TLS from the plaintext negotiation. Without the check they connect with Noise. With it both refuse and give the reason | Nothing |
+| `TestNegotiationCheckKeepsHonestConnections`, `TestNegotiationCheckConcurrentConnections`, `TestNegotiationCheckOverWebSocket`, `TestNegotiationCheckOverRelay`, `TestNegotiationCheckWithBindNoise` | Undisturbed connections between real hosts, with application data over yamux where noted in the test | Nothing |
+| `TestNegotiationCheckWithStockPeers`, `TestRequireNegotiationCheckRefusesStockPeers` | A checked host and a stock go-libp2p host, in both directions | Nothing |
+| `TestNegotiationCheckKeepsLearnedFloor` | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
+| `TestNegotiationCheckEndsStalledPeers`, `TestNegotiationCheckRefusesBrokenPeers` | A real Noise handshake, then a peer that stops or sends invalid data | The connection is an in-memory pipe |
+| `TestSecurityRejectsConfigurations`, `TestNegotiationCheckNeedsLateMuxer`, `TestReplayConnRefusesOtherFirstBytes`, `TestReplayConnKeepsTLSState`, `TestNegotiationErrorText` | Host configuration, and the parts that a real peer cannot trigger | Fake connections where noted |
 | `TestRealQUICHybridPinsDialer` | Two real go-libp2p hosts over loopback QUIC v1 are observed by both gaters, and the dialer pins level 3 | Nothing |
 | `TestRealQUICHybridPinMakesLaterClassicalQUICRefuse` | A real hybrid QUIC v1 handshake pins level 3, then a second real QUIC handshake made classical by the runtime `tlsmlkem=0` setting is refused and leaves the pin unchanged | Nothing |
 | `TestRealWebTransportHybridPinsDialer` | Two real go-libp2p hosts over loopback WebTransport are observed through the same gater path and pin level 3 | Nothing |

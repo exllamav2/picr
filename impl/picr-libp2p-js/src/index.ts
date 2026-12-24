@@ -1,3 +1,6 @@
 export * from "./guard.ts";
 export * from "./mapping.ts";
 export * from "./encrypter.ts";
+export { NegotiationError } from "./negotiation.ts";
+export type { NegotiationErrorKind } from "./negotiation.ts";
+export * from "./security.ts";

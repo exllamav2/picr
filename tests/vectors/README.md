@@ -133,6 +133,42 @@ against the standard registry. It has `name`, `role` (`"initiator"` or
 `nego.json`, `actual`, and `result`. `result` uses the same exact
 negotiation error schema as `nego.json`.
 
+## bp_c_libp2p.json
+
+Experimental oracle for the negotiation check in `spec/bp-c-libp2p.md`. It
+is not part of normative draft v0.2. All four guards run every case.
+`tools/test_negotiation_check.py` runs them against a separate model of the
+spec, together with every combination of short protocol lists, plaintext
+tampering and peers with or without the check.
+
+The top level has `version` and five arrays. Every case has a `name` and a
+`comment`. `hex` fields hold complete multistream-select frames, including
+the length prefix. A `role` is `"dialer"` or `"listener"`.
+
+- `messages`: a `role` and its `protocols` encode to exactly `hex`, and `hex`
+  decodes to the same list.
+- `malformed_messages`: `hex` is a valid frame that starts like a message of
+  this version. A peer that expects a message from `role` must refuse it.
+- `malformed_frames`: `hex` starts with a frame that must be refused before
+  its content is looked at.
+- `check`: the `dialer` list, the `listener` list and the protocol that `ran`.
+  `result` is `{"ok": "<protocol id>"}` or an error.
+- `exchanges`: one side of a complete exchange. `role`, `protocols` and `ran`
+  describe the local side. `receive` is everything that the other peer sends
+  during the exchange, and `send` is everything that the local side writes.
+  `result` is `"verified"`, `"absent"` or an error. The result must not
+  depend on how `receive` is split into reads.
+
+An absent result also has `replay`. It describes the muxer negotiation that
+follows (spec section 6.3). The local side writes `local_write`, and
+`channel_write` arrives in the channel. The other peer sends
+`channel_read`, and the local side reads `local_read`.
+
+Errors use `{"error": {"kind": "<kind>"}}`. The kinds are `Mismatch`, which
+also has `expected`, `NoCommonProtocol`, `Malformed` and `Unexpected`, with
+the meaning of spec section 5. `Closed` means that the connection ended
+inside the exchange. It is a connection error, not a refusal.
+
 ## nego.json
 
 Two arrays, `expected` (for `expected`) and `verify` (for `verify`).

@@ -46,6 +46,8 @@ Examples of issues that are security-relevant for this repository include:
 
 - `verify` accepting a session whose negotiated suite differs from what
   the authenticated offers imply;
+- two peers that both run the experimental negotiation check accepting a
+  connection whose security protocol does not follow from their two lists;
 - malformed offer input causing incorrect acceptance, panic, uncontrolled
   allocation, or inconsistent behavior across the Rust, Python, Go, and
   TypeScript ports;
@@ -66,7 +68,8 @@ Examples of issues that are security-relevant for this repository include:
 The following are important, but they are documented limitations rather
 than new vulnerabilities by themselves:
 
-- first-contact downgrade attacks;
+- first-contact downgrade attacks, unless both peers run the experimental
+  negotiation check;
 - honest peers that never supported stronger cryptography;
 - the absence of PICR offer carriage in current upstream libp2p stacks;
 - unguarded WebRTC/WebTransport/QUIC paths where the relevant guard

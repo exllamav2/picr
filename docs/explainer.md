@@ -160,11 +160,14 @@ This is early research, and the honest limits matter.
 - **First contact is unprotected.** An attacker present at every
   connection since the beginning is indistinguishable from a weak
   peer. This is the HSTS preload problem; static pins are the answer
-  for peers that matter.
+  for peers that matter. Two libp2p peers that both run the experimental
+  [negotiation check](../spec/bp-c-libp2p.md) also notice when someone
+  removed TLS from their very first negotiation.
 - **Offer carriage is experimental.** Stock libp2p sessions carry no
   PICR offer. Go's opt-in `BindNoiseConstructor` verifies offers inside
   Noise. Rust provides a compatible codec without a transport hook.
-  Neither binds the earlier choice between TLS and Noise.
+  Neither binds the earlier choice between TLS and Noise. The
+  negotiation check covers that choice without offers.
 - **No outside review yet.** The design went through several rounds
   of adversarial review (see note 011), but nothing independent has
   looked at it, there is no formal verification, and the design may

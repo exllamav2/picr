@@ -5,14 +5,36 @@ import { yamux } from "@libp2p/yamux";
 import type { Libp2p, PrivateKey } from "@libp2p/interface";
 import type { Multiaddr } from "@multiformats/multiaddr";
 import { createLibp2p } from "libp2p";
+import type { Libp2pOptions } from "libp2p";
 import type { AuditEvent } from "picr-js";
 
 import { Guard, guardedNoise, guardedTls } from "../src/index.ts";
+import type { GuardStats } from "../src/index.ts";
 
 export const CONNECT_TIMEOUT_MS = 10_000;
 export const OBSERVE_TIMEOUT_MS = 5_000;
 
 export type SecuritySetup = "tls" | "noise" | "tlsThenNoise";
+
+/** Counters that are zero except for `overrides`. */
+export function guardStats(overrides: Partial<GuardStats> = {}): GuardStats {
+  return {
+    accepted: 0,
+    refused: 0,
+    belowGlobalFloor: 0,
+    belowStaticPin: 0,
+    suiteWeakened: 0,
+    suiteUnknown: 0,
+    bindingLost: 0,
+    postExpiryBelowPrior: 0,
+    postExpiryBindingLost: 0,
+    transportUnobserved: 0,
+    negotiationVerified: 0,
+    negotiationAbsent: 0,
+    negotiationRefused: 0,
+    ...overrides,
+  };
+}
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -68,17 +90,21 @@ export async function makeNode(
   guard: Guard,
   security: SecuritySetup,
 ): Promise<Libp2p> {
+  return startNode(t, { privateKey, connectionEncrypters: connectionEncrypters(guard, security) });
+}
+
+/** Start a node with TCP on loopback and yamux. It stops at the end of the test. */
+export async function startNode(t: TestContext, options: Libp2pOptions): Promise<Libp2p> {
   const node = await createLibp2p({
-    privateKey,
     addresses: {
       listen: ["/ip4/127.0.0.1/tcp/0"],
     },
     transports: [tcp()],
     streamMuxers: [yamux()],
-    connectionEncrypters: connectionEncrypters(guard, security),
     connectionMonitor: {
       enabled: false,
     },
+    ...options,
   });
   t.after(async () => {
     try {

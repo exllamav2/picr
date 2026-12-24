@@ -10,6 +10,7 @@ use picr_core::{
 };
 
 use crate::SessionEvidence;
+use crate::negotiation::{Exchange, ExchangeError};
 
 /// How a negotiated libp2p security protocol maps to a PICR suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +103,11 @@ pub struct DialAdvice {
 /// suite, whether they were accepted or refused; such a session never touches
 /// the learned record. Stats are not audit events and are never dropped;
 /// counting never changes a verdict.
+///
+/// The `negotiation` fields count the results of the negotiation check of
+/// `spec/bp-c-libp2p.md`. A refused check is not in `refused`, because the pin
+/// store never sees that session. An exchange that ends with a connection
+/// error is not counted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GuardStats {
@@ -115,6 +121,9 @@ pub struct GuardStats {
     pub post_expiry_below_prior: u64,
     pub post_expiry_binding_lost: u64,
     pub transport_unobserved: u64,
+    pub negotiation_verified: u64,
+    pub negotiation_absent: u64,
+    pub negotiation_refused: u64,
 }
 
 impl GuardStats {
@@ -435,6 +444,19 @@ impl PicrHandle {
             shared.queue(event.clone());
         }
         outcome
+    }
+
+    /// Count one result of the negotiation check. A connection error is not a
+    /// result.
+    pub(crate) fn record_negotiation(&self, result: &Result<Exchange, ExchangeError>) {
+        let mut shared = lock(&self.shared);
+        let counter = match result {
+            Ok(Exchange::Verified) => &mut shared.stats.negotiation_verified,
+            Ok(Exchange::Absent { .. }) => &mut shared.stats.negotiation_absent,
+            Err(ExchangeError::Refused(_)) => &mut shared.stats.negotiation_refused,
+            Err(ExchangeError::Connection(_)) => return,
+        };
+        *counter = counter.saturating_add(1);
     }
 
     fn now(&self) -> Time {
