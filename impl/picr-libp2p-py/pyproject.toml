@@ -24,3 +24,6 @@ Repository = "https://github.com/exllamav2/picr"
 
 [tool.setuptools]
 packages = ["picr_libp2p"]
+
+[tool.setuptools.package-data]
+picr_libp2p = ["py.typed"]

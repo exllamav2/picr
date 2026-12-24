@@ -19,7 +19,7 @@ C = group.X25519
 H = group.X25519_MLKEM768
 AGE = 3
 OLD = 100
-EXAMPLE = 1500  # hypothetical, not allocated
+EXAMPLE = 1561  # allocated: 1025 + SHA-256("picr_offer")[:8] BE mod 1023
 
 
 def tag(number):
@@ -36,7 +36,7 @@ def transcript():
         # Just the published T1 shape with one-byte lengths and no siblings.
         row = vectors[name]
         raw = bytes.fromhex(row["payload_hex"])
-        assert raw[:5] == bytes([0x22, len(raw) - 2]) + tag(OLD) + bytes([len(raw) - 5])
+        assert raw[:5] == bytes([0x22, len(raw) - 2]) + tag(EXAMPLE) + bytes([len(raw) - 5])
         decoded = Offer.decode(raw[5:])
         assert decoded.encode() == raw[5:]
         return decoded
@@ -58,7 +58,7 @@ def fields():
     # Each item represents one occurrence, even across outer wrappers.
     # Length/framing validation is a prerequisite, model only multiplicity.
     assert 1024 < EXAMPLE <= 2047
-    assert tag(OLD).hex() == "a206" and tag(EXAMPLE).hex() == "e25d"
+    assert tag(OLD).hex() == "a206" and tag(EXAMPLE).hex() == "ca61"
     alphabet = tuple(product((OLD, EXAMPLE), ("valid", "invalid")))
 
     def classify(items, recognized):

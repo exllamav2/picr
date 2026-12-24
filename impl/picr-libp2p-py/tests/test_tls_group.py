@@ -10,9 +10,12 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 from picr_libp2p import DowngradeGuard, DowngradeRefused, GuardedUpgrader
 from picr_libp2p.tls_group import TLS_GROUP_NAME_TO_SUITE, negotiated_tls_group
+from peer_ids import pid
 
 try:
     import libp2p  # noqa: F401
@@ -96,7 +99,7 @@ class AdapterTlsGroupTest(unittest.TestCase):
 
     def observe(self, conn, protocol="/tls/1.0.0", **attributes):
         conn.negotiated_security_protocol = protocol
-        conn.get_remote_peer = lambda: "peer-tls"
+        conn.get_remote_peer = lambda: pid("peer-tls")
         conn.picr_identity_authenticated = True
         for name, value in attributes.items():
             setattr(conn, name, value)
@@ -104,7 +107,7 @@ class AdapterTlsGroupTest(unittest.TestCase):
 
     def test_measured_sessions_teach_and_enforce_the_floor(self) -> None:
         self.observe(reports("X25519MLKEM768"))
-        self.assertEqual(self.guard.pin("peer-tls", now=T0).level, 3)
+        self.assertEqual(self.guard.pin(pid("peer-tls"), now=T0).level, 3)
         for name in ("x25519", "frodo976aes", None):
             with self.subTest(name=name), self.assertRaises(DowngradeRefused):
                 self.observe(reports(name))
@@ -115,15 +118,15 @@ class AdapterTlsGroupTest(unittest.TestCase):
         self.observe(reports("X25519MLKEM768"))
         self.observe(session(SimpleNamespace()))
         self.assertEqual(self.guard.stats().transport_unobserved, 1)
-        self.assertEqual(self.guard.pin("peer-tls", now=T0).level, 3)
+        self.assertEqual(self.guard.pin(pid("peer-tls"), now=T0).level, 3)
 
     def test_an_explicit_group_wins(self) -> None:
         self.observe(reports("x25519"), picr_tls_group=X25519_MLKEM768)
-        self.assertEqual(self.guard.pin("peer-tls", now=T0).level, 3)
+        self.assertEqual(self.guard.pin(pid("peer-tls"), now=T0).level, 3)
 
     def test_other_protocols_do_not_ask_the_tls_library(self) -> None:
         self.observe(reports("X25519MLKEM768"), protocol="/noise")
-        self.assertIsNone(self.guard.pin("peer-tls", now=T0))
+        self.assertIsNone(self.guard.pin(pid("peer-tls"), now=T0))
 
 
 @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")

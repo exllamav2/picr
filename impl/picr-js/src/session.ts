@@ -1,4 +1,5 @@
-import { VerifiedBinding } from "./nego.ts";
+import { brands, isBranded } from "./brand.ts";
+import type { VerifiedBinding } from "./nego.ts";
 import type { SuiteId } from "./suite.ts";
 import { requireU16, requireU64 } from "./validation.ts";
 
@@ -17,10 +18,13 @@ const CREATE = Symbol("Session");
  * when it did not.
  */
 export class Session {
-  readonly #time: bigint;
-  readonly #suite: SuiteId | null;
-  readonly #bindingVerified: boolean;
-  readonly #unobservable: boolean;
+  readonly time: bigint;
+  /** The suite that ran, or `null` when the transport did not report one. */
+  readonly suite: SuiteId | null;
+  readonly bindingVerified: boolean;
+  readonly isUnobservable: boolean;
+  // Only the constructor adds this field, so it marks a real session.
+  readonly #session = true;
 
   private constructor(
     create: symbol,
@@ -33,11 +37,15 @@ export class Session {
       throw new TypeError("use Session.bound, Session.unbound or Session.unobservable");
     }
     requireU64("time", time);
-    this.#time = time;
-    this.#suite = suite;
-    this.#bindingVerified = bindingVerified;
-    this.#unobservable = unobservable;
+    this.time = time;
+    this.suite = suite;
+    this.bindingVerified = bindingVerified;
+    this.isUnobservable = unobservable;
     Object.freeze(this);
+  }
+
+  static {
+    brands.session = (value) => #session in value;
   }
 
   /**
@@ -45,7 +53,7 @@ export class Session {
    * the suite. It comes from `verifyBinding` or `verifyBindingAs`.
    */
   static bound(time: bigint, binding: VerifiedBinding): Session {
-    if (!(binding instanceof VerifiedBinding)) {
+    if (!isBranded(binding, brands.verifiedBinding)) {
       throw new TypeError("binding must come from verifyBinding or verifyBindingAs");
     }
     return new Session(CREATE, time, binding.suite, true, false);
@@ -71,22 +79,5 @@ export class Session {
    */
   static unobservable(time: bigint): Session {
     return new Session(CREATE, time, null, false, true);
-  }
-
-  get time(): bigint {
-    return this.#time;
-  }
-
-  /** The suite that ran, or `null` when the transport did not report one. */
-  get suite(): SuiteId | null {
-    return this.#suite;
-  }
-
-  get bindingVerified(): boolean {
-    return this.#bindingVerified;
-  }
-
-  get isUnobservable(): boolean {
-    return this.#unobservable;
   }
 }

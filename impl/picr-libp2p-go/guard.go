@@ -565,36 +565,51 @@ func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
 	}
 }
 
-func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
-	return g.observeBinding(conn, protocolID, false)
+// sessionAt is what a host knows about a session. The guard adds the time while
+// it holds its lock, so that sessions reach the store in the order of their
+// times.
+type sessionAt func(now picr.Time) picr.Session
+
+func boundSession(binding picr.VerifiedBinding) sessionAt {
+	return func(now picr.Time) picr.Session { return picr.SessionBound(now, binding) }
 }
 
-// observeBinding is observe for a session whose binding result the caller
-// has decided. bindingVerified must be true only when the offers were
-// verified with picr.Verify (bind.go). The plain transports pass false.
-func (g *Guard) observeBinding(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool) picr.Outcome[peer.ID] {
-	return g.observeBindingReport(conn, protocolID, bindingVerified, g.mapper(protocolID, conn))
-}
-
-func (g *Guard) observeBindingReport(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool, report SuiteReport) picr.Outcome[peer.ID] {
-	suite, measured := report.Measured()
-	absent := false
-	if reporter, ok := conn.(bindingAbsentReporter); ok {
-		absent = reporter.bindingOfferAbsent()
+// session is a sessionAt for the answer of a mapper.
+func (r SuiteReport) session(now picr.Time) picr.Session {
+	if r.Unobservable() {
+		return picr.SessionUnobservable(now)
 	}
-	return g.observeSession(conn.RemotePeer(), protocolID, suitePointer(suite, measured), report.Unobservable(), bindingVerified, absent)
+	return picr.SessionUnbound(now, suitePointer(r.Measured()))
+}
+
+// observe judges a connection that a wrapped security transport has secured.
+func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
+	var session sessionAt
+	bindingAbsent := false
+	if reporter, ok := conn.(bindingReporter); ok {
+		if binding := reporter.verifiedBinding(); binding != (picr.VerifiedBinding{}) {
+			return g.observeSession(conn.RemotePeer(), protocolID, boundSession(binding), false)
+		}
+		if suite, known := reporter.validatedSuite(); known {
+			session = SuiteRan(suite).session
+		}
+		bindingAbsent = reporter.bindingOfferAbsent()
+	}
+	if session == nil {
+		session = g.mapper(protocolID, conn).session
+	}
+	return g.observeSession(conn.RemotePeer(), protocolID, session, bindingAbsent)
 }
 
 // observeUpgraded judges a connection that no wrapped security transport has
 // judged. A direct QUIC or WebTransport connection reports its TLS group. No
 // other connection shows its key exchange here.
 func (g *Guard) observeUpgraded(conn network.Conn) picr.Outcome[peer.ID] {
+	var session sessionAt = picr.SessionUnobservable
 	if directQUICFamilyConn(conn) {
-		report := g.quicMapper(conn)
-		suite, measured := report.Measured()
-		return g.observeSession(conn.RemotePeer(), protocolName(conn), suitePointer(suite, measured), report.Unobservable(), false, false)
+		session = g.quicMapper(conn).session
 	}
-	return g.observeSession(conn.RemotePeer(), protocolName(conn), nil, true, false, false)
+	return g.observeSession(conn.RemotePeer(), protocolName(conn), session, false)
 }
 
 // protocolName is the security protocol of a connection for the log. QUIC,
@@ -611,8 +626,8 @@ func protocolName(conn network.Conn) protocol.ID {
 	}
 }
 
-func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
-	outcome := g.judgeSession(peerID, protocolID, suite, unobservable, bindingVerified, bindingAbsent)
+func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, at sessionAt, bindingAbsent bool) picr.Outcome[peer.ID] {
+	outcome := g.judgeSession(peerID, protocolID, at, bindingAbsent)
 	if outcome.Verdict == picr.VerdictRefuse {
 		reason, advice := describeRefusal(outcome.Events)
 		g.logRefusal(refusedSession, peerID, protocolID, reason, advice)
@@ -620,28 +635,22 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *pi
 	return outcome
 }
 
-func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
+func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, at sessionAt, bindingAbsent bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	session := picr.Session{
-		Time:                  g.now(),
-		IdentityAuthenticated: true,
-		Suite:                 suite,
-		Unobservable:          unobservable,
-		// Only the BP-T Noise profile sets this, after picr.Verify passes.
-		// The other transports carry no PICR offer, so they pass false.
-		BindingVerified: bindingVerified,
-	}
-	before, _ := g.store.Pin(peerID, session.Time)
+	now := g.now()
+	session := at(now)
+	before, _ := g.store.Pin(peerID, now)
+	// All these transports authenticate the peer. Transport asks for that.
 	outcome := g.store.Observe(peerID, session, g.registry)
-	g.noteOutcomeLocked(peerID, before, outcome, session.Time)
+	g.noteOutcomeLocked(peerID, before, outcome, now)
 	if bindingAbsent {
 		g.enqueueTransportAuditLocked(TransportAuditEvent{
 			Peer:            peerID,
 			Protocol:        protocolID,
-			Time:            session.Time,
-			Suite:           cloneSuiteID(session.Suite),
-			BindingVerified: session.BindingVerified,
+			Time:            now,
+			Suite:           suitePointer(session.Suite()),
+			BindingVerified: session.BindingVerified(),
 			Kind:            TransportAuditBindingAbsent,
 		})
 	}

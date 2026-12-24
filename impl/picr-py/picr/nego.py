@@ -15,9 +15,10 @@ attributes since the table is shared.
 from __future__ import annotations
 
 import enum
+from typing import NoReturn
 
 from ._validation import require_u16
-from .offer import Offer, OfferError
+from .offer import PICR_VERSION, Offer, OfferError
 from .suite import SuiteId, SuiteRegistry
 
 
@@ -63,6 +64,67 @@ class Role(enum.Enum):
     Responder = "Responder"
 
 
+class VerifiedBinding:
+    """Proof that verify_binding() or verify_binding_as() succeeded, with
+    the suite that it confirmed. Nothing else creates one, and it cannot be
+    changed.
+
+    It does not say for which connection the check ran. Use the proof only
+    for the session of that connection, see Session.bound().
+    """
+
+    __slots__ = ("_suite",)
+    _suite: SuiteId
+
+    def __init__(self, *arguments: object, **keywords: object) -> None:
+        raise TypeError(
+            "a VerifiedBinding comes from verify_binding() or "
+            "verify_binding_as()"
+        )
+
+    @property
+    def suite(self) -> SuiteId:
+        """The suite that the check confirmed."""
+        return self._suite
+
+    @property
+    def picr_version(self) -> int:
+        """The PICR version of the verified offers."""
+        return PICR_VERSION
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("a VerifiedBinding cannot be changed")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("a VerifiedBinding cannot be changed")
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not VerifiedBinding:
+            return NotImplemented
+        return self._suite == other._suite
+
+    def __hash__(self) -> int:
+        return hash((VerifiedBinding, self._suite))
+
+    def __repr__(self) -> str:
+        return f"VerifiedBinding(suite=0x{self._suite:04x})"
+
+    def __copy__(self) -> VerifiedBinding:
+        return self
+
+    def __deepcopy__(self, memo: object) -> VerifiedBinding:
+        return self
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("cannot pickle a VerifiedBinding")
+
+
+def _proof(suite: SuiteId) -> VerifiedBinding:
+    binding = object.__new__(VerifiedBinding)
+    object.__setattr__(binding, "_suite", suite)
+    return binding
+
+
 def expected(i: Offer, r: Offer, reg: SuiteRegistry) -> SuiteId:
     """The suite negotiation must produce absent an attacker: the first
     suite in the initiator's order that the responder also offered and
@@ -84,19 +146,47 @@ def expected(i: Offer, r: Offer, reg: SuiteRegistry) -> SuiteId:
     raise NoMutualSuite()
 
 
-def verify(i: Offer, r: Offer, actual: SuiteId, reg: SuiteRegistry) -> SuiteId:
-    """Check the transport's actual choice against `expected`. Returns
-    the verified suite on success.
+def verify_binding(
+    i: Offer, r: Offer, actual: SuiteId, reg: SuiteRegistry
+) -> VerifiedBinding:
+    """Check the transport's actual choice against `expected`, and return
+    the proof for Session.bound().
 
     Arguments are always (initiator's offer, responder's offer),
-    whichever side calls it. Hosts should normally call verify_as,
-    which takes the local role and orders them correctly.
+    whichever side calls it. Hosts should normally call
+    verify_binding_as(), which takes the local role and orders them
+    correctly.
     """
     require_u16("actual", actual)
     e = expected(i, r, reg)
     if e == actual:
-        return e
+        return _proof(e)
     raise Mismatch(expected=e, actual=actual)
+
+
+def verify_binding_as(
+    role: Role,
+    local: Offer,
+    remote: Offer,
+    actual: SuiteId,
+    reg: SuiteRegistry,
+) -> VerifiedBinding:
+    """verify_binding() from one side's point of view.
+
+    Takes this host's own offer and the peer's, and puts them in
+    initiator, responder order. Passing (mine, theirs) to verify_binding()
+    on both sides would make the two peers check different things.
+    """
+    if not isinstance(role, Role):
+        raise TypeError(f"role must be a Role, got {type(role).__name__}")
+    if role is Role.Initiator:
+        return verify_binding(local, remote, actual, reg)
+    return verify_binding(remote, local, actual, reg)
+
+
+def verify(i: Offer, r: Offer, actual: SuiteId, reg: SuiteRegistry) -> SuiteId:
+    """verify_binding() for a caller that needs only the suite."""
+    return verify_binding(i, r, actual, reg).suite
 
 
 def verify_as(
@@ -106,15 +196,5 @@ def verify_as(
     actual: SuiteId,
     reg: SuiteRegistry,
 ) -> SuiteId:
-    """verify() from one side's point of view.
-
-    Takes this host's own offer and the peer's, and puts them in
-    initiator, responder order. Prefer this to calling verify directly:
-    passing (mine, theirs) to verify on both sides makes the two peers
-    check different things.
-    """
-    if not isinstance(role, Role):
-        raise TypeError(f"role must be a Role, got {type(role).__name__}")
-    if role is Role.Initiator:
-        return verify(local, remote, actual, reg)
-    return verify(remote, local, actual, reg)
+    """verify_binding_as() for a caller that needs only the suite."""
+    return verify_binding_as(role, local, remote, actual, reg).suite

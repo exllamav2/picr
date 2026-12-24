@@ -107,8 +107,9 @@ class NegotiationError(Exception):
             f"{session.peer_id}: {reason}"
         )
         self.kind = kind
-        self.peer_id = session.peer_id
-        self.ran = session.ran
+        self.reason = reason
+        self.peer_id: str = session.peer_id
+        self.ran: str = session.ran
         self.expected: Optional[str] = (
             detail if kind is NegotiationErrorKind.Mismatch else None
         )

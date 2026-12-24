@@ -76,9 +76,16 @@ handshake.
      so that the dialer can see the reason too.
    - It starts with `/picr/negotiation/` but has another version. The
      listener answers `na` and reads the next proposal. A later version can
-     then fall back to this one.
+     then fall back to this one. Only the deadline of §6.4 limits how many
+     such proposals a listener answers.
    - It is anything else. The peer does not run the check, and the proposal
      is its first muxer proposal (§6.3).
+
+   A proposal is a message of this version when it starts with the 24
+   bytes `/picr/negotiation/0.1.0:`. If anything after them breaks §2, the
+   message is malformed. A proposal that starts with `/picr/negotiation/`
+   and not with those 24 bytes is another version, for example
+   `/picr/negotiation/0.1.0` without the colon.
 4. The dialer reads `header` and one answer.
    - It is a message of this profile. The dialer runs the check.
    - It is `na`. The peer does not run the check.
@@ -130,11 +137,12 @@ post-quantum protocols first.
 | mismatch | `expected` exists and differs from `ran`. | Refuse. |
 | no common protocol | The lists share no protocol. | Refuse. |
 | malformed | A message breaks §2, or carries the wrong role. | Refuse. |
-| unexpected | A frame is not valid multistream-select framing or is longer than 1024 bytes, a header is missing, or the dialer gets an answer that is neither a message nor `na`. | Refuse. |
+| unexpected | A frame length is zero, above 1024 or not in its shortest form, a frame does not end with a line feed, a header is missing, or the dialer gets an answer that is neither a message nor `na`. | Refuse. |
 
 A refusal closes the connection in every policy mode (draft-v0.2 R4). A
 connection that ends or times out during the exchange is a connection error,
-not one of these results.
+not one of these results. This includes a connection that ends inside a
+frame, also inside its length.
 
 `absent` is a named state. A host MUST make it visible as a counter or an
 event, never drop it silently.
@@ -181,7 +189,14 @@ The rest of the stack must not notice that the exchange took place.
   that the local muxer negotiation sends, and returns the one it read.
 - The listener has sent `header` and read `header` and one proposal. It
   drops the `header` that the local muxer negotiation sends, and returns
-  the bytes it read.
+  the frames of the header and of that proposal.
+
+The returned frames are the bytes as they arrived, length included.
+Proposals of another version that the listener answered with `na` are not
+returned, because the peer already has its answer. Bytes that arrive after
+the frames that the exchange needs belong to the muxer negotiation. An
+implementation reads one frame at a time, or returns what it read ahead
+as well.
 
 A stack can write the header and the first proposal in one call. Only the
 header is dropped. If the local negotiation starts with anything else, the
@@ -189,8 +204,10 @@ connection fails.
 
 ### 6.4 Time
 
-The exchange needs a deadline, because a peer can stop sending at any
-point. It SHOULD use the one that the security handshake has.
+The exchange MUST end after a limited time. A peer can stop sending at any
+point, and it can send any number of proposals of other versions. The
+exchange SHOULD use the deadline that the security handshake has. A guard
+without one sets its own or tells the host to set one.
 
 ## 7. Relation to the pin store
 

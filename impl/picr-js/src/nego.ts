@@ -1,3 +1,4 @@
+import { brands } from "./brand.ts";
 import { OfferError, PICR_VERSION, checkedOffer } from "./offer.ts";
 import type { Offer } from "./offer.ts";
 import { SuiteRegistry } from "./suite.ts";
@@ -86,23 +87,22 @@ let createBinding: (suite: SuiteId) => VerifiedBinding;
  * the session of that connection.
  */
 export class VerifiedBinding {
-  readonly #suite: SuiteId;
+  /** The suite that the check confirmed. */
+  readonly suite: SuiteId;
+  // Only the constructor adds this field, so it marks a real proof.
+  readonly #verified = true;
 
   private constructor(create: symbol, suite: SuiteId) {
     if (create !== CREATE) {
       throw new TypeError("a VerifiedBinding comes from verifyBinding or verifyBindingAs");
     }
-    this.#suite = suite;
+    this.suite = suite;
     Object.freeze(this);
   }
 
   static {
     createBinding = (suite) => new VerifiedBinding(CREATE, suite);
-  }
-
-  /** The suite that the check confirmed. */
-  get suite(): SuiteId {
-    return this.#suite;
+    brands.verifiedBinding = (value) => #verified in value;
   }
 
   /** The PICR version of the verified offers. */

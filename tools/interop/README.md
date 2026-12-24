@@ -222,6 +222,40 @@ python3 tools/interop/round_trips.py --go-bin /tmp/picr-interop-go \
     --rust-bin impl/picr-libp2p-rs/target/debug/examples/interop
 ```
 
+## Browser check
+
+`browser/runner.mjs` runs the JavaScript guard in headless Chromium against
+two Go nodes from `impl/picr-libp2p-go/cmd/picr-browser`. Four checks run:
+
+1. A WebSocket connection with Noise passes the negotiation check, which both
+   sides require.
+2. A WebTransport connection is accepted under the default policy. A browser
+   cannot say which key exchange ran, so the session is unobservable: it is
+   counted, and it teaches no pin.
+3. With a global floor of 1 the guard refuses the same connection
+   (`BelowGlobalFloor`).
+4. With a static pin of 3 it refuses it too (`BelowStaticPin`).
+
+esbuild bundles `browser/app.ts`, ordinary application code, without a
+replacement for any Node module. So the check also shows that the main entries
+of `picr-js` and `picr-libp2p-js` load in a browser.
+
+js-libp2p refuses to dial loopback and `ws` addresses from a browser unless the
+gater of the application has a `denyDialMultiaddr`. The check needs such
+addresses, so it passes one to `guardedGater`.
+
+```sh
+(cd impl/picr-js && npm ci --ignore-scripts)
+(cd impl/picr-libp2p-js && npm ci --ignore-scripts)
+(cd tools/interop/browser && npm ci --ignore-scripts)
+CHROME_PATH=/usr/bin/google-chrome node tools/interop/browser/runner.mjs
+```
+
+`CHROME_PATH` names an installed Chrome or Chromium. Without it the script uses
+the browser that `npx playwright install chromium` downloads. The browser gets
+an empty profile in a new folder below `PICR_TEST_DISK` (default: the temporary
+directory of the system), and the folder is deleted at the end.
+
 ## How to run
 
 From the repository root:

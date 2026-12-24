@@ -1,0 +1,196 @@
+"""The warning for a refused session or a refused negotiation check.
+
+A refusal shows up in the log without any setup: one line with the peer,
+the protocol, the reason and the advice. At most one line per peer in 10
+minutes, and lines for at most 100 peers in that time, so a peer that
+keeps trying cannot fill the log. A peer below its static pin gets its
+line even after 100 others. Each line says how many were left out since
+the last one. The guards in all four languages use the same messages,
+fields and texts.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+from typing import Callable, Dict, Optional, Tuple
+
+import picr
+
+from .negotiation import NegotiationErrorKind
+
+logger: logging.Logger = logging.getLogger(__name__)
+
+PERIOD_SECONDS = 600
+MAX_PEERS = 100
+
+REFUSED_SESSION = "picr: refused session"
+REFUSED_NEGOTIATION = "picr: refused negotiation check"
+
+# Peer IDs and protocol ids are written as they are. Anything else is quoted,
+# so that no value can start a new line in the log.
+_PLAIN = re.compile(r"[A-Za-z0-9/._+-]+")
+
+# A level in a reason can have a note that explains it.
+_NOTE_UNOBSERVED = " (the transport cannot report its key exchange)"
+_NOTE_UNKNOWN_SUITE = " (the suite is unknown)"
+
+_ADVICE_STATIC_PIN = "a reset does not help against a static pin"
+_ADVICE_GLOBAL_FLOOR = "a reset does not help against the global floor"
+_ADVICE_UNKNOWN_SUITE = (
+    "a reset does not help: the policy refuses unknown suites"
+)
+_ADVICE_CAPTURE = (
+    "install the guard before the listeners start, or do not set "
+    "require_group_capture"
+)
+_ADVICE_REGISTRY = "add the suite to the registry if it is strong enough"
+_ADVICE_RESET = "if the peer changed on purpose, call reset(peer)"
+# Several findings can refuse one session. The first of their texts in this
+# order is the advice, because it holds even if the others are solved.
+_ADVICE_ORDER = (
+    _ADVICE_STATIC_PIN,
+    _ADVICE_GLOBAL_FLOOR,
+    _ADVICE_UNKNOWN_SUITE,
+    _ADVICE_CAPTURE,
+    _ADVICE_REGISTRY,
+    _ADVICE_RESET,
+)
+
+
+def describe_refusal(
+    outcome: picr.Outcome[str], host_reason: Optional[str] = None
+) -> Tuple[str, str]:
+    """The reason and the advice for a refused session.
+
+    A finding that the policy only logs is no reason, but it can explain
+    one: a session with an unknown suite has level 0, whatever the suite
+    is. host_reason is set when the adapter refused the session and not a
+    finding of the pin store.
+    """
+    note = ""
+    refusing = []
+    for event in outcome.events:
+        kind = event.kind
+        if isinstance(kind, picr.TransportUnobserved):
+            note = _NOTE_UNOBSERVED
+        elif isinstance(kind, picr.FindingEvent):
+            if kind.action is picr.Action.Refuse:
+                refusing.append(kind.finding)
+            elif isinstance(kind.finding, picr.SuiteUnknown):
+                note = note or _NOTE_UNKNOWN_SUITE
+    reasons = []
+    advices = set()
+    for finding in refusing:
+        if isinstance(finding, picr.SuiteUnknown):
+            reasons.append("the suite is unknown" + note)
+            advices.add(_ADVICE_UNKNOWN_SUITE)
+        elif isinstance(finding, picr.BelowGlobalFloor):
+            reasons.append(
+                f"level {finding.actual} is below the global floor "
+                f"{finding.floor}{note}"
+            )
+            advices.add(_ADVICE_GLOBAL_FLOOR)
+        elif isinstance(finding, picr.BelowStaticPin):
+            reasons.append(
+                f"level {finding.actual} is below the static pin "
+                f"{finding.pinned}{note}"
+            )
+            advices.add(_ADVICE_STATIC_PIN)
+        elif isinstance(finding, picr.SuiteWeakened):
+            reasons.append(
+                f"level {finding.actual} is below the learned pin "
+                f"{finding.pinned}{note}"
+            )
+            # A reset would give up the pin of a peer that has moved to a
+            # suite which this registry does not have.
+            advices.add(
+                _ADVICE_REGISTRY
+                if note == _NOTE_UNKNOWN_SUITE
+                else _ADVICE_RESET
+            )
+        elif isinstance(finding, picr.BindingLost):
+            reasons.append(
+                "the session has no binding, but earlier sessions had one"
+            )
+            advices.add(_ADVICE_RESET)
+    if host_reason is not None:
+        reasons.append(host_reason)
+        advices.add(_ADVICE_CAPTURE)
+    advice = next(
+        (text for text in _ADVICE_ORDER if text in advices), _ADVICE_RESET
+    )
+    return "; ".join(reasons), advice
+
+
+def negotiation_advice(kind: NegotiationErrorKind) -> str:
+    """What to do about a refused negotiation check."""
+    if kind is NegotiationErrorKind.Absent:
+        return "update the peer or do not require the check"
+    return "a reset does not help against a refused negotiation check"
+
+
+class RefusalLog:
+    """Writes the refusal lines and counts the ones that are left out."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._lock = threading.Lock()
+        # Peer to the time of its line, oldest first.
+        self._written: Dict[str, float] = {}
+        self._left_out = 0
+
+    def forget(self, peer_id: str) -> None:
+        """Let the next refusal of this peer write a line again."""
+        with self._lock:
+            self._written.pop(peer_id, None)
+
+    def write(
+        self,
+        peer_id: str,
+        protocol: str,
+        reason: str,
+        advice: str,
+        message: str = REFUSED_SESSION,
+    ) -> None:
+        """Write the line, unless the limit says to leave it out."""
+        # The operator has named the peers with a static pin. They get their
+        # line even if other peers, whose identities cost nothing, have used
+        # up the lines.
+        named = advice == _ADVICE_STATIC_PIN
+        with self._lock:
+            now = self.clock()
+            while self._written:
+                oldest = next(iter(self._written))
+                if now - self._written[oldest] < PERIOD_SECONDS:
+                    break
+                del self._written[oldest]
+            if peer_id in self._written or (
+                len(self._written) >= MAX_PEERS and not named
+            ):
+                self._left_out += 1
+                return
+            self._written[peer_id] = now
+            left_out, self._left_out = self._left_out, 0
+        try:
+            logger.warning(
+                message + " peer=%s protocol=%s reason=%s advice=%s "
+                "left_out=%d",
+                log_field(peer_id),
+                log_field(protocol),
+                json.dumps(reason),
+                json.dumps(advice),
+                left_out,
+            )
+        except Exception:
+            # A broken logging setup must not change what happens to the
+            # connection.
+            pass
+
+
+def log_field(value: str) -> str:
+    """A value of a log line, quoted unless it is plain."""
+    return value if _PLAIN.fullmatch(value) else json.dumps(value)

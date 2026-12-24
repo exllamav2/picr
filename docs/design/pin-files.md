@@ -97,6 +97,10 @@ store could have (`level_above_maximum`, `no_evidence`).
 - The delays use a clock that no time service changes.
 - Flush saves at once. Close saves at once and ends the automatic saves. The
   guard then still works in memory. Both do nothing without a pin file.
+- A JavaScript or Python program that ends without close first saves a new pin
+  or a reset that is due. That holds up its end for a second, or for up to a
+  minute after a slow save. With close it ends at once. A Go program never
+  waits.
 
 ### Locks
 
@@ -139,7 +143,11 @@ saves, Go 1.27.4, 24 December 2026):
 - If the file is gone and was not changed before, the guard writes it again,
   because it has the content.
 - There is no lock file. After a crash it would stop the next start.
-- So stop the node before a tool changes the file.
+- So stop the node before a tool changes the file. The tool is
+  `python -m picr.pin_file` and works with the pin file of every guard:
+  `create` writes the empty file once, `show` and `check` read it, and
+  `reset FILE PEER` removes one pin (`reset FILE --all` removes all of
+  them).
 
 ### Status
 

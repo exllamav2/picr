@@ -536,19 +536,29 @@ func makePinPolicy(t *testing.T, spec pinPolicyJSON) PinPolicy {
 	}
 }
 
-func makeSession(t *testing.T, spec pinSessionJSON) Session {
+// recordedSession returns the session of an observe step. The JSON has separate
+// fields, so it can claim a verified binding for a missing suite or for one that
+// the registry does not know. No Session can say that. Such a step gets an
+// unbound session, and dropped is true.
+func recordedSession(t *testing.T, spec pinSessionJSON, registry *SuiteRegistry) (session Session, dropped bool) {
 	t.Helper()
 	var suite *SuiteID
+	known := false
 	if spec.Suite != nil {
 		id := parseSuiteID(t, *spec.Suite)
 		suite = &id
+		_, known = registry.PQLevel(id)
 	}
-	return Session{
-		Time:                  spec.Time,
-		IdentityAuthenticated: spec.IdentityAuthenticated,
-		Suite:                 suite,
-		BindingVerified:       spec.BindingVerified,
-		Unobservable:          spec.Unobservable,
+	switch {
+	case spec.Unobservable:
+		if suite != nil || spec.BindingVerified {
+			t.Fatal("an unobservable session has no suite and no binding")
+		}
+		return SessionUnobservable(spec.Time), false
+	case spec.BindingVerified && known:
+		return SessionBound(spec.Time, proof(*suite)), false
+	default:
+		return SessionUnbound(spec.Time, suite), spec.BindingVerified
 	}
 }
 
@@ -866,7 +876,21 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 		t.Run(fmt.Sprintf("step_%02d_%s", index, step.Op), func(t *testing.T) {
 			switch step.Op {
 			case "observe":
-				outcome := store.Observe(step.Peer, makeSession(t, step.Session), registry)
+				session, dropped := recordedSession(t, step.Session, registry)
+				observe := store.Observe
+				if !step.Session.IdentityAuthenticated {
+					observe = store.ObserveUnauthenticated
+				}
+				outcome := observe(step.Peer, session, registry)
+				if dropped {
+					// The expected events still have the claim.
+					for i := range outcome.Events {
+						if outcome.Events[i].BindingVerified {
+							t.Fatalf("an unbound session has a binding: %#v", outcome.Events[i])
+						}
+						outcome.Events[i].BindingVerified = true
+					}
+				}
 				if outcome.Verdict.String() != step.Expect.Verdict {
 					t.Fatalf("verdict = %s, want %s", outcome.Verdict.String(), step.Expect.Verdict)
 				}

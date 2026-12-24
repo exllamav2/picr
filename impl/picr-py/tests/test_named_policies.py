@@ -24,12 +24,7 @@ def registry() -> SuiteRegistry:
 
 
 def session(time: int, suite: int) -> Session:
-    return Session(
-        time=time,
-        identity_authenticated=True,
-        suite=suite,
-        binding_verified=False,
-    )
+    return Session.unbound(time, suite)
 
 
 def weakened_store(policy: PinPolicy) -> PinStore:

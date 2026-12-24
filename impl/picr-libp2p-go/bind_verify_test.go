@@ -50,6 +50,17 @@ func (p bindPeer) transport(t *testing.T) sec.SecureTransport {
 	return transport
 }
 
+// newBoundConn is a session with remote whose offers were verified for suite.
+func newBoundConn(t *testing.T, remote peer.ID, suite picr.SuiteID) *bindSession {
+	t.Helper()
+	offer := newOffer(t, 0, suite)
+	proof, err := picr.VerifyBinding(offer, offer, suite, picr.StandardRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &bindSession{SecureConn: newFakeSecureConn(remote), binding: bindingPresent, proof: proof}
+}
+
 // secureResult is the outcome of one side of a handshake. The aborts are
 // expected results, so they are returned rather than failing the test.
 type secureResult struct {
@@ -162,6 +173,31 @@ func requireBindingAbsentEvent(t *testing.T, guard *Guard, peerID peer.ID) Trans
 	return event
 }
 
+// The guard passes the proof on to the store. It explains a suite below the
+// learned pin, which the store refuses without a proof.
+func TestGuardPassesTheProofOn(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	requireVerdict(t, guard, peerID, hybridNoiseProtocol, picr.VerdictAccept)
+	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictRefuse)
+	guard.DrainEvents()
+
+	outcome := guard.observe(newBoundConn(t, peerID, picr.GroupX25519), noise.ID)
+	if outcome.Verdict != picr.VerdictAccept || len(outcome.Events) != 1 {
+		t.Fatalf("outcome %+v; want one event and no refusal", outcome)
+	}
+	event := outcome.Events[0]
+	if event.Kind != (picr.BindingPinned{}) || !event.BindingVerified || event.Time != testTime || event.Suite == nil || *event.Suite != picr.GroupX25519 {
+		t.Fatalf("event %+v; want BindingPinned for X25519", event)
+	}
+	if pin, ok := guard.Pin(peerID); !ok || pin.Level != 3 || !pin.Binding {
+		t.Fatalf("pin %+v; want level 3 with a binding", pin)
+	}
+	if events := guard.DrainTransportEvents(); len(events) != 0 {
+		t.Fatalf("transport events %+v; want none", events)
+	}
+}
+
 // TestBoundOfferVerify covers spec/bp-t-noise.md §3 and §4 and draft-v0.2 §5:
 // the honest exchange on two hosts, the stripped field of spec §6, and a
 // tampered offer.
@@ -185,10 +221,10 @@ func TestBoundOfferVerify(t *testing.T) {
 		requireConnState(t, dialer, listener.ID(), noise.ID)
 		dialerSession := requireSingleSession(t, dialerRecorder)
 		listenerSession := requireSingleSession(t, listenerRecorder)
-		if !dialerSession.verified {
+		if dialerSession.proof.Suite() != picr.GroupX25519 {
 			t.Fatal("dialer did not verify the listener's offer")
 		}
-		if !listenerSession.verified {
+		if listenerSession.proof.Suite() != picr.GroupX25519 {
 			t.Fatal("listener did not verify the dialer's offer")
 		}
 		if pin, ok := dialerGuard.Pin(listener.ID()); !ok || !pin.Binding {
@@ -275,8 +311,8 @@ func TestBoundOfferVerify(t *testing.T) {
 		if !ok {
 			t.Fatalf("outbound connection is %T; want *bindSession", out.conn)
 		}
-		if session.binding != bindingAbsent || session.bindingVerified() {
-			t.Fatalf("stripped session binding %v verified %t; want bindingAbsent and unverified", session.binding, session.bindingVerified())
+		if session.binding != bindingAbsent || session.proof != (picr.VerifiedBinding{}) {
+			t.Fatalf("stripped session binding %v proof %+v; want bindingAbsent and no proof", session.binding, session.proof)
 		}
 		if !hasBindingLost(initiatorGuard.DrainEvents()) {
 			t.Fatal("initiator guard logged no BindingLost for the stripped peer")
@@ -331,6 +367,21 @@ func TestBoundOfferVerify(t *testing.T) {
 		}
 		if writes != 1 {
 			t.Fatalf("initiator wrote %d messages; want 1 (message 1 only)", writes)
+		}
+	})
+
+	t.Run("the order of the initiator counts on both sides", func(t *testing.T) {
+		classicalFirst := newOffer(t, 0, picr.GroupX25519, picr.GroupX25519MLKEM768)
+		hybridFirst := newOffer(t, 0, picr.GroupX25519MLKEM768, picr.GroupX25519)
+		peerWith := func(offer picr.Offer) bindPeer {
+			return newBindPeer(t, newTestGuard(t, picr.DefaultPinPolicy()), offer)
+		}
+		requireHandshake(t, peerWith(classicalFirst), peerWith(hybridFirst))
+
+		// Now 0x11ec is expected, but Noise ran 0x001d.
+		out, _, _ := handshake(t, peerWith(hybridFirst), peerWith(classicalFirst), 0, 0)
+		if !errors.Is(out.err, ErrBindingVerify) {
+			t.Fatalf("initiator error %v; want ErrBindingVerify", out.err)
 		}
 	})
 }

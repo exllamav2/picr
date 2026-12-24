@@ -127,9 +127,59 @@ if (advice.bindingExpected) {
 ```
 
 The guard also exposes `requiredPqLevel`, `bindingExpected`, `pin`,
-`setStaticPin`, `reset`, `exportPins`, and `restorePin`. Pins are
-process-local unless the host persists the exported values and restores
-them later.
+`setStaticPin`, `reset`, `exportPins`, and `restorePin`.
+
+### Keep the pins over a restart
+
+`new Guard(policy)` forgets its pins when the process ends. The next weak
+session of every peer then looks like a first contact. A guard with a pin
+file loads them again and saves every change by itself:
+
+```ts
+import { createPinFile, openGuard } from "picr-libp2p-js/persist";
+
+// Once, in the same step that creates the identity key of the node:
+await createPinFile("picr.pins");
+
+// At every start, before createLibp2p, in place of new Guard(policy):
+const guard = await openGuard("picr.pins", policy);
+
+// At the end:
+await node.stop();
+await guard.close();
+```
+
+- `openGuard` fails when the file is missing or damaged. Do not go on with a
+  new `Guard` then. The error says what to do.
+- A new pin is saved after one second, `flush` saves at once, and `close`
+  saves and ends the automatic saves. If the process ends without `close`, a
+  save that is due still happens. After a crash or `process.exit()` the
+  changes of the last second are missing.
+- A failed save does not stop the node or its protection. The guard logs the
+  first failure and tries again every 10 seconds. `pinFileStatus()` shows the
+  last error, the number of pins and whether the file is up to date.
+- Use one file per node, and stop the node before a tool changes the file. A
+  guard does not overwrite a file that another program changed. `flush` and
+  `close` then fail with `PinSnapshotChangedError`.
+- A save pauses the event loop for about 5 ms with 10,000 pins and for about
+  70 ms with 100,000, which is the default capacity (measured on one desktop
+  computer).
+- The file works with the Rust, Go and Python guards too.
+- `picr-libp2p-js/persist` needs Node. In a browser use `exportPins` and
+  `restorePin` with storage of your own.
+
+[Pin files](../../docs/design/pin-files.md) has all the rules and limits.
+
+The guard writes each log line to the console as one line. To use another
+log, pass `{ logger }` with the functions `warn(message, fields)` and
+`error(message, fields)`.
+
+### Other encrypters and mappers
+
+A peer is a `PeerId`, its base58 text, as in `12D3KooW…` or `Qm…`, or its
+CID form, as in `bafz…` or `k51…`. Pins are stored under the base58 text.
+Other text throws a `RangeError`. `canonicalPeerId()` does the same
+conversion for your own use.
 
 For another authenticated encrypter, wrap the object with
 `wrapConnectionEncrypter(inner, guard)` or wrap its components factory
@@ -193,9 +243,9 @@ const node = await createLibp2p({
   between two peers with the check takes one more round trip for that, and a
   dialer takes another one for the check.
   [`tools/interop`](../../tools/interop/README.md#cost) has measurements.
-- It covers transports that use the connection encrypters. The tests run it
-  over TCP. WebTransport and WebRTC do not choose their security protocol this
-  way.
+- It covers transports that use the connection encrypters: TCP, WebSocket and
+  connections through a relay. WebTransport and WebRTC do not choose their
+  security protocol this way.
 
 ## TLS suite reporting on Node 26
 
@@ -295,9 +345,21 @@ event must continuously drain the queue and choose a capacity that
 absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
+A refused session and a refused negotiation check each write one warning,
+`picr: refused session` or `picr: refused negotiation check`, with the
+fields `peer`, `protocol`, `reason`, `advice` and `left_out`. It goes to
+the `logger` of the guard options, or as one line to the console. A peer
+gets at most one line in 10 minutes, and lines go to at most 100 peers in
+that time; `left_out` counts the refusals without a line since the last
+one. A peer below its static pin gets its line even after 100 others.
+`protocol` is the security protocol, or the name of a transport that has
+none, such as `webrtc-direct`. `reset` allows the next line for that peer.
+A reset helps only against a learned pin, and `advice` says what helps.
+
 `guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
 `refused` session counts, one counter per finding kind,
-`transportUnobserved`, and the results of the negotiation check
+`transportUnobserved`, `storeFull` (sessions whose new peer got no pin
+because the store was full) and the results of the negotiation check
 (`negotiationVerified`, `negotiationAbsent` and `negotiationRefused`).
 Mutating the copy does not mutate the guard. Finding
 counters count finding events, so one session can increase several fields.
@@ -389,14 +451,14 @@ handshake. No muxer data or application data is accepted before the
 wrapper decision. A refusal still prevents js-libp2p's muxer setup and
 application use.
 
-### Persistence, time, and pin keys
+### Time and pin keys
 
-Pins and audit events are in memory. `exportPins` and `restorePin` are
-only data movement helpers; the host chooses the format and storage.
-Anyone who can write that storage can lower pins. The default clock is
-system time in seconds, clamped so it does not move backwards within this
-process. It cannot prove monotonic time across restarts. A host that
-persists pins must provide a clock meeting spec section 7.6.
+The default clock is the system time in seconds. Within one process it does
+not go backwards. Over a restart the guard cannot check it. Pins from a pin
+file stay in force when the clock is behind, and a pin that is first learned at
+such a time can expire when the clock is corrected (spec section 7.6). Start
+the node after the time service. Anyone who can write the pin file can lower
+pins.
 
 Pins are keyed by peer identity string alone. Proof on one transport
 becomes a requirement on all transports. That is intentional downgrade
@@ -412,6 +474,11 @@ Run inside this directory:
 npm ci --ignore-scripts
 node --test
 ```
+
+A test that takes more than 60 seconds ends the run, and so does a test
+file whose process does not exit after its last test, for example because
+a server is left open. `PICR_TEST_TIME_LIMIT` sets another number of
+seconds.
 
 The package-lock is already present for the exact dependency tree used
 here. Test coverage:
@@ -430,6 +497,9 @@ here. Test coverage:
 | broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
 | an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
 | `test/gater.test.ts` | Two real js-libp2p nodes over loopback TCP. Floors, static pins and unknown-suite refusal on both sides, one judgement per connection, and the gater of the application | The transport. It skips the encrypters like a native one, and its connection is not encrypted |
+| `test/relay.test.ts` | Two nodes that reach each other only through a circuit relay, a stock js-libp2p node with Noise. The guard judges the session with the relay and the one with the peer separately, and refuses the peer when it comes back through the relay with Noise only. Also two nodes over WebSocket | Nothing |
+| a restarted dialer refuses the downgrade with the pins of its file | A real TLS session, a stop of both nodes, and new nodes with a guard from the pin file. The Noise session is refused. After a reset it is accepted, also after the next start | Nothing |
+| `test/persist.test.ts` | Real files: restart, `SIGKILL`, a second guard on the same file, a start in 1970, links, damaged and missing files. With `tools/small_disk.sh` also a full disk | Handshakes, the waiting times and most write errors |
 | protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
 
 On the test host, the real TLS client observation was
@@ -459,21 +529,27 @@ Research note 015 read js-libp2p `main` at commit
 | `libp2p` | 3.5.6 |
 | `@libp2p/interface` | 3.5.0 |
 | `@libp2p/noise` | 17.0.13 |
+| `@libp2p/peer-id` | 6.0.20 |
 | `@libp2p/tls` | 3.1.18 |
 | `@libp2p/utils` | 7.4.7 |
 | `@libp2p/tcp` | 11.0.36 |
 | `@libp2p/yamux` | 8.0.14 |
 | `@libp2p/crypto` | 5.2.1 |
+| `@libp2p/circuit-relay-v2` | 4.2.22 |
+| `@libp2p/identify` | 4.1.23 |
+| `@libp2p/websockets` | 10.1.31 |
 | `@multiformats/multiaddr` | 13.0.3 |
+| `@types/node` | 26.6.12 |
 | `typescript` | 7.1.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
-In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
-`@libp2p/utils` and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
-`@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
-the integration tests. The development dependency `typescript` runs the
-CI type check.
+In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/peer-id`,
+`@libp2p/tls`, `@libp2p/utils` and `picr-js` are runtime dependencies.
+`libp2p`, `@libp2p/tcp`, `@libp2p/yamux`, `@libp2p/crypto`,
+`@libp2p/circuit-relay-v2`, `@libp2p/identify`, `@libp2p/websockets` and
+`@multiformats/multiaddr` support the integration tests. The development
+dependencies `typescript` and `@types/node` are for the CI type check.
 
 Important exact versions in the committed `package-lock.json` include
-`@libp2p/multistream-select` 7.0.34, `@libp2p/peer-id` 6.0.19, `multiformats` 14.0.8, and `uint8arrays`
+`@libp2p/multistream-select` 7.0.34, `multiformats` 14.0.8, and `uint8arrays`
 6.1.1. The lockfile is the authoritative record for the complete tree.
