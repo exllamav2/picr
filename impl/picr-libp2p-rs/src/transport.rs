@@ -24,7 +24,7 @@ pub type SelfSecuringTransportError<E> = either::Either<E, PicrError<Infallible>
 /// Disabling the setting is an explicit opt-out: the pin store is not called.
 ///
 /// `protocol_id` is only diagnostic text in the refusal error. Pass the
-/// transport's libp2p protocol id, for example `/webrtc-direct`.
+/// transport's libp2p protocol id, for example `webrtc-direct`.
 ///
 /// Wire bytes can reach the local transport stack before this policy decision.
 /// The guarantee is refusal before normal libp2p swarm registration and
@@ -88,6 +88,7 @@ where
             if handle.observe_unguarded_transports() {
                 let outcome = handle.observe_unobservable(&peer);
                 if outcome.verdict == Verdict::Refuse {
+                    handle.log_refused_session(peer, &protocol, &outcome);
                     return Err(PicrError::<Infallible>::Refused {
                         peer,
                         protocol,

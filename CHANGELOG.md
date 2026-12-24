@@ -135,6 +135,12 @@
   exported the pins. A missing or damaged file is an error, a file that
   another program changed is never overwritten, and saving does not hold up
   handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Rust guard can keep its learned pins in the same file format.
+  `create_pin_file` makes the file once, `PicrHandle::open` loads it at every
+  start, and the handle saves changes by itself without holding up handshakes.
+  It has the sticky changed-file error, `flush`, `close` and
+  `pin_file_status`, and writes the contract's refusal and pin-file lines to
+  `tracing`.
 - The Go guard writes one warning when it refuses a session or a negotiation
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in
@@ -147,17 +153,21 @@
   `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
   suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
   `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
-  `SuiteReport` instead of an `Option`, a mapper can answer
-  `ProtocolSuite::Unobservable`, and `observe_unknown_suite` is now called
-  `observe_unobservable`. Before, the QUIC mapper of a Go host could not say
-  that the suite is missing, and no mapper could name a private transport that
-  cannot report one.
+  `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
+  that ran, a mapper can answer `ProtocolSuite::Unobservable`, and
+  `observe_unknown_suite` is now called `observe_unobservable`. Before, the
+  QUIC mapper of a Go host could not say that the suite is missing, and no
+  mapper could name a private transport that cannot report one.
 - **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
   session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
   the same handle counts a session once. Before, it counted each time.
+- **Breaking:** the Rust guard trait `SessionEvidence` is now
+  `StreamEvidence`, distinct from `picr_core::SessionEvidence`.
 - Rust has `self_securing_transport` for transports that authenticate the peer
   in their own handshake and cannot report the suite. `quic_transport` uses it.
+  The crate also has permanent WebSocket, relay, simultaneous-role,
+  concurrent-dial and cancelled-dial regression tests.
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
@@ -251,6 +261,12 @@
 
 ### Experimental BP-T Noise
 
+- **Breaking:** the offer moved from protobuf field 100 to 1561. libp2p
+  assigns the numbers through 1024 itself; 1561 is 1025 +
+  SHA-256("picr_offer")[:8], big-endian, mod 1023. Wire tags stay two bytes,
+  so no length bound changes. A v0.2.0-alpha peer and a newer one do not see
+  each other's offers: the Go guard records `BindingAbsent`, and the pin store
+  decides about the session as if nobody had sent an offer.
 - Added `tests/vectors/bp_t_noise.json`, a shared machine-readable oracle
   for the experimental Noise offer carrier. It covers the section 7 T1/T2
   transcripts, valid single- and multi-suite carriers, maximum and
@@ -499,18 +515,12 @@ package release versions.
   `cmd/picr-interop`.
 - EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
   (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
-  not part of draft-v0.2. The offer rides as protobuf field 1561 written
-  as an unknown field (no fork, no proto change). Each side verifies the
+  not part of draft-v0.2. The offer rides as protobuf field 100 written as
+  an unknown field (no fork, no proto change). Each side verifies the
   peer's offer inside the handshake. `NoiseConstructor` is unchanged.
-- The BP-T field number moved from 100 to 1561 (numbers through 1024
-  need a libp2p registration; 1561 = 1025 + SHA-256("picr_offer")[:8]
-  big-endian mod 1023). Wire tags stay two bytes, so no length bound
-  changes. Consequence: a v0.2.0-alpha BP-T peer now presents an
-  unknown field — its offer reads as absent, which is an audit event
-  (`BindingAbsent`), not a refusal.
 - Known limit: a peer whose protobuf decoder discards unknown fields reads
-  the offer as absent. Spec Q1 (carrier), Q3 (duplicate `picr_offer`
-  aborts) and Q5 (field number) are resolved in `spec/bp-t-noise.md`.
+  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
+  aborts) are resolved in `spec/bp-t-noise.md`.
 
 ### Active MITM demonstration
 

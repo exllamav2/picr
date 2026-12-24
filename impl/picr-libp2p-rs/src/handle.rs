@@ -1,7 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libp2p::PeerId;
 use picr_core::{
@@ -9,8 +9,12 @@ use picr_core::{
     SuiteRegistry, Time, group,
 };
 
-use crate::SessionEvidence;
-use crate::negotiation::{Exchange, ExchangeError};
+use crate::StreamEvidence;
+use crate::negotiation::{Exchange, ExchangeError, NegotiationError, NegotiationErrorKind};
+
+mod pinfile;
+
+pub use pinfile::{PinFileCreateError, PinFileOpenError, PinFileStatus, create_pin_file};
 
 /// How a negotiated libp2p security protocol maps to a PICR suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +39,7 @@ pub enum ProtocolSuite {
 pub enum SuiteReport {
     /// This suite was measured or fixed by the authenticated protocol. Even
     /// suite 0 or a suite outside the registry is evidence.
-    Measured(SuiteId),
+    Ran(SuiteId),
     /// No usable suite was measured for a transport that can in principle
     /// report one. This is level 0 evidence, not unobservability.
     Missing,
@@ -49,7 +53,7 @@ impl SuiteReport {
     /// The measured suite, if this report has one.
     pub fn measured(self) -> Option<SuiteId> {
         match self {
-            Self::Measured(suite) => Some(suite),
+            Self::Ran(suite) => Some(suite),
             Self::Missing | Self::Unobservable => None,
         }
     }
@@ -91,6 +95,51 @@ static NEXT_GUARD_ID: AtomicU64 = AtomicU64::new(1);
 type ProtocolMapper = dyn Fn(&str) -> ProtocolSuite + Send + Sync;
 type Clock = dyn Fn() -> Time + Send + Sync;
 
+const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const REFUSAL_LOG_PEERS: usize = 100;
+
+// refusalLog limits the lines about refused sessions. It belongs to the
+// shared guard lock.
+struct RefusalLog {
+    // Time of the last line of each peer.
+    lines: HashMap<PeerId, Instant>,
+    // Refusals without a line since the last line.
+    left_out: u64,
+}
+
+impl RefusalLog {
+    fn new() -> Self {
+        Self {
+            lines: HashMap::new(),
+            left_out: 0,
+        }
+    }
+
+    // Report whether this refusal gets a line now, and how many refusals got
+    // none since the last line. The peer count does not apply to a peer the
+    // operator named in a static pin.
+    fn allow(&mut self, peer: PeerId, named: bool, now: Instant) -> (u64, bool) {
+        if self.lines.len() >= REFUSAL_LOG_PEERS {
+            self.lines
+                .retain(|_, last| now.duration_since(*last) < REFUSAL_LOG_INTERVAL);
+        }
+        let recent = self
+            .lines
+            .get(&peer)
+            .is_some_and(|last| now.duration_since(*last) < REFUSAL_LOG_INTERVAL);
+        if recent
+            || (!self.lines.contains_key(&peer) && !named && self.lines.len() >= REFUSAL_LOG_PEERS)
+        {
+            self.left_out = self.left_out.saturating_add(1);
+            return (0, false);
+        }
+        self.lines.insert(peer, now);
+        let left_out = self.left_out;
+        self.left_out = 0;
+        (left_out, true)
+    }
+}
+
 struct Shared {
     store: PinStore<PeerId>,
     events: VecDeque<AuditEvent<PeerId>>,
@@ -98,6 +147,8 @@ struct Shared {
     dropped_events: u64,
     stats: GuardStats,
     last_applied_time: Time,
+    pin_file: Option<pinfile::PinFileShared>,
+    refusals: RefusalLog,
 }
 
 impl Shared {
@@ -157,6 +208,8 @@ pub struct GuardStats {
     pub post_expiry_below_prior: u64,
     pub post_expiry_binding_lost: u64,
     pub transport_unobserved: u64,
+    /// Sessions that would have pinned a new peer when the store was full.
+    pub store_full: u64,
     pub negotiation_verified: u64,
     pub negotiation_absent: u64,
     pub negotiation_refused: u64,
@@ -198,6 +251,9 @@ impl GuardStats {
                 picr_core::EventKind::TransportUnobserved => {
                     self.transport_unobserved = self.transport_unobserved.saturating_add(1);
                 }
+                picr_core::EventKind::StoreFull => {
+                    self.store_full = self.store_full.saturating_add(1);
+                }
                 _ => {}
             }
         }
@@ -221,6 +277,7 @@ pub struct PicrHandle {
     clock: Arc<Clock>,
     observe_unguarded_transports: bool,
     id: GuardId,
+    pin_file_writer: Option<Arc<pinfile::PinFileWriter>>,
 }
 
 impl PicrHandle {
@@ -236,12 +293,15 @@ impl PicrHandle {
                 dropped_events: 0,
                 stats: GuardStats::default(),
                 last_applied_time: 0,
+                pin_file: None,
+                refusals: RefusalLog::new(),
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
             clock: system_clock(),
             observe_unguarded_transports: true,
             id: GuardId(NEXT_GUARD_ID.fetch_add(1, Ordering::Relaxed)),
+            pin_file_writer: None,
         })
     }
 
@@ -316,7 +376,9 @@ impl PicrHandle {
     }
 
     /// Use a custom clock. The clock must not move backwards, including
-    /// across restarts when pins are persisted.
+    /// across restarts when pins are persisted. With a pin file, prefer
+    /// `open_with_clock` so the clock is already in place while the file is
+    /// inspected.
     pub fn with_clock(mut self, clock: impl Fn() -> Time + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
         self
@@ -370,9 +432,14 @@ impl PicrHandle {
         let mut shared = lock(&self.shared);
         let now = shared.apply_time(sampled);
         let event = shared.store.reset(peer, now);
+        if event.is_some() {
+            pinfile::note_pin_change(&mut shared, true);
+        }
         if let Some(event) = &event {
             shared.queue(event.clone());
         }
+        // The next refusal of this peer is news.
+        shared.refusals.lines.remove(peer);
         event
     }
 
@@ -411,19 +478,24 @@ impl PicrHandle {
     /// Restore one persisted pin. Restoration trusts the storage it
     /// reads from, as in spec section 7.5.
     pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
-        lock(&self.shared).store.restore(peer, pin)
+        let mut shared = lock(&self.shared);
+        let restored = shared.store.restore(peer, pin);
+        if restored {
+            pinfile::note_pin_change(&mut shared, true);
+        }
+        restored
     }
 
     /// Resolve the suite evidence for a protocol id and its secured stream.
     pub fn suite_for<E>(&self, protocol_id: &str, evidence: &E) -> SuiteReport
     where
-        E: SessionEvidence + ?Sized,
+        E: StreamEvidence + ?Sized,
     {
         match (self.protocol_mapper)(protocol_id) {
-            ProtocolSuite::Fixed(suite) => SuiteReport::Measured(suite),
+            ProtocolSuite::Fixed(suite) => SuiteReport::Ran(suite),
             ProtocolSuite::TlsNegotiatedGroup => evidence
                 .tls_group()
-                .map_or(SuiteReport::Missing, SuiteReport::Measured),
+                .map_or(SuiteReport::Missing, SuiteReport::Ran),
             ProtocolSuite::Unknown => SuiteReport::Missing,
             ProtocolSuite::Unobservable => SuiteReport::Unobservable,
         }
@@ -461,7 +533,7 @@ impl PicrHandle {
         evidence: &E,
     ) -> picr_core::Outcome<PeerId>
     where
-        E: SessionEvidence + ?Sized,
+        E: StreamEvidence + ?Sized,
     {
         self.observe_suite(peer, self.suite_for(protocol_id, evidence))
     }
@@ -478,18 +550,76 @@ impl PicrHandle {
         let mut shared = lock(&self.shared);
         let now = shared.apply_time(sampled);
         let session = match report {
-            SuiteReport::Measured(suite) => Session::unbound(now, Some(suite)),
+            SuiteReport::Ran(suite) => Session::unbound(now, Some(suite)),
             SuiteReport::Missing => Session::unbound(now, None),
             SuiteReport::Unobservable => Session::unobservable(now),
         };
+        let before = shared.store.pin(peer, now);
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
+        pinfile::note_outcome(&mut shared, peer, before, &outcome);
         shared.stats.record(&outcome);
         for event in &outcome.events {
             shared.queue(event.clone());
         }
         outcome
+    }
+
+    pub(crate) fn log_refused_session(
+        &self,
+        peer: PeerId,
+        protocol: &str,
+        outcome: &picr_core::Outcome<PeerId>,
+    ) {
+        let (reason, advice) = describe_refusal(outcome);
+        self.log_refusal("picr: refused session", peer, protocol, &reason, advice);
+    }
+
+    pub(crate) fn log_refused_negotiation(&self, error: &NegotiationError) {
+        let advice = if error.kind == NegotiationErrorKind::Absent {
+            "update the peer or do not require the check"
+        } else {
+            "a reset does not help against a refused negotiation check"
+        };
+        self.log_refusal(
+            "picr: refused negotiation check",
+            error.peer,
+            &error.ran,
+            &error.reason(),
+            advice,
+        );
+    }
+
+    // The caller must not hold the shared guard lock, so a slow tracing
+    // subscriber does not hold up other handshakes.
+    fn log_refusal(
+        &self,
+        message: &'static str,
+        peer: PeerId,
+        protocol: &str,
+        reason: &str,
+        advice: &'static str,
+    ) {
+        // The operator has named the peers with a static pin. They always get
+        // their line. Otherwise strangers could use up the lines and hide the
+        // one that matters.
+        let named = advice == "a reset does not help against a static pin";
+        let (left_out, ok) = {
+            let mut shared = lock(&self.shared);
+            shared.refusals.allow(peer, named, Instant::now())
+        };
+        if ok {
+            tracing::warn!(
+                peer = %peer,
+                protocol,
+                reason,
+                advice,
+                left_out,
+                "{}",
+                message
+            );
+        }
     }
 
     /// Count one result of the negotiation check. A connection error is not a
@@ -510,6 +640,70 @@ impl PicrHandle {
     }
 }
 
+// Describe a session that the pin store refused. Findings that the policy
+// only logs are no reason. They can explain one: an unknown suite has level 0,
+// whatever it is. The texts are the same in the guards of all four languages.
+fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String, &'static str) {
+    use picr_core::{Action, EventKind, Finding};
+
+    const NOTE_UNOBSERVED: &str = " (the transport cannot report its key exchange)";
+    const NOTE_UNKNOWN_SUITE: &str = " (the suite is unknown)";
+
+    let mut refusing = Vec::new();
+    let mut note = "";
+    for event in &outcome.events {
+        match event.kind {
+            EventKind::Finding { finding, action } => {
+                if action == Action::Refuse {
+                    refusing.push(finding);
+                } else if finding == Finding::SuiteUnknown {
+                    note = NOTE_UNKNOWN_SUITE;
+                }
+            }
+            EventKind::TransportUnobserved => note = NOTE_UNOBSERVED,
+            _ => {}
+        }
+    }
+
+    let mut advice = "if the peer changed on purpose, call reset(peer)";
+    let mut reasons = Vec::new();
+    for finding in refusing {
+        match finding {
+            Finding::SuiteUnknown => {
+                reasons.push(format!("the suite is unknown{note}"));
+                advice = "a reset does not help: the policy refuses unknown suites";
+            }
+            Finding::BelowGlobalFloor { floor, actual } => {
+                reasons.push(format!(
+                    "level {actual} is below the global floor {floor}{note}"
+                ));
+                advice = "a reset does not help against the global floor";
+            }
+            Finding::BelowStaticPin { pinned, actual } => {
+                reasons.push(format!(
+                    "level {actual} is below the static pin {pinned}{note}"
+                ));
+                advice = "a reset does not help against a static pin";
+            }
+            Finding::SuiteWeakened { pinned, actual } => {
+                reasons.push(format!(
+                    "level {actual} is below the learned pin {pinned}{note}"
+                ));
+                if note == NOTE_UNKNOWN_SUITE
+                    && advice == "if the peer changed on purpose, call reset(peer)"
+                {
+                    advice = "add the suite to the registry if it is strong enough";
+                }
+            }
+            Finding::BindingLost => {
+                reasons.push("the session has no binding, but earlier sessions had one".to_owned());
+            }
+            Finding::PostExpiryBelowPrior { .. } | Finding::PostExpiryBindingLost => {}
+        }
+    }
+    (reasons.join("; "), advice)
+}
+
 fn system_clock() -> Arc<Clock> {
     let last = AtomicU64::new(0);
     Arc::new(move || {
@@ -528,9 +722,86 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
+pub(crate) mod testlog {
+    use std::fmt;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use tracing::field::{Field, Visit};
+    use tracing::span;
+    use tracing::{Event, Metadata, Subscriber};
+
+    #[derive(Default)]
+    struct FieldText {
+        text: String,
+    }
+
+    impl Visit for FieldText {
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            if !self.text.is_empty() {
+                self.text.push(' ');
+            }
+            self.text.push_str(&format!("{}={value:?}", field.name()));
+        }
+    }
+
+    pub(crate) struct CaptureSubscriber {
+        lines: Arc<Mutex<Vec<String>>>,
+        next_span: AtomicU64,
+    }
+
+    pub(crate) fn capture() -> (CaptureSubscriber, Arc<Mutex<Vec<String>>>) {
+        // While the process has only one subscriber, tracing asks the thread
+        // that reaches a log call first whether anybody listens, and keeps the
+        // answer for all threads. Another test without a subscriber would then
+        // switch the call off. A second subscriber that stays prevents that.
+        static SECOND: OnceLock<tracing::Dispatch> = OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(new().0));
+        new()
+    }
+
+    fn new() -> (CaptureSubscriber, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        (
+            CaptureSubscriber {
+                lines: lines.clone(),
+                next_span: AtomicU64::new(1),
+            },
+            lines,
+        )
+    }
+
+    impl Subscriber for CaptureSubscriber {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(self.next_span.fetch_add(1, Ordering::Relaxed))
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = FieldText::default();
+            event.record(&mut fields);
+            self.lines.lock().unwrap().push(fields.text);
+        }
+
+        fn enter(&self, _: &span::Id) {}
+
+        fn exit(&self, _: &span::Id) {}
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use picr_core::{Action, EventKind, Finding, Verdict};
 
+    use super::testlog::capture;
     use super::*;
 
     const T0: Time = 1_000_000;
@@ -538,7 +809,7 @@ mod tests {
     const NOISE: &str = "/noise";
 
     struct NoEvidence;
-    impl SessionEvidence for NoEvidence {}
+    impl StreamEvidence for NoEvidence {}
 
     fn handle(policy: PinPolicy) -> PicrHandle {
         PicrHandle::new(policy)
@@ -1590,6 +1861,28 @@ mod tests {
     }
 
     #[test]
+    fn stats_count_sessions_that_miss_a_pin_because_the_store_is_full() {
+        let handle = handle(PinPolicy {
+            capacity: 1,
+            ..PinPolicy::default()
+        });
+        let first = PeerId::random();
+        let second = PeerId::random();
+        assert_eq!(
+            handle.observe(&first, HYBRID_NOISE, &NoEvidence).verdict,
+            Verdict::Accept
+        );
+        assert_eq!(
+            handle.observe(&second, HYBRID_NOISE, &NoEvidence).verdict,
+            Verdict::Accept
+        );
+        let stats = handle.stats();
+        assert_eq!(stats.accepted, 2);
+        assert_eq!(stats.store_full, 1);
+        assert!(handle.pin(&second).is_none());
+    }
+
+    #[test]
     fn stats_are_consistent_under_concurrent_observation() {
         const WORKERS: usize = 8;
         const PEERS_PER_WORKER: usize = 10;
@@ -1703,6 +1996,169 @@ mod tests {
             handle.dropped_events(),
             (observed.len() - DEFAULT_AUDIT_CAPACITY) as u64
         );
+    }
+
+    #[test]
+    fn refusal_reasons_and_advice_match_the_cross_language_table() {
+        let peer = PeerId::random();
+        let event = |kind| AuditEvent {
+            peer,
+            time: T0,
+            suite: None,
+            binding_verified: false,
+            kind,
+        };
+        let outcome = |events| picr_core::Outcome {
+            verdict: Verdict::Refuse,
+            events,
+        };
+        let finding = |finding, action| EventKind::Finding { finding, action };
+
+        let (reason, advice) = describe_refusal(&outcome(vec![event(finding(
+            Finding::SuiteUnknown,
+            Action::Refuse,
+        ))]));
+        assert_eq!(reason, "the suite is unknown");
+        assert_eq!(
+            advice,
+            "a reset does not help: the policy refuses unknown suites"
+        );
+
+        let (reason, advice) = describe_refusal(&outcome(vec![
+            event(finding(Finding::SuiteUnknown, Action::Log)),
+            event(finding(
+                Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0,
+                },
+                Action::Refuse,
+            )),
+        ]));
+        assert_eq!(
+            reason,
+            "level 0 is below the learned pin 3 (the suite is unknown)"
+        );
+        assert_eq!(
+            advice,
+            "add the suite to the registry if it is strong enough"
+        );
+
+        let (reason, advice) = describe_refusal(&outcome(vec![
+            event(finding(
+                Finding::BelowStaticPin {
+                    pinned: 3,
+                    actual: 0,
+                },
+                Action::Refuse,
+            )),
+            event(EventKind::TransportUnobserved),
+        ]));
+        assert_eq!(
+            reason,
+            "level 0 is below the static pin 3 (the transport cannot report its key exchange)"
+        );
+        assert_eq!(advice, "a reset does not help against a static pin");
+
+        let (reason, advice) = describe_refusal(&outcome(vec![event(finding(
+            Finding::BindingLost,
+            Action::Refuse,
+        ))]));
+        assert_eq!(
+            reason,
+            "the session has no binding, but earlier sessions had one"
+        );
+        assert_eq!(advice, "if the peer changed on purpose, call reset(peer)");
+    }
+
+    #[test]
+    fn refusal_log_line_reason_throttle_and_reset() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let handle = handle(PinPolicy {
+            global_min_pq_level: 1,
+            ..PinPolicy::default()
+        });
+        let peer = PeerId::random();
+        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+
+        handle.log_refused_session(peer, NOISE, &outcome);
+        handle.log_refused_session(peer, NOISE, &outcome);
+        assert_eq!(lines.lock().unwrap().len(), 1);
+        let line = lines.lock().unwrap()[0].clone();
+        for part in [
+            "message=picr: refused session",
+            "level 0 is below the global floor 1",
+            "a reset does not help against the global floor",
+            "left_out=0",
+        ] {
+            assert!(line.contains(part), "{part} missing in {line}");
+        }
+
+        handle.reset(&peer);
+        handle.log_refused_session(peer, NOISE, &outcome);
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].contains("left_out=1"), "{}", lines[1]);
+    }
+
+    #[test]
+    fn refusal_log_limits_strangers_but_not_static_pin_peers() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let policy = PinPolicy {
+            global_min_pq_level: 1,
+            ..PinPolicy::default()
+        };
+        let named = PeerId::random();
+        let handle = handle(policy);
+
+        for _ in 0..REFUSAL_LOG_PEERS {
+            let peer = PeerId::random();
+            let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+            handle.log_refused_session(peer, NOISE, &outcome);
+        }
+        assert_eq!(lines.lock().unwrap().len(), REFUSAL_LOG_PEERS);
+
+        let stranger = PeerId::random();
+        let outcome = handle.observe(&stranger, NOISE, &NoEvidence);
+        handle.log_refused_session(stranger, NOISE, &outcome);
+        assert_eq!(lines.lock().unwrap().len(), REFUSAL_LOG_PEERS);
+
+        handle.set_static_pin(named, 3).unwrap();
+        let outcome = handle.observe(&named, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        handle.log_refused_session(named, NOISE, &outcome);
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), REFUSAL_LOG_PEERS + 1);
+        let line = &lines[REFUSAL_LOG_PEERS];
+        assert!(line.contains("level 0 is below the static pin 3"), "{line}");
+        assert!(
+            line.contains("a reset does not help against a static pin"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn negotiation_refusal_log_names_reason_and_advice() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let handle = handle(PinPolicy::default());
+        let peer = PeerId::random();
+        let error = NegotiationError {
+            peer,
+            ran: NOISE.to_owned(),
+            kind: NegotiationErrorKind::Absent,
+        };
+        handle.log_refused_negotiation(&error);
+        let line = lines.lock().unwrap()[0].clone();
+        for part in [
+            "message=picr: refused negotiation check",
+            "the peer does not run the check",
+            "update the peer or do not require the check",
+        ] {
+            assert!(line.contains(part), "{part} missing in {line}");
+        }
     }
 
     #[test]

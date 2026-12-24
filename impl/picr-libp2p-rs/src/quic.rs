@@ -60,8 +60,8 @@ fn quic_protocol_id(endpoint: &ConnectedPoint) -> &'static str {
         .iter()
         .any(|protocol| matches!(protocol, Protocol::Quic))
     {
-        "/quic"
+        "quic"
     } else {
-        "/quic-v1"
+        "quic-v1"
     }
 }

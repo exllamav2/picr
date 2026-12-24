@@ -19,7 +19,7 @@ use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
 use picr_libp2p::{
-    CheckedSecurity, NegotiationError, PicrError, PicrHandle, SecurityPair, SessionEvidence,
+    CheckedSecurity, NegotiationError, PicrError, PicrHandle, SecurityPair, StreamEvidence,
     noise_config, tls_config,
 };
 
@@ -122,7 +122,7 @@ where
     S: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     S::Future: Send + 'static,
     S::Info: Send + 'static,
-    D: SessionEvidence + Send + 'static,
+    D: StreamEvidence + Send + 'static,
     E: Error + Send + 'static,
 {
     type Output = (PeerId, D);
@@ -164,7 +164,7 @@ where
     S: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     S::Future: Send + 'static,
     S::Info: Send + 'static,
-    D: SessionEvidence + Send + 'static,
+    D: StreamEvidence + Send + 'static,
     E: Error + Send + 'static,
 {
     type Output = (PeerId, D);
