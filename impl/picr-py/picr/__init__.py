@@ -16,7 +16,7 @@ Rust is the reference implementation. This port mirrors it; where the
 two disagree the Rust code is correct.
 """
 
-from . import nego, offer, persist, pin, suite
+from . import nego, offer, peer_id, persist, pin, suite
 from .nego import (
     InitiatorMalformed,
     Mismatch,
@@ -40,6 +40,7 @@ from .offer import (
     Truncated,
     UnsupportedVersion,
 )
+from .peer_id import canonical_peer_id
 from .persist import (
     MAX_KEY_BYTES,
     MAX_SNAPSHOT_BYTES,
@@ -112,9 +113,11 @@ from .suite import (
 __all__ = [
     "nego",
     "offer",
+    "peer_id",
     "persist",
     "pin",
     "suite",
+    "canonical_peer_id",
     "expected",
     "verify",
     "verify_as",

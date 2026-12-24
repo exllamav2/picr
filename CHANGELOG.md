@@ -24,6 +24,16 @@
   overwrite a file that another program has written
   (`PinSnapshotChangedError`). `PinStore.pins()` copies all records fast
   enough to do it under a lock.
+- `python -m picr.pin_file` manages a pin file with the node stopped:
+  `create` writes the empty file once, `show` lists records, `check`
+  validates the file as a guard's open would (including the peer-ID key
+  rule and records dated ahead of the clock), and `reset` removes one
+  peer's pin, or all of them without a peer. `reset` warns that the node
+  must be stopped — a running guard stops saving when it sees the
+  changed file — passes the stamp through `save_pins` so a concurrent
+  write is not overwritten, and keeps the owner and mode of the file
+  when run as root. `canonical_peer_id` moved into `picr` (the snapshot
+  format's keys are peer IDs in base58); `picr_libp2p` re-exports it.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count

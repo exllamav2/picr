@@ -139,7 +139,10 @@ saves, Go 1.27.4, 24 December 2026):
 - If the file is gone and was not changed before, the guard writes it again,
   because it has the content.
 - There is no lock file. After a crash it would stop the next start.
-- So stop the node before a tool changes the file.
+- So stop the node before a tool changes the file. In Python the tool
+  is `python -m picr.pin_file`: `create` writes the empty file once,
+  `show` and `check` read it, and `reset FILE PEER` removes one pin
+  (`reset FILE` removes all of them).
 
 ### Status
 

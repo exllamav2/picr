@@ -276,3 +276,9 @@ its identity legitimately changed — `reset(peer)` forgets the learned
 pin and the next session is judged as a first contact. Without a new
 post-quantum session, a pin expires after the default `maxAge` of 180
 days.
+
+The exact log line, its fields and the matching advice are specified in
+the [What the guard logs](design/pin-files.md#what-the-guard-logs)
+table. A guard that keeps its pins in a [pin file](design/pin-files.md)
+can also be reset while it is stopped, with `python -m picr.pin_file
+reset FILE PEER` for the Python pin file.
