@@ -92,6 +92,21 @@ unobservable because quinn exposes no stable negotiated-group API. That is
 useful for global/static refusal policy, but it is not positive suite
 evidence and does not refresh learned pins.
 
+Open the handle with `PicrHandle::open`, so that its pins survive a restart,
+see [pin files](design/pin-files.md). The guard writes a warning to `tracing`
+when it refuses a session.
+
+### js-libp2p or py-libp2p host
+
+Use `impl/picr-libp2p-js` or `impl/picr-libp2p-py`. In JavaScript wrap the
+connection encrypters and add `guardedGater`, in Python call `install` on the
+network of the host. Open the guard from a [pin file](design/pin-files.md) with
+`openGuard` or `DowngradeGuard.open`. The
+[JavaScript](../impl/picr-libp2p-js/README.md) and
+[Python](../impl/picr-libp2p-py/README.md) documents say for each transport
+whether the guard can see the key exchange. Where it cannot, the session is
+unobservable, as above.
+
 ### Negotiation check (experimental)
 
 libp2p peers choose between TLS and Noise in plaintext, so an attacker can
@@ -162,9 +177,11 @@ A conservative adoption sequence is:
    If the first rollout is measurement-only, set `OnWeakened = Log`
    deliberately rather than accidentally. Measure unknown or weak
    evidence and whether transport coverage is what you expected.
-3. **Persist pins deliberately.** Use a [pin file](design/pin-files.md) where
-   the guard has one, or store exports in host-protected state and restore
-   them as trusted input. Provide an operator reset path.
+3. **Keep the pins over a restart.** Use a [pin file](design/pin-files.md),
+   and keep it in host-protected state, because the guard trusts it. A host
+   with its own storage exports the pins and restores them. Provide an
+   operator reset path. For a pin file that is
+   `python -m picr.pin_file reset FILE PEER` on a stopped node.
 4. **Use pre-history policy only where intended.** Static pins suit a
    small set of operator-controlled persistent peers. A nonzero global
    floor suits a network that has already finished migration. Both can
@@ -214,11 +231,11 @@ reasons.
 The Rust, Go, TypeScript, and Python cores use the same PICRPINS v1 binary
 snapshot format for stores keyed by identity strings.
 
-The Go guard keeps its pins in such a file by itself. [Pin
-files](design/pin-files.md) describes how, and the next pieces of this
-section are then only background. For a guard without that, export the learned
-records, use the base58 text of each peer ID as the key and check every
-restore result.
+All four guards keep their pins in such a file by themselves. [Pin
+files](design/pin-files.md) describes how, and a libp2p host needs nothing
+else from this section. The rest is for a host that calls a core directly. If
+its peers are libp2p peers, use the base58 text of the peer ID as the key, so
+that the guards and the command line tool can read the file.
 
 Use one serialized writer per path, including across processes. A later
 save replaces the entire snapshot and can undo another writer's changes.

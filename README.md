@@ -53,6 +53,14 @@ even on first contact or on a bound session, set a static pin for the
 authenticated peer or a global floor. The [draft](spec/draft-v0.2.md)
 describes the pin store in §7, including expiry, reset and audit events.
 
+## Use it
+
+[Add PICR to a node you already have](docs/add-picr-to-a-node.md) has a
+complete program for Go, Rust, JavaScript and Python. CI runs all four. The
+page also says how the node keeps its pins over a restart and what to do when
+a session is refused. The packages are not on a registry yet, so a project
+depends on a checkout.
+
 ## Prerequisites
 
 Each component needs the version its own manifest declares:
