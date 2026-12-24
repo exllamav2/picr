@@ -15,9 +15,9 @@ and report the conflicting case.
 All four cores use typed session evidence: a host can claim a verified
 binding only with the result of the check. The spec text still uses plain
 session fields, including the unobservable marker of the shared vectors.
-`docs/design/typed-evidence.md` records the design and the change for
-TypeScript, Go and Python hosts, and `impl/picr-core/MIGRATION.md` the
-change for Rust hosts. The APIs differ, but the wire protocol is the same.
+[Typed session evidence](design/typed-evidence.md) records the design and the
+change for TypeScript, Go and Python hosts. The APIs differ, but the wire
+protocol is the same.
 
 ## 1. The two calls and where they go
 
@@ -62,8 +62,8 @@ verifies after message 3.
 
 From the repository root, run `tools/check_docs.sh --examples` with Rust,
 Go, Python and Node installed as in the [README](../README.md). It runs
-the four programs below against the local cores. No registry install or
-network peer is needed.
+the four programs below and those in the READMEs of the cores, against the
+local cores. Nothing is installed, and no network peer is needed.
 
 Each program plays the initiator in two **simulated** handshakes. The
 authenticated peer is `peer-a`. Its first offer is vector E2 from §10.1.
@@ -86,6 +86,7 @@ opening sockets.
 The explicit `report_only` policy logs learned weakening. Both sessions
 are accepted. Static pins and the global floor still apply.
 
+<!-- run -->
 ```rust
 use picr_core::*;
 
@@ -124,6 +125,7 @@ refused. Verification exceptions stop the example before the store is
 called. Python requires real booleans for flags and integers for suite
 IDs (u16) and times (u64).
 
+<!-- run -->
 ```python
 import picr
 from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group
@@ -155,6 +157,7 @@ has unset actions and fails validation. The example runs sequentially.
 If goroutines share a store, protect **all** calls with one mutex,
 including queries, resets, exports and saves.
 
+<!-- run -->
 ```go
 package main
 
@@ -218,6 +221,7 @@ Run from `impl/picr-js` so Node can resolve the package by its own name.
 Times are `bigint` seconds. A failed `verifyBindingAs` throws before
 observation.
 
+<!-- run -->
 ```ts
 import {
   GROUP, PinStore, Role, Session, Verdict, decodeOffer, defaultPinPolicy,
@@ -450,40 +454,14 @@ Per-port API:
 - TypeScript: `Session.unobservable(time)`
   (`impl/picr-js/src/session.ts`). A reported suite, or none, uses
   `Session.unbound(time, suite)`.
-- js-libp2p: the default mapper returns the `UNOBSERVABLE` value
-  (`impl/picr-libp2p-js/src/mapping.ts`); `guard.ts` turns it into
-  `Session.unobservable`. A custom `suiteMapper` can return the same
-  value.
-- Python libp2p: `impl/picr-libp2p-py/picr_libp2p/guard.py` marks a
-  per-session protocol unobservable by default when the group is
-  unavailable. Review `require_group_capture` for stricter QUIC handling.
-- Go libp2p: `impl/picr-libp2p-go/mapping.go` (`DefaultSuiteMapper`,
-  `SuiteUnobservable`)
-  and `guard.go` (`observeUpgraded`).
-- Rust libp2p observes sessions through `quic_transport` as unobservable
-  by default. `with_observe_unguarded_transports(false)` disables that
-  observation. Ordinary libp2p QUIC without the hook is unguarded.
 
-Two port details to keep in mind:
-
-- Go measures a reported `CurveID` of `0` as suite 0 on TCP TLS, QUIC
-  and WebTransport. See `TestReportedZeroQUICGroupAfterPinIsRefused`
-  in `impl/picr-libp2p-go/mapping_test.go`. Missing TLS state on the
-  TCP wrapper is unobservable. The default QUIC mapper needs
-  `Conn.As` to expose a non-nil `*quic.Conn` to measure the group.
-  Without it the [gater](../impl/picr-libp2p-go/README.md#what-it-does)
-  still applies global and static floors, as it does for WebRTC.
-- js-libp2p on Node 26 cannot report the server side of TLS.
-  `getEphemeralKeyInfo()` returns `null` on every server socket, so
-  inbound `/tls/1.0.0` is unobservable (`impl/picr-libp2p-js/README.md`,
-  "An unobservable session" and the Node 26 notes). A js-libp2p
-  listener does not enforce learned pins on inbound TLS; floors and
-  static pins still apply. Outbound TLS is measured. Setting
-  `onUnknownSuite` to `Refuse` refuses every inbound TLS session on
-  Node 26, so use that only where that lockout is acceptable. A
-  reported finite-field DH group or a non-ephemeral exchange is level 0,
-  not unobservable (`impl/picr-libp2p-js/src/mapping.ts`,
-  `tlsGroupSuite`).
+The four guards had to decide this for every transport of their stack. Their
+`INTERNALS.md` files say how: [Rust](../impl/picr-libp2p-rs/INTERNALS.md#quic),
+[Go](../impl/picr-libp2p-go/INTERNALS.md#suite-mapping),
+[Python](../impl/picr-libp2p-py/INTERNALS.md#quic-and-webtransport) and
+[JavaScript](../impl/picr-libp2p-js/INTERNALS.md#the-tls-group-on-node-26). A
+runtime can also differ from side to side: Node 26 tells the client of a TLS
+session which group ran, but not the server.
 
 ## 4. Policy choices
 
@@ -515,7 +493,7 @@ Two port details to keep in mind:
   refuses a violation. This is the answer for peers that matter before any
   history exists; first contact is otherwise unprotected (spec §9). For the
   choice between TLS and Noise, the experimental negotiation check of
-  [section 7](#7-per-stack-notes) is another one.
+  [section 7](#7-the-guards-as-examples) is another one.
 - `max_age` and `capacity`: pins expire lazily after `max_age`
   unrefreshed; a longer value protects longer and also keeps lockout
   risk longer. Identities are cheap, so an attacker can fill the
@@ -765,19 +743,20 @@ the negotiation check cases of `tests/vectors/bp_c_libp2p.json`. Run
 new port needs its own replayer. `docs/testing.md` summarizes the invariants
 behind the adversarial, fuzz, mutation, and guard-edge coverage.
 
-## 7. Per-stack notes
+## 7. The guards as examples
 
-Install the wrapper for each enabled transport. Share one guard across
-connections for the same peer. An unguarded path bypasses the store,
-including global floors. An unobservable path reaches the store with
-the limits in [section 3](#3-filling-session-evidence-correctly).
+Each libp2p guard is a complete integration. Its `INTERNALS.md` says where it
+hooks into the stack, what it can observe there, and what it cannot:
 
-| Guard | Where to install it | What the host can observe |
+| Guard | Where it judges a session | What it can observe |
 |---|---|---|
-| [Rust](../impl/picr-libp2p-rs/README.md) | Wrap the TCP security upgrade with `PicrSecurity`. Use `quic_transport` for QUIC. | Noise uses the protocol id. TLS uses the rustls group. QUIC is unobservable by default. Disabling that observation bypasses the checks. WebRTC is unguarded unless `self_securing_transport` wraps it. |
-| [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC, WebTransport and WebRTC, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unobservable. |
-| [Python](../impl/picr-libp2p-py/README.md) | Call `install(host.get_network(), guard)` before starting the host. This wraps the security upgrader and `Swarm.add_conn`. | TLS reports its group from Python 3.15 on and is unobservable before. QUIC and WebTransport group capture depends on private aioquic methods. Review `require_group_capture` before relying on it. WebRTC is unobservable. |
-| [JavaScript](../impl/picr-libp2p-js/README.md) | Register `guardedTls` and `guardedNoise` in `connectionEncrypters`, and `guardedGater` as the `connectionGater`. | On the tested Node 26 release, the client can read the TLS group and the server cannot. WebTransport, WebRTC and QUIC are unobservable with the gater and unguarded without it. |
+| [Rust](../impl/picr-libp2p-rs/INTERNALS.md) | Around the security upgrade. Around the transport for QUIC and WebRTC. | Noise from the protocol id, TLS from rustls. QUIC and WebRTC are unobservable. |
+| [Go](../impl/picr-libp2p-go/INTERNALS.md) | Around the security transports. In the connection gater for QUIC, WebTransport and WebRTC. | Noise from the protocol id. TLS, QUIC and WebTransport from `ConnectionState().CurveID`. WebRTC is unobservable. |
+| [Python](../impl/picr-libp2p-py/INTERNALS.md) | Around the upgrader. In `Swarm.add_conn` for QUIC, WebTransport and WebRTC. | Noise from the protocol id, TLS from Python 3.15 on, QUIC and WebTransport from private parts of aioquic. WebRTC is unobservable. |
+| [JavaScript](../impl/picr-libp2p-js/INTERNALS.md) | Around the connection encrypters. In the connection gater for QUIC, WebTransport and WebRTC. | Noise from the protocol id, TLS on the client side. Everything else is unobservable. |
+
+Share one store across all transports, and leave no path without a judge. A path
+that bypasses the store bypasses the global floor too.
 
 Stock guards do not carry offers. The experimental Go
 [BP-T Noise constructor](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
@@ -807,12 +786,8 @@ For the timing of refusal see the
 [research notes](research/README.md) describe the upstream revisions and
 alternatives considered when building the guards.
 
-The implemented guard rows are pinned together by
-`tests/vectors/guard_mapping.json`. Every guard test suite reads that
-file: fixed rows, negotiated-group rows and explicit unknown rows must
-match production behavior, production protocol rows must be present in
-the file, and unlisted protocols or TLS group names must map to unknown.
-The file records whether a row is observed per-session evidence or an
-assertion from a protocol id/specification row. Noise HFS 0.2.0 and
-0.3.0 are explicit unknown rows until the draft ids settle; this changes
-only suite credit, not whether those transports authenticate identity.
+All four guards map protocols and TLS groups to the same suites. The list is
+[`guard_mapping.json`](../tests/vectors/guard_mapping.json), and the tests of
+each guard compare it with the code in both directions. The hybrid Noise ids
+0.2.0 and 0.3.0 are in it as unknown until their drafts settle. Such a session
+still authenticates the peer, but it gets no credit for its suite.

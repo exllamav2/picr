@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check local documentation and optionally run the four integration examples.
+# Check local documentation and optionally run the programs in it.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -31,22 +31,30 @@ def scoped_files() -> list[Path]:
     )
 
 
-def markdown_lines(text: str) -> list[tuple[int, str]]:
-    """Return outside-fence lines with inline code masked, keeping line numbers."""
+def markdown_blocks(text: str) -> list[tuple[int, str]]:
+    """Return the blocks between blank lines and code fences, each with the
+    number of its first line. A link or inline code can go over several lines of
+    a block, but not beyond it. Inline code is masked, because links are not
+    parsed there and code such as NewPinStore[string](policy) looks like one."""
+
+    def masked(match: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", match.group(0))
+
     result: list[tuple[int, str]] = []
+    block: list[str] = []
     in_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.startswith("```"):
-            in_fence = not in_fence
+    lines = text.splitlines()
+    for number, line in enumerate([*lines, ""], 1):
+        fence = line.startswith("```")
+        if fence or in_fence or not line.strip():
+            if block:
+                joined = re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", masked, "\n".join(block), flags=re.S)
+                result.append((number - len(block), joined))
+                block = []
+            if fence:
+                in_fence = not in_fence
             continue
-        if in_fence:
-            continue
-        # Markdown links are not parsed inside inline code. The documentation
-        # uses single backticks for file and symbol references that are not
-        # Markdown links, so masking them here also keeps code such as
-        # NewPinStore[string](policy) from looking like a link.
-        masked = re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), line)
-        result.append((number, masked))
+        block.append(line)
     return result
 
 
@@ -139,20 +147,21 @@ def check_target(source: Path, line: int, target: str, kind: str) -> None:
             )
 
 
-inline_link = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
-reference_definition = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)")
+inline_link = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+reference_definition = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)", re.M)
 html_attribute = re.compile(r"\b(?:href|src|srcset)=[\"']([^\"']+)[\"']")
 
 for markdown in scoped_files():
     text = markdown.read_text(encoding="utf-8", errors="replace")
-    for line_number, line in markdown_lines(text):
-        for match in inline_link.finditer(line):
-            check_target(markdown, line_number, link_target(match.group(1)), "markdown")
-        definition = reference_definition.match(line)
-        if definition:
-            check_target(markdown, line_number, link_target(definition.group(1)), "reference")
-        for match in html_attribute.finditer(line):
-            check_target(markdown, line_number, match.group(1), "html")
+    for first_line, block in markdown_blocks(text):
+        for kind, pattern in (
+            ("markdown", inline_link),
+            ("reference", reference_definition),
+            ("html", html_attribute),
+        ):
+            for match in pattern.finditer(block):
+                line_number = first_line + block.count("\n", 0, match.start(1))
+                check_target(markdown, line_number, link_target(match.group(1)), kind)
 
 
 def check_snippets() -> None:
@@ -242,10 +251,10 @@ def check_changes() -> None:
 def check_js_versions() -> None:
     package = root / "impl/picr-libp2p-js"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
-    readme = (package / "README.md").read_text(encoding="utf-8")
-    table = readme.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
+    page = (package / "INTERNALS.md").read_text(encoding="utf-8")
+    table = page.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
     versions = {}
-    label = "impl/picr-libp2p-js/README.md"
+    label = "impl/picr-libp2p-js/INTERNALS.md"
     for name, version in re.findall(r"^\| `([^`\n]+)` \| ([^|\n]+) \|$", table, re.M):
         if name in versions:
             problems.append(f"{label}: duplicate version row for {name}")
@@ -264,41 +273,100 @@ def check_js_versions() -> None:
         problems.append(f"{label}: no dependency named {name} in package.json")
 
 
-def check_examples() -> None:
-    """Run the guide verbatim against the checkout, without installing packages."""
-    guide = (root / "docs/integration-guide.md").read_text(encoding="utf-8")
+def check_locked_versions(page: str, title: str, locked: dict[str, set[str]]) -> None:
+    """The version table of a guard names the versions that its tests use."""
+    table = (root / page).read_text(encoding="utf-8").partition(title)[2].split("\n\n", 1)[0]
+    rows = re.findall(r"^\| `([^`\n]+)`[^|\n]* \| ([^|\n]+) \|$", table, re.M)
+    if not rows:
+        problems.append(f"{page}: no version table")
+    for name, version in rows:
+        if version not in locked.get(name, set()):
+            found = ", ".join(sorted(locked.get(name, ()))) or "nothing"
+            problems.append(f"{page}: {name} {version}, but the lock file has {found}")
+
+
+def check_rust_and_go_versions() -> None:
+    crates: dict[str, set[str]] = {}
+    lock = (root / "impl/picr-libp2p-rs/Cargo.lock").read_text(encoding="utf-8")
+    for name, version in re.findall(r'^name = "(.+)"\nversion = "(.+)"$', lock, re.M):
+        crates.setdefault(name, set()).add(version)
+    check_locked_versions("impl/picr-libp2p-rs/INTERNALS.md", "| Crate | Version |", crates)
+    modules = (root / "impl/picr-libp2p-go/go.mod").read_text(encoding="utf-8")
+    check_locked_versions(
+        "impl/picr-libp2p-go/INTERNALS.md",
+        "| Module or toolchain | Version |",
+        {name: {version} for name, version in re.findall(r"^\t?(?:require )?(\S+/\S+) (v\S+)", modules, re.M)},
+    )
+
+
+SUFFIX = {"rust": "rs", "go": "go", "python": "py", "ts": "ts"}
+
+
+def marked_programs() -> list[tuple[str, str, str]]:
+    """Return place, language and text of every program in the documents. A
+    <!-- run --> line stands before each block that is a complete program."""
+    found = []
+    for markdown in scoped_files():
+        lines = markdown.read_text(encoding="utf-8", errors="replace").splitlines()
+        for index, line in enumerate(lines):
+            if line.strip() != "<!-- run -->":
+                continue
+            label = f"{markdown.relative_to(root)}:{index + 1}"
+            fence = lines[index + 1] if index + 1 < len(lines) else ""
+            language = fence.removeprefix("```")
+            if language not in SUFFIX or "```" not in lines[index + 2 :]:
+                problems.append(f"{label}: no {', '.join(SUFFIX)} block after the marker")
+                continue
+            end = lines.index("```", index + 2)
+            found.append((label, language, "\n".join(lines[index + 2 : end]) + "\n"))
+    for language in SUFFIX:
+        if not any(language == other for _, other, _ in found):
+            problems.append(f"no {language} program is marked with <!-- run -->")
+    return found
+
+
+def check_examples(programs: list[tuple[str, str, str]]) -> None:
+    """Run each program in an empty directory with the cores of this checkout.
+    Nothing is installed, and no program needs the network."""
     impl = root / "impl"
-
-    def example(language: str) -> str:
-        blocks = re.findall(rf"^```{language}\n(.*?)^```$", guide, re.M | re.S)
-        if len(blocks) != 1:
-            sys.exit(f"docs/integration-guide.md: expected one {language} example")
-        return blocks[0]
-
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        rust = work / "main.rs"
-        rust.write_text(example("rust"), encoding="utf-8")
         library = work / "libpicr_core.rlib"
         subprocess.run(["rustc", "--edition=2024", "--crate-name=picr_core",
                         "--crate-type=lib", impl / "picr-core/src/lib.rs", "-o", library],
                        check=True, cwd=work)
-        subprocess.run(["rustc", "--edition=2024", rust, "--extern", f"picr_core={library}",
-                        "-o", work / "example"], check=True, cwd=work)
-        subprocess.run([work / "example"], check=True, cwd=work)
-        go = work / "main.go"
-        go.write_text(example("go"), encoding="utf-8")
-        subprocess.run(["go", "run", go], check=True, cwd=impl / "picr-go")
-        subprocess.run([sys.executable, "-B", "-"], input=example("python"),
-                       text=True, check=True, cwd=impl / "picr-py")
-        subprocess.run(["node", "--input-type=module-typescript"], input=example("ts"),
-                       text=True, check=True, cwd=impl / "picr-js")
-    print("integration examples passed in Rust, Go, Python and TypeScript")
+        (work / "node_modules").mkdir()
+        (work / "node_modules/picr-js").symlink_to(impl / "picr-js", target_is_directory=True)
+        (work / "package.json").write_text('{"type": "module"}\n', encoding="utf-8")
+        python = {**os.environ, "PYTHONPATH": str(impl / "picr-py"), "PYTHONDONTWRITEBYTECODE": "1"}
+        for number, (label, language, text) in enumerate(programs):
+            print(f"-- {label} ({language})", flush=True)
+            folder = work / str(number)
+            folder.mkdir()
+            source = work / f"{number}.{SUFFIX[language]}"
+            source.write_text(text, encoding="utf-8")
+            binary = work / f"{number}.out"
+            if language == "rust":
+                subprocess.run(["rustc", "--edition=2024", "--crate-name=example", source,
+                                "--extern", f"picr_core={library}", "-o", binary],
+                               check=True, cwd=work)
+                command = [binary]
+            elif language == "go":
+                subprocess.run(["go", "build", "-o", binary, source], check=True, cwd=impl / "picr-go")
+                command = [binary]
+            elif language == "python":
+                command = [sys.executable, source]
+            else:
+                command = ["node", source]
+            subprocess.run(command, check=True, cwd=folder, env=python)
+    print(f"{len(programs)} programs from the documents passed")
 
 
 check_js_versions()
+check_rust_and_go_versions()
 check_snippets()
 check_changes()
+programs = marked_programs()
 
 if problems:
     print("documentation check failed:", file=sys.stderr)
@@ -308,5 +376,5 @@ if problems:
 
 print(f"documentation link check passed: {checked} relative links across {len(scoped_files())} files")
 if sys.argv[1:]:
-    check_examples()
+    check_examples(programs)
 PY

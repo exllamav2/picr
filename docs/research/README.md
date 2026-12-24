@@ -50,6 +50,8 @@ It does not trigger learned weakening.
   clock can prove, and why three defaults stay as they are.
 - `020-noise-profile-decisions.md`: the open choices of the experimental Noise
   profile, and what the hooks of today cannot do.
+- `021-coverage-audit.md`: three gaps in the tests of 14 December 2026, how
+  they were closed, and the planted faults that prove it.
 
 The `check_*` scripts next to notes 017 to 020 check the numbers in them.
 
@@ -68,5 +70,5 @@ The `check_*` scripts next to notes 017 to 020 check the numbers in them.
   visibility, and the pre-dispatch connection hook used by the prototype.
 
 Notes 003 to 010 fed `../../spec/draft-v0.1.md`; 011 drove
-`../../spec/draft-v0.2.md`. The verification passes inspired by this
-research are summarized in `../testing.md`.
+`../../spec/draft-v0.2.md`. The rules that the tests protect are in
+`../testing.md`.

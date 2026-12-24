@@ -20,7 +20,7 @@ pre-typed sketch, not current API: the integrated Rust core uses
 `verify_binding`/`verify_binding_as`, `AuthenticatedPeer`,
 `Session::unbound`, and opt-in `Session::unobservable` QUIC evidence.
 See `impl/picr-libp2p-rs/README.md` and
-`impl/picr-core/MIGRATION.md` before copying anything.
+`docs/design/typed-evidence.md` before copying anything.
 
 Update, 2026-12-14: QUIC observation is now on by default. The default
 of `PicrHandle::with_observe_unguarded_transports` is `true`

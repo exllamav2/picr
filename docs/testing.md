@@ -1,52 +1,70 @@
-# Verification and adversarial testing
+# Testing
 
-Status: public guide to the verification layers in this repository. The
-machine-readable formats are documented in
-[../tests/vectors/README.md](../tests/vectors/README.md); this note
-explains the security invariants those formats protect and records the
-non-obvious edge cases maintainers should preserve when changing the
-implementations.
+What is tested, how to run it, and what the tests cannot show. The second half
+of this page has the rules that the tests protect. Keep them when you change
+the code.
 
-PICR's assurance comes from layering several independent checks:
+## What is tested
 
-| Layer | What it proves |
-|---|---|
-| Fixed conformance vectors | Exact cross-port behavior for offer encoding/decoding, negotiation, pin-store operations, audit events, persistence, and edge inputs. |
-| Adversarial pin vectors | Hostile or unusual persistence/evidence sequences stay inside the documented trusted-storage and learned-pin semantics. |
-| Guard-mapping vectors | Protocol ids, transport capability rows, TLS group names, and unknown inputs receive the same honest suite evidence in every guard. |
-| Randomized differential traces | Python, Go, and TypeScript reproduce Rust behavior over generated pin-store, negotiation, and decode cases, including migrations, hostile imports, and transport-unobservable evidence. |
-| Generative and model checking | Random or bounded-exhaustive operation sequences preserve state-machine invariants independent of any fixed vector list. |
-| Negotiation check model | A separate Python model of the experimental check agrees with the shared vectors, and no tampering with the plaintext negotiation gives a wrong result for any combination of short protocol lists. |
-| Live transport and MITM tests | Refusal happens at the documented integration point on real libp2p sessions, and the active downgrade demonstration distinguishes guard-off acceptance from guard-on refusal. |
+| Layer | What it shows | Run it |
+|---|---|---|
+| Shared vectors | All four languages give the same bytes, results and audit events for offers, negotiation, pins, pin files and the negotiation check. All four guards map protocols and TLS groups to the same suites. | The tests of each package. [`tests/vectors/`](../tests/vectors/README.md) describes the files. |
+| Random histories | Go, TypeScript and Python do what the Rust core does, also after restarts, with hostile records and with sessions that cannot report their suite. | `tools/difftest.sh` |
+| Model of the pin store | The Rust store agrees with a separate reference model in every history of a small world. | `cargo test -p picr-core --test model_check` in `impl` |
+| Random histories with rules | Random operations never break the rules [below](#pin-store-persistence-invariants), also when the clock goes backwards. | `cargo test -p picr-core --test pin_fuzz` in `impl` |
+| Models of the messages | Every codec agrees with an independent model on valid and damaged input. | `tools/check_codec_properties.py` with `snapshots`, `noise` or `negotiation` |
+| Model of the negotiation check | For every pair of short protocol lists, no change to the plaintext negotiation leads to a wrong result. | `python3 -m unittest tools/test_negotiation_check.py` |
+| Fuzzing | The decoders survive hostile bytes and give the same answer as the model. | The `fuzz` job in [`ci.yml`](../.github/workflows/ci.yml) lists the commands. |
+| Real connections | Each guard refuses a weaker session before the muxer or the application uses it. | The tests of each guard |
+| Between the languages | Nodes of all four stacks connect, pin each other and refuse a downgrade, with and without the negotiation check. | [`tools/interop/run.sh`](../tools/interop/README.md) |
+| Under attack | A proxy removes TLS between real Go and Rust nodes. The result fits the policy in every case, and a classical peer causes no alarm. | [`tools/mitm/run.sh`](../tools/mitm/README.md) |
+| In a browser | The JavaScript guard works in Chrome. | [The browser check](../tools/interop/README.md#browser-check) |
+| Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Seven tests](design/pin-files.md#tests) in each guard |
+| Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
+| Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
 
-A green implementation is not one that merely accepts the expected
-sessions. Refusals, audit ordering, exact event metadata, deletion
-effects, and persistence effects are all part of the oracle.
+CI runs all of this on every pull request. For a change to one package, its own
+tests are enough to start with; the README of the package has the command.
 
-## Quick checks from the repository root
+Some tools need more than the languages:
 
-- `tools/check_docs.sh` checks local documentation links and the
-  JavaScript guard's dependency table. Add `--examples` to compile or run
-  the four [integration examples](integration-guide.md) with Rust, Go,
-  Python and Node 26.
-- `python3 tools/check_registry_parity.py` compares all four source
-  registries with the shared table. `python3 tools/gen_iana_snapshot.py
-  --check` checks MLKEM coverage against the saved IANA snapshot offline.
-- `tools/check_pin_snapshot_parity.sh` compares the four writers and all
-  sixteen writer/reader pairs with the same snapshot fixture.
-- `tools/small_disk.sh <command>` runs a command with a full-disk playground
-  of 64 KiB. The test that fills a disk during a save needs it, for example
-  `../../tools/small_disk.sh go test -run FullDisk .` in
-  `impl/picr-libp2p-go`. [Pin files](design/pin-files.md#tests) lists what
-  each guard tests with its pin file.
-- `tools/difftest.sh` replays Rust traces. Set `PICR_REQUIRE_ALL_REPLAYS=1`
-  to require Go and Node as well as Python.
-- `python3 -m unittest tools/test_negotiation_check.py` runs the model of the
-  negotiation check. `tools/interop/run.sh` runs the check between the real
-  libp2p stacks, with and without an attacker.
-- `tools/mitm/run.sh` puts an attacker between real Go and Rust nodes. The
-  JavaScript guard also has a check
-  [in a browser](../tools/interop/README.md#browser-check).
+- `tools/small_disk.sh <command>` gives the command a file system of 64 KiB.
+  The tests that fill a disk need it, for example
+  `../../tools/small_disk.sh go test -run FullDisk .` in `impl/picr-libp2p-go`.
+- `tools/difftest.sh` skips a language that is not installed. Set
+  `PICR_REQUIRE_ALL_REPLAYS=1` to require all of them.
+- `python3 tools/check_registry_parity.py` compares the suite tables of the four
+  cores, and `python3 tools/gen_iana_snapshot.py --check` compares them with a
+  saved copy of the IANA registry. Neither needs the network.
+- `tools/check_pin_snapshot_parity.sh` lets each language read the pin files of
+  the other three.
+
+A test that only accepts the right sessions is not enough. Refusals, the order
+of audit events, their fields, what is deleted and what is saved all count.
+
+## What the tests cannot show
+
+- **There is no proof.** The model check covers every history of three
+  operations, or four for a store that is full, with two or three peers. It says
+  nothing about longer ones, and it covers the pin store, not the protocol.
+- **It is all one computer.** The connections run over loopback. No test has the
+  delays and losses of a real network, or thousands of peers.
+- **Each guard is tested with one version of its libp2p.** Its `INTERNALS.md` names
+  the versions. Another version can behave differently, above all in Python, where
+  the guard reads the TLS group of a QUIC session from private parts of aioquic.
+- **WebRTC is only half tested.** The Go guard has tests with real WebRTC
+  connections. The others use a stand-in, and real connections were tried by hand
+  on 24 December 2026.
+- **Fuzzing is short.** Each target runs for 30 seconds on a pull request, and
+  for ten minutes once a week.
+- **The disk is healthy.** The tests kill the process and fill the disk. They do
+  not cut the power, and they do not use a network file system.
+- **Linux comes first.** On macOS only the tests of each package run. Windows is
+  not tested.
+- **Time is not measured.** No test looks for something that an attacker could
+  learn from how long a refusal takes.
+- **Nobody from outside has looked.** The code and its tests come from the same
+  project. A wrong idea in one can be in the other.
 
 ## Pin-store persistence invariants
 
@@ -208,155 +226,6 @@ analysis is useful when reviewing coverage:
   does not prove guard wiring, live transports, or non-Rust ports.
   Compile-killed mutants in a typed API are type-system evidence, not
   test evidence.
-
-
-## 2026-12-14 coverage-hardening audit
-
-The following counts and mutation results are historical. The checks ran at
-`d0a3db5c53b9fde8ed2eb409f2950b16556f2fa8`. The audit compared the
-claims in `docs/threat-model.md`, this document, and the libp2p adapter
-documentation with the tests then present in Rust, Go, Python,
-TypeScript, and the libp2p guards. Three concrete gaps were closed.
-
-### Gap 1: unobservable evidence and the binding latch
-
-The threat model says an unobservable session neither reads nor writes
-the learned record. Existing shared cases covered level-only pins,
-creation, static pins, global floors, unauthenticated input, and lazy
-expiry, but no unobservable case pinned the `binding=true` latch or
-queried `binding_expected` afterwards. The randomized cross-port
-differential corpus also contained only observable sessions; its Go and
-TypeScript replayers did not carry the optional typed marker through to
-their pin stores.
-
-Coverage added:
-
-- `tests/vectors/pin.json` case
-  `unobservable_preserves_binding_pin_and_query`: after a bound level 3
-  pin, an unobservable session under strict weakening/binding-loss
-  policy must be accepted with exactly `SuiteUnknown` then
-  `TransportUnobserved`, while `required_pq_level=3`,
-  `binding_expected=true`, and the complete pin record remain unchanged.
-- `tools/difftest.sh` now generates with `--unobservable`; the Go and
-  TypeScript replayers preserve `session.unobservable`, and the Go
-  replay serializes `TransportUnobserved` exactly. Case zero of every
-  generated seed is the deterministic differential edge case
-  `unobservable_binding_boundary`, which replays the same strict bound-pin
-  scenario through the shared operation format.
-
-Mutation proof: `impl/picr-py/picr/pin.py` was temporarily changed from
-`if s.unobservable:` to `if False:`, treating unobservable evidence as
-measured input. Exact check:
-
-```sh
-(cd impl/picr-py && python3 -m unittest tests.test_pin_vectors.PinVectors.test_cases -v)
-```
-
-Result: exit 1. The new case failed at the unobservable observe step
-with `Refuse != Accept`; other unobservable cases also failed. The exact
-original file bytes were restored before the matrix run.
-
-### Gap 2: failed offer verification must precede pin evaluation
-
-The specification says the pin-store question is asked after `verify`
-passes. The py-libp2p adapter had a mismatch test that asserted closure,
-but no test proved that a well-formed adversarial mismatch aborts before
-`PinStore.observe` is evaluated. That distinction matters for a victim
-with an existing strict pin: evaluating the pin store first would emit
-or act on `SuiteWeakened`/`BindingLost` even though verification had
-already failed.
-
-Coverage added:
-`impl/picr-libp2p-py/tests/test_adapter.py` now installs a recording
-guard, restores a strict bound level 3 victim pin, presents well-formed
-offers that imply hybrid Noise while the transport reports classical
-Noise, and asserts `OfferVerificationError`, connection close, zero
-`after_handshake` calls, and an unchanged pin.
-
-Mutation proof: `impl/picr-libp2p-py/picr_libp2p/adapter.py` was
-temporarily changed to swallow `OfferVerificationError` and continue as
-unbound. Exact check:
-
-```sh
-(cd impl/picr-libp2p-py && python3 -m unittest tests.test_adapter.AdapterTest.test_picr_offers_mismatch_aborts_before_pin_store -v)
-```
-
-Result: exit 1. The mutated adapter raised `RefusedError` with
-`SuiteWeakened` and `BindingLost` instead of the required verification
-failure. The exact original file bytes were restored before the matrix
-run.
-
-### Gap 3: refusal must not reach an application handler
-
-The threat model claims TCP-style refusal happens before muxer or
-application use. Existing live tests asserted dial failure, audit
-events, pin preservation, and eventual connection close, but no test in
-any guard registered an application protocol handler and attempted to
-use that handler after the downgrade.
-
-Coverage added:
-`impl/picr-libp2p-js/test/integration.test.ts` now performs a real TLS
-hybrid first contact, replaces the peer with a Noise-only listener,
-registers `/picr-refusal-probe/1.0.0`, and attempts `dialProtocol`. The
-test requires the PICR `EncryptionFailedError`, zero handler calls, a
-preserved level 3 pin, and no remaining connection on either side.
-
-Mutation proof: `impl/picr-libp2p-js/src/encrypter.ts` was temporarily
-changed so the `Verdict.Refuse` branch was ignored and the secured
-connection was returned. Exact check:
-
-```sh
-(cd impl/picr-libp2p-js && node --test --test-name-pattern='never reaches an application protocol handler' test/integration.test.ts)
-```
-
-Result: exit 1. The application protocol was opened and the handler was
-called once. The exact original file bytes were restored before the
-matrix run.
-
-### CI-equivalent verification at the input head
-
-The full local workflow equivalent ran in an independent `--no-hardlinks`
-detached clone at `d0a3db5c53b9fde8ed2eb409f2950b16556f2fa8`. It mirrored
-every `run` step in `.github/workflows/ci.yml`, in the workflow's working
-directories. Result: **28/28 workflow `run` steps passed, 0 failures**.
-
-- Documentation: `../tools/check_docs.sh` from `impl` passed with 35
-  relative links across 50 files.
-- Rust core: `cargo fmt --all -- --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, and `cargo run -p picr-demo` passed. Key Rust
-  results included 33/33 regressions and 58/58 vector tests. `cargo test
-  -p picr-core -- --ignored --list` passed.
-- Differential test: `PICR_REQUIRE_ALL_REPLAYS=1 ../tools/difftest.sh 20
-  200` passed 20/20 seeds, 4,000 pin cases, 60,932 pin steps, 4,000
-  negotiation-expected cases, 4,000 negotiation-verify cases, and 4,000
-  offer-decode case groups, with Go and JavaScript replay enabled. The
-  deterministic generated corpus contained 1,640 unobservable input
-  sessions out of 32,649 input sessions, including the scripted boundary
-  case in each of the 20 seeds.
-- Python: in both the 3.11 and 3.x lanes, core
-  `python -m unittest discover -s tests -v` ran 124 tests with `OK
-  (skipped=1)`; guard `python -m unittest discover -s tests -v` ran 61
-  tests with `OK (skipped=7)`. The skips are the known optional
-  dependency fixtures in these limited lanes.
-- Go core: `test -z "$(gofmt -l .)"`, `go vet ./...`, and `go test
-  ./...` passed. `go test -run='^$' -fuzz=FuzzDecodeOffer
-  -fuzztime=30s` completed 6,329,250 executions in 30 seconds with no
-  failure.
-- JavaScript core: `node --test` passed 531/531.
-- Go libp2p guard: `test -z "$(gofmt -l .)"`, `go vet ./...`, and `go
-  test -race ./...` passed.
-- JavaScript libp2p guard: `npm ci --ignore-scripts`,
-  `npx tsc -p tsconfig.json --noEmit`, and `node --test` passed; the
-  test run was 25/25.
-- Interop job: `python3 -m unittest tools/mitm/test_decode_robustness.py
-  -v` passed 10/10; `tools/interop/run.sh` ended with `all interop
-  checks passed`; `tools/mitm/run.sh` passed 68/68 cases, including both
-  guard-off acceptance versus guard-on refusal contrasts.
-- rust-libp2p guard: `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, and `cargo test` passed;
-  test groups included 14/14 library tests, 4/4 QUIC tests, and 4/4 TCP
-  tests.
 
 ## Maintenance rule
 

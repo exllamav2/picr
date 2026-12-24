@@ -1,10 +1,9 @@
 # Typed session evidence
 
 Status: implemented in all four cores; implementation design note, not
-normative spec language. This note uses the Rust names.
-[TypeScript](#typescript), [Go](#go) and [Python](#python) list the
-differences there. The migration recipe for Rust is in
-`../../impl/picr-core/MIGRATION.md`.
+normative spec language. This note uses the Rust names. Rust has had these
+types since v0.2.0-alpha. [TypeScript](#typescript), [Go](#go) and
+[Python](#python) got them later and list the old calls below.
 
 ## Problem
 

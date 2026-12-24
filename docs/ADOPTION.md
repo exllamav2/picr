@@ -15,7 +15,7 @@ PICR is research software, and no outside expert has reviewed it. Read the
 | go-libp2p | [`impl/picr-libp2p-go`](../impl/picr-libp2p-go/README.md) | QUIC, WebTransport and WebRTC need `NewGater`. go-libp2p has room for one gater, so `NewGater` takes the gater of the application and calls it. |
 | rust-libp2p | [`impl/picr-libp2p-rs`](../impl/picr-libp2p-rs/README.md) | QUIC needs `quic_transport`, and WebRTC needs `self_securing_transport`. Neither reports its key exchange, so learned pins do not apply there. |
 | js-libp2p | [`impl/picr-libp2p-js`](../impl/picr-libp2p-js/README.md) | QUIC, WebTransport and WebRTC need `guardedGater`. On Node.js only the dialer can read the group of a TLS session. |
-| py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. TLS reports its group from Python 3.15 on. |
+| py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. Set a security list with TLS first, because the default starts with Noise. TLS reports its group from Python 3.15 on. |
 | Something else | A core: [Rust](../impl/picr-core/README.md), [Go](../impl/picr-go/README.md), [TypeScript](../impl/picr-js/README.md) or [Python](../impl/picr-py/README.md) | See [Other transports](#cometbft-and-other-transports) below. |
 
 Four rules hold for every node:
