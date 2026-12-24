@@ -31,43 +31,68 @@ import {
 } from "./refusal.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
+/** How many audit events a guard keeps until the program takes them. */
 export const DEFAULT_AUDIT_CAPACITY = 1024;
 
+/** What a dialer should know before it connects to a peer. */
 export interface DialAdvice {
+  /**
+   * The lowest level at which a session with this peer has no finding about its
+   * level.
+   */
   requiredPqLevel: number;
+  /** Whether the pin of this peer says that it binds its offers. */
   bindingExpected: boolean;
 }
 
 /**
- * Session and finding counters observed by this guard.
- *
- * `accepted` and `refused` count sessions. Each finding field counts
- * finding events, so one session can increase several fields.
- * `transportUnobserved` counts sessions whose transport could not report a
- * suite, whether they were accepted or refused; such a session never touches
- * the learned record. `storeFull` counts sessions whose new peer got no pin
- * because the store was full. Stats are not audit events and are never dropped;
- * counting never changes a verdict.
- *
- * The `negotiation` fields count the results of the negotiation check of
- * spec/bp-c-libp2p.md. A refused check is not in `refused`, because the pin
- * store never sees that session. An exchange that ends with a connection error
- * is not counted.
+ * What a guard has seen since it was made. One session can increase several
+ * counters. Unlike the audit events, they are never dropped.
  */
 export interface GuardStats {
+  /** Sessions that the pin store accepted. */
   accepted: number;
+  /** Sessions that the pin store refused. */
   refused: number;
+  /** Sessions below the global floor of the policy. */
   belowGlobalFloor: number;
+  /** Sessions below the static pin of the peer. */
   belowStaticPin: number;
+  /** Sessions below the learned level of the peer. */
   suiteWeakened: number;
+  /** Sessions with a suite that the registry does not know, or with none. */
   suiteUnknown: number;
+  /** Unbound sessions of peers that have bound their offers before. */
   bindingLost: number;
+  /** Sessions below the level of an expired pin. */
   postExpiryBelowPrior: number;
+  /**
+   * Unbound sessions of peers that had bound their offers before the pin
+   * expired.
+   */
   postExpiryBindingLost: number;
+  /**
+   * Sessions whose transport cannot report the suite, accepted or refused. Such
+   * a session never changes a pin.
+   */
   transportUnobserved: number;
+  /**
+   * Sessions that would have pinned a new peer when the store was full. The next
+   * weaker session of such a peer is not noticed.
+   */
   storeFull: number;
+  /** Negotiation checks that passed. The check is in spec/bp-c-libp2p.md. */
   negotiationVerified: number;
+  /**
+   * Connections that went on although the peer does not run the negotiation
+   * check.
+   */
   negotiationAbsent: number;
+  /**
+   * Negotiation checks that refused the connection. They are not in `refused`,
+   * because the pin store never sees such a session. An exchange that ends with a
+   * connection error is not counted at all.
+   */
   negotiationRefused: number;
 }
 
@@ -90,10 +115,21 @@ function zeroGuardStats(): GuardStats {
   };
 }
 
+/** The options of `new Guard` and `openGuard`. */
 export interface GuardOptions {
+  /** The suites that the guard knows. The default is `standardRegistry()`. */
   registry?: SuiteRegistry;
+  /** Says which suite secured a connection. The default is `defaultSuiteMapper`. */
   suiteMapper?: SuiteMapper;
+  /**
+   * The time in seconds. The default is the system clock. It must not go back, also
+   * not over a restart when the pins are in a file.
+   */
   clock?: () => Time;
+  /**
+   * How many audit events the guard keeps. The default is
+   * `DEFAULT_AUDIT_CAPACITY`.
+   */
   auditCapacity?: number;
   /**
    * Gets a warning for each refused session and negotiation check, at most one
@@ -108,8 +144,9 @@ export interface GuardOptions {
 export interface PinFileStatus {
   /** The real path, or null without a pin file. */
   path: string | null;
-  /** Records in memory, and how many fit. */
+  /** Pins in memory. */
   pins: number;
+  /** How many pins fit. */
   capacity: number;
   /** Records that are too old to protect. */
   expired: number;
@@ -119,11 +156,13 @@ export interface PinFileStatus {
   unsaved: boolean;
   /** Time of the last save by this guard, or null. */
   lastSaved: Date | null;
+  /** All saves that failed. */
   failedSaves: number;
   /** Why the last save failed. Null after a save that worked. */
   lastError: Error | null;
 }
 
+/** A peer: its `PeerId`, or its peer ID as text. */
 export type PeerKey = PeerId | string;
 
 /** The store key of a peer: its peer ID in base58. Throws for other text. */
@@ -240,6 +279,7 @@ export class Guard {
     this.#weaker = new SessionLog(logger ?? consoleLogger);
   }
 
+  /** `requiredPqLevel` and `bindingExpected` of this peer at the same moment. */
   beforeDial(peer: PeerKey): DialAdvice {
     const key = peerKey(peer);
     const now = this.#clock();
@@ -249,14 +289,21 @@ export class Guard {
     };
   }
 
+  /**
+   * The lowest level at which a session with this peer has no finding about its
+   * level. A dialer that puts it in its own offer as `minPqLevel` cannot end below
+   * it.
+   */
   requiredPqLevel(peer: PeerKey): number {
     return this.#store.requiredPqLevel(peerKey(peer), this.#clock());
   }
 
+  /** Whether the pin of this peer says that it binds its offers. */
   bindingExpected(peer: PeerKey): boolean {
     return this.#store.bindingExpected(peerKey(peer), this.#clock());
   }
 
+  /** A copy of the live pin of this peer, or `null`. */
   pin(peer: PeerKey): Pin | null {
     return this.#store.pin(peerKey(peer), this.#clock());
   }
@@ -284,10 +331,16 @@ export class Guard {
     return event;
   }
 
+  /** Copies of all pins, sorted by peer, for saving them without a pin file. */
   exportPins(): Array<[string, Pin]> {
     return this.#store.export();
   }
 
+  /**
+   * Load one saved pin. Returns false for a pin that no session can have made, and
+   * when there is no room for it. It trusts its source: whoever can change the
+   * saved pins can lower them.
+   */
   restorePin(peer: PeerKey, pin: Pin): boolean {
     const restored = this.#store.restore(peerKey(peer), pin);
     if (restored) {
@@ -308,6 +361,10 @@ export class Guard {
    */
   async close(): Promise<void> {}
 
+  /**
+   * The current state. It also works without a pin file. It looks at every pin, so
+   * do not call it for every session.
+   */
   pinFileStatus(): PinFileStatus {
     const now = this.#clock();
     const { capacity, maxAge } = this.#store.policy();
@@ -331,10 +388,15 @@ export class Guard {
    */
   protected pinsChanged(_protection: boolean): void {}
 
+  /** Take all audit events out of the queue, the oldest one first. */
   drainEvents(): AuditEvent[] {
     return this.#events.splice(0, this.#events.length);
   }
 
+  /**
+   * How many audit events were lost since the guard was made, because the queue was
+   * full.
+   */
   droppedEvents(): number {
     return this.#droppedEvents;
   }
@@ -348,6 +410,11 @@ export class Guard {
     return { ...this.#stats };
   }
 
+  /**
+   * Judge one connection that an encrypter has just secured. The encrypter must
+   * have authenticated the peer. The caller closes the connection on
+   * `Verdict.Refuse`. `GuardedEncrypter` does all this.
+   */
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
     const outcome = this.#observe(secured.remotePeer, protocol, this.#suiteMapper(protocol, secured));
     this.#observed.add(secured.remotePeer);

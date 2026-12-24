@@ -5,6 +5,7 @@ import { SuiteRegistry } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
 import { requireU16 } from "./validation.ts";
 
+/** The `kind` of a `NegoError`. */
 export type NegoErrorKind =
   | "InitiatorMalformed"
   | "ResponderMalformed"
@@ -12,6 +13,7 @@ export type NegoErrorKind =
   | "Mismatch"
   | "InvalidRole";
 
+/** Why `expected` or `verifyBinding` failed. */
 export class NegoError extends Error {
   readonly kind: NegoErrorKind;
 
@@ -22,6 +24,7 @@ export class NegoError extends Error {
   }
 }
 
+/** The offer of the initiator is not valid. `error` says why. */
 export class InitiatorMalformedError extends NegoError {
   readonly error: OfferError;
 
@@ -31,6 +34,7 @@ export class InitiatorMalformedError extends NegoError {
   }
 }
 
+/** The offer of the responder is not valid. `error` says why. */
 export class ResponderMalformedError extends NegoError {
   readonly error: OfferError;
 
@@ -40,14 +44,18 @@ export class ResponderMalformedError extends NegoError {
   }
 }
 
+/** No suite is in both offers and at or above both minimum levels. */
 export class NoMutualSuiteError extends NegoError {
   constructor() {
     super("NoMutualSuite", "no mutual suite meets both floors");
   }
 }
 
+/** Another suite ran than the one that follows from the two offers. */
 export class MismatchError extends NegoError {
+  /** The suite that follows from the two offers. */
   readonly expected: SuiteId;
+  /** The suite that ran. */
   readonly actual: SuiteId;
 
   constructor(expectedSuite: SuiteId, actual: SuiteId) {
@@ -60,6 +68,7 @@ export class MismatchError extends NegoError {
   }
 }
 
+/** The role is not a `Role`. */
 export class InvalidRoleError extends NegoError {
   readonly role: unknown;
 
@@ -69,6 +78,7 @@ export class InvalidRoleError extends NegoError {
   }
 }
 
+/** The side of this host in the handshake. The initiator started it. */
 export const Role = Object.freeze({
   Initiator: "Initiator",
   Responder: "Responder",
@@ -117,6 +127,11 @@ function requireRegistry(registry: SuiteRegistry): void {
   }
 }
 
+/**
+ * The suite that two peers end with when nobody interferes: the first one in the
+ * order of the initiator that the responder offers too, at or above both minimum
+ * levels. Throws a `NegoError` if there is none, or if an offer is not valid.
+ */
 export function expected(initiator: Offer, responder: Offer, registry: SuiteRegistry): SuiteId {
   requireRegistry(registry);
   try {

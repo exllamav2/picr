@@ -467,6 +467,9 @@ Gone without a new name:
   `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
   they described as old. The page of `tools/mitm` is shorter too: how to run the
   attack, what has to happen in each case, and what that shows.
+- The classes, functions and options of the two JavaScript packages have comments,
+  so an editor shows what they do. `GuardStats` in Go and JavaScript says for each
+  counter what it counts.
 - The Python example sets a security list with TLS first. The default list of
   py-libp2p starts with Noise, so two hosts with that list never use TLS over
   TCP, and the guard had nothing to learn there.
