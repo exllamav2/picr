@@ -175,6 +175,24 @@ fn records_round_trip_with_stamps_and_detect_a_changed_file() {
     assert_no_temp_files(dir.path());
 }
 
+// Only a missing file may be written again. A file that cannot be looked at
+// can hold newer pins.
+#[cfg(unix)]
+#[test]
+fn a_save_with_a_stamp_keeps_what_it_cannot_look_at() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let pins = pin_map(&seed_store(100, 90));
+    let stamp = save_pins(&path, &pins, None).unwrap();
+    fs::remove_file(&path).unwrap();
+    // A link to itself: every look at it fails, but a rename could replace it.
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let error = save_pins(&path, &pins, Some(stamp)).unwrap_err();
+    assert!(matches!(error, PinStoreSaveError::Io { .. }), "{error:?}");
+    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+    assert_no_temp_files(dir.path());
+}
+
 #[test]
 fn create_makes_an_empty_file_and_replaces_nothing() {
     let dir = TestDir::new();
