@@ -185,7 +185,9 @@ impl SuiteRegistry {
     }
 }
 
+/// Why a suite table is not valid, or why a suite cannot be taken out of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RegistryError {
     DuplicateSuite(SuiteId),
     LevelAboveMax(SuiteId, u8),

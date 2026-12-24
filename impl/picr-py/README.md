@@ -32,9 +32,10 @@ capacity in the usize range. `bool` is not accepted as an integer,
 security flags must be real bools, and policy actions must be `Action`
 members.
 
-Well typed values that violate PICR rules keep the existing error types,
-such as `MinPqLevelOutOfRange` and `LevelAboveMax`. Values Rust could
-not represent raise `TypeError` or `ValueError`; for pin configuration
+Well typed values that violate PICR rules raise the errors of the other
+ports, such as `OfferMinPqLevelOutOfRangeError` and
+`RegistryLevelAboveMaxError`. Values Rust could not represent raise
+`TypeError` or `ValueError`; for pin configuration
 those exceptions are `ConfigError` subclasses that also inherit from the
 builtin type. `PinStore` copies its policy on construction, and
 `policy()` returns a copy, so later mutation of a caller owned policy
@@ -174,8 +175,8 @@ Module by module, mirroring `impl/picr-core/src`:
   `create_pin_file`, `save_pin_store`, `load_pin_store`,
   `load_pin_store_with_report`, `save_pins`, `load_pins`,
   `PinSnapshotStamp`, `PinSnapshotChangedError`, `PIN_SNAPSHOT_VERSION`,
-  `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`, `PinSnapshotError`,
-  `PinSnapshotEncodeError`, `PinSnapshotCorruptError`,
+  `MAX_PIN_SNAPSHOT_BYTES`, `MAX_PIN_SNAPSHOT_KEY_BYTES`,
+  `PinSnapshotError`, `PinSnapshotEncodeError`, `PinSnapshotCorruptError`,
   `PinSnapshotNotRegularFileError`, `PinSnapshotTooLargeError`, and
   `PinSnapshotUnsupportedVersionError`.
 - `picr/peer_id.py`: `canonical_peer_id`, the one base58 text form of a
@@ -191,10 +192,12 @@ Module by module, mirroring `impl/picr-core/src`:
 
 - Rust `Result<T, E>` becomes a returned value or a raised exception.
   Error variants are exception subclasses of `OfferError`,
-  `NegoError`, `RegistryError` and `ConfigError`, named after the Rust
-  variants and carrying the same payloads (`err.suite`, `err.level`,
-  `err.expected`, `err.actual`, `err.error`, ...). `check_own_offer`
-  returns the first unknown suite id or None.
+  `NegoError`, `RegistryError` and `ConfigError`. They carry the payloads
+  of the Rust variants (`err.suite`, `err.level`, `err.expected`,
+  `err.actual`, `err.error`, ...) and have the names of the Go and
+  TypeScript ports, for example `OfferTruncatedError`,
+  `RegistryDuplicateSuiteError` and `MismatchError`. Every exception ends
+  with `Error`; no finding and no event does.
 - Rust enums with data (`Finding`, `EventKind`) are frozen dataclasses
   sharing a base class. `EventKind::Finding` is spelled `FindingEvent`
   here because `Finding` is already the findings base class, and

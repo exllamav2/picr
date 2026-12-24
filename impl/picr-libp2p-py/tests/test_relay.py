@@ -30,7 +30,7 @@ from hosts import (
     trio_test,
     wait_until,
 )
-from picr_libp2p import DowngradeRefused
+from picr_libp2p import RefusedError
 
 if HAS_LIBP2P:
     import trio
@@ -137,7 +137,7 @@ class RelayTest(HostTestCase):
             async with relayed(relay, dialer, listener) as dial:
                 with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
                     # A weak dialer can finish before the listener refuses.
-                    with contextlib.suppress(DowngradeRefused, BaseLibp2pError):
+                    with contextlib.suppress(RefusedError, BaseLibp2pError):
                         await dial()
                     await wait_until(
                         lambda: guarded.errors, "nothing was refused"
@@ -145,7 +145,7 @@ class RelayTest(HostTestCase):
                 [line] = logs.output
                 self.assertIn(f"refused session peer={weak.id} ", line)
                 [error] = guarded.errors
-                self.assertIsInstance(error, DowngradeRefused)
+                self.assertIsInstance(error, RefusedError)
                 await self.assert_stats(
                     guarded,
                     accepted=1,

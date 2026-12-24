@@ -145,6 +145,26 @@ function validateAuditCapacity(capacity: number): void {
   }
 }
 
+// These functions are only for the other files of this package. The package does
+// not export them, because a host that calls one of them gives the guard a wrong
+// picture of its connections.
+
+/**
+ * Whether `observeSecuredConnection` has judged the connection that js-libp2p
+ * now asks its gater about.
+ *
+ * Every handshake creates a new peer ID object, and js-libp2p hands that same
+ * object to the gater. The answer is true once per handshake. A transport that
+ * takes the object from one connection and uses it for another does not escape.
+ */
+export let takeObserved: (guard: Guard, peer: PeerId) => boolean;
+
+/** Count one negotiation check that did not refuse the connection. */
+export let countNegotiation: (guard: Guard, result: "verified" | "absent") => void;
+
+/** Count and log one refusal of the negotiation check. */
+export let refuseNegotiation: (guard: Guard, error: NegotiationError) => void;
+
 /**
  * Shared access to the pin store used by every wrapped connection encrypter.
  *
@@ -168,6 +188,18 @@ export class Guard {
   readonly #observed = new WeakSet<PeerId>();
   readonly #refusals: RefusalLog;
   #droppedEvents = 0;
+
+  static {
+    takeObserved = (guard, peer) => guard.#observed.delete(peer);
+    countNegotiation = (guard, result) => {
+      guard.#stats[result === "verified" ? "negotiationVerified" : "negotiationAbsent"] += 1;
+    };
+    refuseNegotiation = (guard, error) => {
+      guard.#stats.negotiationRefused += 1;
+      const advice = negotiationAdvice(error.kind);
+      guard.#refusals.write(String(error.peer), error.ran, error.reason, advice, REFUSED_NEGOTIATION);
+    };
+  }
 
   constructor(policy: PinPolicy, options: GuardOptions = {}) {
     const registry = options.registry ?? standardRegistry();
@@ -314,18 +346,6 @@ export class Guard {
     return this.#observe(peer, transport, UNOBSERVABLE);
   }
 
-  /**
-   * Whether `observeSecuredConnection` has judged the connection that js-libp2p
-   * now asks its gater about. `guardedGater` calls this.
-   *
-   * Every handshake creates a new peer ID object, and js-libp2p hands that same
-   * object to the gater. The answer is true once per handshake. A transport that
-   * takes the object from one connection and uses it for another does not escape.
-   */
-  takeObserved(peer: PeerId): boolean {
-    return this.#observed.delete(peer);
-  }
-
   #observe(peer: PeerKey, protocol: string, mapped: SuiteId | null | UnobservableSuite): Outcome {
     const key = peerKey(peer);
     const now = this.#clock();
@@ -345,28 +365,6 @@ export class Guard {
       this.#refusals.write(key, protocol, reason, advice);
     }
     return outcome;
-  }
-
-  /** Count and log one refusal of the negotiation check. `checkedEncrypters` calls this. */
-  refusedNegotiation(error: NegotiationError): void {
-    this.countNegotiation("refused");
-    const advice = negotiationAdvice(error.kind);
-    this.#refusals.write(String(error.peer), error.ran, error.reason, advice, REFUSED_NEGOTIATION);
-  }
-
-  /** Count one result of the negotiation check. `checkedEncrypters` calls this. */
-  countNegotiation(result: "verified" | "absent" | "refused"): void {
-    switch (result) {
-      case "verified":
-        this.#stats.negotiationVerified += 1;
-        break;
-      case "absent":
-        this.#stats.negotiationAbsent += 1;
-        break;
-      case "refused":
-        this.#stats.negotiationRefused += 1;
-        break;
-    }
   }
 
   #recordStats(outcome: Outcome): void {

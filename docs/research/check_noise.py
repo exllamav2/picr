@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "impl/picr-py"))
 from picr import (
-    Action, NoMutualSuite, Offer, Pin, PinPolicy, PinStore, Role, Session,
+    Action, NoMutualSuiteError, Offer, Pin, PinPolicy, PinStore, Role, Session,
     SuiteRegistry, Verdict, verify_as,
 )
 from picr.pin import BindingLost, FindingEvent, SuiteWeakened
@@ -46,7 +46,7 @@ def transcript():
     for role, local, remote in [(Role.Initiator, i, r), (Role.Responder, r, i)]:
         try:
             verify_as(role, local, remote, C, REG)
-        except NoMutualSuite:
+        except NoMutualSuiteError:
             pass
         else:
             raise AssertionError("T1 is only a decode success")
@@ -121,7 +121,7 @@ def absence():
         if pin is not None:
             assert store.restore("p", pin)
         store.set_static_pin("p", static)
-        result = store.observe("p", Session(t, True, C, False), REG)
+        result = store.observe("p", Session.unbound(t, C), REG)
         findings = [type(e.kind.finding) for e in result.events if isinstance(e.kind, FindingEvent)]
         live = pin is not None and t < AGE
         assert (BindingLost in findings) == (live and pin.binding)

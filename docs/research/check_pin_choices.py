@@ -5,7 +5,7 @@ from itertools import product
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl/picr-py"))
-from picr import Action, Pin, PinPolicy, PinStore, Session, Verdict
+from picr import Action, Offer, Pin, PinPolicy, PinStore, Session, Verdict, verify_binding
 from picr.pin import (
     BindingLost, BindingPinned, Expired, FindingEvent, PostExpiryBelowPrior,
     StoreFull, SuiteChanged, SuiteWeakened,
@@ -17,8 +17,18 @@ H, PQ, TOP, C = group.X25519_MLKEM768, group.MLKEM768, group.MLKEM1024, group.X2
 AGE = 3
 
 
+def bound_session(time, suite):
+    """A session with a real proof: both peers offer only this suite."""
+    offer = Offer.new(0, [suite])
+    return Session.bound(time, verify_binding(offer, offer, suite, REG))
+
+
 def observe(store, time, suite, bound=False, peer="p", blind=False):
-    out = store.observe(peer, Session(time, True, suite, bound, blind), REG)
+    if blind:
+        session = Session.unobservable(time)
+    else:
+        session = bound_session(time, suite) if bound else Session.unbound(time, suite)
+    out = store.observe(peer, session, REG)
     kinds = [e.kind.finding if isinstance(e.kind, FindingEvent) else e.kind
              for e in out.events]
     return out.verdict, tuple(type(x) for x in kinds)

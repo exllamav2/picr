@@ -332,7 +332,7 @@ class PinSnapshotTests(unittest.TestCase):
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"
         with path.open("wb") as file:
-            file.truncate(picr.MAX_SNAPSHOT_BYTES + 1)
+            file.truncate(picr.MAX_PIN_SNAPSHOT_BYTES + 1)
         with self.assertRaises(picr.PinSnapshotTooLargeError) as caught:
             picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(caught.exception.reason, "too_large")
@@ -341,8 +341,8 @@ class PinSnapshotTests(unittest.TestCase):
     def test_snapshot_size_limit_includes_checksum_and_allows_exact_fit(self) -> None:
         # PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
         # record before the key and optional suite. Fill the last key to fit.
-        width = picr.MAX_KEY_BYTES
-        full, remainder = divmod(picr.MAX_SNAPSHOT_BYTES - 24, width + 19)
+        width = picr.MAX_PIN_SNAPSHOT_KEY_BYTES
+        full, remainder = divmod(picr.MAX_PIN_SNAPSHOT_BYTES - 24, width + 19)
         tail = "z" * (remainder - 19)
         path = Path(self.tempdir()) / "pins.bin"
         policy = snapshot_policy(full + 1)
@@ -352,7 +352,7 @@ class PinSnapshotTests(unittest.TestCase):
             self.assertTrue(store.restore(str(i).zfill(width), pin))
         self.assertTrue(store.restore(tail, pin))
         picr.save_pin_store(path, store)
-        self.assertEqual(path.stat().st_size, picr.MAX_SNAPSHOT_BYTES)
+        self.assertEqual(path.stat().st_size, picr.MAX_PIN_SNAPSHOT_BYTES)
 
         # Adding the suite fits the body, but puts the CRC two bytes over.
         larger = replace(pin, last_suite=picr.group.X25519_MLKEM768)
@@ -371,7 +371,7 @@ class PinSnapshotTests(unittest.TestCase):
         store = picr.PinStore(snapshot_policy(10))
         self.assertTrue(
             store.restore(
-                "x" * (picr.MAX_KEY_BYTES + 1),
+                "x" * (picr.MAX_PIN_SNAPSHOT_KEY_BYTES + 1),
                 picr.Pin(level=1, binding=False, last_refreshed=100),
             )
         )
@@ -734,7 +734,7 @@ class PinRecordTests(unittest.TestCase):
         with self.assertRaises(picr.PinSnapshotCorruptError) as raised:
             picr.load_pins(path, 1)
         self.assertEqual(raised.exception.reason, "count_over_capacity")
-        with self.assertRaises(picr.ZeroCapacity):
+        with self.assertRaises(picr.ZeroCapacityError):
             picr.load_pins(path, 0)
 
     def test_a_missing_file_is_not_an_empty_set_of_records(self) -> None:

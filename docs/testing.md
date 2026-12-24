@@ -270,18 +270,18 @@ Coverage added:
 `impl/picr-libp2p-py/tests/test_adapter.py` now installs a recording
 guard, restores a strict bound level 3 victim pin, presents well-formed
 offers that imply hybrid Noise while the transport reports classical
-Noise, and asserts `OfferVerificationFailed`, connection close, zero
+Noise, and asserts `OfferVerificationError`, connection close, zero
 `after_handshake` calls, and an unchanged pin.
 
 Mutation proof: `impl/picr-libp2p-py/picr_libp2p/adapter.py` was
-temporarily changed to swallow `OfferVerificationFailed` and continue as
+temporarily changed to swallow `OfferVerificationError` and continue as
 unbound. Exact check:
 
 ```sh
 (cd impl/picr-libp2p-py && python3 -m unittest tests.test_adapter.AdapterTest.test_picr_offers_mismatch_aborts_before_pin_store -v)
 ```
 
-Result: exit 1. The mutated adapter raised `DowngradeRefused` with
+Result: exit 1. The mutated adapter raised `RefusedError` with
 `SuiteWeakened` and `BindingLost` instead of the required verification
 failure. The exact original file bytes were restored before the matrix
 run.

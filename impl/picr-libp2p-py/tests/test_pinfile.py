@@ -63,12 +63,16 @@ def pins_in(path: str) -> dict:
 
 def learn(guard: DowngradeGuard, name: str) -> picr.Verdict:
     """A hybrid session with a bound offer."""
-    return guard.after_handshake(pid(name), HYBRID, True, HYBRID_PROOF).verdict
+    return guard.after_handshake(
+        pid(name), HYBRID, authenticated=True, binding=HYBRID_PROOF
+    ).verdict
 
 
 def weaker(guard: DowngradeGuard, name: str) -> picr.Verdict:
     """A classical session without a binding."""
-    return guard.after_handshake(pid(name), NOISE, True, None).verdict
+    return guard.after_handshake(
+        pid(name), NOISE, authenticated=True, binding=None
+    ).verdict
 
 
 def child(code: str, *arguments: str, stderr=None) -> subprocess.Popen:
@@ -144,7 +148,9 @@ class PinFileTest(PinFileCase):
             number = 0
             while True:
                 name = f"peer-{number}"
-                guard.after_handshake(pid(name), sys.argv[2], True, HYBRID_PROOF)
+                guard.after_handshake(
+                    pid(name), sys.argv[2], authenticated=True, binding=HYBRID_PROOF
+                )
                 guard.flush()
                 print(name, flush=True)
                 number += 1
@@ -392,7 +398,7 @@ class PinFileSaveTest(PinFileCase):
         path = self.new_pin_file()
         guard = self.open(path)
         # TLS and QUIC bind no offer, so this is how most pins start.
-        guard.after_handshake(pid("a"), HYBRID, True, None)
+        guard.after_handshake(pid("a"), HYBRID, authenticated=True, binding=None)
         wait_until(lambda: not self.unsaved(guard), "the first pin")
         self.assertFalse(pins_in(path)[pid("a")].binding)
         # A first binding at the same level protects more, too.
@@ -481,7 +487,7 @@ class PinFileSaveTest(PinFileCase):
         path = self.new_pin_file()
         guard = self.open(path)
         report = lambda suite: guard.after_handshake(
-            pid("a"), TLS, True, None, tls_group=suite
+            pid("a"), TLS, authenticated=True, binding=None, tls_group=suite
         )
         report(X25519_MLKEM768)
         guard.flush()
@@ -507,8 +513,10 @@ class PinFileSaveTest(PinFileCase):
         self.assertEqual(learn(guard, "a"), picr.Verdict.Accept)
         self.assertEqual(weaker(guard, "a"), picr.Verdict.Refuse)
         self.assertEqual(weaker(guard, "b"), picr.Verdict.Accept)
-        guard.after_unobservable_handshake(pid("a"), True)
-        guard.after_handshake(pid("c"), HYBRID, False, HYBRID_PROOF)
+        guard.after_unobservable_handshake(pid("a"), authenticated=True)
+        guard.after_handshake(
+            pid("c"), HYBRID, authenticated=False, binding=HYBRID_PROOF
+        )
         self.assertIsNone(guard.reset(pid("nobody")))
         guard.set_static_pin(pid("c"), 3)
         self.assertFalse(guard.restore_pin(pid("d"), picr.Pin(0, False, T0)))
@@ -747,7 +755,9 @@ class PinFileSaveTest(PinFileCase):
             from peer_ids import pid
             from proofs import HYBRID_PROOF
             guard = DowngradeGuard.open(sys.argv[1], clock=lambda: int(sys.argv[2]))
-            guard.after_handshake(pid("a"), sys.argv[3], True, HYBRID_PROOF)
+            guard.after_handshake(
+                pid("a"), sys.argv[3], authenticated=True, binding=HYBRID_PROOF
+            )
             """
         path = self.new_pin_file()
         for now in (T0, T0 + 5):
@@ -770,7 +780,9 @@ class PinFileSaveTest(PinFileCase):
             def full(*arguments):
                 raise OSError(28, "No space left on device")
             picr.save_pins = full
-            guard.after_handshake(pid("a"), sys.argv[2], True, HYBRID_PROOF)
+            guard.after_handshake(
+                pid("a"), sys.argv[2], authenticated=True, binding=HYBRID_PROOF
+            )
             """
         process = child(
             program, self.new_pin_file(), HYBRID, stderr=subprocess.PIPE

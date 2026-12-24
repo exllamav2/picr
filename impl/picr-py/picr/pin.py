@@ -77,11 +77,17 @@ K = TypeVar("K")
 
 
 class Action(enum.Enum):
+    """What the store does about a finding: only log it, or refuse the
+    session."""
+
     Log = "Log"
     Refuse = "Refuse"
 
 
 class Verdict(enum.Enum):
+    """The decision about one session. On Refuse the host closes the
+    connection before it sends or accepts application data."""
+
     Accept = "Accept"
     Refuse = "Refuse"
 
@@ -90,7 +96,7 @@ class ConfigError(Exception):
     """Base class for pin configuration errors."""
 
 
-class InvalidConfigIntegerType(ConfigError, TypeError):
+class InvalidConfigIntegerTypeError(ConfigError, TypeError):
     """A configuration field that is an integer in Rust was not one."""
 
     def __init__(
@@ -106,7 +112,7 @@ class InvalidConfigIntegerType(ConfigError, TypeError):
         self.type_name = type_name
 
 
-class ConfigIntegerOutOfRange(ConfigError, ValueError):
+class ConfigIntegerOutOfRangeError(ConfigError, ValueError):
     """A configuration integer is outside its fixed width Rust domain."""
 
     def __init__(
@@ -126,7 +132,7 @@ class ConfigIntegerOutOfRange(ConfigError, ValueError):
         self.type_name = type_name
 
 
-class InvalidActionType(ConfigError, TypeError):
+class InvalidActionError(ConfigError, TypeError):
     """An action field was not a member of the Action enum."""
 
     def __init__(self, field: str, value: object) -> None:
@@ -141,40 +147,53 @@ def _require_config_uint(
     field: str, value: object, maximum: int, type_name: str
 ) -> None:
     if not is_int(value):
-        raise InvalidConfigIntegerType(field, value, maximum, type_name)
+        raise InvalidConfigIntegerTypeError(field, value, maximum, type_name)
     if value < 0 or value > maximum:
-        raise ConfigIntegerOutOfRange(field, value, maximum, type_name)
+        raise ConfigIntegerOutOfRangeError(field, value, maximum, type_name)
 
 
 def _require_action(field: str, value: object) -> None:
     if not isinstance(value, Action):
-        raise InvalidActionType(field, value)
+        raise InvalidActionError(field, value)
 
 
-class GlobalMinAboveMax(ConfigError):
+class GlobalMinAboveMaxError(ConfigError):
+    """global_min_pq_level is above MAX_PQ_LEVEL."""
+
     def __init__(self, level: int) -> None:
         super().__init__(f"global_min_pq_level {level} above {MAX_PQ_LEVEL}")
         self.level = level
 
 
-class StaticPinAboveMax(ConfigError):
+class StaticPinAboveMaxError(ConfigError):
+    """The level given to set_static_pin() is above MAX_PQ_LEVEL."""
+
     def __init__(self, level: int) -> None:
         super().__init__(f"static pin level {level} above {MAX_PQ_LEVEL}")
         self.level = level
 
 
-class ZeroMaxAge(ConfigError):
+class ZeroMaxAgeError(ConfigError):
+    """max_age is 0, so no pin would ever protect."""
+
     def __init__(self) -> None:
         super().__init__("max_age must be above zero")
 
 
-class ZeroCapacity(ConfigError):
+class ZeroCapacityError(ConfigError):
+    """capacity is 0, so no peer could get a pin."""
+
     def __init__(self) -> None:
         super().__init__("capacity must be above zero")
 
 
 @dataclass
 class PinPolicy:
+    """What a PinStore refuses, what it only logs, and how long and how
+    many records it keeps. The defaults refuse a session below a live pin
+    and log the findings about unknown suites and lost bindings. A store
+    checks the policy and keeps its own copy."""
+
     # Never accept a session below this PQ level, from anyone. 0 means
     # no global floor. A violation always refuses.
     global_min_pq_level: int = 0
@@ -214,6 +233,7 @@ class PinPolicy:
         return cls(on_weakened=Action.Log)
 
     def validate(self) -> None:
+        """Raise a ConfigError if a store cannot use this policy."""
         _require_config_uint(
             "global_min_pq_level", self.global_min_pq_level, U8_MAX, "u8"
         )
@@ -223,11 +243,11 @@ class PinPolicy:
         _require_config_uint("max_age", self.max_age, U64_MAX, "u64")
         _require_config_uint("capacity", self.capacity, USIZE_MAX, "usize")
         if self.global_min_pq_level > MAX_PQ_LEVEL:
-            raise GlobalMinAboveMax(self.global_min_pq_level)
+            raise GlobalMinAboveMaxError(self.global_min_pq_level)
         if self.max_age == 0:
-            raise ZeroMaxAge()
+            raise ZeroMaxAgeError()
         if self.capacity == 0:
-            raise ZeroCapacity()
+            raise ZeroCapacityError()
 
 
 class Session:
@@ -286,6 +306,7 @@ class Session:
 
     @property
     def time(self) -> Time:
+        """When the handshake completed, in seconds on the host's clock."""
         return self._time
 
     @property
@@ -296,10 +317,12 @@ class Session:
 
     @property
     def binding_verified(self) -> bool:
+        """Whether this is a session from Session.bound()."""
         return self._binding_verified
 
     @property
     def is_unobservable(self) -> bool:
+        """Whether this is a session from Session.unobservable()."""
         return self._unobservable
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -362,29 +385,43 @@ class Finding:
 
 @dataclass(frozen=True)
 class BelowGlobalFloor(Finding):
+    """The session is below global_min_pq_level. Always refused."""
+
     floor: int
     actual: int
 
 
 @dataclass(frozen=True)
 class BelowStaticPin(Finding):
+    """The session is below the static pin of its peer. Always refused."""
+
     pinned: int
     actual: int
 
 
 @dataclass(frozen=True)
 class SuiteWeakened(Finding):
+    """The session, bound or not, is below the level of a live pin.
+    PinPolicy.on_weakened applies."""
+
     pinned: int
     actual: int
 
 
 @dataclass(frozen=True)
 class SuiteUnknown(Finding):
+    """The registry does not know the suite, or the transport reported
+    none. The session counts as level 0. PinPolicy.on_unknown_suite
+    applies."""
+
     pass
 
 
 @dataclass(frozen=True)
 class BindingLost(Finding):
+    """A live pin says that the peer bound its offer before, and this
+    session is unbound. PinPolicy.on_binding_lost applies."""
+
     pass
 
 
@@ -422,12 +459,18 @@ class FindingEvent(EventKind):
 
 @dataclass(frozen=True)
 class Raised(EventKind):
+    """The session created a pin or raised its level. `from_` is 0 for a
+    new pin."""
+
     from_: int
     to: int
 
 
 @dataclass(frozen=True)
 class BindingPinned(EventKind):
+    """The first session of this peer with a verified binding. A later
+    unbound session is a finding."""
+
     pass
 
 
@@ -443,18 +486,27 @@ class SuiteChanged(EventKind):
 
 @dataclass(frozen=True)
 class Expired(EventKind):
+    """A pin was not refreshed for max_age, so it no longer protects. The
+    event comes with the next session of the peer, or when a full store
+    removes its expired records."""
+
     level: int
     binding: bool
 
 
 @dataclass(frozen=True)
 class Reset(EventKind):
+    """PinStore.reset() removed a record."""
+
     level: int
     binding: bool
 
 
 @dataclass(frozen=True)
 class StoreFull(EventKind):
+    """The session would have created a pin, but the store is at its
+    capacity. The peer stays without one."""
+
     pass
 
 
@@ -489,6 +541,9 @@ class AuditEvent(Generic[K]):
 
 @dataclass
 class Outcome(Generic[K]):
+    """The verdict about one session and its audit events. The findings
+    are among the events."""
+
     verdict: Verdict
     events: List[AuditEvent[K]]
 
@@ -575,6 +630,7 @@ class PinStore(Generic[K]):
         self._static_pins: Dict[K, int] = {}
 
     def policy(self) -> PinPolicy:
+        """A copy of the policy of this store."""
         return replace(self._policy)
 
     def set_static_pin(self, peer: K, level: int) -> None:
@@ -583,29 +639,31 @@ class PinStore(Generic[K]):
         and a violation always refuses."""
         _require_config_uint("static pin level", level, U8_MAX, "u8")
         if level > MAX_PQ_LEVEL:
-            raise StaticPinAboveMax(level)
+            raise StaticPinAboveMaxError(level)
         self._static_pins[peer] = level
 
     def clear_static_pin(self, peer: K) -> None:
+        """Remove the static pin of this peer, if there is one. Its learned
+        pin stays."""
         self._static_pins.pop(peer, None)
 
     def observe(
-        self, peer: K, s: Session, reg: SuiteRegistry
+        self, peer: K, session: Session, registry: SuiteRegistry
     ) -> Outcome[K]:
         """Process one completed handshake. The transport must have
         authenticated peer, from its own verification result and never from
         which peer was dialed. Call before any application data is sent or
         accepted, and close the connection on Verdict.Refuse."""
-        return self._observe(peer, s, reg, True)
+        return self._observe(peer, session, registry, True)
 
     def observe_unauthenticated(
-        self, peer: K, s: Session, reg: SuiteRegistry
+        self, peer: K, session: Session, registry: SuiteRegistry
     ) -> Outcome[K]:
         """Process one completed handshake whose peer was not
         authenticated. peer is only a label for the events. The global floor
         and on_unknown_suite apply, and no state of any peer is read or
         written."""
-        return self._observe(peer, s, reg, False)
+        return self._observe(peer, session, registry, False)
 
     def _observe(
         self, peer: K, s: Session, reg: SuiteRegistry, authenticated: bool
@@ -838,9 +896,11 @@ class PinStore(Generic[K]):
         return p is not None and p.binding
 
     def len(self) -> int:
+        """The number of records, expired ones included."""
         return len(self._pins)
 
     def is_empty(self) -> bool:
+        """Whether the store has no records."""
         return not self._pins
 
     def __len__(self) -> int:

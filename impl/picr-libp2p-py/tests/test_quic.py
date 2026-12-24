@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, DowngradeRefused
+from picr_libp2p import DowngradeGuard, RefusedError
 from picr_libp2p import adapter as adapter_module
 from picr_libp2p import quic as quic_module
 from picr_libp2p.quic import (
@@ -293,7 +293,7 @@ class QuicObservationTest(unittest.TestCase):
             mark_capture_participated(conn)
             with self.assertLogs("picr_libp2p.quic", level="WARNING") as logs:
                 outcome = run(
-                    enforce_connection(conn, guard, DowngradeRefused)
+                    enforce_connection(conn, guard, RefusedError)
                 )
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
         self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
@@ -316,12 +316,12 @@ class QuicObservationTest(unittest.TestCase):
             self.assertEqual(guard.pin(pid("peer-quic"), now=T0).level, 3)
             conn = FakeQuicConnection(group=None)
             mark_capture_participated(conn)
-            with self.assertRaises(DowngradeRefused) as refused:
+            with self.assertRaises(RefusedError) as refused:
                 run(
                     enforce_connection(
                         conn,
                         guard,
-                        DowngradeRefused,
+                        RefusedError,
                         require_group_capture=True,
                     )
                 )
@@ -341,12 +341,12 @@ class QuicObservationTest(unittest.TestCase):
             conn._quic.tls.handle_message(b"", None)
             self.assertTrue(quic_module._install_aioquic_group_capture())
 
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 run(
                     enforce_connection(
                         conn,
                         guard,
-                        DowngradeRefused,
+                        RefusedError,
                         require_group_capture=True,
                     )
                 )
@@ -364,7 +364,7 @@ class QuicObservationTest(unittest.TestCase):
             conn._quic.tls.handle_message(b"", None)
             outcome = run(
                 enforce_connection(
-                    conn, guard, DowngradeRefused, require_group_capture=True
+                    conn, guard, RefusedError, require_group_capture=True
                 )
             )
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
@@ -389,12 +389,12 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
             with self.assertLogs("picr_libp2p", "WARNING") as logs:
-                with self.assertRaises(DowngradeRefused) as refused:
+                with self.assertRaises(RefusedError) as refused:
                     run(
                         enforce_connection(
                             conn,
                             guard,
-                            DowngradeRefused,
+                            RefusedError,
                             require_group_capture=True,
                         )
                     )
@@ -429,12 +429,12 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 run(
                     enforce_connection(
                         conn,
                         guard,
-                        DowngradeRefused,
+                        RefusedError,
                         require_group_capture=True,
                     )
                 )
@@ -448,16 +448,16 @@ class QuicObservationTest(unittest.TestCase):
         mark_capture_participated(conn)
 
         with patch("picr_libp2p.quic._capture_installed", True):
-            first = run(enforce_connection(conn, guard, DowngradeRefused))
+            first = run(enforce_connection(conn, guard, RefusedError))
             self.assertEqual(first.verdict, picr.Verdict.Accept)
             self.assertEqual(guard.stats().accepted, 1)
 
-            with self.assertRaises(DowngradeRefused) as refused:
+            with self.assertRaises(RefusedError) as refused:
                 run(
                     enforce_connection(
                         conn,
                         guard,
-                        DowngradeRefused,
+                        RefusedError,
                         require_group_capture=True,
                     )
                 )
@@ -471,15 +471,15 @@ class QuicObservationTest(unittest.TestCase):
     def test_stricter_duplicate_without_capture_counts_one_refusal(self) -> None:
         guard = DowngradeGuard(clock=lambda: T0)
         conn = FakeQuicConnection(group=None)
-        run(enforce_connection(conn, guard, DowngradeRefused))
+        run(enforce_connection(conn, guard, RefusedError))
         self.assertEqual(guard.stats().accepted, 1)
         for _ in range(2):
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 run(
                     enforce_connection(
                         conn,
                         guard,
-                        DowngradeRefused,
+                        RefusedError,
                         require_group_capture=True,
                     )
                 )
@@ -507,18 +507,18 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(clock=lambda: T0)
         one = ByPeer()
         two = ByPeer()
-        run(enforce_connection(one, guard, DowngradeRefused))
-        run(enforce_connection(two, guard, DowngradeRefused))
+        run(enforce_connection(one, guard, RefusedError))
+        run(enforce_connection(two, guard, RefusedError))
         self.assertEqual(guard.stats().accepted, 2)
 
     def test_memoized_outcomes_are_detached(self) -> None:
         guard = DowngradeGuard(clock=lambda: T0)
         conn = FakeQuicConnection()
-        first = run(enforce_connection(conn, guard, DowngradeRefused))
+        first = run(enforce_connection(conn, guard, RefusedError))
         self.assertTrue(first.events)
         first.events.clear()
 
-        second = run(enforce_connection(conn, guard, DowngradeRefused))
+        second = run(enforce_connection(conn, guard, RefusedError))
         self.assertTrue(second.events)
         self.assertEqual(guard.stats().accepted, 1)
 
@@ -526,13 +526,13 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(clock=lambda: T0)
         guard.set_static_pin(pid("peer-quic"), 5)
         conn = FakeQuicConnection(group=X25519)
-        with self.assertRaises(DowngradeRefused) as first:
-            run(enforce_connection(conn, guard, DowngradeRefused))
+        with self.assertRaises(RefusedError) as first:
+            run(enforce_connection(conn, guard, RefusedError))
         self.assertTrue(first.exception.outcome.events)
         first.exception.outcome.events.clear()
 
-        with self.assertRaises(DowngradeRefused) as second:
-            run(enforce_connection(conn, guard, DowngradeRefused))
+        with self.assertRaises(RefusedError) as second:
+            run(enforce_connection(conn, guard, RefusedError))
         self.assertTrue(second.exception.outcome.events)
         self.assertEqual(guard.stats().refused, 1)
 
@@ -545,8 +545,8 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(
             policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
         )
-        with self.assertRaises(DowngradeRefused):
-            run(enforce_connection(conn, guard, DowngradeRefused))
+        with self.assertRaises(RefusedError):
+            run(enforce_connection(conn, guard, RefusedError))
 
     def test_cancelled_close_cleanup_still_finishes(self) -> None:
         async def scenario():
@@ -563,7 +563,7 @@ class QuicObservationTest(unittest.TestCase):
 
             conn.close = close
             task = asyncio.create_task(
-                enforce_connection(conn, guard, DowngradeRefused)
+                enforce_connection(conn, guard, RefusedError)
             )
             await entered.wait()
             task.cancel()
@@ -612,8 +612,8 @@ class QuicObservationTest(unittest.TestCase):
                             Upgrader(conn), guard
                         ).upgrade_security(object(), True, pid("peer-trio"))
                     else:
-                        await enforce_connection(conn, guard, DowngradeRefused)
-            except DowngradeRefused:
+                        await enforce_connection(conn, guard, RefusedError)
+            except RefusedError:
                 pass
             self.assertTrue(conn.closed)
 
@@ -643,9 +643,9 @@ class QuicObservationTest(unittest.TestCase):
                 with (
                     patch("picr_libp2p._cleanup._CLOSE_TIMEOUT_SECONDS", 0.01),
                     self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs,
-                    self.assertRaises(DowngradeRefused),
+                    self.assertRaises(RefusedError),
                 ):
-                    trio.run(enforce_connection, conn, guard, DowngradeRefused)
+                    trio.run(enforce_connection, conn, guard, RefusedError)
                 self.assertEqual(len(logs.output), 1)
                 self.assertIn(expected, logs.output[0])
 
@@ -655,11 +655,11 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(clock=lambda: T0)
         guard.set_static_pin(pid("peer-quic"), 3)
         self.assertEqual(
-            install_add_conn_hook(network, guard, DowngradeRefused), 1
+            install_add_conn_hook(network, guard, RefusedError), 1
         )
 
         async def scenario():
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 await network.add_conn(conn, direction="inbound")
 
         run(scenario())
@@ -681,7 +681,7 @@ class QuicObservationTest(unittest.TestCase):
 
         network.add_conn = checking_add_conn
         self.assertEqual(
-            install_add_conn_hook(network, guard, DowngradeRefused), 1
+            install_add_conn_hook(network, guard, RefusedError), 1
         )
 
         async def scenario():
@@ -697,7 +697,7 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         network = FakeSwarm()
         guard = CountingGuard(clock=lambda: T0)
-        install_add_conn_hook(network, guard, DowngradeRefused)
+        install_add_conn_hook(network, guard, RefusedError)
 
         async def scenario():
             await network.add_conn(conn, direction="outbound")
@@ -721,11 +721,11 @@ class QuicObservationTest(unittest.TestCase):
         guard = DowngradeGuard(clock=lambda: T0)
         guard.set_static_pin(pid("peer-quic"), 3)
         self.assertEqual(
-            install_add_conn_hook(network, guard, DowngradeRefused), 0
+            install_add_conn_hook(network, guard, RefusedError), 0
         )
 
         async def scenario():
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 await network.add_conn(conn, direction="inbound")
 
         run(scenario())
@@ -737,7 +737,7 @@ class QuicObservationTest(unittest.TestCase):
         network = FakeSwarm()
         network.transport_manager = FakeTransportManager([])
         guard = DowngradeGuard(clock=lambda: T0)
-        install_add_conn_hook(network, guard, DowngradeRefused)
+        install_add_conn_hook(network, guard, RefusedError)
 
         async def scenario():
             return await network.add_conn(conn, direction="outbound")
@@ -759,7 +759,7 @@ class QuicObservationTest(unittest.TestCase):
         with patch.dict(sys.modules, modules), patch(
             "picr_libp2p.quic._capture_installed", False
         ):
-            install_add_conn_hook(network, guard, DowngradeRefused)
+            install_add_conn_hook(network, guard, RefusedError)
             self.assertTrue(quic_module._capture_installed)
             handshake = modules["aioquic.tls"].Context(
                 handshake_group=X25519_MLKEM768
@@ -792,7 +792,7 @@ class QuicObservationTest(unittest.TestCase):
             "picr_libp2p.quic._install_aioquic_group_capture",
             return_value=True,
         ) as install:
-            install_add_conn_hook(network, guard, DowngradeRefused)
+            install_add_conn_hook(network, guard, RefusedError)
             install.assert_not_called()
             first = FakeQuicConnection(group=None)
 
@@ -818,12 +818,12 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=None)
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 run(
                     enforce_connection(
                         conn,
                         guard,
-                        DowngradeRefused,
+                        RefusedError,
                         require_group_capture=True,
                     )
                 )
@@ -839,7 +839,7 @@ class QuicObservationTest(unittest.TestCase):
                 enforce_connection(
                     conn,
                     guard,
-                    DowngradeRefused,
+                    RefusedError,
                     require_group_capture=True,
                 )
             )
@@ -851,7 +851,7 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=None)
         guard = DowngradeGuard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
-            outcome = run(enforce_connection(conn, guard, DowngradeRefused))
+            outcome = run(enforce_connection(conn, guard, RefusedError))
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
         self.assertIn(picr.TransportUnobserved, event_kinds(outcome))
         self.assertFalse(conn.closed)
@@ -867,12 +867,12 @@ class QuicObservationTest(unittest.TestCase):
             install_add_conn_hook(
                 network,
                 guard,
-                DowngradeRefused,
+                RefusedError,
                 require_group_capture=True,
             )
 
             async def scenario():
-                with self.assertRaises(DowngradeRefused):
+                with self.assertRaises(RefusedError):
                     await network.add_conn(conn, direction="inbound")
 
             run(scenario())
@@ -886,13 +886,13 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=None)
         network = FakeSwarm()
         guard = DowngradeGuard(clock=lambda: T0)
-        install_add_conn_hook(network, guard, DowngradeRefused)
+        install_add_conn_hook(network, guard, RefusedError)
         install_add_conn_hook(
-            network, guard, DowngradeRefused, require_group_capture=True
+            network, guard, RefusedError, require_group_capture=True
         )
 
         async def scenario():
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 await network.add_conn(conn, direction="inbound")
 
         with patch("picr_libp2p.quic._capture_installed", False), patch(
@@ -908,12 +908,12 @@ class QuicObservationTest(unittest.TestCase):
         network = FakeSwarm()
         guard = DowngradeGuard(clock=lambda: T0)
         install_add_conn_hook(
-            network, guard, DowngradeRefused, require_group_capture=True
+            network, guard, RefusedError, require_group_capture=True
         )
-        install_add_conn_hook(network, guard, DowngradeRefused)
+        install_add_conn_hook(network, guard, RefusedError)
 
         async def scenario():
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 await network.add_conn(conn, direction="inbound")
 
         with patch("picr_libp2p.quic._capture_installed", False), patch(
@@ -927,10 +927,10 @@ class QuicObservationTest(unittest.TestCase):
         network = FakeSwarm()
         first_guard = DowngradeGuard(clock=lambda: T0)
         other_guard = DowngradeGuard(clock=lambda: T0)
-        install_add_conn_hook(network, first_guard, DowngradeRefused)
+        install_add_conn_hook(network, first_guard, RefusedError)
         hook = network.add_conn
         with self.assertRaises(ValueError):
-            install_add_conn_hook(network, other_guard, DowngradeRefused)
+            install_add_conn_hook(network, other_guard, RefusedError)
         self.assertIs(network.add_conn, hook)
 
     def test_install_rejects_different_guard_before_wrapping_upgrader(
@@ -990,7 +990,7 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=None)
 
         async def scenario():
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 await network.add_conn(conn, direction="inbound")
 
         with patch("picr_libp2p.quic._capture_installed", False), patch(
@@ -1019,7 +1019,7 @@ class QuicObservationTest(unittest.TestCase):
                 enforce_connection(
                     conn,
                     guard,
-                    DowngradeRefused,
+                    RefusedError,
                     require_group_capture=1,
                 )
             )
@@ -1029,7 +1029,7 @@ class QuicObservationTest(unittest.TestCase):
     ) -> None:
         network = FakeSwarm()
         guard = DowngradeGuard(clock=lambda: T0)
-        install_add_conn_hook(network, guard, DowngradeRefused)
+        install_add_conn_hook(network, guard, RefusedError)
         mystery = QuicLookalike()
         other = QuicLookalike()
 
@@ -1055,12 +1055,12 @@ class QuicObservationTest(unittest.TestCase):
         network = FakeSwarm()
         guard = DowngradeGuard(clock=lambda: T0)
         install_add_conn_hook(
-            network, guard, DowngradeRefused, require_group_capture=True
+            network, guard, RefusedError, require_group_capture=True
         )
         mystery = QuicLookalike()
 
         async def scenario():
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 await network.add_conn(mystery, direction="inbound")
 
         with patch.object(quic_module, "_unrecognised_warned", set()):
@@ -1085,16 +1085,16 @@ class QuicObservationTest(unittest.TestCase):
                     if seen_before:
                         run(
                             enforce_connection(
-                                mystery, guard, DowngradeRefused
+                                mystery, guard, RefusedError
                             )
                         )
                         self.assertEqual(guard.stats().accepted, 1)
-                    with self.assertRaises(DowngradeRefused):
+                    with self.assertRaises(RefusedError):
                         run(
                             enforce_connection(
                                 mystery,
                                 guard,
-                                DowngradeRefused,
+                                RefusedError,
                                 require_group_capture=True,
                             )
                         )
@@ -1107,7 +1107,7 @@ class QuicObservationTest(unittest.TestCase):
         network = FakeSwarm()
         guard = DowngradeGuard(clock=lambda: T0)
         install_add_conn_hook(
-            network, guard, DowngradeRefused, require_group_capture=True
+            network, guard, RefusedError, require_group_capture=True
         )
         plain = PlainConnection()
 
@@ -1130,7 +1130,7 @@ class QuicObservationTest(unittest.TestCase):
             return T0
 
         guard = DowngradeGuard(clock=clock)
-        run(enforce_connection(conn, guard, DowngradeRefused))
+        run(enforce_connection(conn, guard, RefusedError))
         self.assertEqual(lock_states, [False])
 
     def test_concurrent_duplicate_enforcement_observes_once(self) -> None:
@@ -1146,7 +1146,7 @@ class QuicObservationTest(unittest.TestCase):
 
         def enforce() -> None:
             try:
-                run(enforce_connection(conn, guard, DowngradeRefused))
+                run(enforce_connection(conn, guard, RefusedError))
             except BaseException as error:
                 errors.append(error)
 
@@ -1169,8 +1169,8 @@ class QuicObservationTest(unittest.TestCase):
         first = CountingGuard(clock=lambda: T0)
         second = CountingGuard(clock=lambda: T0)
         with patch.object(quic_module, "id", lambda obj: 4242, create=True):
-            run(enforce_connection(conn, first, DowngradeRefused))
-            run(enforce_connection(conn, second, DowngradeRefused))
+            run(enforce_connection(conn, first, RefusedError))
+            run(enforce_connection(conn, second, RefusedError))
         self.assertEqual(first.calls, 1)
         self.assertEqual(second.calls, 1)
         self.assertEqual(second.pin(pid("peer-quic"), now=T0).level, 3)
@@ -1185,7 +1185,7 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
     def install(self, policy=None, **options) -> DowngradeGuard:
         guard = DowngradeGuard(policy=policy, clock=lambda: T0)
         install_add_conn_hook(
-            self.network, guard, DowngradeRefused, **options
+            self.network, guard, RefusedError, **options
         )
         return guard
 
@@ -1194,7 +1194,7 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
 
     def assert_refused(self, conn, finding) -> None:
         added = list(self.network.added)
-        with self.assertRaises(DowngradeRefused) as refused:
+        with self.assertRaises(RefusedError) as refused:
             self.add(conn)
         self.assertIn(
             finding, {type(f) for f in findings(refused.exception.outcome)}

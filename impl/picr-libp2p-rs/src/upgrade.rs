@@ -12,6 +12,7 @@ use crate::{GuardedStream, PicrHandle, StreamEvidence};
 
 /// Error returned by a PICR-wrapped security upgrade.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PicrError<E> {
     /// The wrapped Noise or TLS upgrade failed.
     Inner(E),

@@ -437,12 +437,12 @@ fn oversize_snapshot_file_is_rejected_from_open_handle_metadata() {
     let dir = TestDir::new();
     let path = dir.path().join("pins.bin");
     let file = fs::File::create(&path).unwrap();
-    file.set_len(picr_core::MAX_SNAPSHOT_BYTES + 1).unwrap();
+    file.set_len(picr_core::MAX_PIN_SNAPSHOT_BYTES + 1).unwrap();
     drop(file);
 
     match load_error(&path, 10) {
         PinStoreLoadError::TooLarge { size, .. } => {
-            assert_eq!(size, picr_core::MAX_SNAPSHOT_BYTES + 1)
+            assert_eq!(size, picr_core::MAX_PIN_SNAPSHOT_BYTES + 1)
         }
         other => panic!("too-large error = {other:?}"),
     }
@@ -450,12 +450,12 @@ fn oversize_snapshot_file_is_rejected_from_open_handle_metadata() {
 
 #[test]
 fn snapshot_size_limit_includes_checksum_and_allows_exact_fit() {
-    use picr_core::{MAX_KEY_BYTES, MAX_SNAPSHOT_BYTES, PinStoreEncodeError};
+    use picr_core::{MAX_PIN_SNAPSHOT_BYTES, MAX_PIN_SNAPSHOT_KEY_BYTES, PinStoreEncodeError};
 
     // PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
     // record before the key and optional suite. Fill the last key to fit.
-    let budget = (MAX_SNAPSHOT_BYTES - 24) as usize;
-    let width = MAX_KEY_BYTES as usize;
+    let budget = (MAX_PIN_SNAPSHOT_BYTES - 24) as usize;
+    let width = MAX_PIN_SNAPSHOT_KEY_BYTES as usize;
     let full = budget / (width + 19);
     let tail = "z".repeat(budget % (width + 19) - 19);
     let dir = TestDir::new();
@@ -472,7 +472,7 @@ fn snapshot_size_limit_includes_checksum_and_allows_exact_fit() {
     }
     assert!(store.restore(tail.clone(), pin));
     store.save_to_file(&path).unwrap();
-    assert_eq!(fs::metadata(&path).unwrap().len(), MAX_SNAPSHOT_BYTES);
+    assert_eq!(fs::metadata(&path).unwrap().len(), MAX_PIN_SNAPSHOT_BYTES);
 
     // Adding the suite fits the body, but puts the CRC two bytes over.
     let larger = Pin {
@@ -485,7 +485,7 @@ fn snapshot_size_limit_includes_checksum_and_allows_exact_fit() {
         err.get_ref()
             .and_then(|e| e.downcast_ref::<PinStoreEncodeError>()),
         Some(&PinStoreEncodeError::TooLarge {
-            size: MAX_SNAPSHOT_BYTES as usize + 2
+            size: MAX_PIN_SNAPSHOT_BYTES as usize + 2
         })
     );
     drop(store);
@@ -500,7 +500,7 @@ fn overlong_key_is_rejected_on_encode() {
     let path = dir.path().join("pins.bin");
     let mut store = PinStore::new(policy(10)).unwrap();
     assert!(store.restore(
-        "x".repeat(picr_core::MAX_KEY_BYTES as usize + 1),
+        "x".repeat(picr_core::MAX_PIN_SNAPSHOT_KEY_BYTES as usize + 1),
         Pin {
             level: 1,
             binding: false,

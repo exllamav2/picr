@@ -22,6 +22,49 @@
   `post_expiry_bound_below_prior_is_logged` (was
   `post_expiry_bound_below_prior_has_no_post_findings`).
 
+### Breaking: new names
+
+The four languages now use the same words for the same things. There are no
+aliases for the old names. In Python, every exception ends with `Error`, and no
+finding or event does.
+
+| Package | v0.2.0-alpha | Now |
+|---|---|---|
+| `picr` (Python) | `Truncated` | `OfferTruncatedError` |
+| `picr` (Python) | `TrailingBytes` | `OfferTrailingBytesError` |
+| `picr` (Python) | `UnsupportedVersion` | `OfferUnsupportedVersionError` |
+| `picr` (Python) | `NoSuites` | `OfferNoSuitesError` |
+| `picr` (Python) | `TooManySuites` | `OfferTooManySuitesError` |
+| `picr` (Python) | `picr.offer.DuplicateSuite` | `OfferDuplicateSuiteError` |
+| `picr` (Python) | `MinPqLevelOutOfRange` | `OfferMinPqLevelOutOfRangeError` |
+| `picr` (Python) | `InitiatorMalformed` | `InitiatorMalformedError` |
+| `picr` (Python) | `ResponderMalformed` | `ResponderMalformedError` |
+| `picr` (Python) | `NoMutualSuite` | `NoMutualSuiteError` |
+| `picr` (Python) | `Mismatch` | `MismatchError` |
+| `picr` (Python) | `DuplicateSuite` | `RegistryDuplicateSuiteError` |
+| `picr` (Python) | `LevelAboveMax` | `RegistryLevelAboveMaxError` |
+| `picr` (Python) | `InvalidConfigIntegerType` | `InvalidConfigIntegerTypeError` |
+| `picr` (Python) | `ConfigIntegerOutOfRange` | `ConfigIntegerOutOfRangeError` |
+| `picr` (Python) | `InvalidActionType` | `InvalidActionError` |
+| `picr` (Python) | `GlobalMinAboveMax` | `GlobalMinAboveMaxError` |
+| `picr` (Python) | `StaticPinAboveMax` | `StaticPinAboveMaxError` |
+| `picr` (Python) | `ZeroMaxAge` | `ZeroMaxAgeError` |
+| `picr` (Python) | `ZeroCapacity` | `ZeroCapacityError` |
+| `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
+| `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
+| `picr-js` | `enforce()` | `enforcePolicy()` |
+| `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
+| `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
+| `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `PicrHandle::observe_unobservable()` |
+| `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
+
+Gone without a new name:
+
+- `PinStore.purge` of `picr-js`. No other core had it. `observe` removes expired
+  pins by itself when it needs the space.
+- The input checks that `picr-js` exported, such as `requireU8`,
+  `saturatingSubU64` and `U64_MAX`. They are for its own files.
+
 ### Core implementations
 
 - A binding claim for a missing or unknown suite, and a suite or binding on
@@ -77,10 +120,22 @@
   transport reports `picr_binding` instead of `picr_binding_verified`.
   [The README](impl/picr-py/README.md#sessions) lists the old and the new
   calls.
+- **Breaking:** `check_own_offer` in Python raises `UnknownSuiteError` for the
+  first suite that the registry does not know, like Go and TypeScript. Until
+  now it returned that suite, so a host that did not look at the result
+  checked nothing.
+- **Breaking:** the Python functions take `initiator`, `responder`, `session`,
+  `suite` and `registry`. Until now some of these arguments had the names `i`,
+  `r`, `s` and `reg`. Only calls that name them have to change.
 - **Breaking:** `restore` has no time argument any more, because the store
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
   form that reports `future_records`.
+- **Breaking:** the error types of both Rust crates are `#[non_exhaustive]`, so
+  a `match` on one of them needs a `_` arm. A later release can then add a
+  reason without breaking hosts. The same goes for `DialAdvice`, which only the
+  guard creates. `Verdict`, `Action`, `Finding`, `EventKind`, `SessionEvidence`
+  and `Role` stay as they are, because a host has to handle every case.
 - Records can be saved and loaded without a store: `SavePins` and `LoadPins`
   in Go. Load returns a stamp of the content, its length and checksum. A save
   with that stamp fails instead of overwriting a file that another program
@@ -117,8 +172,8 @@
   new calls.
 - A registry can leave out suites that a host withdraws: `without` in Rust,
   TypeScript and Python, and `Without` in Go. A suite that the registry does
-  not have is an error (`UnknownSuite`, a new variant of the Rust
-  `RegistryError`). [The adoption
+  not have is an error (`UnknownSuiteError`, in Rust the new variant
+  `UnknownSuite` of `RegistryError`). [The adoption
   guide](docs/ADOPTION.md#withdrawing-a-suite) has the steps.
 - `picr-js/persist` has `savePins` and `loadPins` for plain records.
   `savePins` does not block the event loop, and it can refuse to replace a
@@ -154,16 +209,13 @@
   suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
   `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
   `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
-  that ran, a mapper can answer `ProtocolSuite::Unobservable`, and
-  `observe_unknown_suite` is now called `observe_unobservable`. Before, the
-  QUIC mapper of a Go host could not say that the suite is missing, and no
-  mapper could name a private transport that cannot report one.
+  that ran, and a mapper can answer `ProtocolSuite::Unobservable`. Before,
+  the QUIC mapper of a Go host could not say that the suite is missing, and
+  no mapper could name a private transport that cannot report one.
 - **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
   session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
   the same handle counts a session once. Before, it counted each time.
-- **Breaking:** the Rust guard trait `SessionEvidence` is now
-  `StreamEvidence`, distinct from `picr_core::SessionEvidence`.
 - Rust has `self_securing_transport` for transports that authenticate the peer
   in their own handshake and cannot report the suite. `quic_transport` uses it.
   The crate also has permanent WebSocket, relay, simultaneous-role,
@@ -211,6 +263,9 @@
   `on_unknown_suite` apply. Before, these connections were not judged at
   all. A transport of your own can report such a session with
   `after_unobservable_handshake`.
+- **Breaking:** `after_handshake` of the Python guard needs the names of all
+  arguments after the protocol id. Several of them are booleans, and nothing
+  reported a call that had two of them in the wrong order.
 - With Python 3.15 and OpenSSL 3.2 or newer, the Python guard reads the
   negotiated group of `/tls/1.0.0`. A hybrid TLS session then teaches the
   learned floor, and a classical one is refused below it. Older versions
@@ -258,6 +313,8 @@
   the console.
 - The Python guard ships its type annotations (`py.typed`), as `picr` does.
   Type checkers treated everything from `picr_libp2p` as untyped.
+- Every public name of the two Python packages has a docstring. For an error,
+  a finding or an event it says when it occurs.
 
 ### Experimental BP-T Noise
 
@@ -327,6 +384,8 @@
   package manifest, lock file, README, the Go module requirement and the
   changelog. `release.yml` runs it on the pushed tag before it builds, and
   CI runs it for the current version.
+- The scripts that check the numbers in the research notes 017 to 020 work
+  with typed sessions, and CI runs them.
 - `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
   in each language. CI runs exactly those programs in each guard job, and
   the documentation check verifies the page against them word for word.
@@ -336,6 +395,10 @@
 - The README starts with a picture of the attack and shows for each language
   what changes in an existing node. The documentation check compares these
   changes with the example programs.
+- `docs/explainer.md` starts from the same attack and has the negotiation check
+  as one of three parts. `docs/ADOPTION.md` has the order of a rollout and how
+  to go back. How a host without a guard keeps its pins is now in
+  `docs/integration-guide.md`.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs

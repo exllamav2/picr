@@ -37,7 +37,9 @@ pub struct Offer {
     pub suites: Vec<SuiteId>,
 }
 
+/// Why an offer is not valid.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OfferError {
     Truncated,
     TrailingBytes,

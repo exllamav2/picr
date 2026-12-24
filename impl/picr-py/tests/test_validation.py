@@ -40,12 +40,12 @@ class PinPolicyValidationTests(unittest.TestCase):
         huge = 1 << 20000
         for name in ("global_min_pq_level", "max_age", "capacity"):
             with self.subTest(name=name):
-                with self.assertRaises(picr.ConfigIntegerOutOfRange) as cm:
+                with self.assertRaises(picr.ConfigIntegerOutOfRangeError) as cm:
                     picr.PinPolicy(**{name: huge}).validate()
                 self.assertIs(cm.exception.value, huge)
                 self.assertLess(len(str(cm.exception)), 256)
         store = picr.PinStore(picr.PinPolicy())
-        with self.assertRaises(picr.ConfigIntegerOutOfRange) as cm:
+        with self.assertRaises(picr.ConfigIntegerOutOfRangeError) as cm:
             store.set_static_pin("p", huge)
         self.assertIs(cm.exception.value, huge)
 
@@ -55,7 +55,7 @@ class PinPolicyValidationTests(unittest.TestCase):
                 raise AssertionError("unexpected repr")
 
         bad = ActionLike()
-        with self.assertRaises(picr.InvalidActionType) as cm:
+        with self.assertRaises(picr.InvalidActionError) as cm:
             picr.PinPolicy(on_weakened=bad)
         self.assertIs(cm.exception.value, bad)
 
@@ -64,7 +64,7 @@ class PinPolicyValidationTests(unittest.TestCase):
             for bad in (1.5, "1", None, True, False):
                 with self.subTest(field=field, value=bad):
                     policy = picr.PinPolicy(**{field: bad})
-                    with self.assertRaises(picr.InvalidConfigIntegerType) as cm:
+                    with self.assertRaises(picr.InvalidConfigIntegerTypeError) as cm:
                         policy.validate()
                     self.assertIsInstance(cm.exception, picr.ConfigError)
                     self.assertIsInstance(cm.exception, TypeError)
@@ -82,7 +82,7 @@ class PinPolicyValidationTests(unittest.TestCase):
         for field, bad in cases:
             with self.subTest(field=field, value=bad):
                 policy = picr.PinPolicy(**{field: bad})
-                with self.assertRaises(picr.ConfigIntegerOutOfRange) as cm:
+                with self.assertRaises(picr.ConfigIntegerOutOfRangeError) as cm:
                     policy.validate()
                 self.assertIsInstance(cm.exception, picr.ConfigError)
                 self.assertIsInstance(cm.exception, ValueError)
@@ -103,18 +103,18 @@ class PinPolicyValidationTests(unittest.TestCase):
     def test_semantic_config_errors_still_apply(self) -> None:
         for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
             with self.subTest(level=level):
-                with self.assertRaises(picr.GlobalMinAboveMax):
+                with self.assertRaises(picr.GlobalMinAboveMaxError):
                     picr.PinPolicy(global_min_pq_level=level).validate()
-        with self.assertRaises(picr.ZeroMaxAge):
+        with self.assertRaises(picr.ZeroMaxAgeError):
             picr.PinPolicy(max_age=0).validate()
-        with self.assertRaises(picr.ZeroCapacity):
+        with self.assertRaises(picr.ZeroCapacityError):
             picr.PinPolicy(capacity=0).validate()
 
     def test_action_fields_reject_non_action_members(self) -> None:
         for field in ("on_weakened", "on_binding_lost", "on_unknown_suite"):
             for bad in ("Log", "Refuse", 0, 1, None, True, False):
                 with self.subTest(field=field, value=bad):
-                    with self.assertRaises(picr.InvalidActionType) as cm:
+                    with self.assertRaises(picr.InvalidActionError) as cm:
                         picr.PinPolicy(**{field: bad})
                     self.assertIsInstance(cm.exception, picr.ConfigError)
                     self.assertIsInstance(cm.exception, TypeError)
@@ -122,7 +122,7 @@ class PinPolicyValidationTests(unittest.TestCase):
 
                     policy = picr.PinPolicy()
                     setattr(policy, field, bad)
-                    with self.assertRaises(picr.InvalidActionType):
+                    with self.assertRaises(picr.InvalidActionError):
                         policy.validate()
 
     def test_action_fields_accept_action_members(self) -> None:
@@ -154,19 +154,19 @@ class PinPolicyValidationTests(unittest.TestCase):
         store = picr.PinStore(picr.PinPolicy())
         for bad in (1.5, "1", None, True, False):
             with self.subTest(value=bad):
-                with self.assertRaises(picr.InvalidConfigIntegerType):
+                with self.assertRaises(picr.InvalidConfigIntegerTypeError):
                     store.set_static_pin("peer", bad)
 
     def test_static_pin_rejects_levels_outside_u8(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
         for bad in (-1, U8_MAX + 1):
             with self.subTest(value=bad):
-                with self.assertRaises(picr.ConfigIntegerOutOfRange):
+                with self.assertRaises(picr.ConfigIntegerOutOfRangeError):
                     store.set_static_pin("peer", bad)
 
     def test_static_pin_keeps_semantic_bound(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
-        with self.assertRaises(picr.StaticPinAboveMax):
+        with self.assertRaises(picr.StaticPinAboveMaxError):
             store.set_static_pin("peer", picr.MAX_PQ_LEVEL + 1)
         store.set_static_pin("peer", picr.MAX_PQ_LEVEL)
 
@@ -178,7 +178,7 @@ class OfferValidationTests(unittest.TestCase):
                 raise AssertionError("copied oversized input")
 
         buf = Oversized(4096)
-        for count, error in [(64, picr.TrailingBytes), (65, picr.TooManySuites)]:
+        for count, error in [(64, picr.OfferTrailingBytesError), (65, picr.OfferTooManySuitesError)]:
             buf[3] = count
             buf[6] = count
             for view in (buf, memoryview(buf), memoryview(buf)[::2]):
@@ -204,7 +204,7 @@ class OfferValidationTests(unittest.TestCase):
     def test_min_pq_level_keeps_semantic_bound(self) -> None:
         for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
             with self.subTest(level=level):
-                with self.assertRaises(picr.MinPqLevelOutOfRange):
+                with self.assertRaises(picr.OfferMinPqLevelOutOfRangeError):
                     picr.Offer.new(level, [CLASSICAL]).validate()
         picr.Offer.new(picr.MAX_PQ_LEVEL, [CLASSICAL]).validate()
 
@@ -253,7 +253,7 @@ class OfferValidationTests(unittest.TestCase):
             min_pq_level=0,
             suites=[CLASSICAL],
         )
-        with self.assertRaises(picr.UnsupportedVersion):
+        with self.assertRaises(picr.OfferUnsupportedVersionError):
             offer.validate()
 
     def test_valid_encoding_is_byte_identical(self) -> None:
@@ -325,7 +325,7 @@ class SuiteRegistryValidationTests(unittest.TestCase):
     def test_constructor_keeps_level_above_max_error(self) -> None:
         for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
             with self.subTest(level=level):
-                with self.assertRaises(picr.LevelAboveMax):
+                with self.assertRaises(picr.RegistryLevelAboveMaxError):
                     picr.SuiteRegistry(
                         [(CLASSICAL, picr.SuiteInfo.hybrid(level))]
                     )
@@ -354,11 +354,13 @@ class SuiteRegistryValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reg.check_own_offer([bad])
 
-    def test_unknown_valid_u16_suite_still_returns_none(self) -> None:
+    def test_unknown_valid_u16_suite_is_no_input_error(self) -> None:
         reg = registry()
         self.assertIsNone(reg.get(U16_MAX))
         self.assertIsNone(reg.pq_level(U16_MAX))
-        self.assertEqual(reg.check_own_offer([U16_MAX]), U16_MAX)
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            reg.check_own_offer([U16_MAX])
+        self.assertEqual(cm.exception.suite, U16_MAX)
 
 
 class NegoValidationTests(unittest.TestCase):
@@ -384,7 +386,7 @@ class NegoValidationTests(unittest.TestCase):
         reg = registry()
         local = picr.Offer.new(0, [HYBRID, CLASSICAL])
         remote = picr.Offer.new(0, [CLASSICAL, HYBRID])
-        with self.assertRaises(picr.Mismatch):
+        with self.assertRaises(picr.MismatchError):
             picr.verify_as(picr.Role.Initiator, local, remote, CLASSICAL, reg)
         for bad in ("initiator", "Initiator", None, 0, 1, True):
             with self.subTest(role=bad):
@@ -414,9 +416,9 @@ class NegoValidationTests(unittest.TestCase):
         reg = registry()
         invalid = picr.Offer.new(picr.MAX_PQ_LEVEL + 1, [HYBRID])
         valid = picr.Offer.new(0, [HYBRID])
-        with self.assertRaises(picr.InitiatorMalformed):
+        with self.assertRaises(picr.InitiatorMalformedError):
             picr.expected(invalid, valid, reg)
-        with self.assertRaises(picr.ResponderMalformed):
+        with self.assertRaises(picr.ResponderMalformedError):
             picr.expected(valid, invalid, reg)
 
     def test_valid_verify_behavior_is_unchanged(self) -> None:

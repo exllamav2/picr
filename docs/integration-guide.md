@@ -131,8 +131,7 @@ from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group
 reg = picr.SuiteRegistry.standard()
 pins = PinStore(PinPolicy.enforce())
 suites = [group.X25519_MLKEM768, group.X25519]
-if reg.check_own_offer(suites) is not None:
-    raise ValueError("unknown local suite")
+reg.check_own_offer(suites)
 local = Offer.new(0, suites)
 payload = local.encode()
 remote = Offer.decode(bytes.fromhex("0002030111ec"))

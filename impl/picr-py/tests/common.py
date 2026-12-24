@@ -70,12 +70,28 @@ def nego_offer(v: Any) -> picr.Offer:
     return picr.Offer.new(v["min_pq_level"], suite_list(v["suites"]))
 
 
+# The error kinds of the vectors and the exceptions of this package.
+_ERROR_KINDS = {
+    "Truncated": picr.OfferTruncatedError,
+    "TrailingBytes": picr.OfferTrailingBytesError,
+    "UnsupportedVersion": picr.OfferUnsupportedVersionError,
+    "NoSuites": picr.OfferNoSuitesError,
+    "TooManySuites": picr.OfferTooManySuitesError,
+    "DuplicateSuite": picr.OfferDuplicateSuiteError,
+    "MinPqLevelOutOfRange": picr.OfferMinPqLevelOutOfRangeError,
+    "InitiatorMalformed": picr.InitiatorMalformedError,
+    "ResponderMalformed": picr.ResponderMalformedError,
+    "NoMutualSuite": picr.NoMutualSuiteError,
+    "Mismatch": picr.MismatchError,
+}
+
+
 def check_offer_error(
     tc: unittest.TestCase, err_json: Dict[str, Any], exc: BaseException
 ) -> None:
     kind = err_json["kind"]
     tc.assertIsInstance(exc, picr.OfferError)
-    tc.assertEqual(type(exc).__name__, kind)
+    tc.assertIs(type(exc), _ERROR_KINDS[kind])
     if "version" in err_json:
         tc.assertEqual(exc.version, err_json["version"])
     if "level" in err_json:
@@ -91,7 +107,7 @@ def check_nego_error(
 ) -> None:
     kind = err_json["kind"]
     tc.assertIsInstance(exc, picr.NegoError)
-    tc.assertEqual(type(exc).__name__, kind)
+    tc.assertIs(type(exc), _ERROR_KINDS[kind])
     if kind == "Mismatch":
         tc.assertEqual(exc.expected, suite_id(err_json["expected"]))
         tc.assertEqual(exc.actual, suite_id(err_json["actual"]))

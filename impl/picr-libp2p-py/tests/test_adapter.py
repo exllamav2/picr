@@ -21,9 +21,9 @@ import common  # noqa: F401
 import picr
 from picr_libp2p import (
     DowngradeGuard,
-    DowngradeRefused,
+    RefusedError,
     GuardedUpgrader,
-    OfferVerificationFailed,
+    OfferVerificationError,
 )
 from picr_libp2p.adapter import LIBP2P_TLS_EXTENSION_OID
 from peer_ids import pid
@@ -236,7 +236,7 @@ class AdapterTest(unittest.TestCase):
             picr.Pin(level=3, binding=True, last_refreshed=T0 - 10),
         )
         wrapped, _ = self.wrap(conn, guard)
-        with self.assertRaises(DowngradeRefused) as ctx:
+        with self.assertRaises(RefusedError) as ctx:
             run(wrapped.upgrade_security(object(), True, pid("peer-ref")))
         self.assertTrue(conn.closed)
         self.assertEqual(ctx.exception.peer_id, pid("peer-ref"))
@@ -264,7 +264,7 @@ class AdapterTest(unittest.TestCase):
         wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
 
         with self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs:
-            with self.assertRaises(DowngradeRefused):
+            with self.assertRaises(RefusedError):
                 run(wrapped.upgrade_security(object(), True, pid("peer")))
         self.assertEqual(len(logs.output), 1)
         self.assertIn("failed with OSError", logs.output[0])
@@ -289,7 +289,7 @@ class AdapterTest(unittest.TestCase):
         with patch("picr_libp2p._cleanup._CLOSE_TIMEOUT_SECONDS", 0.01):
             started = time.monotonic()
             with self.assertLogs("picr_libp2p._cleanup", "WARNING") as logs:
-                with self.assertRaises(DowngradeRefused):
+                with self.assertRaises(RefusedError):
                     run(wrapped.upgrade_security(object(), True, pid("peer")))
             elapsed = time.monotonic() - started
         # Far below the 60 s sleep, with room for a loaded machine.
@@ -355,7 +355,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_picr_offers_mismatch_aborts(self) -> None:
         """The transport ran /noise but the offers imply the hybrid
-        suite: OfferVerificationFailed, conn closed."""
+        suite: OfferVerificationError, conn closed."""
         initiator = picr.Offer.new(0, [X25519_MLKEM768, X25519])
         responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
         conn = FakeSecureConn(
@@ -365,7 +365,7 @@ class AdapterTest(unittest.TestCase):
         )
         guard = DowngradeGuard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
-        with self.assertRaises(OfferVerificationFailed):
+        with self.assertRaises(OfferVerificationError):
             run(wrapped.upgrade_security(object(), True, pid("peer-mismatch")))
         self.assertTrue(conn.closed)
 
@@ -398,7 +398,7 @@ class AdapterTest(unittest.TestCase):
         self.assertTrue(guard.restore_pin(peer, victim_pin))
         wrapped, _ = self.wrap(conn, guard)
 
-        with self.assertRaises(OfferVerificationFailed):
+        with self.assertRaises(OfferVerificationError):
             run(wrapped.upgrade_security(object(), True, peer))
 
         self.assertTrue(conn.closed)
@@ -622,7 +622,7 @@ class AdapterTest(unittest.TestCase):
         pin = picr.Pin(level=3, binding=False, last_refreshed=T0)
         self.assertTrue(guard.restore_pin(peer, pin))
         wrapped, _ = self.wrap(conn, guard)
-        with self.assertRaises(DowngradeRefused) as refused:
+        with self.assertRaises(RefusedError) as refused:
             run(wrapped.upgrade_security(object(), True, peer))
         self.assertTrue(conn.closed)
         self.assertIn(
@@ -651,7 +651,7 @@ class AdapterTest(unittest.TestCase):
         )
         guard = DowngradeGuard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
-        with self.assertRaises(OfferVerificationFailed):
+        with self.assertRaises(OfferVerificationError):
             run(wrapped.upgrade_security(object(), True, peer))
         self.assertTrue(conn.closed)
         self.assertIsNone(guard.pin(peer, now=T0))
@@ -659,7 +659,7 @@ class AdapterTest(unittest.TestCase):
     def test_picr_offers_malformed_aborts(self) -> None:
         """Malformed picr_offers (wrong role values, wrong types,
         missing fields) is never coerced into a verified binding: it
-        aborts with OfferVerificationFailed and nothing is observed."""
+        aborts with OfferVerificationError and nothing is observed."""
         initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
         responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
         malformed = (
@@ -676,7 +676,7 @@ class AdapterTest(unittest.TestCase):
                 conn = FakeSecureConn(NOISE, peer, picr_offers=offers)
                 guard = DowngradeGuard(clock=lambda: T0)
                 wrapped, _ = self.wrap(conn, guard)
-                with self.assertRaises(OfferVerificationFailed):
+                with self.assertRaises(OfferVerificationError):
                     run(wrapped.upgrade_security(object(), False))
                 self.assertTrue(conn.closed)
                 self.assertIsNone(guard.pin(peer, now=T0))

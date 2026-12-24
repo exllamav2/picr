@@ -11,8 +11,8 @@ import { crc32 } from "node:zlib";
 import { GROUP, PinStore, Session, defaultPinPolicy, standardRegistry, Verdict } from "../src/index.ts";
 import type { Pin, PinPolicy } from "../src/index.ts";
 import {
-  MAX_KEY_BYTES,
-  MAX_SNAPSHOT_BYTES,
+  MAX_PIN_SNAPSHOT_KEY_BYTES,
+  MAX_PIN_SNAPSHOT_BYTES,
   PIN_SNAPSHOT_VERSION,
   PinSnapshotCorruptError,
   PinSnapshotEncodeError,
@@ -226,7 +226,7 @@ test("oversize pin snapshot is rejected from open-handle metadata", (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
   fs.closeSync(fs.openSync(pathName, "w"));
-  fs.truncateSync(pathName, MAX_SNAPSHOT_BYTES + 1);
+  fs.truncateSync(pathName, MAX_PIN_SNAPSHOT_BYTES + 1);
   assert.throws(
     () => loadPinStore(pathName, snapshotPolicy(10)),
     (error: unknown) => error instanceof PinSnapshotTooLargeError &&
@@ -238,19 +238,19 @@ test("oversize pin snapshot is rejected from open-handle metadata", (t) => {
 test("snapshot size limit includes the checksum and allows an exact fit", (t) => {
   // PICRPINS v1 has a 20-byte header, 4-byte CRC and 19 bytes per
   // record before the key and optional suite. Fill the last key to fit.
-  const budget = MAX_SNAPSHOT_BYTES - 24;
-  const full = Math.floor(budget / (MAX_KEY_BYTES + 19));
-  const tail = "z".repeat(budget % (MAX_KEY_BYTES + 19) - 19);
+  const budget = MAX_PIN_SNAPSHOT_BYTES - 24;
+  const full = Math.floor(budget / (MAX_PIN_SNAPSHOT_KEY_BYTES + 19));
+  const tail = "z".repeat(budget % (MAX_PIN_SNAPSHOT_KEY_BYTES + 19) - 19);
   const target = path.join(tempDir(t), "pins.bin");
   const policy = snapshotPolicy(full + 1);
   const store = new PinStore(policy);
   const pin = { level: 3, binding: false, lastRefreshed: 100n, lastSuite: null };
   for (let i = 0; i < full; i++) {
-    assert.equal(store.restore(String(i).padStart(MAX_KEY_BYTES, "0"), pin), true);
+    assert.equal(store.restore(String(i).padStart(MAX_PIN_SNAPSHOT_KEY_BYTES, "0"), pin), true);
   }
   assert.equal(store.restore(tail, pin), true);
   savePinStore(target, store);
-  assert.equal(fs.statSync(target).size, MAX_SNAPSHOT_BYTES);
+  assert.equal(fs.statSync(target).size, MAX_PIN_SNAPSHOT_BYTES);
 
   // Adding the suite fits the body, but puts the CRC two bytes over.
   assert.equal(store.restore(tail, { ...pin, lastSuite: GROUP.X25519_MLKEM768 }), true);
@@ -267,7 +267,7 @@ test("overlong peer key is rejected on encode without creating a file", (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
   const store = new PinStore(snapshotPolicy(10));
-  assert.equal(store.restore("x".repeat(MAX_KEY_BYTES + 1), {
+  assert.equal(store.restore("x".repeat(MAX_PIN_SNAPSHOT_KEY_BYTES + 1), {
     level: 1,
     binding: false,
     lastRefreshed: 100n,

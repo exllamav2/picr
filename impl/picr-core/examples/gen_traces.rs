@@ -734,6 +734,7 @@ fn config_error_json(error: &ConfigError) -> Value {
         }),
         ConfigError::ZeroMaxAge => json!({ "kind": "ZeroMaxAge" }),
         ConfigError::ZeroCapacity => json!({ "kind": "ZeroCapacity" }),
+        other => panic!("no JSON form for this error: {other}"),
     }
 }
 
@@ -1634,6 +1635,7 @@ fn offer_error_json(error: &OfferError) -> Value {
             "kind": "MinPqLevelOutOfRange",
             "level": level,
         }),
+        other => panic!("no JSON form for this error: {other}"),
     }
 }
 
@@ -1653,6 +1655,7 @@ fn nego_error_json(error: &NegoError) -> Value {
             "kind": "ResponderMalformed",
             "error": offer_error_json(error),
         }),
+        other => panic!("no JSON form for this error: {other}"),
     }
 }
 
