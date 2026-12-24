@@ -293,6 +293,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: ../../tools/small_disk.sh cargo test --lib full_disk
 
   fuzz:
     runs-on: ubuntu-latest

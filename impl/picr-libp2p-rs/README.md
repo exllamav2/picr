@@ -187,6 +187,13 @@ under the guard lock but writes, syncs and renames outside that lock, so disk
 latency does not hold up handshakes. `pin_file_status()` reports the path,
 counts, unsaved state, save failures and future/expired pins.
 
+`flush()` and `close()` themselves wait for the filesystem. Do not call them
+directly in a Tokio task that must stay responsive: use
+`tokio::task::spawn_blocking` with a cloned handle, or close the handle after
+the swarm has stopped. The default SIGTERM action ends a Rust process immediately, without
+running destructors or `close()`; a service that wants a final save has to
+handle SIGTERM itself and shut down outside the signal handler.
+
 The file is the shared PICRPINS v1 format, so Go, Rust, JavaScript and Python
 can read the same records. Static pins, counters and audit events are
 configuration or observability data and are not persisted. The complete rules

@@ -428,7 +428,7 @@ impl PicrHandle {
         let now = shared.apply_time(sampled);
         let event = shared.store.reset(peer, now);
         if event.is_some() {
-            pinfile::note_pin_change(self, &mut shared, true);
+            pinfile::note_pin_change(&mut shared, true);
         }
         if let Some(event) = &event {
             shared.queue(event.clone());
@@ -476,7 +476,7 @@ impl PicrHandle {
         let mut shared = lock(&self.shared);
         let restored = shared.store.restore(peer, pin);
         if restored {
-            pinfile::note_pin_change(self, &mut shared, true);
+            pinfile::note_pin_change(&mut shared, true);
         }
         restored
     }
@@ -553,7 +553,7 @@ impl PicrHandle {
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
-        pinfile::note_outcome(self, &mut shared, peer, before, &outcome);
+        pinfile::note_outcome(&mut shared, peer, before, &outcome);
         shared.stats.record(&outcome);
         for event in &outcome.events {
             shared.queue(event.clone());
@@ -717,24 +717,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testlog {
     use std::fmt;
-    use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
 
-    use picr_core::{Action, EventKind, Finding, Verdict};
     use tracing::field::{Field, Visit};
     use tracing::span;
     use tracing::{Event, Metadata, Subscriber};
-
-    use super::*;
-
-    const T0: Time = 1_000_000;
-    const HYBRID_NOISE: &str = "/noise-mlkem768-hfs/0.1.0";
-    const NOISE: &str = "/noise";
-
-    struct NoEvidence;
-    impl SessionEvidence for NoEvidence {}
 
     #[derive(Default)]
     struct FieldText {
@@ -750,22 +741,20 @@ mod tests {
         }
     }
 
-    struct CaptureSubscriber {
-        lines: Arc<StdMutex<Vec<String>>>,
+    pub(crate) struct CaptureSubscriber {
+        lines: Arc<Mutex<Vec<String>>>,
         next_span: AtomicU64,
     }
 
-    impl CaptureSubscriber {
-        fn new() -> (Self, Arc<StdMutex<Vec<String>>>) {
-            let lines = Arc::new(StdMutex::new(Vec::new()));
-            (
-                Self {
-                    lines: lines.clone(),
-                    next_span: AtomicU64::new(1),
-                },
-                lines,
-            )
-        }
+    pub(crate) fn capture() -> (CaptureSubscriber, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        (
+            CaptureSubscriber {
+                lines: lines.clone(),
+                next_span: AtomicU64::new(1),
+            },
+            lines,
+        )
     }
 
     impl Subscriber for CaptureSubscriber {
@@ -791,6 +780,21 @@ mod tests {
 
         fn exit(&self, _: &span::Id) {}
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use picr_core::{Action, EventKind, Finding, Verdict};
+
+    use super::testlog::capture;
+    use super::*;
+
+    const T0: Time = 1_000_000;
+    const HYBRID_NOISE: &str = "/noise-mlkem768-hfs/0.1.0";
+    const NOISE: &str = "/noise";
+
+    struct NoEvidence;
+    impl SessionEvidence for NoEvidence {}
 
     fn handle(policy: PinPolicy) -> PicrHandle {
         PicrHandle::new(policy)
@@ -2031,7 +2035,7 @@ mod tests {
 
     #[test]
     fn refusal_log_line_reason_throttle_and_reset() {
-        let (subscriber, lines) = CaptureSubscriber::new();
+        let (subscriber, lines) = capture();
         let _default = tracing::subscriber::set_default(subscriber);
         let handle = handle(PinPolicy {
             global_min_pq_level: 1,
@@ -2063,7 +2067,7 @@ mod tests {
 
     #[test]
     fn refusal_log_limits_strangers_but_not_static_pin_peers() {
-        let (subscriber, lines) = CaptureSubscriber::new();
+        let (subscriber, lines) = capture();
         let _default = tracing::subscriber::set_default(subscriber);
         let policy = PinPolicy {
             global_min_pq_level: 1,
@@ -2100,7 +2104,7 @@ mod tests {
 
     #[test]
     fn negotiation_refusal_log_names_reason_and_advice() {
-        let (subscriber, lines) = CaptureSubscriber::new();
+        let (subscriber, lines) = capture();
         let _default = tracing::subscriber::set_default(subscriber);
         let handle = handle(PinPolicy::default());
         let peer = PeerId::random();
