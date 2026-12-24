@@ -1,0 +1,266 @@
+theory PicrNegotiationCheck
+begin
+
+/*
+ * A model of the negotiation check (spec/bp-c-libp2p.md) with the muxer
+ * negotiation that continues after it, and of the learned pin rule for
+ * bound sessions (spec/draft-v0.2.md section 7.2 rule 3).
+ *
+ *   tamarin-prover --derivcheck-timeout=0 --quit-on-warning --prove \
+ *       [-D=OLDRULE | -D=OLDWIRE] picr_negotiation.spthy
+ *
+ * OLDRULE puts back the exemption of bound sessions from SuiteWeakened.
+ * OLDWIRE puts back the second multistream-select header after a verified
+ * check. tools/formal/README.md lists the expected results.
+ *
+ * What the model leaves out: the cryptography of the handshakes (a secured
+ * channel is a fact that the attacker cannot read or change), pin expiry,
+ * static pins and global floors, policies other than on_weakened = Refuse,
+ * the binding latch, and every protocol except TLS with a hybrid group
+ * (level 3) and classical Noise (level 0).
+ */
+
+restriction OnlyOnce:
+  "All x #i #j. OnlyOnce(x) @ #i & OnlyOnce(x) @ #j ==> #i = #j"
+
+restriction YesNo:
+  "All x #i. YesNo(x) @ #i ==> (x = 'yes' | x = 'no')"
+
+restriction Different:
+  "All x y #i. Different(x, y) @ #i ==> not (x = y)"
+
+/* A host supports TLS or not; every host supports Noise. It runs the
+ * negotiation check or not, and the BP-T profile for Noise or not. The
+ * attacker chooses these settings, so every lemma covers all of them. */
+rule Host:
+    [ In(<tls, check, bpt>) ]
+  --[ OnlyOnce($H), YesNo(tls), YesNo(check), YesNo(bpt),
+      Config($H, tls, check, bpt) ]->
+    [ !Host($H, tls, check, bpt) ]
+
+/* The plaintext multistream-select negotiation. The dialer lists TLS first
+ * when it supports it. The attacker can answer na in place of the listener,
+ * so it chooses the protocol that runs among those that both peers support. */
+restriction Choice:
+  "All r t1 t2 #i. Choice(r, t1, t2) @ #i ==>
+     (r = 'noise') | (r = 'tls' & t1 = 'yes' & t2 = 'yes')"
+
+rule Dial:
+    [ !Host($D, tD, cD, bD), !Host($L, tL, cL, bL), Fr(~sid), In(ran) ]
+  --[ Different($D, $L), Choice(ran, tD, tL), Dial(~sid, $D, $L, ran) ]->
+    [ Handshake(~sid, $D, $L, ran) ]
+
+/* The handshake authenticates both peers. Noise between two BP-T peers is
+ * bound: both offers are verified. The offers list Noise suites only, so the
+ * binding says nothing about the choice between Noise and TLS. */
+restriction NotBound:
+  "All r b1 b2 #i. NotBound(r, b1, b2) @ #i ==>
+     not (r = 'noise' & b1 = 'yes' & b2 = 'yes')"
+
+rule Handshake_bound:
+    [ Handshake(sid, D, L, 'noise'), !Host(D, tD, cD, 'yes'),
+      !Host(L, tL, cL, 'yes') ]
+  --[ Secured(sid, D, L, 'noise', 'bound') ]->
+    [ Session(sid, D, L, 'noise', 'bound') ]
+
+rule Handshake_unbound:
+    [ Handshake(sid, D, L, ran), !Host(D, tD, cD, bD), !Host(L, tL, cL, bL) ]
+  --[ NotBound(ran, bD, bL), Secured(sid, D, L, ran, 'unbound') ]->
+    [ Session(sid, D, L, ran, 'unbound') ]
+
+/* The negotiation check runs in the secured channel, so the attacker cannot
+ * change the lists or the answer. The dialer's order decides: TLS when both
+ * peers support it, Noise otherwise. A mismatch refuses the session before
+ * the pin store sees it. */
+restriction Expected:
+  "All r t1 t2 #i. Expected(r, t1, t2) @ #i ==>
+     (r = 'tls' & t1 = 'yes' & t2 = 'yes')
+     | (r = 'noise' & not (t1 = 'yes' & t2 = 'yes'))"
+
+restriction Unexpected:
+  "All r t1 t2 #i. Unexpected(r, t1, t2) @ #i ==>
+     not ((r = 'tls' & t1 = 'yes' & t2 = 'yes')
+          | (r = 'noise' & not (t1 = 'yes' & t2 = 'yes')))"
+
+rule Check_verified:
+    [ Session(sid, D, L, ran, b), !Host(D, tD, 'yes', bD),
+      !Host(L, tL, 'yes', bL) ]
+  --[ Expected(ran, tD, tL), Checked(sid, 'verified') ]->
+    [ Judge(sid, D, L, ran, b, 'dialer', 'verified'),
+      Judge(sid, L, D, ran, b, 'listener', 'verified') ]
+
+rule Check_refused:
+    [ Session(sid, D, L, ran, b), !Host(D, tD, 'yes', bD),
+      !Host(L, tL, 'yes', bL) ]
+  --[ Unexpected(ran, tD, tL), Checked(sid, 'refused') ]->
+    [ ]
+
+/* Only the dialer runs the check: the listener answers na. */
+rule Check_absent_listener:
+    [ Session(sid, D, L, ran, b), !Host(D, tD, 'yes', bD),
+      !Host(L, tL, 'no', bL) ]
+  --[ Checked(sid, 'absent') ]->
+    [ Judge(sid, D, L, ran, b, 'dialer', 'absent'),
+      Judge(sid, L, D, ran, b, 'listener', 'none') ]
+
+/* Only the listener runs the check: the dialer proposes a muxer. */
+rule Check_absent_dialer:
+    [ Session(sid, D, L, ran, b), !Host(D, tD, 'no', bD),
+      !Host(L, tL, 'yes', bL) ]
+  --[ Checked(sid, 'absent') ]->
+    [ Judge(sid, D, L, ran, b, 'dialer', 'none'),
+      Judge(sid, L, D, ran, b, 'listener', 'absent') ]
+
+rule No_check:
+    [ Session(sid, D, L, ran, b), !Host(D, tD, 'no', bD),
+      !Host(L, tL, 'no', bL) ]
+  --[ Checked(sid, 'none') ]->
+    [ Judge(sid, D, L, ran, b, 'dialer', 'none'),
+      Judge(sid, L, D, ran, b, 'listener', 'none') ]
+
+/* The pin store of host H for peer P, with on_weakened = Refuse and no
+ * expiry. An accepted TLS session pins level 3. A Noise session below that
+ * pin is SuiteWeakened and refused, bound or not. A refused session changes
+ * nothing. */
+restriction NoPin:
+  "All H P #j. NoPin(H, P) @ #j ==> not (Ex #i. Pin(H, P) @ #i & #i < #j)"
+
+restriction HasPin:
+  "All H P #j. HasPin(H, P) @ #j ==> (Ex #i. Pin(H, P) @ #i & #i < #j)"
+
+rule Store_tls:
+    [ Judge(sid, H, P, 'tls', b, role, r) ]
+  --[ Accept(sid, H, P, 'tls', b), Pin(H, P) ]->
+    [ Accepted(sid, H, P, 'tls', role, r) ]
+
+rule Store_noise:
+    [ Judge(sid, H, P, 'noise', b, role, r) ]
+  --[ Accept(sid, H, P, 'noise', b), NoPin(H, P) ]->
+    [ Accepted(sid, H, P, 'noise', role, r) ]
+
+rule Store_noise_weakened:
+    [ Judge(sid, H, P, 'noise', b, role, r) ]
+  --[ Refuse(sid, H, P, 'noise', b), HasPin(H, P), Weakened(b) ]->
+    [ ]
+
+#ifdef OLDRULE
+/* Before 24 December 2026: a bound session was exempt from SuiteWeakened. */
+restriction Exempt:
+  "All b #i. Weakened(b) @ #i ==> b = 'unbound'"
+
+rule Store_noise_bound_exempt:
+    [ Judge(sid, H, P, 'noise', 'bound', role, r) ]
+  --[ Accept(sid, H, P, 'noise', 'bound') ]->
+    [ Accepted(sid, H, P, 'noise', role, r) ]
+#endif
+
+/* The muxer negotiation (bp-c section 6.3). The stock code of each side
+ * writes a header and then its proposal or answer. A side that ran the
+ * exchange drops that header and returns the peer's header to its own
+ * negotiation, so the negotiation continues. A side without the exchange
+ * starts the negotiation itself. */
+rule Connect:
+    [ Accepted(sid, D, L, ran, 'dialer', rD),
+      Accepted(sid, L, D, ran, 'listener', rL) ]
+  --[ Connected(sid, D, L, ran) ]->
+    [ Local(sid, 'dialer', rD, <'header', 'yamux'>),
+      Local(sid, 'listener', rL, <'header', 'yamux'>) ]
+
+#ifdef OLDWIRE
+restriction Continues:
+  "All r #i. Continues(r) @ #i ==> r = 'absent'"
+
+/* Before 24 December 2026: after a verified check both peers started a new
+ * negotiation. */
+rule New_negotiation:
+    [ Local(sid, role, 'verified', frames) ]
+  --[ After(sid, role, 'verified', frames) ]->
+    [ ]
+#else
+restriction Continues:
+  "All r #i. Continues(r) @ #i ==> (r = 'verified' | r = 'absent')"
+#endif
+
+rule Continue:
+    [ Local(sid, role, r, <'header', rest>) ]
+  --[ Continues(r), After(sid, role, r, rest) ]->
+    [ ]
+
+rule Start:
+    [ Local(sid, role, 'none', frames) ]
+  --[ Starts(sid, role, frames) ]->
+    [ ]
+
+/* The model can run every case. */
+lemma exec_verified: exists-trace
+  "Ex sid D L #i #j. Connected(sid, D, L, 'tls') @ #i
+     & Checked(sid, 'verified') @ #j"
+
+lemma exec_absent: exists-trace
+  "Ex sid D L ran #i #j. Connected(sid, D, L, ran) @ #i
+     & Checked(sid, 'absent') @ #j"
+
+lemma exec_bound_noise: exists-trace
+  "Ex sid D L #i #j. Connected(sid, D, L, 'noise') @ #i
+     & Secured(sid, D, L, 'noise', 'bound') @ #j"
+
+/* Without the check an attacker can steer two TLS peers to Noise, also when
+ * both are BP-T peers and the session is bound (first contact). */
+lemma strip_without_check: exists-trace
+  "Ex sid D L #i #j #k #l. Connected(sid, D, L, 'noise') @ #i
+     & Config(D, 'yes', 'no', 'yes') @ #j & Config(L, 'yes', 'no', 'yes') @ #k
+     & Secured(sid, D, L, 'noise', 'bound') @ #l"
+
+/* With the check on both sides, two TLS peers never connect over Noise. */
+lemma check_stops_strip:
+  "All sid D L bD bL #i #j #k. Connected(sid, D, L, 'noise') @ #i
+     & Config(D, 'yes', 'yes', bD) @ #j & Config(L, 'yes', 'yes', bL) @ #k
+     ==> F"
+
+/* The attacker cannot make the check absent. */
+lemma absent_needs_a_peer_without_check:
+  "All sid D L ran #i #j. Checked(sid, 'absent') @ #i
+     & Dial(sid, D, L, ran) @ #j
+     ==> (Ex t b #k. Config(D, t, 'no', b) @ #k)
+       | (Ex t b #k. Config(L, t, 'no', b) @ #k)"
+
+/* The pin rule: once a host has accepted TLS from a peer, it accepts no
+ * Noise session from that peer, bound or not. Fails with OLDRULE. */
+lemma no_noise_after_tls:
+  "All s1 s2 H P b1 b2 #i #j. Accept(s1, H, P, 'tls', b1) @ #i
+     & Accept(s2, H, P, 'noise', b2) @ #j & #i < #j
+     ==> F"
+
+/* The case happens: after TLS, the store refuses a bound Noise session
+ * from the same peer. Fails with OLDRULE. */
+lemma bound_noise_after_tls_is_refused: exists-trace
+  "Ex s1 s2 H P b #i #j. Accept(s1, H, P, 'tls', b) @ #i
+     & Refuse(s2, H, P, 'noise', 'bound') @ #j & #i < #j"
+
+/* The attack: a bound Noise session below a learned TLS level.
+ * No trace exists; with OLDRULE Tamarin finds one. */
+lemma bound_noise_after_tls: exists-trace
+  "Ex s1 s2 H P b #i #j. Accept(s1, H, P, 'tls', b) @ #i
+     & Accept(s2, H, P, 'noise', 'bound') @ #j & #i < #j"
+
+/* With OLDRULE the attack needs a peer without the check: with the check on
+ * both sides, the stripped session never reaches the store. */
+lemma bound_noise_after_tls_needs_a_peer_without_check:
+  "All s1 s2 H P b #i #j. Accept(s1, H, P, 'tls', b) @ #i
+     & Accept(s2, H, P, 'noise', 'bound') @ #j & #i < #j
+     ==> (Ex t x #k. Config(H, t, 'no', x) @ #k)
+       | (Ex t x #k. Config(P, t, 'no', x) @ #k)"
+
+/* The continued negotiation: no second header after the exchange, and what
+ * a dialer sends after the exchange does not depend on the answer. Both fail
+ * with OLDWIRE. */
+lemma no_second_header:
+  "All sid role r rest frames #i. After(sid, role, r, frames) @ #i
+     & frames = <'header', rest> ==> F"
+
+lemma dialer_bytes_do_not_depend_on_the_answer:
+  "All s1 s2 f1 f2 #i #j. After(s1, 'dialer', 'verified', f1) @ #i
+     & After(s2, 'dialer', 'absent', f2) @ #j
+     ==> f1 = f2"
+
+end

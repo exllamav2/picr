@@ -383,6 +383,12 @@ Gone without a new name:
 
 ### Tests and documentation
 
+- `tools/formal/picr_negotiation.spthy` is a Tamarin model of the choice
+  between TLS and Noise under an active attacker, the negotiation check
+  with the muxer negotiation that continues after it, and the learned pin.
+  It proves that a host that has accepted TLS from a peer accepts no Noise
+  from that peer, bound or not. With the old exemption of bound sessions,
+  Tamarin finds the attack. CI does not run it.
 - Seeded checks compare offers, snapshots and every pin-store transition
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
