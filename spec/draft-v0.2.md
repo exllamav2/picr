@@ -899,11 +899,10 @@ pins (see §9).
   suite instead. Preserve a reported numeric id even if it is unknown
   to the registry. A path that cannot measure a suite cannot enforce a
   learned level.
-- Do not let an unauthenticated session pass the checks of the pins of
-  the peer that it claims.
-  The store checks such a session against no pin (§7.2 rule 1), but a
-  network stack can hand the connection to the application under the
-  identity that it claims, and an attacker can claim any identity. A
+- Hold an unauthenticated session against the pins of the peer that it
+  claims. The store checks such a session against no pin (§7.2 rule 1),
+  but a network stack can hand the connection to the application under
+  the identity that it claims, and an attacker can claim any identity. A
   host that keeps an unauthenticated session open MUST itself hold that
   session against the pins of the claimed peer, as a session of level 0
   without a binding: `BelowStaticPin`, and for a live pin
