@@ -746,6 +746,34 @@ test("a save replaces the file behind a link and not the link", async (t) => {
   assert.equal(pinsIn(file).length, 1);
 });
 
+test("create and open mean the same file", async (t) => {
+  // "link/.." is the parent of the link's target, except on Windows. The link can also
+  // be in the name of the working directory.
+  const root = tempDir(t);
+  fs.mkdirSync(path.join(root, "app"));
+  fs.mkdirSync(path.join(root, "releases", "5"), { recursive: true });
+  fs.symlinkSync(path.join(root, "releases", "5"), path.join(root, "app", "current"), "dir");
+  const previous = process.cwd();
+  try {
+    for (const [dir, file] of [
+      ["app/current", "../pins-1"],
+      ["app", "current/../pins-2"],
+      ["", `${root}/app/current/../pins-3`],
+    ] as const) {
+      process.chdir(path.join(root, dir));
+      await createPinFile(file);
+      const guard = await open(file);
+      observe(guard, "a", HYBRID);
+      await guard.close();
+      assert.equal(pinsIn(file).length, 1, file);
+      const real = guard.pinFileStatus().path!;
+      assert.equal(real, fs.realpathSync(real));
+    }
+  } finally {
+    process.chdir(previous);
+  }
+});
+
 test("the key of a pin is a peer ID in base58 and nothing else", async (t) => {
   const vectors: {
     peers: Array<{ peerId: string; cids: string[] }>;

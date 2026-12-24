@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -107,15 +109,28 @@ func OpenGuard(path string, policy picr.PinPolicy, options ...GuardOption) (*Gua
 	return guard, nil
 }
 
-func loadPinFile(path string, guard *Guard) (*pinFile, error) {
-	// A save replaces the path itself. Follow links now, so that it replaces the
-	// file and not the link, and make the path independent of the working
-	// directory.
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, err
+// realPath returns the absolute path without links. A save replaces the path itself,
+// so it must replace the file and not a link to it.
+func realPath(path string) (string, error) {
+	var err error
+	if runtime.GOOS == "windows" {
+		path, err = filepath.Abs(path)
+	} else if !filepath.IsAbs(path) {
+		// The working directory can have a link in its name. "link/.." is the parent
+		// of the link's target, but Abs would remove both words, as Windows does.
+		var dir string
+		dir, err = os.Getwd()
+		path = dir + "/" + path
 	}
-	if path, err = filepath.Abs(path); err != nil {
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
+func loadPinFile(path string, guard *Guard) (*pinFile, error) {
+	path, err := realPath(path)
+	if err != nil {
 		return nil, err
 	}
 	pins, stamp, err := picr.LoadPins(path, guard.store.Policy().Capacity)

@@ -1032,6 +1032,33 @@ class PinFileRecordTest(PinFileCase):
         self.assertTrue(os.path.islink(link))
         self.assertEqual(list(pins_in(path)), [pid("a")])
 
+    def test_create_and_open_mean_the_same_file(self) -> None:
+        # "link/.." is the parent of the link's target, except on Windows. The
+        # link can also be in the name of the working directory.
+        root = self.directory()
+        os.makedirs(os.path.join(root, "releases", "5"))
+        os.mkdir(os.path.join(root, "app"))
+        os.symlink(
+            os.path.join(root, "releases", "5"),
+            os.path.join(root, "app", "current"),
+            target_is_directory=True,
+        )
+        self.addCleanup(os.chdir, os.getcwd())
+        for directory, path in (
+            ("app/current", "../pins-1"),
+            ("app", "current/../pins-2"),
+            ("", f"{root}/app/current/../pins-3"),
+        ):
+            with self.subTest(path=path):
+                os.chdir(os.path.join(root, directory))
+                create_pin_file(path)
+                guard = self.open(path)
+                learn(guard, "a")
+                guard.close()
+                self.assertEqual(list(pins_in(path)), [pid("a")])
+                real = guard.pin_file_status().path
+                self.assertEqual(real, os.path.realpath(real))
+
     def test_a_create_that_fails_leaves_nothing(self) -> None:
         directory = self.directory()
         path = os.path.join(directory, "pins")
