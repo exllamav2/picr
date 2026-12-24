@@ -149,8 +149,7 @@ def run_case(
     return None
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_helper_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--go-bin", required=True)
     parser.add_argument("--rust-bin", required=True)
     parser.add_argument("--node-bin", default="node")
@@ -158,8 +157,9 @@ def main() -> int:
         "--python-bin", help="a Python with py-libp2p; without it, Python is left out"
     )
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
-    options = parser.parse_args()
 
+
+def helper_commands(options: argparse.Namespace) -> dict[str, list[str]]:
     commands = {
         "go": [os.path.abspath(options.go_bin)],
         "rust": [os.path.abspath(options.rust_bin)],
@@ -169,6 +169,14 @@ def main() -> int:
         commands["python"] = [options.python_bin, str(PYTHON_HELPER)]
     else:
         print("no --python-bin: Python is left out", flush=True)
+    return commands
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_helper_options(parser)
+    options = parser.parse_args()
+    commands = helper_commands(options)
 
     failures = 0
     with (

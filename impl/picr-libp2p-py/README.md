@@ -31,6 +31,7 @@ their own.
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only the `read()` and `write()` methods of a secure connection. The adapter runs it. |
 | `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so recognized QUIC connections are observed before swarm registration and application stream dispatch. |
+| `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md), which connects this guard with the other three. |
 | `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, `test_negotiation.py`, and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, `test_integration.py`, `test_negotiation_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
 
 ## Running the tests
@@ -148,10 +149,14 @@ PY
   depends on OpenSSL; version 3.5 prefers X25519MLKEM768. Python cannot
   report the group, so the check says that TLS ran as intended, not which
   group it used.
-- The exchange takes a dialer one more round trip. A peer that does not
-  answer ends it after the time that py-libp2p gives the muxer negotiation,
-  30 seconds by default. A listener stops earlier, because py-libp2p gives
-  the whole inbound upgrade 10 seconds.
+- **The exchange takes one round trip.** Towards a Python or Go listener it
+  costs no extra time. py-libp2p waits for the listener's multistream-select
+  header before it proposes a muxer, and these listeners send that header
+  together with their answer. [`tools/interop`](../../tools/interop/README.md#cost)
+  has measurements.
+- A peer that does not answer ends the exchange after the time that py-libp2p
+  gives the muxer negotiation, 30 seconds by default. A listener stops
+  earlier, because py-libp2p gives the whole inbound upgrade 10 seconds.
 - It covers transports that use the upgrader. The tests run it over TCP.
   QUIC does not choose its security protocol this way.
 

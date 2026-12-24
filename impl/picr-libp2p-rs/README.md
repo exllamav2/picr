@@ -200,8 +200,9 @@ let swarm = SwarmBuilder::with_new_identity()
   with `SecurityPair` and pass them to `CheckedSecurity::new`. Put post-quantum
   protocols first, because the dialer's order decides. Do not wrap the parts in
   `PicrSecurity`, or the pin store counts every session twice.
-- **The check costs a dialer one round trip.** It ends with the connection
-  timeout of the transport, like the handshake before it.
+- **The check costs one round trip.**
+  [`tools/interop`](../../tools/interop/README.md#cost) has measurements. It ends
+  with the connection timeout of the transport, like the handshake before it.
 - It covers transports that take a security upgrade. QUIC and WebRTC do not
   choose their security protocol this way.
 

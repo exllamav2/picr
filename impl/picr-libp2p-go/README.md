@@ -407,8 +407,10 @@ h, err := libp2p.New(
   protocol. `WithSecurityProtocols` sets another list or order. Put
   post-quantum protocols first, because the dialer's order decides.
 - **The muxer is negotiated after the check.** go-libp2p normally selects it
-  inside the security handshake. A connection takes one more round trip for
-  that, and a dialer takes another one for the check.
+  inside the security handshake when the other peer supports that. A
+  connection takes one more round trip for that, and a dialer takes another
+  one for the check. [`tools/interop`](../../tools/interop/README.md#cost) has
+  measurements.
 - It covers TCP, WebSocket and relayed connections. QUIC, WebTransport and
   WebRTC do not choose their security protocol this way.
 
@@ -421,9 +423,10 @@ that can be patched around in this module.
 
 Current go-libp2p Noise does not carry a PICR offer in
 `NoiseHandshakePayload`, and neither TCP TLS nor QUIC TLS carries PICR
-offers. The negotiation check compares protocol ids, not offers. The default `NoiseConstructor`, `TLSConstructor` and the
-QUIC gater never run `Verify`, so they always report `BindingVerified` as
-false. The experimental BP-T Noise profile does run it (see
+offers. The negotiation check compares protocol ids, not offers. The default
+`NoiseConstructor`, `TLSConstructor` and the QUIC gater never run `Verify`,
+so they always report `BindingVerified` as false. The experimental BP-T Noise
+profile does run it (see
 [Experimental BP-T Noise profile](#experimental-bp-t-noise-profile)), but
 only between peers that both run it.
 

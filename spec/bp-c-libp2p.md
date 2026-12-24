@@ -89,9 +89,11 @@ The dialer sends nothing else before step 4 is complete.
 When both peers ran the check, the muxer is negotiated next on the same
 channel, as a new multistream-select negotiation with its own headers.
 
-The check costs a dialer one round trip. A listener waits only for data
-that the dialer sends anyway, so a peer that does not run the check loses
-no time against a listener that does.
+The exchange takes one round trip, because the dialer waits for the answer
+before it proposes a muxer. A listener waits only for data that the dialer
+sends anyway, so the exchange costs a dialer that does not run the check no
+time. §6.2 adds a second round trip on some stacks.
+[`tools/interop`](../tools/interop/README.md#cost) has measurements.
 
 ## 4. The check
 
@@ -307,3 +309,8 @@ answers the proposal.
   that ran, so this needs its own rules.
 - **Q3.** Should the check be required by default for a peer that has a
   static pin?
+- **Q4.** Could the lists travel inside the security handshake? TLS (ALPN)
+  and Noise (handshake extensions) can already carry a list of muxers, and
+  the handshake authenticates it. A profile that adds the security protocols
+  there would save the round trips. Not every stack gives access to these
+  fields.

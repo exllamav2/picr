@@ -183,9 +183,10 @@ const node = await createLibp2p({
   sets another list or order. Put post-quantum protocols first, because the
   dialer's order decides.
 - **The muxer is negotiated after the check.** js-libp2p normally selects it
-  inside the security handshake. A connection between two peers with the check
-  takes one more round trip for that, and a dialer takes another one for the
-  check.
+  inside the security handshake when the other peer supports that. A connection
+  between two peers with the check takes one more round trip for that, and a
+  dialer takes another one for the check.
+  [`tools/interop`](../../tools/interop/README.md#cost) has measurements.
 - It covers transports that use the connection encrypters. The tests run it
   over TCP. WebTransport and WebRTC do not choose their security protocol this
   way.

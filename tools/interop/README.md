@@ -190,6 +190,38 @@ py-libp2p puts the extension with the peer's key after two others. So
 JavaScript and Python are combined only in the cases that end with Noise. That
 leaves 78 connections, or 42 without Python.
 
+### Cost
+
+`round_trips.py` measures how much later a connection is ready. A proxy between
+two helpers holds back all data for 0.2 seconds in each direction. These are
+the extra round trips with the check, measured on 24 December 2026:
+
+| Dialer | Dialer is ready later by | Listener is ready later by |
+| --- | --- | --- |
+| Go or JavaScript | 2, or 1 when the listener is Rust or Python | 1 |
+| Rust | 1 | 1 |
+| Python | 0, or 1 when the listener is Rust or JavaScript | the same |
+
+The exchange itself takes one round trip. Go and JavaScript can select the
+muxer inside the security handshake. The check needs a later choice, which
+costs them the second one. A Python dialer waits for the listener's
+multistream-select header before it proposes a muxer. After the check, Go and
+Python listeners send that header together with their answer, so nothing is
+lost. A connection without the check takes a dialer between 1 and 5 round
+trips in the same setup.
+
+The script is not part of `run.sh`. It needs the installed JavaScript
+dependencies and the two programs. `--python-bin` adds Python. It measures
+Noise, which every pair supports.
+
+```sh
+(cd impl/picr-libp2p-js && npm ci --ignore-scripts)
+(cd impl/picr-libp2p-go && go build -o /tmp/picr-interop-go ./cmd/picr-interop)
+(cd impl/picr-libp2p-rs && cargo build --example interop)
+python3 tools/interop/round_trips.py --go-bin /tmp/picr-interop-go \
+    --rust-bin impl/picr-libp2p-rs/target/debug/examples/interop
+```
+
 ## How to run
 
 From the repository root:
