@@ -31,22 +31,30 @@ def scoped_files() -> list[Path]:
     )
 
 
-def markdown_lines(text: str) -> list[tuple[int, str]]:
-    """Return outside-fence lines with inline code masked, keeping line numbers."""
+def markdown_blocks(text: str) -> list[tuple[int, str]]:
+    """Return the blocks between blank lines and code fences, each with the
+    number of its first line. A link or inline code can go over several lines of
+    a block, but not beyond it. Inline code is masked, because links are not
+    parsed there and code such as NewPinStore[string](policy) looks like one."""
+
+    def masked(match: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", match.group(0))
+
     result: list[tuple[int, str]] = []
+    block: list[str] = []
     in_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.startswith("```"):
-            in_fence = not in_fence
+    lines = text.splitlines()
+    for number, line in enumerate([*lines, ""], 1):
+        fence = line.startswith("```")
+        if fence or in_fence or not line.strip():
+            if block:
+                joined = re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", masked, "\n".join(block), flags=re.S)
+                result.append((number - len(block), joined))
+                block = []
+            if fence:
+                in_fence = not in_fence
             continue
-        if in_fence:
-            continue
-        # Markdown links are not parsed inside inline code. The documentation
-        # uses single backticks for file and symbol references that are not
-        # Markdown links, so masking them here also keeps code such as
-        # NewPinStore[string](policy) from looking like a link.
-        masked = re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), line)
-        result.append((number, masked))
+        block.append(line)
     return result
 
 
@@ -139,20 +147,21 @@ def check_target(source: Path, line: int, target: str, kind: str) -> None:
             )
 
 
-inline_link = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
-reference_definition = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)")
+inline_link = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+reference_definition = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)", re.M)
 html_attribute = re.compile(r"\b(?:href|src|srcset)=[\"']([^\"']+)[\"']")
 
 for markdown in scoped_files():
     text = markdown.read_text(encoding="utf-8", errors="replace")
-    for line_number, line in markdown_lines(text):
-        for match in inline_link.finditer(line):
-            check_target(markdown, line_number, link_target(match.group(1)), "markdown")
-        definition = reference_definition.match(line)
-        if definition:
-            check_target(markdown, line_number, link_target(definition.group(1)), "reference")
-        for match in html_attribute.finditer(line):
-            check_target(markdown, line_number, match.group(1), "html")
+    for first_line, block in markdown_blocks(text):
+        for kind, pattern in (
+            ("markdown", inline_link),
+            ("reference", reference_definition),
+            ("html", html_attribute),
+        ):
+            for match in pattern.finditer(block):
+                line_number = first_line + block.count("\n", 0, match.start(1))
+                check_target(markdown, line_number, link_target(match.group(1)), kind)
 
 
 def check_snippets() -> None:
