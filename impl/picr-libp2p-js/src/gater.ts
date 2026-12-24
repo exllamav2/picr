@@ -1,11 +1,20 @@
 import { Verdict } from "picr-js";
-import type { ConnectionGater, PeerId } from "@libp2p/interface";
+import type { ConnectionGater, MultiaddrConnection, PeerId } from "@libp2p/interface";
 
 import { PicrRefusedError } from "./encrypter.ts";
 import { Guard } from "./guard.ts";
 
 /** What `connection.encryption` says for a transport that secures itself. */
 const NATIVE_ENCRYPTION = "native";
+
+/** The transports that secure themselves, as their multiaddr names them. */
+const NATIVE_TRANSPORTS = ["webrtc-direct", "webrtc", "webtransport", "quic-v1", "quic"];
+
+/** The name of the transport in the log line of a refusal. */
+function transportName(connection: MultiaddrConnection): string {
+  const names = connection?.remoteAddr?.getComponents().map(({ name }) => name) ?? [];
+  return names.reverse().find((name) => NATIVE_TRANSPORTS.includes(name)) ?? NATIVE_ENCRYPTION;
+}
 
 /**
  * A js-libp2p `connectionGater` that judges the connections which the wrapped
@@ -30,22 +39,22 @@ export function guardedGater(guard: Guard, gater: ConnectionGater = {}): Connect
     throw new TypeError("gater must be an object");
   }
 
-  const judge = (peer: PeerId): void => {
+  const judge = (peer: PeerId, connection: MultiaddrConnection): void => {
     if (guard.takeObserved(peer)) {
       return;
     }
-    const outcome = guard.observeUnobservableConnection(peer);
+    const outcome = guard.observeUnobservableConnection(peer, transportName(connection));
     if (outcome.verdict === Verdict.Refuse) {
       throw new PicrRefusedError(peer, NATIVE_ENCRYPTION, outcome);
     }
   };
   const judged: ConnectionGater = {
     async denyInboundEncryptedConnection(peer, connection) {
-      judge(peer);
+      judge(peer, connection);
       return await gater.denyInboundEncryptedConnection?.(peer, connection) ?? false;
     },
     async denyOutboundEncryptedConnection(peer, connection) {
-      judge(peer);
+      judge(peer, connection);
       return await gater.denyOutboundEncryptedConnection?.(peer, connection) ?? false;
     },
   };

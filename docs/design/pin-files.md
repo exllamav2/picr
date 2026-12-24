@@ -1,0 +1,255 @@
+# Pin files
+
+Date: 2026-12-24  
+Status: the rules for the four libp2p guards. Go implements them.
+
+A guard learns how strong the sessions with a peer are. Without a file it
+forgets this when the process ends, and the next weak session looks like a
+first contact. With a pin file the guard loads its pins when it starts and
+saves every change by itself.
+
+## In a host
+
+```go
+// Once, in the same step that creates the identity key of the node:
+if err := picrlibp2p.CreatePinFile(path); err != nil {
+	return err
+}
+
+// At every start, before the node listens or dials:
+guard, err := picrlibp2p.OpenGuard(path, picr.DefaultPinPolicy())
+if err != nil {
+	return err // do not go on with an empty guard
+}
+defer guard.Close()
+```
+
+A node that already has its key needs the first step once by hand.
+
+| | Go | Rust | JavaScript | Python |
+| --- | --- | --- | --- | --- |
+| Create, once | `CreatePinFile(path)` | `create_pin_file(path)` | `await createPinFile(path)` | `create_pin_file(path)` |
+| Open, at every start | `OpenGuard(path, policy, options...)` | `PicrHandle::open(path, policy)` | `await openGuard(path, policy, options)` | `DowngradeGuard.open(path, policy=…)` |
+| Save now | `Flush()` | `flush()` | `await flush()` | `flush()` |
+| Stop | `Close()` | `close()` | `await close()` | `close()` |
+| Look | `PinFileStatus()` | `pin_file_status()` | `pinFileStatus()` | `pin_file_status()` |
+| Records without a guard | `SavePins`, `LoadPins` | `save_pins`, `load_pins` | `savePins`, `loadPins` | `save_pins`, `load_pins` |
+
+Open takes the options of the normal constructor. In JavaScript everything
+that needs the file system has its own entry point.
+
+The last row belongs to the cores, for tools and for hosts with their own
+storage. Load returns the records and a stamp. Save takes the stamp of the
+content that the records are based on and returns the new one:
+
+```go
+pins, stamp, err := picr.LoadPins(path, capacity)
+// … change pins …
+stamp, err = picr.SavePins(path, pins, stamp)
+```
+
+Without a stamp, save replaces whatever is there. It refuses records that no
+store could have (`level_above_maximum`, `no_evidence`).
+
+## Rules
+
+### The file
+
+- The format is [PICRPINS v1](../../tests/vectors/README.md#pin_snapshotjson).
+  A file that one language wrote works in the other three.
+- The key of a record is the peer ID in base58, such as `12D3KooW…` or
+  `Qm…`. Go writes it with `peer.ID.String()`. Any other key is an error.
+  The guard never skips a record. It also refuses to restore a pin for
+  something that is not a peer ID, because the next start would then fail.
+- Static pins, counters and audit events are not in the file.
+- Open follows links once and then uses the real absolute path. A save
+  therefore replaces the file and not a link to it.
+
+### Create and open
+
+- Create writes an empty file with mode 0600. It fails when the path exists,
+  also as a link that leads nowhere. It never replaces anything, not even
+  when two programs create the file at the same time. When it fails half way,
+  it removes what it made.
+- Open fails when the file is missing. The error says what to do: create it
+  once, or restore a backup if the node had one. The host must not go on with
+  an empty guard. A deleted file would then turn every peer into a first
+  contact.
+- Open fails on a damaged file, an unknown version, a wrong key and more
+  records than the policy's capacity. It changes nothing on the disk.
+- Open keeps every refresh time as stored, as section 7.5 of the
+  specification says.
+
+### When the guard saves
+
+| Change | Saved |
+| --- | --- |
+| New pin, higher level, first binding, expired pin removed, reset, restored pin | 1 second after the first one |
+| Only a newer time or another suite in a pin | Within an hour, or together with any other change |
+| None: the session was refused or unobservable, or gave no evidence | Not at all |
+
+- The delay starts with the first unsaved change, so a busy node cannot
+  postpone its save.
+- A slow save makes the next one wait 100 times as long as it took, at most
+  one minute. Saving takes about 1 % of the time or less. No save is planned
+  while one runs, because the pause depends on it.
+- A change that arrives during a save belongs to the next one.
+- The delays use a clock that no time service changes.
+- Flush saves at once. Close saves at once and ends the automatic saves. The
+  guard then still works in memory. Both do nothing without a pin file.
+
+### Locks
+
+- The guard's lock covers only the copy of the records. Text form, checksum,
+  write, sync and rename run without it, so handshakes do not wait for the
+  disk.
+- A second lock lets only one save run at a time. It is always taken first.
+- JavaScript has no locks. There the write must be asynchronous.
+
+In Go, on btrfs on an encrypted SSD where one sync takes 2 ms (medians of 15
+saves, Go 1.27.4, 24 December 2026):
+
+| Pins | File | Guard locked | Whole save |
+| --- | --- | --- | --- |
+| 100 | 7 kB | 0.01 ms | 4 ms |
+| 1,000 | 73 kB | 0.1 ms | 7 ms |
+| 10,000 | 730 kB | 1.2 ms | 27 ms |
+| 100,000 | 7.3 MB | 18 ms | 250 ms |
+
+### When a save fails
+
+- The node keeps running, and the pins in memory still protect it.
+- The old file stays as it was, and no temporary file is left.
+- The guard tries again every 10 seconds until it works, also when more pins
+  change in the meantime.
+- Flush and Close return the error.
+
+### When something else changes the file
+
+- The guard knows its file by the stamp: the length and the checksum, which
+  is the last four bytes. A copy with the same content is the same file.
+- Every save compares the stamp before it writes anything, and again right
+  before the rename. If the file has another content, the save fails with
+  `PinSnapshotChangedError` (Rust: a variant `Changed`) and nothing is
+  overwritten.
+- After that the guard ends its automatic saves, because one of the two
+  states would be lost. The node needs a restart to go on with the changed
+  file. Until then flush and close fail with the same error, even if the old
+  content is back or the file is gone.
+- If the file is gone and was not changed before, the guard writes it again,
+  because it has the content.
+- There is no lock file. After a crash it would stop the next start.
+- So stop the node before a tool changes the file.
+
+### Status
+
+| Field | Meaning |
+| --- | --- |
+| path | The real path, empty without a pin file |
+| pins, capacity | Records in memory, and how many fit |
+| expired | Records that are too old to protect |
+| future | Records with a refresh time ahead of the clock |
+| unsaved | Whether the file lacks a change |
+| last saved | Time of the last save by this guard, if any |
+| failed saves, last error | Number of failed saves. The error is empty after a save that worked |
+
+A full store gives new peers no pin. The guard's counters have the number of
+sessions for which that happened (`StoreFull`, `store_full`, `storeFull`).
+
+## What the guard logs
+
+A guard writes to the usual log of its language: `log/slog`, `tracing`,
+`logging` and `console`. Go and JavaScript have an option for another
+target. Everything is a warning, except a failed save, which is an error.
+
+| Line | Fields | When |
+| --- | --- | --- |
+| `picr: refused session`, `picr: refused negotiation check` | `peer`, `protocol`, `reason`, `advice`, `left_out` | At most one line per peer in 10 minutes, and for at most 100 peers in that time, see below |
+| `picr: stored pins are ahead of the clock` | `path`, `pins` | Open |
+| `picr: saving the pins failed` | `path`, `error` | First failure of a series, and always when something else changed the file |
+| `picr: saving the pins works again` | `path` | First save after a failure |
+
+- `left_out` is the number of refusals without a line since the last line. A
+  reset allows the next line for that peer.
+- A session below a static pin gets its line even if 100 other peers have had
+  one. New identities are free, so strangers could otherwise use up the lines
+  and hide the downgrade of a peer that the operator has named.
+- `protocol` is the security protocol. A connection without one has the name
+  of its transport there: `quic-v1`, `webtransport`, `webrtc-direct`, `webrtc`,
+  or `native` if the guard cannot tell.
+- The line is written after the guard has released its locks, so a slow log
+  does not hold up other handshakes.
+
+The reason names every finding that refused, joined with `; `. The advice is
+one text. If several fit, the one that is higher in this table counts.
+`reset(peer)` is written as in the language, such as `Reset(peer)` in Go.
+
+| Reason | Advice |
+| --- | --- |
+| Negotiation check required, and the peer does not run it | `update the peer or do not require the check` |
+| Any other error text of the negotiation check | `a reset does not help against a refused negotiation check` |
+| `level 0 is below the static pin 3` | `a reset does not help against a static pin` |
+| `level 0 is below the global floor 1` | `a reset does not help against the global floor` |
+| `the suite is unknown` | `a reset does not help: the policy refuses unknown suites` |
+| Python only: `require_group_capture is set and the connection cannot report its TLS group` | `install the guard before the listeners start, or do not set require_group_capture` |
+| `level 0 is below the learned pin 3 (the suite is unknown)` | `add the suite to the registry if it is strong enough` |
+| `level 0 is below the learned pin 3` | `if the peer changed on purpose, call reset(peer)` |
+| `the session has no binding, but earlier sessions had one` | The same |
+
+A level can have a note that explains it:
+
+- ` (the transport cannot report its key exchange)` for an unobservable
+  session,
+- ` (the suite is unknown)` when the policy only logs unknown suites. A reset
+  would then give up the pin of a peer that has moved to a suite which this
+  registry does not have yet.
+
+## Tests
+
+Every guard has these seven tests. They use the public functions and real
+files.
+
+| | Test | It passes when |
+| --- | --- | --- |
+| 1 | Learn and wait, without flush or close. Restart. Then reset, close and restart | The file has the pin within 5 seconds. The weaker session is refused after the first restart and accepted after the second |
+| 2 | A process learns and flushes all the time. Kill it with `SIGKILL`, at least 20 times | The file opens every time and has every pin that a flush confirmed |
+| 3 | Fill a real small disk, save, make room, save | The first save fails, the old file still loads, no temporary file is left, the weaker session is still refused, the second save works |
+| 4 | Open a missing and a damaged file, create over a file and over a dead link | All four fail and change nothing |
+| 5 | Two guards on one file, both learn, both save | The second save fails with `PinSnapshotChangedError`, and the first guard's pin is in the file |
+| 6 | Learn, restart with the clock in 1970, learn from another peer, save, correct the clock, restart | The weaker session is refused at every step |
+| 7 | Observe, reset and flush from several threads at once, then close | The file has exactly the pins in memory. In Go the race detector runs |
+
+`tools/small_disk.sh` runs a command with `PICR_SMALL_DIR` set to a 64 KiB
+file system. Test 3 is skipped without it. The test must never fill a normal
+disk: it writes at most 1 MiB and fails if that fits.
+
+A disk can need 10 ms or more to sync a file, and then the pause after a save
+is longer than a second. Tests that wait for a second automatic save must
+shorten the pauses.
+
+## Limits
+
+- A crash loses the changes of the last second. After a slow save it can be up
+  to a minute.
+- Open only reads. If the node may not write to the directory, the log says so
+  after the first change, which can take an hour if no new peer comes.
+- A pin file has at most 64 MiB. That is enough for about 900,000 pins. With
+  more, every save fails.
+- A pin that is first learned while the clock is far behind expires when the
+  clock is corrected. Start the node after the time service.
+- When the clock jumps ahead by more than `max_age`, a peer that connects at
+  that time loses its pin. The other pins count again after a restart with the
+  right time.
+- A pin that is dated in the future lasts longer than `max_age`. Reset removes
+  it.
+- Another program can still change the file between the last check and the
+  rename. There is nothing but these two system calls between them.
+- A process that is killed while it saves can leave a temporary file with a
+  name like `.pins.tmp-123` next to the pin file. Delete it when the node is
+  stopped.
+- A process that is killed in the middle of create can leave a file that open
+  refuses. Delete it and create it again.
+- Anyone who can write the file can lower pins. An older copy of the file is
+  valid too. The checksum only finds damage.
+- The file shows which peers the node had sessions with, and when.
+- File modes are promised on Unix only.

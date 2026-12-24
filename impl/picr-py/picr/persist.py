@@ -30,9 +30,9 @@ import struct
 import tempfile
 import zlib
 from dataclasses import dataclass, replace
-from typing import List, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
-from ._validation import require_u64
+from ._validation import require_bool, require_u8, require_u16, require_u64
 from .pin import Pin, PinPolicy, PinStore, Time
 from .suite import MAX_PQ_LEVEL
 
@@ -111,12 +111,38 @@ class PinSnapshotTooLargeError(PinSnapshotError, ValueError):
         self.reason = "too_large"
 
 
+class PinSnapshotChangedError(PinSnapshotError):
+    """The file no longer has the content that the records are based on,
+    because another program has written it. Nothing was overwritten."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            f"pin snapshot {path} was changed by another program, so it was "
+            "not overwritten",
+            path,
+        )
+        self.reason = "changed"
+
+
+@dataclass(frozen=True)
+class PinSnapshotStamp:
+    """The content of a snapshot, by its length and its checksum."""
+
+    size: int
+    checksum: int
+
+
 @dataclass(frozen=True)
 class PinStoreLoadReport:
-    """Result of loading a snapshot, including repair metadata."""
+    """Result of loading a snapshot.
+
+    ``future_records`` counts the records with a ``last_refreshed`` after the
+    supplied ``now``. They are kept as stored. A count above zero means that
+    this clock or the clock of the host that wrote the file was wrong.
+    """
 
     store: PinStore[str]
-    clamped_records: int
+    future_records: int
 
 
 def _path_string(path: Pathish) -> str:
@@ -130,10 +156,10 @@ def _crc32(data: bytes | bytearray) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
+def _encode_snapshot(path: str, records: Iterable[Tuple[str, Pin]]) -> bytes:
     size = MIN_SNAPSHOT_LEN
     entries: List[Tuple[bytes, Pin]] = []
-    for peer, pin in store.iter():
+    for peer, pin in records:
         if not isinstance(peer, str):
             raise PinSnapshotEncodeError(path, "peer key is not a string")
         try:
@@ -202,8 +228,8 @@ class _Reader:
 
 
 def _decode_snapshot(
-    path: str, data: bytes, now: Time, capacity: int
-) -> Tuple[List[Tuple[str, Pin]], int]:
+    path: str, data: bytes, capacity: int
+) -> List[Tuple[str, Pin]]:
     if len(data) < MIN_SNAPSHOT_LEN:
         raise PinSnapshotCorruptError(path, "truncated")
     body = data[:-CRC_LEN]
@@ -224,7 +250,6 @@ def _decode_snapshot(
         raise PinSnapshotCorruptError(path, "count_over_capacity")
 
     records: List[Tuple[str, Pin]] = []
-    clamped_records = 0
     previous_key: bytes | None = None
     for _ in range(count):
         key_length = reader.u64()
@@ -262,9 +287,6 @@ def _decode_snapshot(
             raise PinSnapshotCorruptError(path, "level_above_maximum")
         if level == 0 and not binding:
             raise PinSnapshotCorruptError(path, "no_evidence")
-        if last_refreshed > now:
-            last_refreshed = now
-            clamped_records += 1
         records.append(
             (
                 peer,
@@ -278,7 +300,7 @@ def _decode_snapshot(
         )
     if reader.remaining() != 0:
         raise PinSnapshotCorruptError(path, "trailing_bytes")
-    return records, clamped_records
+    return records
 
 
 def _fsync_directory(directory: str) -> None:
@@ -301,7 +323,36 @@ def _fsync_directory(directory: str) -> None:
             pass
 
 
-def _write_atomic(target: str, data: bytes) -> None:
+def _check_unchanged(target: str, last: PinSnapshotStamp) -> None:
+    """Fail when target has another content than last. A missing file is no
+    conflict. It reads the length and the checksum, not the whole file."""
+    try:
+        metadata = os.stat(target)
+        # Do not open a FIFO, that can block.
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_size != last.size
+        ):
+            raise PinSnapshotChangedError(target)
+        fd = os.open(target, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return
+    try:
+        os.lseek(fd, last.size - CRC_LEN, os.SEEK_SET)
+        checksum = os.read(fd, CRC_LEN)
+    finally:
+        os.close(fd)
+    if checksum != struct.pack("<I", last.checksum):
+        raise PinSnapshotChangedError(target)
+
+
+def _write_atomic(
+    target: str, data: bytes, check: Callable[[], None] = lambda: None
+) -> None:
+    """Replace target with data, unless check raises. check runs before
+    anything is written, and again right before the rename, because writing
+    and syncing can take a while."""
+    check()
     directory = os.path.dirname(target) or "."
     base = os.path.basename(target)
     if not base:
@@ -322,6 +373,7 @@ def _write_atomic(target: str, data: bytes) -> None:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
+        check()
         os.replace(temp, target)
     except BaseException:
         if fd >= 0:
@@ -357,7 +409,55 @@ def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
     target = _path_string(path)
     if not isinstance(store, PinStore):
         raise TypeError(f"store must be a PinStore, got {type(store).__name__}")
-    _write_atomic(target, _encode_snapshot(target, store))
+    _write_atomic(target, _encode_snapshot(target, store.iter()))
+
+
+def _checked(pins: Mapping[str, Pin], target: str) -> Iterable[Tuple[str, Pin]]:
+    """The records, refusing those that PinStore.restore() would refuse."""
+    for peer, pin in pins.items():
+        if not isinstance(pin, Pin):
+            raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
+        require_u8("pin.level", pin.level)
+        require_bool("pin.binding", pin.binding)
+        require_u64("pin.last_refreshed", pin.last_refreshed)
+        if pin.last_suite is not None:
+            require_u16("pin.last_suite", pin.last_suite)
+        if pin.level > MAX_PQ_LEVEL:
+            raise PinSnapshotEncodeError(target, "level_above_maximum")
+        if pin.level == 0 and not pin.binding:
+            raise PinSnapshotEncodeError(target, "no_evidence")
+        yield peer, pin
+
+
+def save_pins(
+    path: Pathish,
+    pins: Mapping[str, Pin],
+    last: Optional[PinSnapshotStamp] = None,
+) -> PinSnapshotStamp:
+    """Atomically write the records ``pins`` to ``path``, for hosts and
+    tools that have the records but no store. It writes as save_pin_store()
+    does and refuses records that no store could have.
+
+    ``last`` protects the work of other programs. Pass the stamp of the
+    content that ``pins`` are based on, as load_pins() or the previous
+    save_pins() returned it. If the file has another content by now, this
+    raises PinSnapshotChangedError and writes nothing. A missing file is
+    written again. Without a stamp, whatever is there is replaced.
+
+    Returns the stamp of the new content.
+    """
+    target = _path_string(path)
+    data = _encode_snapshot(target, _checked(pins, target))
+    if last is None:
+        _write_atomic(target, data)
+    else:
+        stamp = last
+        _write_atomic(target, data, lambda: _check_unchanged(target, stamp))
+    return _stamp(data)
+
+
+def _stamp(data: bytes) -> PinSnapshotStamp:
+    return PinSnapshotStamp(len(data), struct.unpack("<I", data[-CRC_LEN:])[0])
 
 
 def _read_capped_regular_file(target: str) -> bytes:
@@ -392,19 +492,17 @@ def _read_capped_regular_file(target: str) -> bytes:
         os.close(fd)
 
 
-def load_pin_store_with_report(
-    path: Pathish, policy: PinPolicy, now: Time
-) -> PinStoreLoadReport:
-    """Load a snapshot and return the store plus clamping metadata.
+def load_pin_store(path: Pathish, policy: PinPolicy) -> PinStore[str]:
+    """Load a learned-pin snapshot from ``path`` into a fresh store.
 
     The checksum is verified before structural parsing. The complete file
     is then validated before the store is constructed, so corrupt,
     truncated, malformed, wrong-version, unsorted, duplicate-key,
     over-capacity, or impossible records reject the load without producing
-    a partially restored store. A missing file raises the usual
-    ``FileNotFoundError``. Records refreshed after ``now`` are clamped to
-    ``now`` and counted in ``PinStoreLoadReport.clamped_records``. Static
-    pins are configuration and are not restored.
+    a partially restored store. Every timestamp is kept as stored, also
+    when it is ahead of the host's clock. A missing file raises the usual
+    ``FileNotFoundError``. Static pins are configuration and are not
+    restored.
     """
     target = _path_string(path)
     if not isinstance(policy, PinPolicy):
@@ -413,24 +511,36 @@ def load_pin_store_with_report(
         )
     policy = replace(policy)
     policy.validate()
-    require_u64("now", now)
     data = _read_capped_regular_file(target)
-    records, clamped_records = _decode_snapshot(target, data, now, policy.capacity)
     store: PinStore[str] = PinStore(policy)
-    for peer, pin in records:
-        if not store.restore(peer, pin, now):
+    for peer, pin in _decode_snapshot(target, data, policy.capacity):
+        if not store.restore(peer, pin):
             raise PinSnapshotCorruptError(
                 target, "validated snapshot record was rejected"
             )
-    return PinStoreLoadReport(store=store, clamped_records=clamped_records)
+    return store
 
 
-def load_pin_store(
+def load_pin_store_with_report(
     path: Pathish, policy: PinPolicy, now: Time
-) -> PinStore[str]:
-    """Load a learned-pin snapshot from ``path`` into a fresh store.
+) -> PinStoreLoadReport:
+    """Load a snapshot like ``load_pin_store`` and count the records dated
+    after ``now``, see ``PinStoreLoadReport.future_records``."""
+    require_u64("now", now)
+    store = load_pin_store(path, policy)
+    future_records = sum(pin.last_refreshed > now for _, pin in store.iter())
+    return PinStoreLoadReport(store=store, future_records=future_records)
 
-    Use ``load_pin_store_with_report`` when the count of records clamped
-    because their refresh timestamp was in the future is needed.
+
+def load_pins(
+    path: Pathish, capacity: int
+) -> Tuple[Dict[str, Pin], PinSnapshotStamp]:
+    """Read the records of the snapshot at ``path`` with the checks of
+    load_pin_store(). More than ``capacity`` records are an error. The stamp
+    is for save_pins().
     """
-    return load_pin_store_with_report(path, policy, now).store
+    target = _path_string(path)
+    PinPolicy(capacity=capacity).validate()
+    data = _read_capped_regular_file(target)
+    records = _decode_snapshot(target, data, capacity)
+    return dict(records), _stamp(data)

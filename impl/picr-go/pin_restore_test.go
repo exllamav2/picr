@@ -30,7 +30,7 @@ func TestRestoreOverwritesLiveHigherPinWithoutLevelComparison(t *testing.T) {
 
 	// A lower-level snapshot with an earlier LastRefreshed replaces the live
 	// record outright. Restore does not compare levels, binding or times.
-	if !store.Restore("p", Pin{Level: 1, Binding: false, LastRefreshed: 5}, 20) {
+	if !store.Restore("p", Pin{Level: 1, Binding: false, LastRefreshed: 5}) {
 		t.Fatal("restore over a live pin was rejected")
 	}
 	pin, ok := store.Pin("p", 20)
@@ -53,7 +53,7 @@ func TestRestoreLowerLevelDoesNotFlagLaterWeakenedSession(t *testing.T) {
 	store := newRegressionStore(t, regressionPolicy(10, 100))
 	store.Observe("p", regressionSession(10, suitePointer(regressionHybrid5), true, true), registry)
 
-	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 20}, 20) {
+	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 20}) {
 		t.Fatal("restore of lower level was rejected")
 	}
 
@@ -82,7 +82,7 @@ func TestRestoreExpiredSnapshotIsStoredButNotLive(t *testing.T) {
 	store := newRegressionStore(t, regressionPolicy(10, 100))
 
 	// Age 99 is still live; age 100 is stale because expiry is age >= MaxAge.
-	if !store.Restore("p", Pin{Level: 5, Binding: true, LastRefreshed: 0}, 99) {
+	if !store.Restore("p", Pin{Level: 5, Binding: true, LastRefreshed: 0}) {
 		t.Fatal("restore of a live snapshot was rejected")
 	}
 	if _, ok := store.Pin("p", 99); !ok {
@@ -94,7 +94,7 @@ func TestRestoreExpiredSnapshotIsStoredButNotLive(t *testing.T) {
 
 	// Restoring an already-expired snapshot is accepted and stored. It is
 	// not live, so it imposes no requirement and binds nothing.
-	if !store.Restore("e", Pin{Level: 5, Binding: true, LastRefreshed: 0}, 200) {
+	if !store.Restore("e", Pin{Level: 5, Binding: true, LastRefreshed: 0}) {
 		t.Fatal("restore of an expired snapshot was rejected")
 	}
 	if store.Len() != 2 {
@@ -138,7 +138,7 @@ func TestRestoreStaleSnapshotOverLivePinExpiresIt(t *testing.T) {
 
 	// The stale snapshot overwrites the live record, so the peer is no longer
 	// pinned at 200 even though the live record was refreshed at 150.
-	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 0}, 200) {
+	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 0}) {
 		t.Fatal("restore of stale snapshot over live pin was rejected")
 	}
 	if _, ok := store.Pin("p", 200); ok {

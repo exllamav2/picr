@@ -22,6 +22,10 @@ type fakeQUICConn struct {
 	known      bool
 }
 
+func (c *fakeQUICConn) ConnState() network.ConnectionState {
+	return network.ConnectionState{Transport: "quic-v1"}
+}
+
 func (c *fakeQUICConn) RemotePeer() peer.ID {
 	return c.remotePeer
 }

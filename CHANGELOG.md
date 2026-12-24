@@ -13,13 +13,31 @@
   file cap, a 1024-byte key cap, and canonical strictly sorted keys.
   Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
   and impossible records are rejected without producing a partially
-  restored store; future refresh timestamps are clamped and counted in
-  load reports. All four implementations consume the shared
-  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  restored store. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and future cases,
   and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- Python has `load_pins` and `save_pins` for hosts that have pin records but
+  no store. The stamp that `load_pins` returns lets `save_pins` refuse to
+  overwrite a file that another program has written
+  (`PinSnapshotChangedError`). `PinStore.pins()` copies all records fast
+  enough to do it under a lock.
+- **Changed rule:** a pin with a refresh time ahead of the clock is kept as
+  stored. `restore` rejected such a record until now, so a host that started
+  before its clock was right lost the pin. File loads keep it too and count
+  such records in their report (`future_records`). The specification
+  (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** `restore` has no time argument any more, because the store
+  does not need the clock to accept a record. The same goes for
+  `restore_pin` of the Python guard. File loads take the time only in the
+  form that reports `future_records`.
+- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
+  in Go. Load returns a stamp of the content, its length and checksum. A save
+  with that stamp fails instead of overwriting a file that another program
+  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
+  that no store could have.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
@@ -33,11 +51,32 @@
   they validate, so later changes by the caller cannot alter them.
   TypeScript also decodes a `Uint8Array` from another realm, exports pins
   in UTF-8 key order and rejects ill-formed snapshot paths.
+- **Breaking:** TypeScript takes typed session evidence, like Rust.
+  `Session` is now a class. `Session.bound` needs the `VerifiedBinding`
+  that only `verifyBinding` and `verifyBindingAs` return, so a host cannot
+  claim a check that did not run. `Session.unbound` and
+  `Session.unobservable` are for all other handshakes. `observe` is for
+  authenticated peers, and `observeUnauthenticated` for the rest. The store
+  throws a `TypeError` for the plain objects of 0.2.0-alpha.
+  [The design note](docs/design/typed-evidence.md#typescript) lists the old
+  and the new calls.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 
 ### libp2p guard prototypes
 
+- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
+  file once, `OpenGuard` loads it at every start, and the guard saves every
+  change by itself. Until now a restart lost all protection unless the host
+  exported the pins. A missing or damaged file is an error, a file that
+  another program changed is never overwritten, and saving does not hold up
+  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Go guard writes one warning when it refuses a session or a negotiation
+  check, with the peer, the reason and what helps, at most one line per peer in
+  10 minutes. Before, a refusal was only visible as a failed connection and in
+  the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- `GuardStats` in Go counts sessions of new peers that got no pin because the
+  store was full (`StoreFull`).
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
@@ -104,6 +143,23 @@
   before the capture was installed is refused and counted as refused.
   The host clock no longer runs while the QUIC hook holds its lock.
 - Shrinking the Rust audit queue drops and counts the oldest events.
+- The Python and JavaScript guards store pins under the base58 form of a
+  peer ID. They convert a CID and reject other text. Before, a static pin
+  written as a CID never applied. The shared vector is
+  `tests/vectors/peer_ids.json`. The JavaScript guard now needs
+  `@libp2p/peer-id` at run time.
+- The Python and JavaScript guards count the sessions whose new peer got no
+  pin because the store was full (`store_full`, `storeFull`).
+- The Python guard can keep its learned pins in a file. `create_pin_file`
+  makes it once, `DowngradeGuard.open` loads it at every start and saves
+  every change by itself, and `flush`, `close` and `pin_file_status` do what
+  they say. The rules are in `docs/design/pin-files.md`.
+- The Python and JavaScript guards log a warning for each refused session
+  and negotiation check, with the peer, the protocol, the reason and what to
+  do, at most once per peer in 10 minutes and for at most 100 peers in that
+  time. A peer below its static pin always gets its line.
+  `GuardOptions.logger` of the JavaScript guard takes another target than
+  the console.
 
 ### Experimental BP-T Noise
 
@@ -156,6 +212,8 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- A test of the Python or JavaScript libp2p guard that hangs ends the run
+  after 60 seconds, and so does a run that does not exit.
 - CI now type-checks `picr-js`, lints and type-checks both Python
   packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
   seconds on each pull request plus a longer weekly run, and repeats the

@@ -14,7 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 import picr
 from picr_libp2p import DowngradeGuard
 
@@ -115,12 +117,10 @@ class TwoHostIntegrationTest(unittest.TestCase):
             guard_a.store.restore(
                 str(host_b.get_id()),
                 picr.Pin(level=3, binding=True, last_refreshed=now),
-                now,
             )
             guard_b.store.restore(
                 str(host_a.get_id()),
                 picr.Pin(level=3, binding=True, last_refreshed=now),
-                now,
             )
 
             await host_b.disconnect(host_a.get_id())

@@ -27,7 +27,7 @@ def store_with(pin=None, static=0):
     store = PinStore(PinPolicy(max_age=AGE))
     store.set_static_pin(PEER, static)
     if pin is not None:
-        assert store.restore(PEER, pin, pin.last_refreshed)
+        assert store.restore(PEER, pin)
     return store
 
 

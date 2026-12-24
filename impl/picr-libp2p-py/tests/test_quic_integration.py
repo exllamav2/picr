@@ -5,16 +5,20 @@ with no mocks for the transport, peer verification or TLS handshake. They are
 skipped when py-libp2p or aioquic cannot be imported.
 """
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard
+from picr_libp2p import DowngradeGuard, create_pin_file
 
 try:
     import libp2p  # noqa: F401
@@ -211,6 +215,62 @@ class QuicIntegrationTest(unittest.TestCase):
                     self.assertEqual(weakened[0].actual, 0)
             finally:
                 tls.Context.__init__ = original_init
+
+    def test_pins_of_a_real_connection_reach_the_file(self) -> None:
+        from cryptography.hazmat.backends import default_backend
+
+        if not default_backend().mlkem_supported():
+            self.skipTest("cryptography backend does not support ML-KEM")
+        import trio
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            create_pin_file(path)
+            peer = trio.run(self._run_with_pin_file, path)
+            self.assertEqual(
+                DowngradeGuard.open(path).pin(peer).level,
+                3,
+            )
+
+    async def _run_with_pin_file(self, path: str) -> str:
+        """Connect to a guard with the pin file at path, and return the peer
+        ID of the dialer."""
+        import secrets
+
+        import multiaddr
+        import trio
+        from libp2p import new_host
+        from libp2p.crypto.secp256k1 import create_new_key_pair
+        from libp2p.peer.peerinfo import PeerInfo
+        from libp2p.transport.quic.transport import QUICTransport
+        from picr_libp2p.adapter import install
+
+        def quic_host(guard):
+            key_pair = create_new_key_pair(secrets.token_bytes(32))
+            host = new_host(
+                key_pair=key_pair,
+                transports=[QUICTransport(key_pair.private_key)],
+                enable_tcp=False,
+            )
+            install(host.get_network(), guard)
+            return host
+
+        guard = DowngradeGuard.open(path)
+        listener = quic_host(guard)
+        dialer = quic_host(DowngradeGuard())
+        peer = str(dialer.get_id())
+        listen = [multiaddr.Multiaddr("/ip4/127.0.0.1/udp/0/quic-v1")]
+        async with listener.run(listen_addrs=listen), dialer.run(
+            listen_addrs=[]
+        ):
+            info = PeerInfo(listener.get_id(), [listener.get_addrs()[0]])
+            await dialer.connect(info)
+            # The guard saves by itself while the host runs.
+            with trio.fail_after(10):
+                while peer not in picr.load_pins(path, 10)[0]:
+                    await trio.sleep(0.05)
+        guard.close()
+        return peer
 
     def test_webtransport_reports_its_group_and_obeys_static_pins(self) -> None:
         from cryptography.hazmat.backends import default_backend
