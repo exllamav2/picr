@@ -16,7 +16,7 @@ use crate::GuardId;
 /// that is only visible on the secured stream: the TLS key exchange
 /// group. Implementations for custom stream types can report the same
 /// fact when their security transport exposes it.
-pub trait SessionEvidence {
+pub trait StreamEvidence {
     /// The negotiated TLS key exchange group as an IANA u16 codepoint,
     /// or None when the stream is not TLS or the stack cannot report it.
     fn tls_group(&self) -> Option<SuiteId> {
@@ -65,9 +65,9 @@ impl<D> GuardedStream<D> {
     }
 }
 
-impl<D> SessionEvidence for GuardedStream<D>
+impl<D> StreamEvidence for GuardedStream<D>
 where
-    D: SessionEvidence,
+    D: StreamEvidence,
 {
     fn tls_group(&self) -> Option<SuiteId> {
         self.inner.tls_group()
@@ -112,9 +112,9 @@ where
     }
 }
 
-impl<T> SessionEvidence for libp2p::noise::Output<T> {}
+impl<T> StreamEvidence for libp2p::noise::Output<T> {}
 
-impl<T> SessionEvidence for libp2p::tls::TlsStream<T> {
+impl<T> StreamEvidence for libp2p::tls::TlsStream<T> {
     fn tls_group(&self) -> Option<SuiteId> {
         self.get_ref()
             .1
@@ -123,10 +123,10 @@ impl<T> SessionEvidence for libp2p::tls::TlsStream<T> {
     }
 }
 
-impl<A, B> SessionEvidence for Either<A, B>
+impl<A, B> StreamEvidence for Either<A, B>
 where
-    A: SessionEvidence,
-    B: SessionEvidence,
+    A: StreamEvidence,
+    B: StreamEvidence,
 {
     fn tls_group(&self) -> Option<SuiteId> {
         match self {
@@ -148,14 +148,14 @@ mod tests {
     use super::*;
 
     struct Group(SuiteId);
-    impl SessionEvidence for Group {
+    impl StreamEvidence for Group {
         fn tls_group(&self) -> Option<SuiteId> {
             Some(self.0)
         }
     }
 
     struct NoGroup;
-    impl SessionEvidence for NoGroup {}
+    impl StreamEvidence for NoGroup {}
 
     #[test]
     fn either_delegates_tls_group() {
