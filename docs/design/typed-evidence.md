@@ -1,11 +1,11 @@
 # Typed session evidence
 
-Status: implemented in the Rust and TypeScript cores; implementation
-design note, not normative spec language. Python and Go still expose
-the legacy portable session shape described by spec draft v0.2. This
-note uses the Rust names. [TypeScript](#typescript) lists the
-differences there. The migration recipe for Rust is in
-`../../impl/picr-core/MIGRATION.md`.
+Status: implemented in the Rust, TypeScript and Python cores;
+implementation design note, not normative spec language. Go still
+exposes the legacy portable session shape described by spec draft v0.2.
+This note uses the Rust names. [TypeScript](#typescript) and
+[Python](#python) list the differences there. The migration recipe for
+Rust is in `../../impl/picr-core/MIGRATION.md`.
 
 ## Problem
 
@@ -108,9 +108,34 @@ There is no `AuthenticatedPeer` in TypeScript. A host that must choose
 between two methods has to answer the same question, and a peer ID stays
 a string.
 
+## Python
+
+Python has no private constructors. `Session(...)` raises `TypeError`,
+and the store takes only an object whose type is exactly `Session`, made
+by `Session.bound`, `Session.unbound` or `Session.unobservable`. `bound`
+takes only a `VerifiedBinding`, which `verify_binding` and
+`verify_binding_as` return:
+
+| Before | Now |
+|---|---|
+| `verify_as(...)`, then `binding_verified=True` | `Session.bound(time, verify_binding_as(...))` |
+| `binding_verified=False` | `Session.unbound(time, suite)` |
+| `unobservable=True` | `Session.unobservable(time)` |
+| `observe` with `identity_authenticated=True` | `observe` |
+| `observe` with `identity_authenticated=False` | `observe_unauthenticated` |
+
+This stops mistakes, not a host that wants to lie: `object.__new__` and
+`object.__setattr__` still build a proof. There is no `AuthenticatedPeer`,
+for the same reason as in TypeScript.
+
+In the libp2p guard, `check_offers` returns the proof and
+`after_handshake` takes it or `None`. A proof for another suite than the
+transport reports raises `ValueError`. A transport that ran the check
+itself hands the proof to the adapter as `picr_binding`.
+
 ## Port and vector status
 
 All four ports run the shared `"unobservable": true` cases in
 [the pin vectors](../../tests/vectors/pin.json) and differential traces.
-Python and Go use boolean fields. Rust and TypeScript use separate
+Go uses boolean fields. Rust, TypeScript and Python use separate
 session constructors. These API choices do not change the wire format.

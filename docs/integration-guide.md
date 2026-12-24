@@ -9,22 +9,22 @@ checklist, and per-stack notes. The reference code is `impl/picr-core`
 and `impl/picr-js` (TypeScript). If ports disagree, check the draft and shared vectors
 and report the conflicting case.
 
-The Rust and TypeScript cores use typed session evidence: a host can
-claim a verified binding only with the result of the check. The Python
-and Go ports and the spec text still use plain session fields,
-including the unobservable marker of the shared vectors.
+The Rust, TypeScript and Python cores use typed session evidence: a host
+can claim a verified binding only with the result of the check. The Go
+port and the spec text still use plain session fields, including the
+unobservable marker of the shared vectors.
 `docs/design/typed-evidence.md` records the design and the change for
-TypeScript hosts, and `impl/picr-core/MIGRATION.md` the change for Rust
-hosts. The APIs differ, but the wire protocol is the same.
+TypeScript and Python hosts, and `impl/picr-core/MIGRATION.md` the change
+for Rust hosts. The APIs differ, but the wire protocol is the same.
 
 ## 1. The two calls and where they go
 
 PICR adds two calls to a transport's handshake path.
 
 - The binding check is per handshake. When the result will become pin
-  store evidence, call `verify_binding_as` in Rust and `verifyBindingAs`
-  in TypeScript. `verify_as` and `verifyAs` remain for callers that need
-  only the suite. Python calls `verify_as` and Go calls `VerifyAs`.
+  store evidence, call `verify_binding_as` in Rust and Python and
+  `verifyBindingAs` in TypeScript. `verify_as` and `verifyAs` remain for
+  callers that need only the suite. Go calls `VerifyAs`.
   Use the local offer for this handshake and the authenticated remote
   offer. Check before the first application byte in either direction
   (spec §5). On the initiator it runs as soon as the
@@ -135,13 +135,11 @@ local = Offer.new(0, suites)
 payload = local.encode()
 remote = Offer.decode(bytes.fromhex("0002030111ec"))
 actual = group.X25519_MLKEM768
-suite = picr.verify_as(Role.Initiator, local, remote, actual, reg)
+binding = picr.verify_binding_as(Role.Initiator, local, remote, actual, reg)
 
 for session, expected in [
-    (Session(time=1, identity_authenticated=True, suite=suite,
-             binding_verified=True), Verdict.Accept),
-    (Session(time=2, identity_authenticated=True, suite=group.X25519,
-             binding_verified=False), Verdict.Refuse),
+    (Session.bound(1, binding), Verdict.Accept),
+    (Session.unbound(2, group.X25519), Verdict.Refuse),
 ]:
     out = pins.observe("peer-a", session, reg)
     print(out.events)
@@ -318,9 +316,9 @@ peer, time, suite, or evidence detail needed for incident response.
 ## 3. Filling session evidence correctly
 
 Every session fact is a host security assertion, not a transport claim
-(spec §7.6). Rust and TypeScript make the two sensitive facts typed
-evidence. The Python and Go ports still expose them as boolean fields,
-with the same meaning.
+(spec §7.6). Rust, TypeScript and Python make the two sensitive facts
+typed evidence. The Go port still exposes them as boolean fields, with
+the same meaning.
 
 - Peer identity authentication: in Rust, transport adapter code calls
   `AuthenticatedPeer::authenticate_with` only with the transport's own
@@ -329,17 +327,18 @@ with the same meaning.
   never "we dialed this peer". If the identity was not authenticated,
   call `observe_unauthenticated`; it reads and writes no per-peer
   state. In TypeScript the same transport result decides between
-  `observe` and `observeUnauthenticated`. Use it for Python
-  `identity_authenticated` and Go `IdentityAuthenticated`.
+  `observe` and `observeUnauthenticated`, in Python between `observe`
+  and `observe_unauthenticated`. Use it for Go `IdentityAuthenticated`.
 - Offer binding: in Rust, `verify_binding` and `verify_binding_as`
-  return the only `VerifiedBinding` values. In TypeScript,
+  return the only `VerifiedBinding` values, as `verify_binding` and
+  `verify_binding_as` do in Python. In TypeScript,
   `verifyBinding` and `verifyBindingAs` do. Use the token returned by
   this handshake in `Session::bound`; do not save one connection's
   token and present it as evidence for another. If an offer is present but
   malformed or verification fails,
   abort immediately. Use `Session::unbound` only for an allowed unbound
-  handshake, such as a peer that sent no offer. Set Python `binding_verified`
-  or Go `BindingVerified` only after success.
+  handshake, such as a peer that sent no offer. Set Go `BindingVerified`
+  only after success.
   In every implementation this means both offers rode inside the authenticated transcript
   and the recomputed selection matched what ran.
 - `suite`: `Some(id)` only for the suite the transport reports
@@ -349,7 +348,7 @@ with the same meaning.
   measured as level 0/unknown evidence. If the runtime or transport
   class cannot report what ran for this session, mark the session
   unobservable (`Session::unobservable` in Rust, `Session.unobservable`
-  in TypeScript, or the unobservable field in Python and Go). Global
+  in TypeScript and Python, or the unobservable field in Go). Global
   floors, static pins, and unknown-suite policy still apply, but the
   learned record is neither read nor written. Do not use unobservable
   for a measured unknown or unmapped suite, and do not report `None`
@@ -362,8 +361,8 @@ Common mistakes, each a real failure mode:
 - **Treating offer presence as verification.** Presence is not
   verification. A malformed offer aborts (R4), a mismatched one
   aborts, and an unattacked session still has to pass the binding
-  check. In Rust and TypeScript, bound evidence comes only from the
-  token that check returned for this handshake. In Python and Go, setting
+  check. In Rust, TypeScript and Python, bound evidence comes only from
+  the token that check returned for this handshake. In Go, setting
   the binding-verified field from presence records binding evidence
   the store then trusts, and a later honest peer that never binds
   reports `BindingLost` while that pin is live.
@@ -374,8 +373,8 @@ Common mistakes, each a real failure mode:
   abort an honest handshake (spec §5). Use the role-aware functions in §1.
 - **Reporting unauthenticated sessions as authenticated.** In Rust,
   do not construct `AuthenticatedPeer` unless the transport identity
-  check passed; use `observe_unauthenticated` otherwise. In TypeScript,
-  use `observeUnauthenticated`. In Python and Go, the
+  check passed; use `observe_unauthenticated` otherwise, also in Python.
+  In TypeScript, use `observeUnauthenticated`. In Go, the
   identity-authenticated field must be false
   in that case. The unauthenticated path skips all per-peer state
   (spec §7.2 rule 1).
@@ -442,8 +441,8 @@ Per-port API:
 - Go: set `Session.Unobservable` and leave `Suite` nil
   (`impl/picr-go/pin.go`). Go silently drops `Suite` and
   `BindingVerified` when `Unobservable` is set.
-- Python: `Session(..., unobservable=True)` (`impl/picr-py/picr/pin.py`).
-  It raises `ValueError` if `suite` or `binding_verified` is set.
+- Python: `Session.unobservable(time)` (`impl/picr-py/picr/pin.py`). A
+  reported suite, or none, uses `Session.unbound(time, suite)`.
 - TypeScript: `Session.unobservable(time)`
   (`impl/picr-js/src/session.ts`). A reported suite, or none, uses
   `Session.unbound(time, suite)`.
@@ -584,9 +583,8 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   for a measurable/reporting path whose suite is absent or unknown
   (§7.6).
 - Create authenticated peer and bound session evidence only from the
-  transport's and binding check's own results. In Python, Go and
-  TypeScript the same rule applies to the identity-authenticated and
-  binding-verified session fields (§7.6).
+  transport's and binding check's own results. Where a port has plain
+  session fields for them, the same rule applies (§7.6).
 - To retain protection across restarts use the
   [snapshot helpers](ADOPTION.md#file-backed-pin-persistence) or export
   and restore the records (§7.6). Reapply static pins separately.

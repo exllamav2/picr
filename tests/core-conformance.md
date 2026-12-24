@@ -48,7 +48,7 @@ The first six rows run in Rust `json_vectors`, Go and TypeScript
 | Lookup · `suite` | `pq_level`, `check_own_offer` | `PQLevel`, `CheckOwnOffer` | `pqLevel`, `checkOwnOffer` | `pq_level`, `check_own_offer` |
 | Codec · `offer` | `Offer` · `validate`, `encode`, `decode` | `Offer.Validate`, `Offer.Encode`, `DecodeOffer` | `validateOffer`, `checkedOffer`, `encodeOffer`, `decodeOffer` | `Offer` · `validate`, `_validated_copy`, `encode`, `decode` |
 | Select · `nego` | `expected` | `Expected` | `expected` | `expected` |
-| Verify · `nego` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` | `Verify`, `VerifyAs` | `verify`, `verifyAs`, `verifyBinding`, `verifyBindingAs` | `verify`, `verify_as` |
+| Verify · `nego` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` | `Verify`, `VerifyAs` | `verify`, `verifyAs`, `verifyBinding`, `verifyBindingAs` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` |
 
 | Draft rule | Operation | Shared cases or native row below |
 | --- | --- | --- |
@@ -85,15 +85,15 @@ A trailing `*` denotes a family of tests.
 
 These operations are in `pin`. Types in this table are scoped to the
 port's own module. Rust uses `AuthenticatedPeer` and `VerifiedBinding`
-to separate identity and offer evidence. TypeScript uses
+to separate identity and offer evidence. TypeScript and Python use
 `VerifiedBinding` and one observe method for each case of identity. Go
-and Python take these assertions from the host's session fields.
+takes these assertions from the host's session fields.
 
 | Operation | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
 | Policy | `PinPolicy::default`, `PinPolicy::validate`, `PinStore::new` | `DefaultPinPolicy`, `PinPolicy.Validate`, `NewPinStore` | `defaultPinPolicy`, `checkedPolicy`, `PinStore` | `PinPolicy.validate`, `PinStore` |
 | Static | `set_static_pin`, `clear_static_pin` | `SetStaticPin`, `ClearStaticPin` | `setStaticPin`, `clearStaticPin` | `set_static_pin`, `clear_static_pin` |
-| Observe | `observe`, `observe_unauthenticated`, `observe_inner` | `Observe` | `observe`, `observeUnauthenticated`, `#observe` | `observe` |
+| Observe | `observe`, `observe_unauthenticated`, `observe_inner` | `Observe` | `observe`, `observeUnauthenticated`, `#observe` | `observe`, `observe_unauthenticated`, `_observe` |
 | Learn | `learn` | `learn` | `#learn` | `_learn` |
 | Expiry | `is_stale`, `stale_at` | `isStale`, `staleAt` | `isStale`, `staleAt` | `_is_stale`, `_stale_at` |
 | Purge | `purge` | `purge` | `#purge` | `_purge` |
