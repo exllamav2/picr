@@ -30,10 +30,12 @@ type pinSnapshotVectorCase struct {
 }
 
 type pinSnapshotVectors struct {
-	Positive []pinSnapshotVectorCase `json:"positive"`
-	Negative []pinSnapshotVectorCase `json:"negative"`
-	Future   pinSnapshotVectorCase   `json:"future"`
-	Futures  []pinSnapshotVectorCase `json:"futures"`
+	MaxFileBytes int64                   `json:"max_file_bytes"`
+	MaxKeyBytes  uint64                  `json:"max_key_bytes"`
+	Positive     []pinSnapshotVectorCase `json:"positive"`
+	Negative     []pinSnapshotVectorCase `json:"negative"`
+	Future       pinSnapshotVectorCase   `json:"future"`
+	Futures      []pinSnapshotVectorCase `json:"futures"`
 }
 
 func snapshotVectors(t *testing.T) pinSnapshotVectors {
@@ -115,6 +117,13 @@ func writeVectorSnapshot(t *testing.T, caseHex string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestPinSnapshotLimits(t *testing.T) {
+	vectors := snapshotVectors(t)
+	if MaxPinSnapshotBytes != vectors.MaxFileBytes || MaxPinSnapshotKeyBytes != vectors.MaxKeyBytes {
+		t.Fatalf("limits are %d and %d, want %d and %d", MaxPinSnapshotBytes, MaxPinSnapshotKeyBytes, vectors.MaxFileBytes, vectors.MaxKeyBytes)
+	}
 }
 
 func TestPinSnapshotPositiveVectorsRoundTripExactly(t *testing.T) {

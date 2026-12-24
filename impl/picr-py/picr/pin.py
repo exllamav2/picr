@@ -830,8 +830,8 @@ class PinStore(Generic[K]):
             pin = replace(pin, last_refreshed=max(pin.last_refreshed, now))
         self._pins[peer] = pin
 
-    def _purge(self, now: Time, events: List[AuditEvent[K]]) -> int:
-        """Remove every stale record. Returns how many were removed.
+    def _purge(self, now: Time, events: List[AuditEvent[K]]) -> None:
+        """Remove every stale record.
 
         no_stale_before is a lower bound on the earliest time any
         record can be stale, so the scan is skipped while now is below
@@ -842,7 +842,7 @@ class PinStore(Generic[K]):
         never skip a scan that would find a stale record.
         """
         if now < self._pins.no_stale_before:
-            return 0
+            return
         stale: List[Tuple[K, Pin]] = []
         next_stale = U64_MAX
         for peer, pin in self._pins.items():
@@ -858,7 +858,6 @@ class PinStore(Generic[K]):
             )
             del self._pins[peer]
         self._pins.no_stale_before = next_stale
-        return len(stale)
 
     def reset(self, peer: K, now: Time) -> Optional[AuditEvent[K]]:
         """Operator action: forget everything learned about this peer.

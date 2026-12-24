@@ -484,16 +484,12 @@ export class PinStore {
   }
 
   requiredPqLevel(peer: string, now: Time): number {
-    requirePeer(peer);
-    requireU64("now", now);
     const learned = this.pin(peer, now)?.level ?? 0;
     const staticPin = this.#staticPins.get(peer) ?? 0;
     return Math.max(this.#policy.globalMinPqLevel, learned, staticPin);
   }
 
   bindingExpected(peer: string, now: Time): boolean {
-    requirePeer(peer);
-    requireU64("now", now);
     return this.pin(peer, now)?.binding ?? false;
   }
 

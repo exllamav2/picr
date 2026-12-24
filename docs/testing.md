@@ -221,12 +221,12 @@ analysis is useful when reviewing coverage:
 - User-facing diagnostics and simple accessors need direct tests. Empty
   error `Display` bodies and a default-returning `PinStore::policy`
   accessor survived until explicit regression tests were added.
-- Some syntactic mutants are behaviorally equivalent. For example,
-  losing the purge watermark only makes the stale scan do more work
-  because the scan re-evaluates each record; changing the purge removal
-  count is currently dead arithmetic because no caller consumes it.
-  Equivalent mutants should be documented rather than used to weaken
-  assertions.
+- Some syntactic mutants are behaviorally equivalent, for example `<=`
+  instead of `<` where a minimum is computed. Equivalent mutants should
+  be documented rather than used to weaken assertions. A mutant that only
+  costs time is not equivalent: a full store that forgets its next expiry
+  time looks at every record for each new peer. Each core has a test for
+  that.
 - Hand-written faults found gaps in the tests of the negotiation check. A Go
   version that lost the binding evidence of an absent peer, and one that left
   its own deadline on the connection, passed every test at first.

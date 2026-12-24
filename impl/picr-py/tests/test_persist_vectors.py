@@ -53,6 +53,8 @@ class PinSnapshotVectorTests(unittest.TestCase):
         self.assertEqual(VECTORS["format"], "PICRPINS")
         self.assertEqual(VECTORS["version"], picr.PIN_SNAPSHOT_VERSION)
         self.assertEqual(VECTORS["checksum"], "crc32-ieee-le")
+        self.assertEqual(VECTORS["max_file_bytes"], picr.MAX_PIN_SNAPSHOT_BYTES)
+        self.assertEqual(VECTORS["max_key_bytes"], picr.MAX_PIN_SNAPSHOT_KEY_BYTES)
         self.assertEqual(len(VECTORS["positive"]), 6)
         self.assertEqual(len(VECTORS["negative"]), 29)
         self.assertIn("unsorted", VECTORS["canonical_error_kinds"])

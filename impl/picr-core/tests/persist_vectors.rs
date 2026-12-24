@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use picr_core::{Pin, PinPolicy, PinStore, PinStoreLoadError};
+use picr_core::{
+    MAX_PIN_SNAPSHOT_BYTES, MAX_PIN_SNAPSHOT_KEY_BYTES, Pin, PinPolicy, PinStore, PinStoreLoadError,
+};
 use serde_json::Value;
 
 fn vector_path() -> PathBuf {
@@ -106,6 +108,13 @@ fn error_kind(err: &PinStoreLoadError) -> &str {
         PinStoreLoadError::UnsupportedVersion { .. } => "unsupported_version",
         other => panic!("unexpected non-vector error kind: {other:?}"),
     }
+}
+
+#[test]
+fn limits_match_the_shared_values() {
+    let vectors = vectors();
+    assert_eq!(vectors["max_file_bytes"], MAX_PIN_SNAPSHOT_BYTES);
+    assert_eq!(vectors["max_key_bytes"], MAX_PIN_SNAPSHOT_KEY_BYTES);
 }
 
 #[test]

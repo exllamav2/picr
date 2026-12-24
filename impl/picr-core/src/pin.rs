@@ -749,12 +749,11 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
         }
     }
 
-    /// Remove every stale record. Returns how many were removed.
-    fn purge(&mut self, now: Time, events: &mut Vec<AuditEvent<K>>) -> usize {
+    /// Remove every stale record.
+    fn purge(&mut self, now: Time, events: &mut Vec<AuditEvent<K>>) {
         if now < self.no_stale_before {
-            return 0;
+            return;
         }
-        let before = self.pins.len();
         let policy = &self.policy;
         let mut next = Time::MAX;
         self.pins.retain(|k, p| {
@@ -771,7 +770,6 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
             !stale
         });
         self.no_stale_before = next;
-        before - self.pins.len()
     }
 
     /// Operator action: forget everything learned about this peer. Static
@@ -846,5 +844,39 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
         self.no_stale_before = self.no_stale_before.min(stale_at(&self.policy, &pin));
         self.pins.insert(peer, pin);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::group;
+
+    // Otherwise every new peer costs a look at every record.
+    #[test]
+    fn full_store_is_not_searched_before_a_pin_can_expire() {
+        let registry = SuiteRegistry::standard();
+        let policy = PinPolicy {
+            max_age: 100,
+            capacity: 2,
+            ..PinPolicy::default()
+        };
+        let mut store = PinStore::new(policy).unwrap();
+        let is_full = |store: &mut PinStore<&str>, peer, time| {
+            let peer = AuthenticatedPeer { key: peer };
+            let session = Session::unbound(time, Some(group::X25519_MLKEM768));
+            let out = store.observe(&peer, &session, &registry);
+            out.events.iter().any(|e| e.kind == EventKind::StoreFull)
+        };
+        assert!(!is_full(&mut store, "a", 0));
+        assert!(!is_full(&mut store, "b", 10));
+        assert!(!is_full(&mut store, "a", 50));
+        // A search finds nothing at 105, and 110 as the next time.
+        assert!(is_full(&mut store, "c", 105));
+        assert_eq!(store.no_stale_before, 110);
+        // With a later time, the store does not even see that b has expired.
+        store.no_stale_before = 112;
+        assert!(is_full(&mut store, "d", 111));
+        assert!(!is_full(&mut store, "e", 112));
     }
 }
