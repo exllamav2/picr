@@ -121,7 +121,7 @@ def absence():
         if pin is not None:
             assert store.restore("p", pin)
         store.set_static_pin("p", static)
-        result = store.observe("p", Session(t, True, C, False), REG)
+        result = store.observe("p", Session.unbound(t, C), REG)
         findings = [type(e.kind.finding) for e in result.events if isinstance(e.kind, FindingEvent)]
         live = pin is not None and t < AGE
         assert (BindingLost in findings) == (live and pin.binding)

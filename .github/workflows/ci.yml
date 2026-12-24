@@ -25,6 +25,8 @@ jobs:
           python-version: "3.x"
       - run: ../tools/check_docs.sh
       - run: python3 -m unittest discover -s ../tools -v
+      # The research notes quote the numbers that these scripts check.
+      - run: for script in ../docs/research/check_*.py; do python3 -B "$script"; done
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -129,7 +131,7 @@ jobs:
       - run: python -m pip install ruff==0.17.8 mypy==2.5.0
       # E9 and F are the findings that indicate real defects; wider rule
       # sets are a style decision this gate does not make.
-      - run: ruff check --select E9,F impl/picr-py impl/picr-libp2p-py tools fuzz/python
+      - run: ruff check --select E9,F impl/picr-py impl/picr-libp2p-py tools fuzz/python docs/research
       - run: python -m mypy picr --ignore-missing-imports
         working-directory: impl/picr-py
       - run: python -m mypy picr_libp2p --ignore-missing-imports
@@ -248,6 +250,8 @@ jobs:
       - run: ../../tools/small_disk.sh node --test --test-name-pattern="full disk" test/persist.test.ts
       # docs/add-picr-to-a-node.md shows this file word for word.
       - run: node examples/add_picr.ts
+      # docs/research/020-noise-profile-decisions.md relies on these probes.
+      - run: node ../../docs/research/check_noise_js.mjs
       - run: ../../tools/release/npm_pack.sh
 
   interop:

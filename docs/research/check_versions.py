@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl/picr-py"))
-from picr import Offer, PinPolicy, PinStore, Session, OfferUnsupportedVersionError, Verdict
+from picr import (
+    Offer, OfferUnsupportedVersionError, PinPolicy, PinStore, Session, Verdict,
+    verify_binding,
+)
 from picr.suite import SuiteRegistry, group
 
 
@@ -44,11 +47,14 @@ def projection():
     else:
         raise AssertionError("the baseline expects a v2-only decoder")
 
+    offer = Offer.new(0, [group.X25519])
+    proof = verify_binding(offer, offer, group.X25519, reg)
+
     # Only the projection into v2 is real. The labels are hypothetical.
     def observe(labels):
         store = PinStore(PinPolicy())
         for t, _label in enumerate(labels):
-            out = store.observe("p", Session(t, True, group.X25519, True), reg)
+            out = store.observe("p", Session.bound(t, proof), reg)
             assert out.verdict == Verdict.Accept
         return store.pin("p", 1), out.events
 

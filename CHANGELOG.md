@@ -384,6 +384,8 @@ Gone without a new name:
 - `tools/check_release_version.sh` compares a release version with every
   package manifest, lock file, README, the Go module requirement and the
   changelog. `release.yml` runs it on the pushed tag before it builds.
+- The scripts that check the numbers in the research notes 017 to 020 work
+  with typed sessions, and CI runs them.
 - `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
   in each language. CI runs exactly those programs in each guard job, and
   the documentation check verifies the page against them word for word.
