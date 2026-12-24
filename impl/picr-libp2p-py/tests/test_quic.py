@@ -1214,7 +1214,7 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
     def test_webtransport_without_its_private_peer_field(self) -> None:
         # The public peer ID still selects the static pin.
         guard = self.install()
-        guard.set_static_pin("peer-wt", 3)
+        guard.set_static_pin(pid("peer-wt"), 3)
         conn = FakeWebTransportConnection()
         del conn._remote_peer_id
         self.assert_refused(conn, picr.BelowStaticPin)
