@@ -11,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 // fakeQUICConn only answers RemotePeer. The QUIC mapper used in this test
@@ -23,6 +24,12 @@ type fakeQUICConn struct {
 
 func (c *fakeQUICConn) RemotePeer() peer.ID {
 	return c.remotePeer
+}
+
+func (c *fakeQUICConn) As(any) bool { return false }
+
+func (c *fakeQUICConn) RemoteMultiaddr() ma.Multiaddr {
+	return ma.StringCast("/ip4/127.0.0.1/udp/4001/quic-v1")
 }
 
 func TestConcurrentObserveWhileDrainingKeepsInvariants(t *testing.T) {
@@ -77,10 +84,10 @@ func TestConcurrentObserveWhileDrainingKeepsInvariants(t *testing.T) {
 			return guard.observe(newFakeSecureConn(peerID), "/future-security/1.0")
 		},
 		func(peerID peer.ID) picr.Outcome[peer.ID] {
-			return guard.observeQUIC(&fakeQUICConn{remotePeer: peerID, known: true})
+			return guard.observeUpgraded(&fakeQUICConn{remotePeer: peerID, known: true})
 		},
 		func(peerID peer.ID) picr.Outcome[peer.ID] {
-			return guard.observeQUIC(&fakeQUICConn{remotePeer: peerID, known: false})
+			return guard.observeUpgraded(&fakeQUICConn{remotePeer: peerID, known: false})
 		},
 	}
 
