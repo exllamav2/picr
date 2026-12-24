@@ -14,15 +14,15 @@ analysis results before submission.
 | vulnerability_report_response | Met | `SECURITY.md` sets 14-day acknowledgement and 90-day response targets. |
 | static_analysis | Met | CI configures Clippy, go vet, cargo-deny, govulncheck and CodeQL. |
 | test_policy | Met | The "new behaviour needs a test" rule is in `CONTRIBUTING.md`. |
-| release_notes | Met (for source-only alpha) | Curated `0.2.0-alpha` entry; no registry uploads. |
+| release_notes | Met (for source-only alpha) | Curated `0.3.0-alpha` entry; no registry uploads. |
 | repo_track | Met | Changes are tracked in git. |
-| version_unique | Met | One source tag and two Go module tags identify the same commit. |
+| version_unique | Met | One source tag and two Go module tags identify the same commit; `tools/check_release_version.sh` gates the tag against every manifest. |
 | license_location | Met | `LICENSE` at the repository root. |
 | test | Met | Automated suites for every port. |
 | test_invocation | Met | Standard tool commands are documented. |
-| test_continuous_integration | Met | CI runs the suites on push and pull request to `main`. |
-| warnings | Partial | Rust and Go warnings fail CI; Python and JavaScript have no linter in CI. |
-| dynamic_analysis | Partial | Go fuzzing runs in CI; Rust randomized tests are not coverage-guided fuzzing. |
+| test_continuous_integration | Met | CI runs the suites on push and pull request to `main`, plus a macOS unit-test job. |
+| warnings | Partial | Rust, Go, Python and TypeScript are checked in CI (clippy -D warnings, go vet, ruff + mypy, tsc --strict); no JavaScript linter beyond tsc runs yet. |
+| dynamic_analysis | Met | Every fuzz target in `fuzz/` and the Go native fuzz tests runs in CI: 30 s per target on each pull request and ten minutes per target weekly. |
 
 ## repo_public
 
@@ -143,22 +143,30 @@ Status: **Partial**.
 
 - Both Rust jobs treat Clippy warnings as errors.
 - Both Go jobs run `go vet`.
-- CI has no Python or JavaScript linter. The `libp2p-js` job checks
-  types with `npx tsc -p tsconfig.json --noEmit`.
+- The `python-lint` job runs `ruff --select E9,F` and `mypy` (pinned to
+  `ruff==0.17.8` and `mypy==2.5.0`) over `impl/picr-py`,
+  `impl/picr-libp2p-py`, `tools/` and `fuzz/python`.
+- Both TypeScript packages are type-checked in CI with
+  `tsc -p tsconfig.json --noEmit` under `strict`. No eslint-style linter
+  runs for TypeScript yet.
 
 ## dynamic_analysis
 
-Status: **Partial**.
+Status: **Met**.
 
-- Go native fuzzing of `FuzzDecodeOffer` runs in CI for 30 seconds
-  in the `go` job. The target is in
-  [`impl/picr-go/fuzz_test.go`](../impl/picr-go/fuzz_test.go).
-- The Go libp2p guard runs under the race detector in `libp2p-go`.
-- Rust: [`impl/picr-core/tests/pin_fuzz.rs`](../impl/picr-core/tests/pin_fuzz.rs)
-  drives randomized operation sequences. These are generated property
-  tests, not coverage-guided fuzzing, and this document does not count
-  them as a fuzzer.
-- Rust, Python, and JavaScript have no fuzzing job in CI.
+- The `fuzz` job in `ci.yml` runs every fuzz target for 30 seconds on
+  each pull request, and `.github/workflows/fuzz.yml` repeats all of
+  them for ten minutes every week and can be started by hand:
+  - the Go native fuzz targets in `impl/picr-go` and
+    `impl/picr-libp2p-go` (`-fuzztime`),
+  - the three libFuzzer targets `offer`, `pin_snapshot` and
+    `bp_t_noise` under `fuzz/rust/` via `tools/fuzz_rust.sh`,
+  - the coverage-guided Python and JavaScript fuzzers under
+    `fuzz/python/` and `fuzz/node/`.
+- Crash artifacts are uploaded when a run fails.
+- The Go libp2p guard also runs under the race detector in `libp2p-go`,
+  and [`impl/picr-core/tests/pin_fuzz.rs`](../impl/picr-core/tests/pin_fuzz.rs)
+  drives randomized operation sequences as generated property tests.
 
 ## license_location
 
@@ -171,10 +179,9 @@ contributions are Apache-2.0.
 
 Status: **Met for the source-only alpha; no registry uploads**.
 
-- [CHANGELOG.md](../CHANGELOG.md) has one curated `0.2.0-alpha` entry
-  after the "Unreleased" section. It covers changes in functionality, the
-  "Known alpha limits" section, and the version-naming rules in the entry's
-  opening paragraph.
+- [CHANGELOG.md](../CHANGELOG.md) has one curated `0.3.0-alpha` section
+  after "Unreleased". It covers changes in functionality, the "Known
+  alpha limits" section, and the version-naming rules.
 - The entry identifies the alpha as source-only: no crates.io, PyPI or npm
   uploads. The [release workflow](../.github/workflows/release.yml)
   prepares a draft on a `v*` tag. The owner publishes it separately.
@@ -182,8 +189,10 @@ Status: **Met for the source-only alpha; no registry uploads**.
 ## version_unique
 
 Status: **Met**. The [release checklist](release-checklist.md) lists
-the source and Go module tags for `a91e7be`. The changelog documents
-the Python spelling `0.2.0a0`.
+the source and Go module tags for the release commit, and
+`tools/check_release_version.sh` (run by `release.yml` on the tag)
+requires every manifest and the changelog to name the same version.
+The changelog documents the Python spelling `0.3.0a0`.
 
 ## Not answered in this document
 

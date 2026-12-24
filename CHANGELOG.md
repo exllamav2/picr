@@ -149,6 +149,14 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- CI now type-checks `picr-js`, lints and type-checks both Python
+  packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
+  seconds on each pull request plus a longer weekly run, and repeats the
+  unit tests on macOS. The Python guard job runs on Python 3.15 with an
+  OpenSSL new enough to name the negotiated TLS group.
+- `tools/check_release_version.sh` compares a release version against
+  every package manifest, lockfile, Go module requirement and the
+  changelog, and `release.yml` runs it on the pushed tag before building.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs
