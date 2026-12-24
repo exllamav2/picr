@@ -254,9 +254,10 @@ class Guard:
     ) -> Guard:
         """A guard with the learned pins of the pin file at path. It saves
         every change of its pins to the same file: a new or stronger pin and
-        a reset within about a second, a pin that only got newer within an
-        hour. Call this before the node listens or dials, and close() after
-        it has stopped. The other arguments are those of the constructor.
+        a reset after about a second (up to a minute after a slow save), a
+        pin that only got newer within an hour. Call this before the node
+        listens or dials, and close() after it has stopped. The other
+        arguments are those of the constructor.
 
         A missing file raises FileNotFoundError. Create the file once with
         create_pin_file(), in the step that creates the identity key of the

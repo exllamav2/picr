@@ -356,8 +356,8 @@ file. That takes three calls:
 - Open fails when the file is missing or damaged. Then stop the start. A node
   that goes on with an empty guard, or that creates the file at every start,
   gives up its protection when somebody deletes the file.
-- The guard saves a new pin after a second and writes in the background.
-  Close saves what is left.
+- The guard saves a new pin after a second, or up to a minute later when
+  saving is slow, and writes in the background. Close saves what is left.
 
 The file is the same in all four languages. `python -m picr.pin_file` lists,
 checks and resets the pins of a stopped node.
@@ -414,7 +414,9 @@ The finding in the brackets names the rule, and what helps depends on it:
 If the peer changed on purpose, for example because its new stack has no
 post-quantum key exchange, `reset(peer)` forgets the learned pin, and the
 next session is judged as a first contact. Without a new post-quantum
-session, a pin expires after the default `maxAge` of 180 days.
+session, a pin expires after the default `maxAge` of 180 days. go-libp2p and
+py-libp2p wait before they dial a peer again after a failed dial; their
+READMEs say how to end the wait.
 
 The guard also writes one line to the log of the program, with the
 reason and what helps.

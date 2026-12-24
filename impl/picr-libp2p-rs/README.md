@@ -94,8 +94,10 @@ guard.close()?;
   then.
 - `flush` and `close` wait for the disk. In a Tokio task call them through
   `tokio::task::spawn_blocking`.
-- SIGTERM ends a Rust process at once, without `close`. A service that wants to save the
-  last second has to handle the signal and stop the swarm.
+- A new pin is saved after one second, and up to one minute later when saving is slow,
+  for example on a busy disk.
+- SIGTERM ends a Rust process at once, without `close`. A service that wants to keep the
+  changes that are not saved yet has to handle the signal and stop the swarm.
 - `pin_file_status()` says how many pins there are and whether the last save worked.
 
 [Pin files](../../docs/design/pin-files.md) has the rules and limits.

@@ -40,8 +40,8 @@ const SAVE_SHARE = 100;
  * `createPinFile`, together with the identity key of the node. Do not go on with
  * a plain `Guard` after an error: every peer would then be a first contact.
  *
- * A save that is still due keeps the process running, for a second or, with very
- * many pins, for up to a minute.
+ * A save that is still due keeps the process running, for a second or, when
+ * saving is slow, for up to a minute.
  */
 export async function openGuard(
   path: string,
