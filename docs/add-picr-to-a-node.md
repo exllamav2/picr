@@ -338,21 +338,24 @@ measurement-only migration.
 
 ## When a session is refused
 
-The connection closes before any application data, and the dial fails. The
-error names the peer, the security protocol, the reason and the findings.
-Its text is the same in all four languages:
+The connection closes before any application data, and the dial fails with a
+`RefusedError`. It has the peer, the security protocol and the findings, and its
+text is the same in all four languages:
 
 ```text
 picr pin store refused session with 12D3KooW… negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]
 ```
 
-libp2p puts other errors around it. "Refused connections" in the README of
-the [Go](../impl/picr-libp2p-go/README.md#refused-connections),
-[Rust](../impl/picr-libp2p-rs/README.md#refused-connections),
-[JavaScript](../impl/picr-libp2p-js/README.md#refused-connections) and
-[Python](../impl/picr-libp2p-py/README.md#refused-connections) guard shows
-how a program gets at the refusal. The statistics and the audit events of
-the guard have it as well.
+libp2p puts other errors around it, so a program has to look for it:
+
+| Language | How to get it |
+| --- | --- |
+| [Go](../impl/picr-libp2p-go/README.md#refused-connections) | `errors.As(err, &refused)` with `var refused *picrlibp2p.RefusedError`. Over QUIC, WebTransport and WebRTC the dial fails with `swarm.ErrGaterDisallowedConnection` instead. |
+| [Rust](../impl/picr-libp2p-rs/README.md#refused-connections) | `RefusedError::find(&error)` with the error of `SwarmEvent::OutgoingConnectionError` or `IncomingConnectionError` |
+| [JavaScript](../impl/picr-libp2p-js/README.md#refused-connections) | js-libp2p keeps only the text, so check `error.message.startsWith("picr pin store refused session")`. Over QUIC, WebTransport and WebRTC `node.dial` throws the `RefusedError` itself. |
+| [Python](../impl/picr-libp2p-py/README.md#refused-connections) | `RefusedError.find(error)` with the `SwarmDialAllFailedError` |
+
+The statistics and the audit events of the guard have the refusal as well.
 
 The finding in the brackets names the rule, and what helps depends on it:
 
