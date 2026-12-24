@@ -59,7 +59,8 @@ store could have (`level_above_maximum`, `no_evidence`).
   A file that one language wrote works in the other three.
 - The key of a record is the peer ID in base58, such as `12D3KooW…` or
   `Qm…`. Go writes it with `peer.ID.String()`. Any other key is an error.
-  The guard never skips a record.
+  The guard never skips a record. It also refuses to restore a pin for
+  something that is not a peer ID, because the next start would then fail.
 - Static pins, counters and audit events are not in the file.
 - Open follows links once and then uses the real absolute path. A save
   therefore replaces the file and not a link to it.
@@ -132,10 +133,11 @@ saves, Go 1.27.4, 24 December 2026):
   `PinSnapshotChangedError` (Rust: a variant `Changed`) and nothing is
   overwritten.
 - After that the guard ends its automatic saves, because one of the two
-  states would be lost. Flush and close fail with the same error. The node
-  needs a restart to go on with the changed file.
-- If the file is gone, the guard writes it again, because it has the
-  content.
+  states would be lost. The node needs a restart to go on with the changed
+  file. Until then flush and close fail with the same error, even if the old
+  content is back or the file is gone.
+- If the file is gone and was not changed before, the guard writes it again,
+  because it has the content.
 - There is no lock file. After a crash it would stop the next start.
 - So stop the node before a tool changes the file.
 
@@ -229,6 +231,10 @@ shorten the pauses.
 
 - A crash loses the changes of the last second. After a slow save it can be up
   to a minute.
+- Open only reads. If the node may not write to the directory, the log says so
+  after the first change, which can take an hour if no new peer comes.
+- A pin file has at most 64 MiB. That is enough for about 900,000 pins. With
+  more, every save fails.
 - A pin that is first learned while the clock is far behind expires when the
   clock is corrected. Start the node after the time service.
 - When the clock jumps ahead by more than `max_age`, a peer that connects at

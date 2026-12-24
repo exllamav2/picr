@@ -487,6 +487,37 @@ func TestOpenGuardAcceptsOnlyBase58PeerIDs(t *testing.T) {
 	}
 }
 
+// Such a record would stop the next start of the node.
+func TestRestorePinRefusesWhatOpenGuardRefuses(t *testing.T) {
+	path := newPinFile(t)
+	guard := openTestGuard(t, path)
+	known, other := randomPeerID(t), randomPeerID(t)
+	pin := picr.Pin{Level: 3, LastRefreshed: 100}
+	for name, peerID := range map[string]peer.ID{
+		"empty":         "",
+		"not an ID":     "x",
+		"cut off":       known[:len(known)-1],
+		"with a tail":   known + "x",
+		"text of an ID": peer.ID(known.String()),
+	} {
+		if guard.RestorePin(peerID, pin) {
+			t.Errorf("%s: RestorePin accepted %q", name, string(peerID))
+		}
+	}
+	if status := guard.PinFileStatus(); status.Pins != 0 || status.Unsaved {
+		t.Fatalf("a refused record changed something: %+v", status)
+	}
+	if !guard.RestorePin(known, pin) || !guard.RestorePin(other, pin) {
+		t.Fatal("RestorePin refused a peer ID")
+	}
+	if err := guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if pins := openTestGuard(t, path).ExportPins(); len(pins) != 2 {
+		t.Fatalf("the next start has %d pins, want 2", len(pins))
+	}
+}
+
 func TestOpenGuardChecksPolicyOptionsAndCapacity(t *testing.T) {
 	path := newPinFile(t)
 	guard := openTestGuard(t, path)
@@ -782,6 +813,50 @@ func TestPinFileChangedAfterAnotherFailure(t *testing.T) {
 	}
 	if lines := log.find("picr: saving the pins failed"); len(lines) != 2 {
 		t.Fatalf("got the lines %v, want one for each problem", lines)
+	}
+}
+
+// A save that works again would look as if all was well, but the automatic saves
+// have ended.
+func TestPinFileChangeLastsUntilARestart(t *testing.T) {
+	path := newPinFile(t)
+	log := new(testLog)
+	guard := openTestGuard(t, path, WithLogger(log.logger()))
+	known, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := randomPeerID(t)
+	if _, err := picr.SavePins(path, map[string]picr.Pin{foreign.String(): {Level: 3, LastRefreshed: 1}}, picr.PinSnapshotStamp{}); err != nil {
+		t.Fatal(err)
+	}
+	observeForTest(guard, randomPeerID(t), hybridNoiseProtocol)
+	requireChanged := func(when string) {
+		t.Helper()
+		for name, save := range map[string]func() error{"flush": guard.Flush, "close": guard.Close} {
+			if err := save(); !errors.Is(err, picr.ErrPinSnapshotChanged) {
+				t.Errorf("%s %s: %v, want picr.ErrPinSnapshotChanged", name, when, err)
+			}
+		}
+		if status := guard.PinFileStatus(); !errors.Is(status.LastError, picr.ErrPinSnapshotChanged) || !status.Unsaved {
+			t.Errorf("status %s: %+v", when, status)
+		}
+	}
+	requireChanged("with other content")
+	if err := os.WriteFile(path, known, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireChanged("with the old content back")
+	requirePinsInFile(t, path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	requireChanged("without the file")
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the guard wrote the file: %v", err)
+	}
+	if lines := log.find(""); len(lines) != 1 || lines[0]["msg"] != "picr: saving the pins failed" {
+		t.Fatalf("got the lines %v, want one about the changed file", lines)
 	}
 }
 

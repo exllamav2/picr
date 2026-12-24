@@ -403,8 +403,13 @@ func (g *Guard) ExportPins() map[peer.ID]picr.Pin {
 }
 
 // RestorePin loads one persisted pin. Restoration trusts the storage it
-// reads from, as in spec section 7.5.
+// reads from, as in spec section 7.5. It returns false and changes nothing for
+// a pin that no store could have, and for a peer.ID that is not a peer ID.
 func (g *Guard) RestorePin(peerID peer.ID, pin picr.Pin) bool {
+	// OpenGuard would refuse the whole file because of such a record.
+	if _, ok := peerOfRecord(peerID.String()); !ok {
+		return false
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.store.Restore(peerID, pin) {

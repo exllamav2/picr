@@ -133,9 +133,6 @@ func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) 
 		}
 	}
 	advice = adviceReset
-	if note == noteUnknownSuite {
-		advice = adviceRegistry
-	}
 	// The store reports its findings in this order. Of the first three the last
 	// one counts, because it holds even if the others are solved.
 	var reasons []string
@@ -152,6 +149,9 @@ func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) 
 			advice = adviceStaticPin
 		case picr.SuiteWeakened:
 			reasons = append(reasons, fmt.Sprintf("level %d is below the learned pin %d%s", finding.Actual, finding.Pinned, note))
+			if note == noteUnknownSuite && advice == adviceReset {
+				advice = adviceRegistry
+			}
 		case picr.BindingLost:
 			reasons = append(reasons, "the session has no binding, but earlier sessions had one")
 		}

@@ -64,7 +64,7 @@ type pinFile struct {
 	urgent bool
 	// running means that a save is writing. It plans the next one when it ends.
 	running bool
-	// stopped ends the automatic saves.
+	// stopped ends the automatic saves. Close sets it.
 	stopped bool
 
 	took        time.Duration
@@ -141,8 +141,8 @@ func loadPinFile(path string, guard *Guard) (*pinFile, error) {
 	}
 	now, future := guard.now(), 0
 	for text, pin := range pins {
-		peerID, err := peer.Decode(text)
-		if err != nil || peerID.String() != text {
+		peerID, ok := peerOfRecord(text)
+		if !ok {
 			return nil, fmt.Errorf("%s: %q is not a peer ID in base58", path, text)
 		}
 		if !guard.store.Restore(peerID, pin) {
@@ -158,13 +158,20 @@ func loadPinFile(path string, guard *Guard) (*pinFile, error) {
 	return &pinFile{guard: guard, path: path, stamp: stamp, delays: defaultPinFileDelays}, nil
 }
 
+// peerOfRecord returns the peer that a record of a pin file belongs to. The key
+// is the peer ID in base58 and nothing else.
+func peerOfRecord(key string) (peer.ID, bool) {
+	peerID, err := peer.Decode(key)
+	return peerID, err == nil && peerID.String() == key
+}
+
 // Flush saves all changes now and returns the error if that fails. Without a
 // pin file it does nothing.
 //
 // The error matches picr.ErrPinSnapshotChanged when something else has changed
 // the file. The guard then leaves the file alone and ends its automatic saves,
-// because one of the two states would be lost. Restart the node to go on with
-// the changed file.
+// because one of the two states would be lost. All later calls return the same
+// error. Restart the node to go on with the changed file.
 func (g *Guard) Flush() error {
 	if g.file == nil {
 		return nil
@@ -324,6 +331,12 @@ func (f *pinFile) saveChanges(automatic bool) (before, err error) {
 		g.mu.Unlock()
 		return nil, nil
 	}
+	if err := f.lastError; changedFile(err) {
+		// This lasts until a restart, even if a save could work again because
+		// the old content is back.
+		g.mu.Unlock()
+		return err, err
+	}
 	pins, changes := g.store.Pins(), f.changes
 	f.running, f.urgent = true, false
 	g.mu.Unlock()
@@ -344,9 +357,6 @@ func (f *pinFile) saveChanges(automatic bool) (before, err error) {
 	} else {
 		f.failedSaves++
 		f.urgent = true
-		if changedFile(err) {
-			f.stopped = true
-		}
 	}
 	f.planLocked()
 	return before, err

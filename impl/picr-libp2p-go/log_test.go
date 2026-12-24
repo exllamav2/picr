@@ -69,8 +69,11 @@ func requireRefusalLine(t *testing.T, line map[string]any, message string, peerI
 func TestRefusedSessionsAreLogged(t *testing.T) {
 	plain, strict := picr.DefaultPinPolicy(), picr.DefaultPinPolicy()
 	floor, unknown := picr.DefaultPinPolicy(), picr.DefaultPinPolicy()
+	binding := picr.DefaultPinPolicy()
 	floor.GlobalMinPQLevel = 1
 	unknown.OnUnknownSuite = picr.ActionRefuse
+	binding.OnWeakened = picr.ActionLog
+	binding.OnBindingLost = picr.ActionRefuse
 	strict.GlobalMinPQLevel = 1
 	strict.OnBindingLost = picr.ActionRefuse
 	strict.OnUnknownSuite = picr.ActionRefuse
@@ -99,6 +102,14 @@ func TestRefusedSessionsAreLogged(t *testing.T) {
 		{"lost binding", strict, &picr.Pin{Binding: true, LastRefreshed: testTime}, 0, hybridNoiseProtocol,
 			"the session has no binding, but earlier sessions had one",
 			"if the peer changed on purpose, call Reset(peer)"},
+		// The unknown suite is not why this session is refused.
+		{"lost binding, unknown suite", binding, bound, 0, "/private/1.0.0",
+			"the session has no binding, but earlier sessions had one",
+			"if the peer changed on purpose, call Reset(peer)"},
+		{"global floor and learned pin, unknown suite", floor, pin, 0, "/private/1.0.0",
+			"level 0 is below the global floor 1 (the suite is unknown); " +
+				"level 0 is below the learned pin 3 (the suite is unknown)",
+			"a reset does not help against the global floor"},
 		{"unknown suite", unknown, nil, 0, "/private/1.0.0",
 			"the suite is unknown",
 			"a reset does not help: the policy refuses unknown suites"},
