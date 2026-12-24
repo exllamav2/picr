@@ -63,9 +63,11 @@ transport that carries offers inside its handshake.
 | `Session.unobservable(time)` | This transport can never say which suite ran. |
 
 Call `observe` only when the transport authenticated the peer. In all other cases
-call `observeUnauthenticated`, which reads and writes no pins. [Typed session
-evidence](../../docs/design/typed-evidence.md#typescript) has the reasons and
-lists the old calls.
+call `observeUnauthenticated`, which reads and writes no pins. Then close the
+connection, or hold it against the pins of the peer that it claims yourself
+(spec §7.6): an attacker can claim any peer. [Typed
+session evidence](../../docs/design/typed-evidence.md#typescript) has the reasons
+and lists the old calls.
 
 ## Keep the pins in a file
 

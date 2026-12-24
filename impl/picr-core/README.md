@@ -64,8 +64,10 @@ transport that carries offers inside its handshake.
 
 `observe` needs an `AuthenticatedPeer`. Make it from the identity check of the
 transport for this connection. If the transport did not authenticate the peer,
-call `observe_unauthenticated`, which reads and writes no pins. [Typed session
-evidence](../../docs/design/typed-evidence.md) has the reasons.
+call `observe_unauthenticated`, which reads and writes no pins. Then close the
+connection, or hold it against the pins of the peer that it claims yourself
+(spec §7.6): an attacker can claim any peer. [Typed
+session evidence](../../docs/design/typed-evidence.md) has the reasons.
 
 ## Keep the pins in a file
 

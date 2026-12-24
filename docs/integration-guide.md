@@ -41,8 +41,9 @@ PICR adds two calls to a transport's handshake path.
   that identity in an `AuthenticatedPeer` token; when identity was not
   authenticated, `observe_unauthenticated` (TypeScript
   `observeUnauthenticated`, Go `ObserveUnauthenticated`) applies only the
-  global checks and touches no per-peer state. On `Refuse` the host closes
-  the connection.
+  global checks and touches no per-peer state. The host then closes such a
+  connection, or holds it against the pins of the peer that it claims itself
+  (spec §7.6). On `Refuse` the host closes the connection.
 
 **Check where the offers came from.** `verify`, `verify_as` and
 `verify_binding_as` check selection. The host authenticates the remote
@@ -386,7 +387,8 @@ Common mistakes, each a real failure mode:
   check passed; use `observe_unauthenticated` otherwise, also in Python.
   In TypeScript use `observeUnauthenticated`, and in Go
   `ObserveUnauthenticated`. The unauthenticated path skips all per-peer
-  state (spec §7.2 rule 1).
+  state (spec §7.2 rule 1), so close such a connection or hold it against
+  the pins of the claimed peer yourself (spec §7.6).
   Reporting authenticated lets an impostor who completed a handshake
   under the wrong key write into the victim's pin, which is exactly
   the store poisoning T10 rules out.
