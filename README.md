@@ -153,7 +153,7 @@ Nothing is published to crates.io, npm, or PyPI.
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof, TOFU controls, and first contact under attack with and without the negotiation check. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
-| `docs/release-checklist.md` | Checklist for the 0.2.0-alpha source release. |
+| `docs/release-checklist.md` | Checklist for the next source release. |
 
 ## Verifying a release
 

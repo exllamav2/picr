@@ -6,12 +6,12 @@
 # The version may carry a leading "v" (v0.3.0-alpha). Every package
 # manifest must name that version, ecosystem spellings are derived from
 # it (PEP 440 pre-release "a0", Go module "v" prefix), the Go guard must
-# require the matching picr-go module version, and the changelog must
-# have a section for it.
+# require the matching picr-go module version, the changelog must have a
+# section for it, and no README may name another PICR version.
 #
-# Local check only: reads files, exits nonzero on the first list of
-# mismatches. release.yml runs it on the pushed tag so a release can
-# never ship manifests that name a different version.
+# The script only reads files. It prints every mismatch and then exits
+# nonzero. release.yml runs it on the pushed tag, so a release cannot ship
+# manifests that name a different version.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -55,11 +55,30 @@ want_version_toml() {
     fi
 }
 
+# want_version_json <file>: every version of a PICR package in a
+# package.json or package-lock.json.
 want_version_json() {
-    if grep -qF "\"version\": \"$VERSION\"" "$1"; then
+    if python3 - "$1" "$VERSION" <<'PY'
+import json
+import sys
+
+path, want = sys.argv[1:]
+with open(path, encoding="utf-8") as file:
+    data = json.load(file)
+found = {"the file": data.get("version")}
+for place, entry in data.get("packages", {}).items():
+    # npm leaves the name out when it is the last part of the path.
+    name = entry.get("name", place.rsplit("/", 1)[-1])
+    if name.startswith("picr-") and not entry.get("link"):
+        found[place or "the root package"] = entry.get("version")
+bad = [f"{name} says {got}" for name, got in found.items() if got != want]
+if bad:
+    sys.exit(f"{path}: " + ", ".join(bad))
+PY
+    then
         report_ok "$1 version = $VERSION"
     else
-        report_bad "$1 does not declare \"version\": \"$VERSION\""
+        report_bad "$1 is not on $VERSION"
     fi
 }
 
@@ -80,10 +99,10 @@ for lock in impl/Cargo.lock impl/picr-libp2p-rs/Cargo.lock; do
     fi
 done
 
-want_version_json impl/picr-js/package.json
-want_version_json impl/picr-libp2p-js/package.json
-want impl/picr-js/package-lock.json "\"version\": \"$VERSION\"" "picr-js package-lock.json is on $VERSION"
-want impl/picr-libp2p-js/package-lock.json "\"version\": \"$VERSION\"" "package-lock.json is on $VERSION"
+for package in impl/picr-js impl/picr-libp2p-js; do
+    want_version_json "$package/package.json"
+    want_version_json "$package/package-lock.json"
+done
 
 for pp in impl/picr-py/pyproject.toml impl/picr-libp2p-py/pyproject.toml; do
     if grep -qF "version = \"$PY_VERSION\"" "$pp"; then
@@ -100,6 +119,17 @@ if grep -qE "^## ${VERSION}([^0-9.]|$)" CHANGELOG.md; then
     report_ok "CHANGELOG.md has a $VERSION section"
 else
     report_bad "CHANGELOG.md has no '## $VERSION' section"
+fi
+
+# Every PICR version so far looks like 0.2.0-alpha, or 0.2.0a0 in Python.
+stale=$(find . \( -name node_modules -o -name target -o -name dist -o -name .git \) -prune \
+    -o -name README.md -exec grep -HnE '(^|[^0-9.])0\.[0-9]+\.[0-9]+(-(alpha|beta|rc)|(a|b|rc)[0-9])' {} + |
+    grep -vF -e "$VERSION" -e "$PY_VERSION" || true)
+if [ -z "$stale" ]; then
+    report_ok "no README names another version"
+else
+    report_bad "a README names another version:"
+    echo "$stale" | cut -c1-160
 fi
 
 if [ "$fail" -ne 0 ]; then
