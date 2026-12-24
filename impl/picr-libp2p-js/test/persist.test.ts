@@ -11,7 +11,7 @@ import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { GROUP, Verdict, defaultPinPolicy } from "picr-js";
-import type { Pin } from "picr-js";
+import type { Pin, SuiteId } from "picr-js";
 import {
   PinSnapshotChangedError,
   PinSnapshotCorruptError,
@@ -425,6 +425,22 @@ test("a newer time in a pin is saved within an hour, or with the next change", a
   await until(() => !guard.pinFileStatus().unsaved, "the save with the new pin");
   assert.deepEqual(pinsIn(file).map(([, pin]) => pin.lastRefreshed), [now, now]);
   await guard.close();
+
+  // The same holds when a newer time is the first change after a start.
+  now += 5n;
+  const restarted = await open(file, { clock: () => now });
+  const writeFile = fsModule.writeFile;
+  let writes = 0;
+  const restore = mockFileMethod(t, "writeFile", (...args: Parameters<typeof writeFile>) => {
+    writes += 1;
+    writeFile(...args);
+  });
+  observe(restarted, "a", HYBRID);
+  tick(1_000);
+  await settle();
+  assert.equal(writes, 0, "writes after a second");
+  restore();
+  await restarted.close();
 });
 
 test("another suite in a pin and a restored pin are changes", async (t) => {
@@ -462,10 +478,42 @@ test("a session that teaches nothing needs no save", async (t) => {
   assert.equal(observe(guard, "b", CLASSICAL), Verdict.Accept);
   guard.observeUnobservableConnection(pid("a"));
   assert.equal(guard.reset(pid("nobody")), null);
+  // A record that no session can have made is not taken.
+  assert.equal(guard.restorePin(pid("d"), { level: 0, binding: false, lastRefreshed: NOW, lastSuite: null }), false);
   guard.setStaticPin(pid("c"), 3);
   assert.equal(guard.pinFileStatus().unsaved, false);
   await guard.close();
   assert.deepEqual(fs.statSync(file, { bigint: true }), before);
+});
+
+test("a higher level of a pin is saved one second later", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  let suite: SuiteId = GROUP.X25519_MLKEM768;
+  const guard = await open(file, { suiteMapper: () => suite });
+  observe(guard, "a", HYBRID);
+  await guard.flush();
+
+  suite = GROUP.SECP384R1_MLKEM1024;
+  observe(guard, "a", HYBRID);
+  tick(1_000);
+  await until(() => !guard.pinFileStatus().unsaved, "the save of the higher level");
+  assert.equal(pinsIn(file)[0]![1].level, 5);
+  await guard.close();
+});
+
+test("a reset is saved one second later", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  const guard = await open(file);
+  observe(guard, "a", HYBRID);
+  await guard.flush();
+
+  guard.reset(pid("a"));
+  tick(1_000);
+  await until(() => !guard.pinFileStatus().unsaved, "the save of the reset");
+  assert.deepEqual(pinsIn(file), []);
+  await guard.close();
 });
 
 test("removing an expired pin is a change, reporting it is none", async (t) => {
@@ -736,6 +784,31 @@ test("a closed guard still protects and saves only when asked", async (t) => {
   assert.equal(observe(guard, "a", CLASSICAL), Verdict.Refuse);
   await guard.flush();
   assert.equal(pinsIn(file).length, 1);
+});
+
+test("close leaves no planned save behind", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  let now = NOW;
+  const guard = await open(file, { clock: () => now });
+  observe(guard, "a", HYBRID);
+  await guard.flush();
+  // A newer time plans a save in an hour, and a new pin brings it forward.
+  now += 5n;
+  observe(guard, "a", HYBRID);
+  observe(guard, "b", HYBRID);
+  await guard.close();
+
+  const writeFile = fsModule.writeFile;
+  let writes = 0;
+  mockFileMethod(t, "writeFile", (...args: Parameters<typeof writeFile>) => {
+    writes += 1;
+    writeFile(...args);
+  });
+  observe(guard, "c", HYBRID);
+  tick(3_600_000);
+  await settle();
+  assert.equal(writes, 0, "writes after close");
 });
 
 test("a process that ends without close still saves its last pin", async (t) => {

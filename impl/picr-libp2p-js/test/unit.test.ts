@@ -9,6 +9,7 @@ import type {
   SecuredConnection,
   SecureConnectionOptions,
 } from "@libp2p/interface";
+import { serviceCapabilities, serviceDependencies } from "@libp2p/interface";
 import type { Pin } from "picr-js";
 import {
   Action,
@@ -173,8 +174,15 @@ test("TLS group extraction maps Node client names and handles server silence", (
   assert.equal(tlsGroupSuite(ffdhe), 0x0100);
   const ffdhe3072 = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 3072 }) });
   assert.equal(tlsGroupSuite(ffdhe3072), 0x0101);
+  for (const [size, suite] of [[4096, 0x0102], [6144, 0x0103], [8192, 0x0104]] as const) {
+    const larger = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size }) });
+    assert.equal(tlsGroupSuite(larger), suite, `ffdhe${size}`);
+  }
   const oddDh = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 1024 }) });
   assert.equal(tlsGroupSuite(oddDh), null);
+  // Only a finite-field report is read by its size.
+  const sized = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "ECDH", size: 2048 }) });
+  assert.equal(tlsGroupSuite(sized), null);
   const nonEphemeral = fakeSecured(peer, { getEphemeralKeyInfo: () => ({}) });
   assert.equal(tlsGroupSuite(nonEphemeral), null);
   const noReportingMethod = fakeSecured(peer, {});
@@ -447,6 +455,34 @@ test("the wrappers refuse what is not an encrypter, a factory or a guard", () =>
   assert.throws(() => wrapConnectionEncrypter(null as never, guard), /inner connection encrypter must be an object/);
   assert.throws(() => wrapConnectionEncrypter(inner, {} as never), /guard must be a Guard/);
   assert.throws(() => wrapConnectionEncrypterFactory(inner, guard), /innerFactory must be a function/);
+});
+
+test("a refusal says who was refused", async () => {
+  const guard = new Guard(defaultPinPolicy());
+  const peer = fakePeer("refused");
+  guard.setStaticPin(peer, 3);
+  const stream = { abort: () => {} } as unknown as MessageStream;
+  const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", peer, stream), guard);
+  await assert.rejects(wrapped.secureOutbound(stream), (error) => {
+    assert.ok(error instanceof RefusedError);
+    assert.deepEqual([error.name, error.protocol, error.peerKey], ["RefusedError", "/noise", pid("refused")]);
+    assert.equal(error.peer, peer);
+    return true;
+  });
+});
+
+test("the wrapper says what its encrypter provides and needs", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const declared = wrapConnectionEncrypter(
+    { protocol: "/noise", [serviceCapabilities]: ["provides"], [serviceDependencies]: ["needs"] } as never,
+    guard,
+  );
+  assert.deepEqual([declared[serviceCapabilities], declared[serviceDependencies]], [["provides"], ["needs"]]);
+  const silent = wrapConnectionEncrypter({ protocol: "/noise" } as never, guard);
+  assert.deepEqual(
+    [silent[serviceCapabilities], silent[serviceDependencies]],
+    [["@libp2p/connection-encryption"], []],
+  );
 });
 
 test("queued findings are independent of the returned outcome", () => {

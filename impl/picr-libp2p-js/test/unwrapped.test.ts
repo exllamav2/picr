@@ -112,6 +112,12 @@ test("a session without a guard is held against every pin and changes nothing", 
   }> = [
     { name: "no pin", stats: { accepted: 1 } },
     {
+      name: "learned pin of the lowest level",
+      pin: { ...PIN, level: 1 },
+      stats: { refused: 1, suiteWeakened: 1 },
+      line: [`level 0 is below the learned pin 1${note}`, wrap],
+    },
+    {
       name: "learned pin",
       pin: PIN,
       stats: { refused: 1, suiteWeakened: 1 },
@@ -172,6 +178,7 @@ test("a session without a guard is held against every pin and changes nothing", 
         assert.ok(error instanceof RefusedError, name);
         assert.equal(error.outcome.verdict, Verdict.Refuse);
         assert.deepEqual(error.outcome.events, guard.drainEvents(), name);
+        assert.deepEqual(error.outcome.events.filter((event) => event.bindingVerified !== false), [], name);
         return true;
       });
     } else {
