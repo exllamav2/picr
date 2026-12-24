@@ -34,6 +34,9 @@ nonzero global floors are pre-history policy, not evidence.
 
 ## Pick the integration path
 
+[add-picr-to-a-node.md](add-picr-to-a-node.md) shows a complete,
+CI-verified program per language before reading the API detail below.
+
 ### go-libp2p host
 
 Use `impl/picr-libp2p-go` when the host already uses go-libp2p TCP-style
@@ -187,6 +190,28 @@ A conservative adoption sequence is:
    a legitimate classical-only peer, unknown-suite evidence, restart
    persistence, and an uncovered transport. [`tools/mitm`](../tools/mitm/README.md) shows
    the active-downgrade proof shape used by this repository.
+
+## Withdrawing a suite
+
+To stop using a suite, for example because it was broken:
+
+1. Remove it from the transport configuration and from the offer. This
+   node then neither proposes it nor accepts it.
+2. Give the guard a registry without the suite (`WithRegistry` in Go,
+   `with_registry` in Rust, the option `registry` in Python and
+   JavaScript) and set `on_unknown_suite` to `Refuse`. The guard then
+   refuses a session that still ran it, also on first contact and with a
+   verified binding. The method `without` (`Without` in Go) makes such a
+   registry from the one you use now.
+
+The setting in step 2 refuses more than the withdrawn suite: every suite
+that the registry does not have, and every session whose suite the
+transport cannot report. [The integration
+guide](integration-guide.md#4-policy-choices) lists such transports.
+
+Keep the pins. They record what ran and do not allow anything. The
+[specification](../spec/draft-v0.2.md#11-open-questions) (Q4) gives the
+reasons.
 
 ## File-backed pin persistence
 

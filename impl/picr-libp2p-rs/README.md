@@ -198,8 +198,10 @@ let swarm = SwarmBuilder::with_new_identity()
 - **`CheckedSecurity` wraps the whole security upgrade.** The check needs the
   complete list of protocols. For another list or order, combine the upgrades
   with `SecurityPair` and pass them to `CheckedSecurity::new`. Put post-quantum
-  protocols first, because the dialer's order decides. Do not wrap the parts in
-  `PicrSecurity`, or the pin store counts every session twice.
+  protocols first, because the dialer's order decides. Streams carry an
+  observation mark, so nesting `PicrSecurity` and `CheckedSecurity` with the
+  same handle is idempotent and counts once. Different handles still observe
+  independently; do not nest them accidentally.
 - **The check costs one round trip.**
   [`tools/interop`](../../tools/interop/README.md#cost) has measurements. It ends
   with the connection timeout of the transport, like the handshake before it.
@@ -244,7 +246,10 @@ let quic_handle = handle.clone().with_observe_unguarded_transports(false);
 The same constructor can be added with `.with_other_transport` after a
 TCP builder stage when a host enables both. Wrap only the QUIC transport;
 do not wrap a combined transport containing TCP, or TCP sessions would be
-observed twice.
+observed once by the security wrapper and again as unobservable transport
+sessions. For another authenticated self-securing transport, use
+`self_securing_transport(transport, handle, protocol_id)`; it applies the
+same unobservable observation and refusal point.
 
 libp2p-quic 0.14 does not expose the inner quinn connection after
 authentication. quinn 0.11's handshake-data type can carry the negotiated
@@ -381,9 +386,11 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
   also refuse an honest peer whose transports differ because
   `on_weakened` is `Refuse` by default. The operator escape is `reset()`,
   or an explicit `Action::Log` measurement policy.
-- A custom protocol mapper must report the suite that actually ran.
-  Reporting a stronger suite is store poisoning. The mapper is
-  configurable for private protocols and tests, not for wishful labeling.
+- A custom protocol mapper must report the suite evidence that actually
+  ran. Reporting a stronger suite is store poisoning. Reporting
+  `ProtocolSuite::Unobservable` for a transport that can measure its suite
+  disables learned-pin enforcement for it. The mapper is configurable for
+  private protocols and tests, not for wishful labeling.
 
 ## Tests
 
@@ -425,6 +432,11 @@ Test coverage:
 | `tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin, a later real TCP/Noise session is refused before registration, and the pin stays at level 3 | Nothing |
 | `tcp_tls_fallback_after_hybrid_pin_is_accepted_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin and a later real TCP/TLS session meeting that floor is accepted without `SuiteWeakened` | Nothing |
 | `report_only_tcp_noise_fallback_is_accepted_logged_and_preserves_pin` | Real TCP/TLS evidence followed by real TCP/Noise under `PinPolicy::report_only`; the weakened session is accepted, the finding is logged, and the pin stays at level 3 | Nothing |
+| `nested_security_wrappers_count_real_tls_once` | Real loopback TLS through two nested `PicrSecurity` layers and `CheckedSecurity`, all with one handle; exactly one session and one verified negotiation are counted per side | Nothing |
+| `websocket_security_upgrade_runs_the_negotiation_check` | Real loopback WebSocket transport, TLS, negotiation check and yamux | Nothing |
+| `relayed_connection_is_checked_end_to_end` | Real circuit relay v2 connection; the end-to-end security upgrade runs the negotiation check | The direct client-to-relay control connection deliberately uses stock security |
+| `hole_punching_client_role_runs_as_outbound`, `hole_punching_listener_role_runs_as_inbound` | Checked upgrades over real connected TCP socket pairs in both logical hole-punching roles | Not a full NAT hole-punching host |
+| `concurrent_and_cancelled_dials_do_not_leak_or_corrupt_counters` | 24 concurrent real TCP/TLS upgrades, then 12 cancelled dials to peers stalled after Noise; exact counters and Linux fd settlement | No swarm or application protocol |
 
 The Noise test with simulated mapping exists because the requested
 Noise-only strong-to-weak sequence cannot be real in this release: there

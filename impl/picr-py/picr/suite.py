@@ -53,7 +53,7 @@ class SuiteInfo:
 
 
 class RegistryError(Exception):
-    """Base class for registry construction errors."""
+    """Base class for registry errors."""
 
 
 class DuplicateSuite(RegistryError):
@@ -69,6 +69,12 @@ class LevelAboveMax(RegistryError):
         )
         self.suite = suite
         self.level = level
+
+
+class UnknownSuite(RegistryError):
+    def __init__(self, suite: SuiteId) -> None:
+        super().__init__(f"suite 0x{suite:04x} is not in registry")
+        self.suite = suite
 
 
 class SuiteRegistry:
@@ -144,6 +150,23 @@ class SuiteRegistry:
             if self._lookup(s) is None:
                 return s
         return None
+
+    def without(self, suites: Iterable[SuiteId]) -> "SuiteRegistry":
+        """This table without the given suites, for a host that
+        withdraws them.
+
+        Take them out of the offer as well: `check_own_offer` rejects
+        them from then on. Raises UnknownSuite for a suite that this
+        registry does not have, because a wrong id would leave the
+        suite in use.
+        """
+        withdrawn = tuple(suites)
+        unknown = self.check_own_offer(withdrawn)
+        if unknown is not None:
+            raise UnknownSuite(unknown)
+        return SuiteRegistry(
+            (s, info) for s, info in self._suites if s not in withdrawn
+        )
 
     @classmethod
     def standard(cls) -> "SuiteRegistry":
@@ -223,6 +246,7 @@ class group:
 
 
 # Version of SuiteRegistry.standard(). Bumped whenever an entry is
-# added. Entries are never changed or removed; reclassifying a suite
-# after cryptanalysis is open question Q4 in the spec.
+# added. Entries are never changed or removed. A host withdraws a suite
+# in its own configuration (SuiteRegistry.without), not here (spec v0.2
+# section 11 Q4).
 STANDARD_REGISTRY_VERSION = 2

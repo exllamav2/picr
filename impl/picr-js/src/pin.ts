@@ -1,16 +1,14 @@
 import { brands, isBranded } from "./brand.ts";
-import { copyPolicy } from "./inputs.ts";
+import { copyPolicy, impossibleRecord, sortPeers, validatePinRecord } from "./inputs.ts";
 import type { Session } from "./session.ts";
 import { MAX_PQ_LEVEL, SuiteRegistry } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
 import {
   U64_MAX,
-  requireBool,
   requireObject,
   requireString,
   requireU64,
   requireU8,
-  requireU16,
   requireUsize,
   saturatingAddU64,
   saturatingSubU64,
@@ -193,15 +191,6 @@ export interface Pin {
   lastSuite?: SuiteId | null;
 }
 
-function validatePinRecord(pin: Pin): void {
-  requireU8("pin.level", pin.level);
-  requireBool("pin.binding", pin.binding);
-  requireU64("pin.lastRefreshed", pin.lastRefreshed);
-  if (pin.lastSuite !== undefined && pin.lastSuite !== null) {
-    requireU16("pin.lastSuite", pin.lastSuite);
-  }
-}
-
 function copyPin(pin: Pin): Pin {
   return {
     level: pin.level,
@@ -244,17 +233,6 @@ function flag(out: Outcome, peer: string, session: Session, finding: Finding, ac
     out.verdict = Verdict.Refuse;
   }
   out.events.push(sessionEvent(peer, session, { kind: "Finding", finding, action }));
-}
-
-// Valid UTF-8 keys sort by Unicode scalar value. Native string comparison
-// instead puts supplementary characters before U+E000 through U+FFFF.
-function comparePeers(left: string, right: string): number {
-  const limit = Math.min(left.length, right.length);
-  for (let i = 0; i < limit; i++) {
-    const difference = left.codePointAt(i)! - right.codePointAt(i)!;
-    if (difference !== 0) return difference;
-  }
-  return left.length - right.length;
 }
 
 function requirePeer(peer: string): void {
@@ -533,9 +511,8 @@ export class PinStore {
   }
 
   export(): Array<[string, Pin]> {
-    return [...this.#pins.entries()]
-      .map(([peer, pin]): [string, Pin] => [peer, copyPin(pin)])
-      .sort(([left], [right]) => comparePeers(left, right));
+    return sortPeers([...this.#pins.keys()])
+      .map((peer): [string, Pin] => [peer, copyPin(this.#pins.get(peer)!)]);
   }
 
   pins(): Map<string, Pin> {
@@ -558,9 +535,7 @@ export class PinStore {
     requireObject("pin", pin);
     const stored = copyPin(pin);
     validatePinRecord(stored);
-    const impossible = stored.level > MAX_PQ_LEVEL ||
-      (stored.level === 0 && !stored.binding);
-    if (impossible) {
+    if (impossibleRecord(stored) !== null) {
       return false;
     }
     if (!this.#pins.has(peer) && this.#pins.size >= this.#policy.capacity) {

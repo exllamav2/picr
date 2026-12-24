@@ -137,33 +137,6 @@ func (p PinPolicy) Validate() error {
 	return nil
 }
 
-// Session is what the transport reports about one completed handshake.
-// Every field is a security assertion by the host.
-type Session struct {
-	Time Time
-	// IdentityAuthenticated records whether the transport proved the peer
-	// identity this session is keyed under.
-	IdentityAuthenticated bool
-	// Suite is the suite that actually ran, or nil if the session reported
-	// none. A transport class that can never report a suite must set
-	// Unobservable instead of leaving Suite nil.
-	Suite *SuiteID
-	// BindingVerified records that both offers were carried in the
-	// authenticated transcript and Verify passed. Set it from Verify's
-	// result, never from the mere presence of an offer.
-	BindingVerified bool
-	// Unobservable records that the transport cannot tell which suite ran
-	// for this class of session. It is a statement about the host's
-	// transport, not about the peer. An unobservable session ignores Suite
-	// and BindingVerified, and it neither reads nor writes the peer's
-	// learned record (spec section 7.2 rule 8).
-	//
-	// Go silently drops Suite and BindingVerified when Unobservable is set.
-	// Python and TypeScript reject such malformed input before issuing
-	// a verdict. Neither approach uses the inconsistent claims.
-	Unobservable bool
-}
-
 // Finding is the reason a session is suspicious. The concrete types are
 // BelowGlobalFloor, BelowStaticPin, SuiteWeakened, SuiteUnknown,
 // BindingLost, PostExpiryBelowPrior, and PostExpiryBindingLost.
@@ -401,26 +374,30 @@ func (s *PinStore[K]) ClearStaticPin(peer K) {
 	delete(s.staticPins, peer)
 }
 
-// Observe processes one completed handshake. Call it before any
-// application data is sent or accepted, and close the connection on
-// VerdictRefuse.
+// Observe processes one completed handshake. The transport must have
+// authenticated peer. Call it before any application data is sent or accepted,
+// and close the connection on VerdictRefuse.
 func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) Outcome[K] {
-	now := session.Time
+	return s.observe(peer, session, registry, true)
+}
+
+// ObserveUnauthenticated processes one completed handshake whose peer was not
+// authenticated. peer is only a label for the events. The global floor and
+// OnUnknownSuite apply, and no state of any peer is read or written.
+func (s *PinStore[K]) ObserveUnauthenticated(peer K, session Session, registry *SuiteRegistry) Outcome[K] {
+	return s.observe(peer, session, registry, false)
+}
+
+func (s *PinStore[K]) observe(peer K, session Session, registry *SuiteRegistry, authenticated bool) Outcome[K] {
+	now := session.time
 	out := Outcome[K]{Verdict: VerdictAccept, Events: []AuditEvent[K]{}}
-	if session.Unobservable {
-		// An unobservable session has no suite and no binding, whatever the
-		// host set on the fields it does not use.
-		session.Suite = nil
-		session.BindingVerified = false
-	}
 	known := false
 	level := uint8(0)
-	if session.Suite != nil {
-		level, known = registry.PQLevel(*session.Suite)
+	if session.hasSuite {
+		level, known = registry.PQLevel(session.suite)
 	}
-	// Verify only succeeds on a suite the registry knows, so a claimed
-	// binding without one is a host bug; treat it as unbound.
-	bound := session.BindingVerified && known
+	// The proof can come from a registry that knows more suites than this one.
+	bound := session.verified && known
 
 	if !known {
 		s.flag(&out, peer, session, SuiteUnknown{}, s.policy.OnUnknownSuite)
@@ -429,7 +406,7 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 	if level < floor {
 		s.flag(&out, peer, session, BelowGlobalFloor{Floor: floor, Actual: level}, ActionRefuse)
 	}
-	if !session.IdentityAuthenticated {
+	if !authenticated {
 		out.Events = append(out.Events, sessionEvent(peer, session, Unauthenticated{}))
 		return out
 	}
@@ -443,7 +420,7 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 	// the session cannot waive. Nothing was measured, so the learned record
 	// is neither read nor written: no weaken or binding-lost finding, no
 	// refresh, no expiry, and no pin is created.
-	if session.Unobservable {
+	if session.unobservable {
 		out.Events = append(out.Events, sessionEvent(peer, session, TransportUnobserved{}))
 		return out
 	}
@@ -497,7 +474,7 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 // learn records evidence from an accepted session. Evidence is a suite
 // at level 1 or above, or any bound session, including a classical one.
 func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, out *Outcome[K]) {
-	now := session.Time
+	now := session.time
 	if level == 0 && !bound {
 		return
 	}
@@ -509,7 +486,7 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 			out.Events = append(out.Events, sessionEvent(peer, session, StoreFull{}))
 			return
 		}
-		fresh := Pin{Level: 0, Binding: false, LastRefreshed: now, LastSuite: cloneSuiteID(session.Suite)}
+		fresh := Pin{Level: 0, Binding: false, LastRefreshed: now, LastSuite: session.suitePointer()}
 		if at := staleAt(s.policy, fresh); at < *s.noStaleBefore {
 			*s.noStaleBefore = at
 		}
@@ -527,13 +504,13 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 		out.Events = append(out.Events, sessionEvent(peer, session, BindingPinned{}))
 	}
 	if level >= pin.Level {
-		if !sameSuiteID(pin.LastSuite, session.Suite) {
+		if pin.LastSuite == nil || *pin.LastSuite != session.suite {
 			// A pin restored without a LastSuite adopts one silently; only
 			// a change between known suites is news.
 			if pin.LastSuite != nil {
 				out.Events = append(out.Events, sessionEvent(peer, session, SuiteChanged{From: *pin.LastSuite}))
 			}
-			pin.LastSuite = cloneSuiteID(session.Suite)
+			pin.LastSuite = session.suitePointer()
 		}
 		if now > pin.LastRefreshed {
 			pin.LastRefreshed = now
@@ -695,13 +672,6 @@ func staleAt(policy PinPolicy, pin Pin) Time {
 	return pin.LastRefreshed + policy.MaxAge
 }
 
-func sameSuiteID(a, b *SuiteID) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
 func cloneSuiteID(suite *SuiteID) *SuiteID {
 	if suite == nil {
 		return nil
@@ -718,9 +688,9 @@ func clonePin(pin Pin) Pin {
 func sessionEvent[K comparable](peer K, session Session, kind EventKind) AuditEvent[K] {
 	return AuditEvent[K]{
 		Peer:            peer,
-		Time:            session.Time,
-		Suite:           cloneSuiteID(session.Suite),
-		BindingVerified: session.BindingVerified,
+		Time:            session.time,
+		Suite:           session.suitePointer(),
+		BindingVerified: session.verified,
 		Kind:            kind,
 	}
 }

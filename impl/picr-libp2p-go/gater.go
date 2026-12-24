@@ -41,9 +41,10 @@ type Gater struct {
 
 var _ connmgr.ConnectionGater = (*Gater)(nil)
 
-// NewGater constructs the observing gater. The delegate may be nil. When it is non-nil, the other hooks are delegated, and InterceptUpgraded
-// is delegated when the PICR guard does not refuse first. The composition is
-// therefore a logical AND ordered with PICR evidence first.
+// NewGater constructs the observing gater. The delegate may be nil. When it is
+// non-nil, the other hooks are delegated, and InterceptUpgraded is delegated
+// when the PICR guard does not refuse first. The composition is therefore a
+// logical AND ordered with PICR evidence first.
 func NewGater(guard *Guard, delegate connmgr.ConnectionGater) (*Gater, error) {
 	if guard == nil {
 		return nil, errors.New("picr guard must not be nil")

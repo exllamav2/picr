@@ -132,6 +132,17 @@ export class SuiteRegistry {
     }
   }
 
+  /**
+   * This table without the given suites, for a host that withdraws them.
+   * Take them out of the offer as well: `checkOwnOffer` rejects them from
+   * then on. Throws `UnknownSuiteError` for a suite that this registry
+   * does not have, because a wrong id would leave the suite in use.
+   */
+  without(suites: readonly SuiteId[]): SuiteRegistry {
+    this.checkOwnOffer(suites);
+    return new SuiteRegistry(this.entries().filter(({ id }) => !suites.includes(id)));
+  }
+
   entries(): SuiteEntry[] {
     return this.#suites.map((entry) => ({ id: entry.id, info: copyInfo(entry.info) }));
   }

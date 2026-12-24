@@ -34,10 +34,11 @@ What the secure connection reports, and where it comes from:
   malformed record is never coerced into a verified binding. On a
   transport with no defined binding profile (today: /tls/1.0.0) the
   offers cannot be verified and the session is recorded unbound.
-- ``picr_binding_verified`` (optional attribute): a transport that ran
-  verify() itself reports the boolean directly. A claim on a transport
-  with no defined binding profile is ignored: nothing there can have
-  run a spec verify.
+- ``picr_binding`` (optional attribute): the picr.VerifiedBinding that a
+  transport got when it ran picr.verify_binding_as() itself. Anything
+  else is ignored with a warning, and so is a proof on a transport with
+  no defined binding profile: nothing there can have run a spec verify.
+  The boolean picr_binding_verified of version 0.2 is ignored too.
 - ``picr_tls_group`` (optional attribute): the negotiated TLS group as
   an IANA codepoint, for /tls/1.0.0. Without it the adapter asks Python's
   ssl module, which can report the group from Python 3.15 on
@@ -336,8 +337,8 @@ class GuardedUpgrader:
                 verified = await run_negotiation(secure_conn, session)
             if not verified and self._require_negotiation_check:
                 raise NegotiationError(NegotiationErrorKind.Absent, session)
-        except NegotiationError:
-            self.guard._count_negotiation("refused")
+        except NegotiationError as error:
+            self.guard._refused_negotiation(error)
             raise
         except Exception as error:
             # Not a refusal: the connection was lost or the peer stalled.
@@ -360,15 +361,21 @@ class GuardedUpgrader:
             secure_conn, protocol_id, remote_peer
         )
 
-        binding_verified = getattr(secure_conn, "picr_binding_verified", False)
-        if not isinstance(binding_verified, bool):
-            if binding_verified:
-                logger.warning(
-                    "ignoring non-boolean picr_binding_verified %r from %s",
-                    binding_verified,
-                    peer_str,
-                )
-            binding_verified = False
+        binding = getattr(secure_conn, "picr_binding", None)
+        if binding is not None and type(binding) is not picr.VerifiedBinding:
+            logger.warning(
+                "ignoring picr_binding %r from %s: it is not the result of "
+                "picr.verify_binding_as()",
+                binding,
+                peer_str,
+            )
+            binding = None
+        if getattr(secure_conn, "picr_binding_verified", False):
+            logger.warning(
+                "ignoring picr_binding_verified from %s: a claim is no proof; "
+                "set picr_binding to the result of picr.verify_binding_as()",
+                peer_str,
+            )
 
         tls_group = getattr(secure_conn, "picr_tls_group", None)
         group_reported = tls_group is not None
@@ -388,25 +395,27 @@ class GuardedUpgrader:
 
         offers = getattr(secure_conn, "picr_offers", None)
         if offers is not None:
-            binding_verified = self._verify_offers(
+            binding = self._verify_offers(
                 peer_str, protocol_id, offers, tls_group
             )
-        if binding_verified and not self.guard.has_binding_profile(protocol_id):
+        if binding is not None and not self.guard.has_binding_profile(
+            protocol_id
+        ):
             # No binding profile is defined for this transport, so no
-            # spec verify can have produced the claim (spec section 6).
+            # spec verify can have produced the proof (spec section 6).
             logger.warning(
-                "ignoring picr_binding_verified on %s: no binding "
-                "profile is defined for %r",
+                "ignoring picr_binding on %s: no binding profile is defined "
+                "for %r",
                 peer_str,
                 protocol_id,
             )
-            binding_verified = False
+            binding = None
 
         outcome = self.guard.after_handshake(
             peer_str,
             protocol_id,
             authenticated,
-            binding_verified,
+            binding,
             tls_group=tls_group,
             group_reported=group_reported,
         )
@@ -539,7 +548,7 @@ class GuardedUpgrader:
         protocol_id: Optional[str],
         offers: Tuple[Any, Offer, Offer],
         tls_group: Optional[int],
-    ) -> bool:
+    ) -> Optional[picr.VerifiedBinding]:
         # picr_offers must be exactly (role, local_offer, remote_offer)
         # with role a picr.Role or the strings "initiator"/"responder"
         # and both offers picr.Offer instances. Anything else is
@@ -594,14 +603,13 @@ class GuardedUpgrader:
                 peer_str,
                 protocol_id,
             )
-            return False
+            return None
         try:
-            self.guard.check_offers(
+            return self.guard.check_offers(
                 role, local_offer, remote_offer, protocol_id or "", tls_group
             )
         except picr.NegoError as error:
             raise OfferVerificationFailed(peer_str, error) from error
-        return True
 
 
 def install(

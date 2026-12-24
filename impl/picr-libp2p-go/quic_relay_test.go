@@ -112,7 +112,7 @@ func TestRelayOverQUICIsObservedOnce(t *testing.T) {
 // The QUIC group of the relay is not its group.
 func TestRelayOverQUICWithoutWrapperIsUnobservable(t *testing.T) {
 	var mapped sync.Map
-	mapper := func(conn network.Conn) (picr.SuiteID, bool) {
+	mapper := func(conn network.Conn) SuiteReport {
 		mapped.Store(conn.RemotePeer(), true)
 		return QUICGroupSuite(conn)
 	}

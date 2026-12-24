@@ -133,6 +133,7 @@ Nothing is published to crates.io, npm, or PyPI.
 |---|---|
 | `docs/explainer.md` | Five minute walkthrough. Start here if you came from libp2p/specs#727. |
 | `docs/integration-guide.md` | How to wire PICR into a transport correctly, common mistakes, and a conformance checklist. |
+| `docs/add-picr-to-a-node.md` | Complete, CI-verified programs that wrap an existing go-libp2p, rust-libp2p, js-libp2p or py-libp2p node with the guard, and what a refusal looks like. |
 | `docs/ADOPTION.md` | Quickstart adoption path for libp2p and CometBFT-style persistent-peer systems, including rollout order and current claims. |
 | `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
 | `docs/design/learned-pin-default-enforcement.md` | Decision, rationale, exact implementation behavior, and measurement opt-out for fail-closed learned-pin enforcement. |

@@ -1,4 +1,8 @@
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { generateKeyPair } from "@libp2p/crypto/keys";
@@ -16,6 +20,7 @@ import {
   TLS_PROTOCOL,
   defaultSuiteMapper,
 } from "../src/index.ts";
+import { createPinFile, openGuard } from "../src/persist.ts";
 import {
   CONNECT_TIMEOUT_MS,
   connectNodes,
@@ -180,6 +185,37 @@ test("a later Noise-only connection to the same peer is refused with SuiteWeaken
     () => noiseListener.getConnections(dialer.peerId).length === 0,
     "refused connection remained open on the listener",
   );
+});
+
+test("a restarted dialer refuses the downgrade with the pins of its file", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "picr-restart-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "pins");
+  await createPinFile(file);
+  const listenerKey = await generateKeyPair("Ed25519");
+  const dialerKey = await generateKeyPair("Ed25519");
+
+  const firstGuard = await openGuard(file, defaultPinPolicy());
+  const firstListener = await makeNode(t, listenerKey, new Guard(defaultPinPolicy()), "tls");
+  const firstDialer = await makeNode(t, dialerKey, firstGuard, "tlsThenNoise");
+  assert.equal((await connectNodes(firstDialer, firstListener)).encryption, TLS_PROTOCOL);
+  await firstDialer.stop();
+  await firstListener.stop();
+  await firstGuard.close();
+
+  const guard = await openGuard(file, defaultPinPolicy());
+  const listener = await makeNode(t, listenerKey, new Guard(defaultPinPolicy()), "noise");
+  const dialer = await makeNode(t, dialerKey, guard, "tlsThenNoise");
+  assert.equal(guard.beforeDial(listener.peerId).requiredPqLevel, 3);
+  await assert.rejects(connectNodes(dialer, listener), /SuiteWeakened/);
+  assert.equal(guard.stats().refused, 1);
+
+  // The operator accepts the weaker peer. This also lasts.
+  guard.reset(listener.peerId);
+  await connectNodes(dialer, listener);
+  await dialer.stop();
+  await guard.close();
+  assert.equal((await openGuard(file, defaultPinPolicy())).pin(listener.peerId), null);
 });
 
 test("a refused Noise downgrade never reaches an application protocol handler", async (t) => {

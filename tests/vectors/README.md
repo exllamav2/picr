@@ -133,6 +133,18 @@ against the standard registry. It has `name`, `role` (`"initiator"` or
 `nego.json`, `actual`, and `result`. `result` uses the same exact
 negotiation error schema as `nego.json`.
 
+## peer_ids.json
+
+The text forms of a libp2p peer ID. `peers` has one record for each key
+type. `publicKey` is the protobuf `PublicKey` message in hex. `peerId` is
+the base58 form, as `peer.ID.String()` of go-libp2p writes it. `cids` has
+the same ID as a CIDv1 with the `libp2p-key` codec, in base32 and in
+base36. A guard converts every text in `cids` to `peerId`. `invalid` has
+texts that a guard rejects, each with the reason.
+
+The Python and JavaScript guards read text, so they use this file. The Go
+and Rust guards take the peer ID type of their libp2p, which is binary.
+
 ## bp_c_libp2p.json
 
 Experimental oracle for the negotiation check in `spec/bp-c-libp2p.md`. It
@@ -391,6 +403,12 @@ or alias mapping.
 - Suite ids are strings of the form `"0x"` followed by exactly 4
   lowercase hex digits, for example `"0x11ec"`.
 - Byte strings (`hex` fields) are lowercase hex with no `0x` prefix.
+- Times, and the lengths and counts of the snapshot format, are unsigned
+  64-bit values. A value of 2^63 or more must not turn negative in a
+  language without that type. `pin_snapshot.json` writes them as decimal
+  strings. `pin.json` has plain JSON numbers of 2^53 and more. A reader
+  that turns numbers into doubles, such as `JSON.parse`, rounds them
+  without an error.
 - Errors use `{"kind": "<VariantName>"}` plus the variant's payload
   field when it has one: `version`, `level`, `count`, or `suite` for
   `OfferError`; `expected` and `actual` for `Mismatch`; and a nested

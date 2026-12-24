@@ -864,12 +864,8 @@ func TestReplayConnRefusesOtherFirstBytes(t *testing.T) {
 
 func TestReplayConnKeepsTLSState(t *testing.T) {
 	inner := &fakeTLSConn{curve: tls.X25519MLKEM768}
-	if suite, ok := TLSGroupSuite(newReplayConn(inner, nil)); !ok || suite != picr.GroupX25519MLKEM768 {
-		t.Fatalf("got %#x, %t; want the group of the TLS session", suite, ok)
-	}
-	if _, ok := TLSGroupSuite(newReplayConn(newFakeSecureConn("peer"), nil)); ok {
-		t.Fatal("a connection without TLS reports a group")
-	}
+	requireMeasuredReport(t, TLSGroupSuite(newReplayConn(inner, nil)), picr.GroupX25519MLKEM768)
+	requireUnobservableReport(t, TLSGroupSuite(newReplayConn(newFakeSecureConn("peer"), nil)))
 }
 
 func TestNegotiationErrorText(t *testing.T) {

@@ -373,14 +373,20 @@ def observe_connection(
     On QUIC, identity_authenticated is true only when py-libp2p's QUIC
     connection reports that certificate peer verification succeeded and a
     remote peer ID exists. None of these transports carries a PICR offer
-    in py-libp2p, so binding_verified is always false. group_capture is the
+    in py-libp2p, so no session here has a binding proof. group_capture is the
     fail-closed switch: when True, a connection with no recorded group is a
     reported unknown suite (level 0). The default False judges it
     unobservable. enforce_connection passes True only with
     require_group_capture and capture participation in this handshake.
     """
     require_bool("group_capture", group_capture)
-    return _report(_connection_facts(connection), guard, None, group_capture)
+    return _report(
+        _connection_facts(connection),
+        guard,
+        None,
+        group_capture,
+        _transport_name(connection),
+    )
 
 
 def _report(
@@ -388,17 +394,18 @@ def _report(
     guard: DowngradeGuard,
     now: Optional[int],
     group_capture: bool,
+    transport: str,
 ) -> Outcome[str]:
     peer_str, protocol_id, authenticated, group = facts
     if protocol_id is None:
         return guard.after_unobservable_handshake(
-            peer_str, authenticated, now=now
+            peer_str, authenticated, now=now, transport=transport
         )
     return guard.after_handshake(
         peer_str,
         protocol_id,
         authenticated,
-        False,
+        None,
         now=now,
         tls_group=group,
         group_capture=group_capture,
@@ -515,17 +522,13 @@ async def enforce_connection(
                             cached.protocol_id is None
                             or not cached.capture_at_handshake
                         ):
-                            logger.warning(
-                                "refusing QUIC session with %s: it cannot "
-                                "report its TLS group and "
-                                "require_group_capture is set",
-                                peer_str,
-                            )
                             corrected = guard._unobservable_refusal(
                                 cached.peer_id,
                                 cached.authenticated,
                                 now=cached.time,
                                 superseded=cached.outcome,
+                                protocol_id=cached.protocol_id
+                                or _transport_name(connection),
                             )
                             cached.replace_outcome(corrected, strict=True)
                             log_observation = True
@@ -534,7 +537,7 @@ async def enforce_connection(
                                 cached.peer_id,
                                 cached.protocol_id,
                                 cached.authenticated,
-                                False,
+                                None,
                                 now=cached.time,
                                 tls_group=cached.tls_group,
                                 group_capture=True,
@@ -551,18 +554,18 @@ async def enforce_connection(
                     if require_group_capture and (
                         protocol_id is None or not capture_at_handshake
                     ):
-                        logger.warning(
-                            "refusing QUIC session with %s: it cannot report "
-                            "its TLS group and require_group_capture is set",
-                            peer_str,
-                        )
                         fresh = guard._unobservable_refusal(
-                            peer_str, authenticated, now=sampled
+                            peer_str,
+                            authenticated,
+                            now=sampled,
+                            protocol_id=protocol_id
+                            or _transport_name(connection),
                         )
                     else:
                         if (
                             capture_at_handshake
                             and not require_group_capture
+                            and protocol_id is not None
                             and group is None
                         ):
                             logger.warning(
@@ -577,6 +580,7 @@ async def enforce_connection(
                             guard,
                             sampled,
                             capture_at_handshake and require_group_capture,
+                            _transport_name(connection),
                         )
                     log_observation = True
                     memo = _CachedObservation(
@@ -704,6 +708,32 @@ def check_repeat_install(network: Any, guard: DowngradeGuard) -> None:
 def _connection_type_name(connection: Any) -> str:
     cls = type(connection)
     return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _transport_name(connection: Any) -> str:
+    """The protocol field of a refusal line without a security protocol.
+
+    The name comes from the address of the connection, else from its type.
+    """
+    names: set[str] = set()
+    try:
+        for address in connection.get_transport_addresses():
+            names.update(protocol.name for protocol in address.protocols())
+    except Exception:
+        # A field of a log line must not fail a connection.
+        pass
+    for name in ("webrtc-direct", "webrtc", "webtransport", "quic-v1", "quic"):
+        if name in names:
+            return name
+    type_name = _connection_type_name(connection).lower()
+    for part, name in (
+        ("webtransport", "webtransport"),
+        ("webrtc", "webrtc"),
+        ("quic", "quic-v1"),
+    ):
+        if part in type_name:
+            return name
+    return "native"
 
 
 def _looks_like_unrecognised_quic(connection: Any) -> bool:

@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import fsModule, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import type { TestContext } from "node:test";
+
+import { GROUP, PinStore, defaultPinPolicy } from "../src/index.ts";
+import type { Pin } from "../src/index.ts";
+import {
+  PinSnapshotChangedError,
+  PinSnapshotCorruptError,
+  PinSnapshotEncodeError,
+  PinSnapshotNotFoundError,
+  PinSnapshotNotRegularFileError,
+  createPinFile,
+  loadPins,
+  savePinStore,
+  savePins,
+} from "../src/persist.ts";
+
+const CAPACITY = defaultPinPolicy().capacity;
+const PIN: Pin = { level: 3, binding: false, lastRefreshed: 7n, lastSuite: GROUP.X25519_MLKEM768 };
+
+function tempDir(t: TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "picr-js-pins-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** Records in the order of a snapshot. Keys of three kinds sort differently in UTF-16 and UTF-8. */
+function records(count: number): Array<[string, Pin]> {
+  const store = new PinStore(defaultPinPolicy());
+  for (let index = 0; index < count; index++) {
+    const kind = ["peer", "\u{1f407}", "\uffee"][index % 3];
+    assert.ok(store.restore(`${kind}-${index}`, {
+      level: index % 6,
+      binding: index % 6 === 0 || index % 2 === 0,
+      lastRefreshed: BigInt(index),
+      lastSuite: index % 4 === 0 ? null : index % 65536,
+    }));
+  }
+  return store.export();
+}
+
+function replaceMethod(t: TestContext, method: "writeFile" | "fsync", replacement: Function): void {
+  const mock = t.mock.method(fsModule, method, replacement as never);
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test("savePins writes the same bytes as savePinStore at every size", async (t) => {
+  const dir = tempDir(t);
+  for (const count of [0, 1, 2, 1023, 1024, 1025, 2048, 3000]) {
+    const pins = records(count);
+    const store = new PinStore(defaultPinPolicy());
+    for (const [peer, pin] of pins) assert.ok(store.restore(peer, pin));
+    savePinStore(path.join(dir, "store"), store);
+    const stamp = await savePins(path.join(dir, "pins"), pins);
+    const bytes = fs.readFileSync(path.join(dir, "pins"));
+    assert.deepEqual(bytes, fs.readFileSync(path.join(dir, "store")), `${count} records`);
+    assert.deepEqual(stamp, { size: bytes.length, checksum: bytes.readUInt32LE(bytes.length - 4) });
+    assert.deepEqual(loadPins(path.join(dir, "pins"), CAPACITY), { pins, stamp });
+  }
+  assert.equal(fs.statSync(path.join(dir, "pins")).mode & 0o777, process.platform === "win32" ? 0o666 : 0o600);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["pins", "store"]);
+});
+
+test("loadPins has the errors of loadPinStore and applies the capacity", async (t) => {
+  const file = path.join(tempDir(t), "pins");
+  assert.throws(() => loadPins(file, CAPACITY), PinSnapshotNotFoundError);
+  await savePins(file, records(3));
+  assert.throws(() => loadPins(file, 2), { reason: "count_over_capacity" });
+  assert.equal(loadPins(file, 3).pins.length, 3);
+  assert.throws(() => loadPins(file, -1), RangeError);
+  assert.throws(() => loadPins(file, "3" as unknown as number), TypeError);
+  fs.truncateSync(file, 30);
+  assert.throws(() => loadPins(file, CAPACITY), PinSnapshotCorruptError);
+  assert.throws(() => loadPins("pins-\ud800", CAPACITY), /well-formed Unicode/);
+});
+
+test("savePins refuses records that no snapshot can have, and keeps the old file", async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  await savePins(file, records(3));
+  const old = fs.readFileSync(file);
+  const cases: Array<[string, Array<[string, Pin]>]> = [
+    ["level_above_maximum", [["a", { ...PIN, level: 6 }]]],
+    ["no_evidence", [["a", { ...PIN, level: 0 }]]],
+    ["unsorted", [["b", PIN], ["a", PIN]]],
+    ["unsorted", [["a", PIN], ["a", PIN]]],
+    ["key_too_long", [["a".repeat(1025), PIN]]],
+  ];
+  // The order is also checked where one part of the encoding ends.
+  const many = records(1025);
+  cases.push(["unsorted", [...many.slice(0, 1024), many[0]!]]);
+  for (const [reason, pins] of cases) {
+    await assert.rejects(savePins(file, pins), (error) => {
+      assert.ok(error instanceof PinSnapshotEncodeError);
+      assert.equal(error.reason, reason);
+      return true;
+    });
+  }
+  await assert.rejects(savePins(file, [["a", { ...PIN, lastRefreshed: 7 as unknown as bigint }]]), TypeError);
+  await assert.rejects(savePins(file, [[7 as unknown as string, PIN]]), TypeError);
+  await assert.rejects(savePins(file, [["\ud800", PIN]]), /not valid UTF-8/);
+  assert.deepEqual(fs.readFileSync(file), old);
+  assert.deepEqual(fs.readdirSync(dir), ["pins"]);
+});
+
+test("savePins replaces only the version it is told to replace", async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  const stamp = await savePins(file, [["a", PIN]]);
+
+  // A copy with the same content is the same version.
+  fs.copyFileSync(file, `${file}.copy`);
+  fs.renameSync(`${file}.copy`, file);
+  const next = await savePins(file, [["b", PIN]], stamp);
+  assert.deepEqual(loadPins(file, CAPACITY).stamp, next);
+
+  // The old and the new file have the same length here.
+  assert.equal(next.size, stamp.size);
+  const other = fs.readFileSync(file);
+  await assert.rejects(savePins(file, [["c", PIN]], stamp), (error) => {
+    assert.ok(error instanceof PinSnapshotChangedError);
+    assert.equal(error.path, file);
+    return true;
+  });
+  await assert.rejects(savePins(file, [["c", PIN]], { ...next, size: next.size + 1 }), PinSnapshotChangedError);
+  assert.deepEqual(fs.readFileSync(file), other);
+  fs.writeFileSync(file, "");
+  await assert.rejects(savePins(file, [["c", PIN]], next), PinSnapshotChangedError);
+  assert.deepEqual(fs.readdirSync(dir), ["pins"]);
+
+  fs.rmSync(file);
+  await savePins(file, [["c", PIN]], next);
+  assert.deepEqual(loadPins(file, CAPACITY).pins, [["c", PIN]]);
+
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  await assert.rejects(savePins(file, [["d", PIN]], next), PinSnapshotNotRegularFileError);
+});
+
+test("savePins notices a file that changes while it writes", async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  const stamp = await savePins(file, [["a", PIN]]);
+  await savePins(path.join(dir, "other"), [["b", PIN]]);
+  const other = fs.readFileSync(path.join(dir, "other"));
+  const { fsync } = fs;
+  replaceMethod(t, "fsync", (handle: number, done: (error: Error | null) => void) => {
+    // Another program is faster.
+    if (fs.existsSync(path.join(dir, "other"))) fs.renameSync(path.join(dir, "other"), file);
+    fsync(handle, done);
+  });
+  await assert.rejects(savePins(file, [["c", PIN]], stamp), PinSnapshotChangedError);
+  assert.deepEqual(fs.readFileSync(file), other);
+  assert.deepEqual(fs.readdirSync(dir), ["pins"]);
+});
+
+test("records that change during savePins cannot damage the file", async (t) => {
+  const file = path.join(tempDir(t), "pins");
+  const pins = records(5000);
+  const saving = savePins(file, pins);
+  for (let round = 0; round < 3; round++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    for (const [, pin] of pins) {
+      pin.level = 5;
+      pin.lastSuite = pin.lastSuite === null ? 1 : null;
+    }
+    pins.length -= 1;
+  }
+  await saving;
+  assert.equal(loadPins(file, CAPACITY).pins.length, 5000);
+});
+
+test("other work runs while savePins encodes", async (t) => {
+  const file = path.join(tempDir(t), "pins");
+  const pins = records(20 * 1024);
+  const { writeFile } = fs;
+  let turns = 0;
+  let turnsBeforeWrite = 0;
+  replaceMethod(t, "writeFile", (...args: Parameters<typeof writeFile>) => {
+    turnsBeforeWrite = turns;
+    writeFile(...args);
+  });
+  let saving = true;
+  const count = () => {
+    turns += 1;
+    if (saving) setImmediate(count);
+  };
+  setImmediate(count);
+  try {
+    await savePins(file, pins);
+  } finally {
+    saving = false;
+  }
+  assert.ok(turnsBeforeWrite >= 20, `${turnsBeforeWrite} turns of the event loop`);
+});
+
+for (const [method, code] of [["writeFile", "ENOSPC"], ["fsync", "EIO"]] as const) {
+  test(`${code} during ${method} keeps the old file and leaves nothing behind`, async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "pins");
+    const stamp = await savePins(file, [["a", PIN]]);
+    const failure = Object.assign(new Error(code), { code });
+    replaceMethod(t, method, (...args: unknown[]) => (args.at(-1) as (error: Error) => void)(failure));
+    await assert.rejects(savePins(file, [["b", PIN]], stamp), (error) => error === failure);
+    await assert.rejects(createPinFile(path.join(dir, "new")), (error) => error === failure);
+    assert.deepEqual(loadPins(file, CAPACITY).pins, [["a", PIN]]);
+    assert.deepEqual(fs.readdirSync(dir), ["pins"]);
+  });
+}
+
+test("createPinFile makes an empty snapshot and replaces nothing", async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  await createPinFile(file);
+  assert.deepEqual(loadPins(file, 1).pins, []);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
+  await savePins(file, [["a", PIN]]);
+  await assert.rejects(createPinFile(file), { code: "EEXIST" });
+  assert.deepEqual(loadPins(file, 1).pins, [["a", PIN]]);
+  await assert.rejects(createPinFile(path.join(dir, "pins-\ud800")), /well-formed Unicode/);
+  assert.deepEqual(fs.readdirSync(dir), ["pins"]);
+
+  // Of two calls at the same time exactly one works.
+  const results = await Promise.allSettled([1, 2].map(() => createPinFile(path.join(dir, "race"))));
+  assert.deepEqual(results.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
+  assert.deepEqual(loadPins(path.join(dir, "race"), 1).pins, []);
+});

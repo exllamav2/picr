@@ -5,7 +5,7 @@
 #
 # Writes picr-js-<version>.tgz and picr-libp2p-js-<version>.tgz to OUT_DIR
 # (default: dist/npm), then installs both in an empty project, runs a
-# refusal through them and type-checks a strict consumer.
+# refusal and a pin file through them and type-checks a strict consumer.
 #
 # The source packages export .ts files. Node does not strip types from
 # files under node_modules, so those files cannot be published as they are.
@@ -108,6 +108,7 @@ import { strict as assert } from "node:assert";
 import { GROUP, PinStore, Session, Verdict, defaultPinPolicy, standardRegistry } from "picr-js";
 import { loadPinStore, savePinStore } from "picr-js/persist";
 import { Guard } from "picr-libp2p-js";
+import { createPinFile, openGuard } from "picr-libp2p-js/persist";
 
 const registry = standardRegistry();
 const store = new PinStore(defaultPinPolicy());
@@ -116,6 +117,14 @@ savePinStore("pins.bin", store);
 const loaded = loadPinStore("pins.bin", defaultPinPolicy());
 assert.equal(loaded.observe("peer", Session.unbound(102n, GROUP.X25519), registry).verdict, Verdict.Refuse);
 assert.equal(new Guard(defaultPinPolicy()).stats().refused, 0);
+
+const peer = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV";
+await createPinFile("guard.pins");
+const guard = await openGuard("guard.pins", defaultPinPolicy());
+const lastRefreshed = BigInt(Math.floor(Date.now() / 1000));
+assert.equal(guard.restorePin(peer, { level: 3, binding: false, lastRefreshed, lastSuite: null }), true);
+await guard.close();
+assert.equal((await openGuard("guard.pins", defaultPinPolicy())).requiredPqLevel(peer), 3);
 console.log("installed packages refuse a downgrade after a restart");
 TS
 # @libp2p/interface declarations use DOM types.
