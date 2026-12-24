@@ -204,8 +204,10 @@ connection fails.
 
 ### 6.4 Time
 
-The exchange needs a deadline, because a peer can stop sending at any
-point. It SHOULD use the one that the security handshake has.
+The exchange MUST end after a limited time. A peer can stop sending at any
+point, and it can send any number of proposals of other versions. The
+exchange SHOULD use the deadline that the security handshake has. A guard
+without one sets its own or tells the host to set one.
 
 ## 7. Relation to the pin store
 

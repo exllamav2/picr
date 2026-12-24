@@ -403,9 +403,12 @@ or alias mapping.
 - Suite ids are strings of the form `"0x"` followed by exactly 4
   lowercase hex digits, for example `"0x11ec"`.
 - Byte strings (`hex` fields) are lowercase hex with no `0x` prefix.
-- Times, lengths and counts are unsigned 64-bit values. Some files write
-  them as decimal strings for that reason. A value of 2^63 or more must not
-  turn negative in a language without unsigned 64-bit integers.
+- Times, and the lengths and counts of the snapshot format, are unsigned
+  64-bit values. A value of 2^63 or more must not turn negative in a
+  language without that type. `pin_snapshot.json` writes them as decimal
+  strings. `pin.json` has plain JSON numbers of 2^53 and more. A reader
+  that turns numbers into doubles, such as `JSON.parse`, rounds them
+  without an error.
 - Errors use `{"kind": "<VariantName>"}` plus the variant's payload
   field when it has one: `version`, `level`, `count`, or `suite` for
   `OfferError`; `expected` and `actual` for `Mismatch`; and a nested
