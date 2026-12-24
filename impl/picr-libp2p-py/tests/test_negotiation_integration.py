@@ -13,7 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 import picr
 from picr_libp2p import (
     DowngradeGuard,
@@ -299,8 +301,26 @@ class NegotiationIntegrationTest(unittest.TestCase):
     async def test_both_peers_refuse_an_attack(self) -> None:
         dialer, listener = checked(), checked()
         async with running(dialer, listener):
-            async with steered(listener, TLS, NOISE) as address:
-                failure = await self.assert_fails(dialer, listener, address)
+            with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
+                async with steered(listener, TLS, NOISE) as address:
+                    failure = await self.assert_fails(
+                        dialer, listener, address
+                    )
+            # Each side writes one line.
+            self.assertEqual(len(logs.records), 2)
+            for record in logs.records:
+                line = record.getMessage()
+                self.assertTrue(
+                    line.startswith("picr: refused negotiation check peer="),
+                    line,
+                )
+                self.assertIn(" protocol=/noise ", line)
+                self.assertIn("but the connection was secured with", line)
+                self.assertIn(
+                    'advice="a reset does not help against a refused '
+                    'negotiation check"',
+                    line,
+                )
             # This is where an application finds the refusal.
             [attempt] = failure.__cause__.errors
             self.assertIs(attempt.__cause__, dialer.errors[0])

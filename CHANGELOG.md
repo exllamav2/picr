@@ -19,6 +19,11 @@
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- Python has `load_pins` and `save_pins` for hosts that have pin records but
+  no store. The stamp that `load_pins` returns lets `save_pins` refuse to
+  overwrite a file that another program has written
+  (`PinSnapshotChangedError`). `PinStore.pins()` copies all records fast
+  enough to do it under a lock.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count
@@ -145,6 +150,23 @@
   before the capture was installed is refused and counted as refused.
   The host clock no longer runs while the QUIC hook holds its lock.
 - Shrinking the Rust audit queue drops and counts the oldest events.
+- The Python and JavaScript guards store pins under the base58 form of a
+  peer ID. They convert a CID and reject other text. Before, a static pin
+  written as a CID never applied. The shared vector is
+  `tests/vectors/peer_ids.json`. The JavaScript guard now needs
+  `@libp2p/peer-id` at run time.
+- The Python and JavaScript guards count the sessions whose new peer got no
+  pin because the store was full (`store_full`, `storeFull`).
+- The Python guard can keep its learned pins in a file. `create_pin_file`
+  makes it once, `DowngradeGuard.open` loads it at every start and saves
+  every change by itself, and `flush`, `close` and `pin_file_status` do what
+  they say. The rules are in `docs/design/pin-files.md`.
+- The Python and JavaScript guards log a warning for each refused session
+  and negotiation check, with the peer, the protocol, the reason and what to
+  do, at most once per peer in 10 minutes and for at most 100 peers in that
+  time. A peer below its static pin always gets its line.
+  `GuardOptions.logger` of the JavaScript guard takes another target than
+  the console.
 
 ### Experimental BP-T Noise
 
@@ -197,6 +219,8 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- A test of the Python or JavaScript libp2p guard that hangs ends the run
+  after 60 seconds, and so does a run that does not exit.
 - CI now type-checks `picr-js`, lints and type-checks both Python
   packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
   seconds on each pull request plus a longer weekly run, and repeats the

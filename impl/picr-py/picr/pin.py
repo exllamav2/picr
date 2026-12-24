@@ -732,6 +732,12 @@ class PinStore(Generic[K]):
         """All records, for persistence."""
         return ((peer, replace(pin)) for peer, pin in self._pins.items())
 
+    def pins(self) -> Dict[K, Pin]:
+        """All records as a new dict, for a host that holds a lock only
+        while it copies them. It is much faster than iter() because the Pin
+        values are shared with the store, so treat them as immutable."""
+        return self._pins.copy()
+
     def restore(self, peer: K, pin: Pin) -> bool:
         """Load a persisted record. Refuses a record observe() could
         never have produced (level above the maximum, neither level nor

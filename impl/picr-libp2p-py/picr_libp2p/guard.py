@@ -18,11 +18,12 @@ py-libp2p specific wrapper lives in picr_libp2p.adapter.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Callable, Dict, Literal, Mapping, Optional, Tuple
+from typing import Callable, Dict, Literal, Mapping, Optional, Tuple, Union
 
 import picr
 from picr._validation import require_bool, require_u64
@@ -39,6 +40,16 @@ from picr import (
     SuiteRegistry,
     group,
     verify_as,
+)
+
+from .negotiation import NegotiationError
+from .peer_id import canonical_peer_id
+from .pinfile import PinFile, PinFileStatus
+from .refusal import (
+    REFUSED_NEGOTIATION,
+    RefusalLog,
+    describe_refusal,
+    negotiation_advice,
 )
 
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
@@ -68,11 +79,25 @@ DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
         "/webtransport": None,
     }
 )
+# The entries for transports that secure themselves. The line about a refusal
+# names the transport, without the slash.
+_TRANSPORT_KEYS = frozenset({"/quic-v1", "/quic", "/webtransport"})
 
 
-def _require_peer_id(peer_id: object) -> None:
+def _session_peer_id(peer_id: object, authenticated: bool) -> str:
+    """The store key for one session.
+
+    A session that proved no identity changes no record, so its peer may
+    be any text, such as the "unknown" of a connection without one.
+    """
     if not isinstance(peer_id, str):
         raise TypeError(f"peer_id must be a str, got {type(peer_id).__name__}")
+    try:
+        return canonical_peer_id(peer_id)
+    except ValueError:
+        if authenticated:
+            raise
+        return peer_id
 
 
 @dataclass(frozen=True)
@@ -102,8 +127,9 @@ class GuardStats:
     events, so one session can increase several fields. transport_unobserved
     counts authenticated sessions whose transport could not report a suite,
     whether they were accepted or refused; such a session never touches the
-    learned record. Stats are not audit events and are never dropped;
-    counting never changes a verdict.
+    learned record. store_full counts sessions whose new peer got no pin
+    because the store was full. Stats are not audit events and are never
+    dropped; counting never changes a verdict.
 
     The negotiation fields count the results of the experimental
     negotiation check of spec/bp-c-libp2p.md. A refused connection never
@@ -120,6 +146,7 @@ class GuardStats:
     post_expiry_below_prior: int = 0
     post_expiry_binding_lost: int = 0
     transport_unobserved: int = 0
+    store_full: int = 0
     negotiation_verified: int = 0
     negotiation_absent: int = 0
     negotiation_refused: int = 0
@@ -151,9 +178,21 @@ class DowngradeGuard:
     data, and close the connection when the returned outcome's verdict
     is picr.Verdict.Refuse.
 
+    Every method that takes a peer ID accepts the forms that
+    canonical_peer_id() accepts and keys the store by the base58 form.
+    Other text raises ValueError.
+
+    A refused session writes a warning to the picr_libp2p.refusal logger,
+    at most one per peer in 10 minutes.
+
+    open() makes a guard that keeps its learned pins in a file, so that
+    they survive a restart. A guard made with the constructor keeps them in
+    memory only.
+
     The methods of this class can be called from several threads. The
     store attribute is the unsynchronized picr PinStore: do not use it
-    directly while other threads use the guard.
+    directly while other threads use the guard. A change made on it is not
+    saved to a pin file by itself.
     """
 
     def __init__(
@@ -192,6 +231,93 @@ class DowngradeGuard:
         self._lock = threading.Lock()
         self._stats = GuardStats()
         self._last_applied_time = 0
+        self._refusals = RefusalLog()
+        # Set by open().
+        self._file: Optional[PinFile] = None
+
+    @classmethod
+    def open(
+        cls,
+        path: Union[str, os.PathLike[str]],
+        *,
+        policy: Optional[PinPolicy] = None,
+        registry: Optional[SuiteRegistry] = None,
+        protocol_suites: Optional[Mapping[str, Optional[SuiteId]]] = None,
+        clock: Optional[Callable[[], int]] = None,
+    ) -> DowngradeGuard:
+        """A guard with the learned pins of the pin file at path. It saves
+        every change of its pins to the same file: a new or stronger pin and
+        a reset within about a second, a pin that only got newer within an
+        hour. Call this before the node listens or dials, and close() after
+        it has stopped. The other arguments are those of the constructor.
+
+        A missing file raises FileNotFoundError. Create the file once with
+        create_pin_file(), in the step that creates the identity key of the
+        node. A damaged file raises a picr.PinSnapshotError. Do not go on
+        with a guard from the constructor after an error: every peer would
+        then be a first contact.
+
+        Only one guard may use a file at a time, see flush().
+        """
+        guard = cls(
+            policy=policy,
+            registry=registry,
+            protocol_suites=protocol_suites,
+            clock=clock,
+        )
+        guard._file = PinFile.load(guard, path)
+        return guard
+
+    def flush(self) -> None:
+        """Save every change to the pin file now. Without a pin file this
+        does nothing.
+
+        It raises when the write fails, and the guard then tries again by
+        itself. picr.PinSnapshotChangedError means that something else has
+        changed the file. The guard leaves the file alone and ends its
+        automatic saves, because one of the two states would be lost, and
+        flush() and close() keep raising. Restart the node to go on with the
+        changed file.
+        """
+        if self._file is not None:
+            self._file.save(automatic=False)
+
+    def close(self) -> None:
+        """Save every change and end the automatic saves. It raises like
+        flush(). The guard still judges sessions after this, but keeps what
+        it learns in memory. Without a pin file this does nothing."""
+        if self._file is not None:
+            self._file.close()
+
+    def pin_file_status(self) -> PinFileStatus:
+        """The pins in memory and the state of the pin file. It works
+        without a pin file too. It looks at every pin, so do not call it for
+        every session."""
+        sampled = self._clock()
+        with self._lock:
+            now = self._apply_time("now", sampled)
+            policy = self.store.policy()
+            pins = self.store.pins()
+            status = PinFileStatus(
+                path="",
+                pins=len(pins),
+                capacity=policy.capacity,
+                expired=0,
+                future=0,
+                unsaved=False,
+                last_saved=None,
+                failed_saves=0,
+                last_error=None,
+            )
+            if self._file is not None:
+                status = self._file.status_locked(status)
+        expired = future = 0
+        for pin in pins.values():
+            if pin.last_refreshed > now:
+                future += 1
+            elif now - pin.last_refreshed >= policy.max_age:
+                expired += 1
+        return replace(status, expired=expired, future=future)
 
     def suite_for(
         self, protocol_id: str, tls_group: Optional[int] = None
@@ -214,7 +340,7 @@ class DowngradeGuard:
         self, peer_id: str, now: Optional[int] = None
     ) -> DialAdvice:
         """Query the store before dialling (spec section 7.4)."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -346,8 +472,8 @@ class DowngradeGuard:
         *,
         superseded: Optional[Outcome[str]] = None,
     ) -> Outcome[str]:
-        _require_peer_id(peer_id)
         require_bool("authenticated", authenticated)
+        peer_id = _session_peer_id(peer_id, authenticated)
         require_bool("binding_verified", binding_verified)
         require_bool("group_capture", group_capture)
         require_bool("group_reported", group_reported)
@@ -371,6 +497,8 @@ class DowngradeGuard:
             if protocol_id is not None and not unobservable
             else None
         )
+        file = self._file
+        timer = None
         with self._lock:
             t = self._apply_time("time", sampled)
             session = Session(
@@ -382,10 +510,16 @@ class DowngradeGuard:
                 binding_verified=binding_verified and not unobservable,
                 unobservable=unobservable,
             )
+            before = None if file is None else self.store.pin(peer_id, t)
             outcome = self.store.observe(peer_id, session, self.registry)
+            if file is not None:
+                timer = file.note_session_locked(peer_id, before, outcome, t)
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
+        if file is not None:
+            file.start(timer)
+        self._log_refusal(peer_id, protocol_id or "native", outcome, superseded)
         return outcome
 
     def after_unobservable_handshake(
@@ -393,6 +527,8 @@ class DowngradeGuard:
         peer_id: str,
         authenticated: bool,
         now: Optional[int] = None,
+        *,
+        transport: Optional[str] = None,
     ) -> Outcome[str]:
         """Report one handshake of a transport that cannot name its suite.
 
@@ -401,12 +537,15 @@ class DowngradeGuard:
         section 7.2 rule 8): the global floor, the static pin of the peer
         and on_unknown_suite apply to it, while the learned record is
         neither read nor written. A transport that reports a suite for some
-        sessions belongs to after_handshake().
+        sessions belongs to after_handshake(). transport is its name in the
+        log line of a refusal.
 
         The caller must process the events and close the connection on
         Verdict.Refuse.
         """
-        return self._observe_unobservable(peer_id, authenticated, now)
+        return self._observe_unobservable(
+            peer_id, authenticated, now, protocol_id=transport
+        )
 
     def _unobservable_refusal(
         self,
@@ -415,6 +554,7 @@ class DowngradeGuard:
         now: Optional[int] = None,
         *,
         superseded: Optional[Outcome[str]] = None,
+        protocol_id: Optional[str] = None,
     ) -> Outcome[str]:
         """Count one unobservable session as a host-enforced refusal.
 
@@ -423,7 +563,13 @@ class DowngradeGuard:
         learned-pin finding.
         """
         return self._observe_unobservable(
-            peer_id, authenticated, now, refuse=True, superseded=superseded
+            peer_id,
+            authenticated,
+            now,
+            refused_because="require_group_capture is set and the connection "
+            "cannot report its TLS group",
+            superseded=superseded,
+            protocol_id=protocol_id,
         )
 
     def _observe_unobservable(
@@ -432,11 +578,12 @@ class DowngradeGuard:
         authenticated: bool,
         now: Optional[int],
         *,
-        refuse: bool = False,
+        refused_because: Optional[str] = None,
         superseded: Optional[Outcome[str]] = None,
+        protocol_id: Optional[str] = None,
     ) -> Outcome[str]:
-        _require_peer_id(peer_id)
         require_bool("authenticated", authenticated)
+        peer_id = _session_peer_id(peer_id, authenticated)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("time", sampled)
@@ -448,12 +595,36 @@ class DowngradeGuard:
                 unobservable=True,
             )
             outcome = self.store.observe(peer_id, session, self.registry)
-            if refuse:
+            if refused_because is not None:
                 outcome.verdict = picr.Verdict.Refuse
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
+        self._log_refusal(
+            peer_id, protocol_id or "native", outcome, superseded, refused_because
+        )
         return outcome
+
+    def _log_refusal(
+        self,
+        peer_id: str,
+        protocol: str,
+        outcome: Outcome[str],
+        superseded: Optional[Outcome[str]],
+        host_reason: Optional[str] = None,
+    ) -> None:
+        """Write the line for a session that this observation newly refused.
+
+        Call it without the lock, so that a slow log holds up no handshake.
+        """
+        if outcome.verdict is not picr.Verdict.Refuse:
+            return
+        if superseded is not None and superseded.verdict is picr.Verdict.Refuse:
+            return
+        reason, advice = describe_refusal(outcome, host_reason)
+        if protocol in _TRANSPORT_KEYS:
+            protocol = protocol[1:]
+        self._refusals.write(peer_id, protocol, reason, advice)
 
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""
@@ -484,6 +655,8 @@ class DowngradeGuard:
                 increments["transport_unobserved"] = (
                     increments.get("transport_unobserved", 0) + 1
                 )
+            elif isinstance(event.kind, picr.StoreFull):
+                increments["store_full"] = increments.get("store_full", 0) + 1
         return increments
 
     def _apply_stats_increments(
@@ -510,9 +683,20 @@ class DowngradeGuard:
     def _subtract_stats(self, outcome: Outcome[str]) -> None:
         self._apply_stats_increments(self._stats_increments(outcome), -1)
 
+    def _refused_negotiation(self, error: NegotiationError) -> None:
+        """Count and log one refusal of the negotiation check."""
+        self._count_negotiation("refused")
+        self._refusals.write(
+            error.peer_id,
+            error.ran,
+            error.reason,
+            negotiation_advice(error.kind),
+            REFUSED_NEGOTIATION,
+        )
+
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:
         """The live pin for this peer, if any."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("now", sampled)
@@ -521,7 +705,7 @@ class DowngradeGuard:
     def set_static_pin(self, peer_id: str, level: int) -> None:
         """Operator configuration: this peer must always run at least
         `level`. A violation always refuses."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
         with self._lock:
             self.store.set_static_pin(peer_id, level)
 
@@ -531,12 +715,21 @@ class DowngradeGuard:
         """Operator action: forget everything learned about this peer.
         Static pins are configuration and are left alone. Returns the
         Reset audit event, or None when there was no record; the host
-        should persist it like the events in an observe outcome."""
-        _require_peer_id(peer_id)
+        should persist it like the events in an observe outcome. The next
+        refusal of this peer is logged again."""
+        peer_id = canonical_peer_id(peer_id)
+        self._refusals.forget(peer_id)
         sampled = self._clock() if now is None else now
+        file = self._file
+        timer = None
         with self._lock:
             t = self._apply_time("now", sampled)
-            return self.store.reset(peer_id, t)
+            event = self.store.reset(peer_id, t)
+            if file is not None and event is not None:
+                timer = file.note_locked(urgent=True)
+        if file is not None:
+            file.start(timer)
+        return event
 
     def export_pins(self) -> Tuple[Tuple[str, Pin], ...]:
         """All pin records, for persistence across restarts."""
@@ -545,6 +738,13 @@ class DowngradeGuard:
 
     def restore_pin(self, peer_id: str, pin: Pin) -> bool:
         """Load a persisted pin (spec section 7.5)."""
-        _require_peer_id(peer_id)
+        peer_id = canonical_peer_id(peer_id)
+        file = self._file
+        timer = None
         with self._lock:
-            return self.store.restore(peer_id, pin)
+            restored = self.store.restore(peer_id, pin)
+            if file is not None and restored:
+                timer = file.note_locked(urgent=True)
+        if file is not None:
+            file.start(timer)
+        return restored
