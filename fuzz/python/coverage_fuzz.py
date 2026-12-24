@@ -35,10 +35,15 @@ from picr.pin import PinPolicy, PinStore
 from picr.suite import MAX_PQ_LEVEL
 
 # picr_libp2p.negotiation is stdlib only, so it loads without picr_libp2p's
-# package init and its libp2p dependency.
+# package init and its libp2p dependency. A stub parent package gives its
+# relative imports (._errors) the directory they resolve against.
+_pkg_dir = ROOT / "impl" / "picr-libp2p-py" / "picr_libp2p"
+_pkg = types.ModuleType("picr_libp2p")
+_pkg.__path__ = [str(_pkg_dir)]
+sys.modules["picr_libp2p"] = _pkg
 _negotiation_spec = importlib.util.spec_from_file_location(
-    "picr_libp2p_negotiation",
-    ROOT / "impl" / "picr-libp2p-py" / "picr_libp2p" / "negotiation.py",
+    "picr_libp2p.negotiation",
+    _pkg_dir / "negotiation.py",
 )
 negotiation_module = importlib.util.module_from_spec(_negotiation_spec)
 # dataclasses resolves string annotations through sys.modules[cls.__module__].
