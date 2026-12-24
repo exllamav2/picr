@@ -127,6 +127,14 @@
     {
       "text": "W1mZUZ6Yqb1Xn3hdZrH5npfsjA76sDYk77ntkcPczs7Q7X",
       "why": "sha3-256 multihash, not sha2-256"
+    },
+    {
+      "text": "z5AanNVJCxnQr2rKNDmE3Lnx1yjtA7gengh5gojirsCqtsQBkvHqiP5",
+      "why": "CID in base58btc, not in base32 or base36"
+    },
+    {
+      "text": "x51qzi5uqu5djw1yzulg9nl58gu5vh2abn5o9e1zwsbkdu9y5u93xkfyk9ku90",
+      "why": "CID in base36 with the prefix of no encoding"
     }
   ]
 }
