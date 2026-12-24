@@ -481,6 +481,7 @@ Research note 015 read js-libp2p `main` at commit
 | `libp2p` | 3.5.6 |
 | `@libp2p/interface` | 3.5.0 |
 | `@libp2p/noise` | 17.0.13 |
+| `@libp2p/peer-id` | 6.0.20 |
 | `@libp2p/tls` | 3.1.18 |
 | `@libp2p/utils` | 7.4.7 |
 | `@libp2p/tcp` | 11.0.36 |
@@ -490,12 +491,12 @@ Research note 015 read js-libp2p `main` at commit
 | `typescript` | 7.1.2 |
 | `picr-js` | local `../picr-js`, version 0.2.0-alpha |
 
-In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/tls`,
-`@libp2p/utils` and `picr-js` are runtime dependencies. `libp2p`, `@libp2p/tcp`,
-`@libp2p/yamux`, `@libp2p/crypto` and `@multiformats/multiaddr` support
-the integration tests. The development dependency `typescript` runs the
-CI type check.
+In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/peer-id`,
+`@libp2p/tls`, `@libp2p/utils` and `picr-js` are runtime dependencies.
+`libp2p`, `@libp2p/tcp`, `@libp2p/yamux`, `@libp2p/crypto` and
+`@multiformats/multiaddr` support the integration tests. The development
+dependency `typescript` runs the CI type check.
 
 Important exact versions in the committed `package-lock.json` include
-`@libp2p/multistream-select` 7.0.34, `@libp2p/peer-id` 6.0.19, `multiformats` 14.0.8, and `uint8arrays`
+`@libp2p/multistream-select` 7.0.34, `multiformats` 14.0.8, and `uint8arrays`
 6.1.1. The lockfile is the authoritative record for the complete tree.

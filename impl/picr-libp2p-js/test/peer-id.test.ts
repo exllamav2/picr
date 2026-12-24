@@ -60,6 +60,11 @@ test("other text is not a peer ID", () => {
   }
 });
 
+test("the identity multihash of a URL is no peer ID", () => {
+  // The library reads this one as https://example.com and writes it as a CID.
+  assert.throws(() => canonicalPeerId("1Ggae2Kv633oqNs8iWjoCWHQ21cg"), RangeError);
+});
+
 test("a static pin written as a CID holds", () => {
   for (const { peerId, cids } of vectors.peers) {
     for (const cid of cids) {

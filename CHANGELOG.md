@@ -100,7 +100,8 @@
 - The Python and JavaScript guards store pins under the base58 form of a
   peer ID. They convert a CID and reject other text. Before, a static pin
   written as a CID never applied. The shared vector is
-  `tests/vectors/peer_ids.json`.
+  `tests/vectors/peer_ids.json`. The JavaScript guard now needs
+  `@libp2p/peer-id` at run time.
 - The Python and JavaScript guards count the sessions whose new peer got no
   pin because the store was full (`store_full`, `storeFull`).
 - The Python and JavaScript guards log a warning for each refused session
