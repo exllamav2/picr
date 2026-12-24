@@ -249,7 +249,10 @@ do not wrap a combined transport containing TCP, or TCP sessions would be
 observed once by the security wrapper and again as unobservable transport
 sessions. For another authenticated self-securing transport, use
 `self_securing_transport(transport, handle, protocol_id)`; it applies the
-same unobservable observation and refusal point.
+same unobservable observation and refusal point. It fits the WebRTC
+transport of rust-libp2p, with the protocol id `/webrtc-direct`. That was
+checked by hand with `libp2p-webrtc` 0.10.0-alpha on 24 December 2026; no
+test here covers it.
 
 libp2p-quic 0.14 does not expose the inner quinn connection after
 authentication. quinn 0.11's handshake-data type can carry the negotiated
@@ -358,7 +361,8 @@ unobservable observation alone: with a floor or static pin it refuses
 all QUIC sessions, even honest hybrid ones. With libp2p 0.57.1 the
 stronger choices are to disable QUIC or use a rust-libp2p release containing
 `Config::require_post_quantum`, which restricts the QUIC handshake itself
-(note 012). rust-libp2p WebRTC remains unguarded by this crate.
+(note 012). rust-libp2p WebRTC is unguarded unless the host wraps it with
+`self_securing_transport`, and then it has the same limit.
 
 ### Other limits
 
