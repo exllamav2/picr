@@ -216,7 +216,8 @@ protection of production traffic.
   3.5.6 and py-libp2p 0.8.3. They are tested with real connections on loopback
   and against each other. [Tested libp2p
   versions](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the other
-  versions that the tests passed with.
+  versions that the tests passed with. Kubo, Helia and two example programs of
+  libp2p were [tried with a guard](docs/ADOPTION.md#tried-with-real-programs).
 - **What a guard can see.** Some transports do not report their key exchange,
   for example WebRTC, QUIC in rust-libp2p and inbound TLS on Node.js. Floors
   and static pins apply there, learned pins do not. The [threat
@@ -269,8 +270,7 @@ protection of production traffic.
 | `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.11, a C compiler and loopback TCP |
 
 CI runs every test on Linux, and the tests of each package on macOS and Windows
-too. The Windows tests have passed under Wine 11, but no real Windows has run
-them yet.
+too.
 
 ## Verifying a release
 
