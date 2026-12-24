@@ -61,7 +61,7 @@ test("every test file has the limit", () => {
   const files = readdirSync(directory).filter((name) => name.endsWith(".test.ts"));
   assert.ok(files.length > 8);
   for (const name of files) {
-    const lines = readFileSync(new URL(name, directory), "utf8").split("\n");
+    const lines = readFileSync(new URL(name, directory), "utf8").split(/\r?\n/);
     assert.ok(lines.includes('import "../test-support/time-limit.ts";'), name);
   }
 });

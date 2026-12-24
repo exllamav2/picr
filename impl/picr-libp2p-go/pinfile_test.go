@@ -711,28 +711,52 @@ func TestPinFilePauses(t *testing.T) {
 	}
 }
 
-func TestPinFileRetriesAFailedSave(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs directory permissions that hold")
+// failSaves makes every save to path fail until the returned function runs. On
+// Unix the directory is read-only, on Windows another program has the file open.
+func failSaves(t *testing.T, path string) (repair func()) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		return func() { _ = file.Close() }
 	}
-	path := newPinFile(t)
-	log := new(testLog)
-	guard := openTestGuard(t, path, WithLogger(log.logger()))
-	saveWithoutDelay(guard)
+	if os.Geteuid() == 0 {
+		t.Skip("root can write in a read-only directory")
+	}
 	dir := filepath.Dir(path)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	repair = func() { _ = os.Chmod(dir, 0o700) }
+	t.Cleanup(repair)
+	return repair
+}
+
+// denied also takes every error of Windows, where it depends on how the other
+// program has opened the file.
+func denied(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || runtime.GOOS == "windows" && err != nil
+}
+
+func TestPinFileRetriesAFailedSave(t *testing.T) {
+	path := newPinFile(t)
+	log := new(testLog)
+	guard := openTestGuard(t, path, WithLogger(log.logger()))
+	saveWithoutDelay(guard)
+	repair := failSaves(t, path)
 	before := readTestFile(t, path)
 	peerID := randomPeerID(t)
 	observeForTest(guard, peerID, hybridNoiseProtocol)
 	waitUntil(t, 5*time.Second, "three failed saves", func() bool { return guard.PinFileStatus().FailedSaves >= 3 })
-	if err := guard.Flush(); !errors.Is(err, fs.ErrPermission) {
+	if err := guard.Flush(); !denied(err) {
 		t.Fatalf("flush: %v, want fs.ErrPermission", err)
 	}
 	status := guard.PinFileStatus()
-	if !status.Unsaved || !errors.Is(status.LastError, fs.ErrPermission) || !status.LastSaved.IsZero() {
+	var cause syscall.Errno
+	if !status.Unsaved || !denied(status.LastError) || !errors.As(status.LastError, &cause) || !status.LastSaved.IsZero() {
 		t.Fatalf("while saving fails: %+v", status)
 	}
 	if !bytes.Equal(readTestFile(t, path), before) {
@@ -740,9 +764,7 @@ func TestPinFileRetriesAFailedSave(t *testing.T) {
 	}
 	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictRefuse)
 
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	repair()
 	waitUntil(t, 5*time.Second, "a save after the repair", func() bool { return !guard.PinFileStatus().Unsaved })
 	requirePinsInFile(t, path, peerID)
 	requireNoTempFiles(t, path)
@@ -751,7 +773,7 @@ func TestPinFileRetriesAFailedSave(t *testing.T) {
 	}
 	waitUntil(t, 5*time.Second, "both lines", func() bool { return len(log.find("picr: saving the pins works again")) == 1 })
 	failures := log.find("picr: saving the pins failed")
-	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != path || !strings.Contains(fmt.Sprint(failures[0]["error"]), "permission denied") {
+	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != path || !strings.Contains(fmt.Sprint(failures[0]["error"]), cause.Error()) {
 		t.Fatalf("lines about the failures: %v, want one", failures)
 	}
 }

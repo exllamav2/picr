@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -218,14 +219,16 @@ func stripOneConnection(dialer net.Conn, upstream string) {
 			return
 		}
 	}
-	done := make(chan struct{}, 2)
+	// Each direction ends by itself. If the first one closed both connections,
+	// the last message of the other direction could get lost.
+	var both sync.WaitGroup
 	forward := func(to, from net.Conn) {
 		_, _ = io.Copy(to, from)
-		done <- struct{}{}
+		_ = to.(*net.TCPConn).CloseWrite()
 	}
-	go forward(dialer, listener)
-	go forward(listener, dialer)
-	<-done
+	both.Go(func() { forward(dialer, listener) })
+	both.Go(func() { forward(listener, dialer) })
+	both.Wait()
 }
 
 func connectInfo(dialer host.Host, info peer.AddrInfo) error {

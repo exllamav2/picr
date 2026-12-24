@@ -684,20 +684,44 @@ mod tests {
         );
     }
 
-    /// Returns false if this user can write anyway. File modes do not stop
+    /// Makes every save to `path` fail until the returned call: on Unix its
+    /// directory is read-only, on Windows another program has the file open.
+    /// Returns `None` if this user can write anyway. File modes do not stop
     /// root, so the tests that need a failed save cannot run as root.
-    #[cfg(unix)]
-    fn set_writable(dir: &Path, writable: bool) -> bool {
-        use std::os::unix::fs::PermissionsExt;
+    fn fail_saves(path: &Path) -> Option<impl FnOnce()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
 
-        let mode = if writable { 0o700 } else { 0o500 };
-        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
-        if !writable && fs::write(dir.join("probe"), "").is_ok() {
-            eprintln!("skipped: this user ignores file modes");
-            return false;
+            let dir = path.parent().unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+            if fs::write(dir.join("probe"), "").is_ok() {
+                eprintln!("skipped: this user ignores file modes");
+                return None;
+            }
+            Some(|| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap())
         }
-        true
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            const FILE_SHARE_READ: u32 = 1;
+            let reader = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(path)
+                .unwrap();
+            Some(|| drop(reader))
+        }
     }
+
+    /// What the error of a save says while `fail_saves` is in force. The text
+    /// of Windows depends on how the other program has opened the file.
+    const DENIED: &str = if cfg!(windows) {
+        "os error"
+    } else {
+        "Permission denied"
+    };
 
     fn wait_saved(guard: &Guard) {
         for _ in 0..5000 {
@@ -1019,20 +1043,20 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
 
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let target = dir.path().join("gone.bin");
-            let link = dir.path().join("link.bin");
-            symlink(&target, &link).unwrap();
-            assert!(create_pin_file(&link).is_err());
-            assert!(
-                fs::symlink_metadata(&link)
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-            assert!(!target.exists());
-        }
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        let target = dir.path().join("gone.bin");
+        let link = dir.path().join("link.bin");
+        symlink(&target, &link).unwrap();
+        assert!(create_pin_file(&link).is_err());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]
@@ -1096,7 +1120,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn failed_saves_log_once_per_series_and_recovery() {
         let dir = TestDir::new();
@@ -1105,9 +1128,9 @@ mod tests {
         let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         let hour = Duration::from_secs(3600);
         set_delays(&guard, hour, hour, hour, hour);
-        if !set_writable(dir.path(), false) {
+        let Some(repair) = fail_saves(&path) else {
             return;
-        }
+        };
         learn(&guard, PeerId::random());
 
         let (subscriber, lines) = capture();
@@ -1126,10 +1149,10 @@ mod tests {
                 1,
                 "{lines:?}"
             );
-            assert!(lines[0].contains("Permission denied"), "{}", lines[0]);
+            assert!(lines[0].contains(DENIED), "{}", lines[0]);
         }
 
-        set_writable(dir.path(), true);
+        repair();
         let (subscriber, lines) = capture();
         {
             let _default = tracing::subscriber::set_default(subscriber);
@@ -1293,7 +1316,6 @@ stderr:
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_changed_file_after_another_failure_gets_one_line() {
         let dir = TestDir::new();
@@ -1302,12 +1324,12 @@ stderr:
         let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         let hour = Duration::from_secs(3600);
         set_delays(&guard, hour, hour, hour, hour);
-        if !set_writable(dir.path(), false) {
+        let Some(repair) = fail_saves(&path) else {
             return;
-        }
+        };
         learn(&guard, PeerId::random());
         assert!(guard.flush().is_err());
-        set_writable(dir.path(), true);
+        repair();
         let external = Pin {
             level: 3,
             binding: true,
@@ -1363,10 +1385,12 @@ stderr:
         assert!(pins.is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn open_follows_a_link_and_saves_the_real_file() {
+        #[cfg(unix)]
         use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
 
         let dir = TestDir::new();
         let real = dir.path().join("real-pins.bin");
@@ -1448,7 +1472,6 @@ stderr:
         assert_eq!(weak.verdict, Verdict::Refuse);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_save_retries_and_then_clears_the_error() {
         let dir = TestDir::new();
@@ -1463,9 +1486,9 @@ stderr:
         for change_after_the_failure in [false, true] {
             let peer = PeerId::random();
             let later = PeerId::random();
-            if !set_writable(dir.path(), false) {
+            let Some(repair) = fail_saves(&path) else {
                 return;
-            }
+            };
             learn(&guard, peer);
             assert!(guard.flush().is_err());
             if change_after_the_failure {
@@ -1474,13 +1497,13 @@ stderr:
             let failed = guard.pin_file_status();
             assert!(failed.failed_saves >= 1);
             let error = failed.last_error.as_deref().expect("save error");
-            assert!(error.contains("Permission denied"), "{error}");
+            assert!(error.contains(DENIED), "{error}");
             assert!(failed.unsaved);
 
-            set_writable(dir.path(), true);
+            repair();
             wait_saved(&guard);
             let saved = guard.pin_file_status();
-            // The writer can fail again before the directory is writable.
+            // The writer can fail again before the repair.
             assert!(saved.failed_saves >= failed.failed_saves);
             assert!(saved.last_error.is_none());
             let (pins, _) = load_pins(&path, 100).unwrap();
