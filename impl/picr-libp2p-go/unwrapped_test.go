@@ -3,6 +3,7 @@ package picrlibp2p
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	libp2p "github.com/libp2p/go-libp2p"
@@ -114,7 +115,7 @@ func TestPlaintextCannotPassForAPinnedPeer(t *testing.T) {
 }
 
 // go-libp2p names the security protocol of a relayed connection only to the
-// peer that has accepted it.
+// peer that has accepted it. The line of the peer that has dialed says unknown.
 func TestUnwrappedNoiseBehindARelayIsBelowATLSPin(t *testing.T) {
 	stock := libp2p.Security(noise.ID, noise.New)
 	forgotten := func(guard *Guard) libp2p.Option {
@@ -123,14 +124,17 @@ func TestUnwrappedNoiseBehindARelayIsBelowATLSPin(t *testing.T) {
 	pin := picr.Pin{Level: 3, LastRefreshed: testTime - 1}
 	for _, forgetful := range []string{"dialer", "listener"} {
 		t.Run(forgetful, func(t *testing.T) {
-			dialerGuard := newTestGuard(t, picr.DefaultPinPolicy())
-			listenerGuard := newTestGuard(t, picr.DefaultPinPolicy())
+			log := new(testLog)
+			dialerGuard := newTestGuard(t, picr.DefaultPinPolicy(), WithLogger(log.logger()))
+			listenerGuard := newTestGuard(t, picr.DefaultPinPolicy(), WithLogger(log.logger()))
 			dialerSecurity, listenerSecurity := forgotten(dialerGuard), stock
 			// The first session of each host is the one with the relay.
 			guard, want := dialerGuard, GuardStats{Accepted: 1, Refused: 1, SuiteUnknown: 1, SuiteWeakened: 1}
+			named := "unknown"
 			if forgetful == "listener" {
 				dialerSecurity, listenerSecurity = stock, forgotten(listenerGuard)
 				guard, want = listenerGuard, GuardStats{Accepted: 1, Refused: 1, SuiteWeakened: 1}
+				named = string(noise.ID)
 			}
 			dialer := newQUICRelayedHost(t, dialerGuard, dialerSecurity)
 			listener := newQUICRelayedHost(t, listenerGuard, listenerSecurity)
@@ -145,6 +149,15 @@ func TestUnwrappedNoiseBehindARelayIsBelowATLSPin(t *testing.T) {
 			_ = dialOverQUICRelay(t, dialer, listener, func() {})
 			requireGuardStatsEventually(t, guard, want)
 			requirePin(t, guard, other, pin)
+			// The line comes after the counters.
+			var lines []map[string]any
+			for deadline := time.Now().Add(5 * time.Second); len(lines) == 0 && time.Now().Before(deadline); {
+				time.Sleep(5 * time.Millisecond)
+				lines = log.find(refusedSession)
+			}
+			if len(lines) != 1 || lines[0]["protocol"] != named {
+				t.Errorf("refusal lines %v; want one with protocol %q", lines, named)
+			}
 		})
 	}
 }

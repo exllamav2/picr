@@ -726,12 +726,15 @@ func (g *Guard) judgeUnguarded(peerID peer.ID) picr.Outcome[peer.ID] {
 }
 
 // protocolName is the security protocol of a connection for the log. QUIC,
-// WebTransport and WebRTC have none, so their own name stands for it.
+// WebTransport and WebRTC have none, so their own name stands for it. go-libp2p
+// hides the protocol of a relayed connection from the peer that dialed it.
 func protocolName(conn network.Conn) protocol.ID {
 	state := conn.ConnState()
 	switch {
 	case state.Security != "":
 		return state.Security
+	case state.Transport == relayedTransport:
+		return "unknown"
 	case state.Transport != "":
 		return protocol.ID(state.Transport)
 	default:
