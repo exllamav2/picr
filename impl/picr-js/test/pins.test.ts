@@ -15,6 +15,7 @@ import {
   PinSnapshotNotFoundError,
   PinSnapshotNotRegularFileError,
   createPinFile,
+  loadPinStore,
   loadPins,
   savePinStore,
   savePins,
@@ -88,7 +89,21 @@ test("loadPins has the errors of loadPinStore and applies the capacity", async (
   assert.throws(() => loadPins(file, "3" as unknown as number), TypeError);
   fs.truncateSync(file, 30);
   assert.throws(() => loadPins(file, CAPACITY), PinSnapshotCorruptError);
-  assert.throws(() => loadPins("pins-\ud800", CAPACITY), /well-formed Unicode/);
+});
+
+test("a path that no file can have is refused", async () => {
+  // Node would open another file: it replaces the broken character.
+  const broken = "pins-\ud800";
+  const calls = [
+    () => createPinFile(broken),
+    () => savePins(broken, []),
+    () => savePinStore(broken, new PinStore(defaultPinPolicy())),
+    () => loadPins(broken, CAPACITY),
+    () => loadPinStore(broken, defaultPinPolicy()),
+  ];
+  for (const call of calls) {
+    await assert.rejects(async () => call(), /well-formed Unicode/);
+  }
 });
 
 test("savePins refuses records that no snapshot can have, and keeps the old file", async (t) => {
