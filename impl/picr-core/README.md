@@ -47,7 +47,7 @@ symlinks. Saves replace the link itself. Atomic replacement needs
 filesystem support. Directory sync is best effort and interrupted
 saves can leave temporary files. The example assumes a missing file
 means first use. If a snapshot is expected, stop on missing or invalid
-input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+input and [investigate before saving](../../docs/integration-guide.md#recovery-after-a-failed-load).
 
 `PinStore<String>` can save and load the learned-pin snapshot with
 `save_to_file`, `PinStore::<String>::load_from_file`, and

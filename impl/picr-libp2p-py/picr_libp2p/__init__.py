@@ -9,9 +9,9 @@ in a file. The implementation is built on the picr package (impl/picr-py).
 
 from .adapter import (
     AUTHENTICATING_PROTOCOLS,
-    DowngradeRefused,
     GuardedUpgrader,
-    OfferVerificationFailed,
+    OfferVerificationError,
+    RefusedError,
     install,
 )
 from .guard import (
@@ -29,13 +29,13 @@ __all__ = [
     "DEFAULT_PROTOCOL_SUITES",
     "DialAdvice",
     "DowngradeGuard",
-    "DowngradeRefused",
     "GuardStats",
     "GuardedUpgrader",
     "NegotiationError",
     "NegotiationErrorKind",
-    "OfferVerificationFailed",
+    "OfferVerificationError",
     "PinFileStatus",
+    "RefusedError",
     "canonical_peer_id",
     "create_pin_file",
     "install",

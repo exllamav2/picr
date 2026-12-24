@@ -26,19 +26,23 @@ class NegoError(Exception):
     """Base class for negotiation check errors."""
 
 
-class InitiatorMalformed(NegoError):
+class InitiatorMalformedError(NegoError):
+    """The initiator's offer is not valid. `error` says why."""
+
     def __init__(self, error: OfferError) -> None:
         super().__init__(f"initiator offer malformed: {error}")
         self.error = error
 
 
-class ResponderMalformed(NegoError):
+class ResponderMalformedError(NegoError):
+    """The responder's offer is not valid. `error` says why."""
+
     def __init__(self, error: OfferError) -> None:
         super().__init__(f"responder offer malformed: {error}")
         self.error = error
 
 
-class NoMutualSuite(NegoError):
+class NoMutualSuiteError(NegoError):
     """No suite is in both offers and at or above both minimum PQ
     levels."""
 
@@ -46,7 +50,7 @@ class NoMutualSuite(NegoError):
         super().__init__("no mutual suite meets both floors")
 
 
-class Mismatch(NegoError):
+class MismatchError(NegoError):
     """The transport negotiated something other than `expected`."""
 
     def __init__(self, expected: SuiteId, actual: SuiteId) -> None:
@@ -125,29 +129,34 @@ def _proof(suite: SuiteId) -> VerifiedBinding:
     return binding
 
 
-def expected(i: Offer, r: Offer, reg: SuiteRegistry) -> SuiteId:
+def expected(
+    initiator: Offer, responder: Offer, registry: SuiteRegistry
+) -> SuiteId:
     """The suite negotiation must produce absent an attacker: the first
     suite in the initiator's order that the responder also offered and
     whose PQ level meets both peers' minimum."""
     try:
-        i = i._validated_copy()
+        initiator = initiator._validated_copy()
     except OfferError as e:
-        raise InitiatorMalformed(e) from e
+        raise InitiatorMalformedError(e) from e
     try:
-        r = r._validated_copy()
+        responder = responder._validated_copy()
     except OfferError as e:
-        raise ResponderMalformed(e) from e
-    floor = max(i.min_pq_level, r.min_pq_level)
-    for s in i.suites:
-        if s in r.suites:
-            level = reg.pq_level(s)
+        raise ResponderMalformedError(e) from e
+    floor = max(initiator.min_pq_level, responder.min_pq_level)
+    for suite in initiator.suites:
+        if suite in responder.suites:
+            level = registry.pq_level(suite)
             if level is not None and level >= floor:
-                return s
-    raise NoMutualSuite()
+                return suite
+    raise NoMutualSuiteError()
 
 
 def verify_binding(
-    i: Offer, r: Offer, actual: SuiteId, reg: SuiteRegistry
+    initiator: Offer,
+    responder: Offer,
+    actual: SuiteId,
+    registry: SuiteRegistry,
 ) -> VerifiedBinding:
     """Check the transport's actual choice against `expected`, and return
     the proof for Session.bound().
@@ -158,10 +167,10 @@ def verify_binding(
     correctly.
     """
     require_u16("actual", actual)
-    e = expected(i, r, reg)
-    if e == actual:
-        return _proof(e)
-    raise Mismatch(expected=e, actual=actual)
+    suite = expected(initiator, responder, registry)
+    if suite == actual:
+        return _proof(suite)
+    raise MismatchError(expected=suite, actual=actual)
 
 
 def verify_binding_as(
@@ -169,7 +178,7 @@ def verify_binding_as(
     local: Offer,
     remote: Offer,
     actual: SuiteId,
-    reg: SuiteRegistry,
+    registry: SuiteRegistry,
 ) -> VerifiedBinding:
     """verify_binding() from one side's point of view.
 
@@ -180,13 +189,18 @@ def verify_binding_as(
     if not isinstance(role, Role):
         raise TypeError(f"role must be a Role, got {type(role).__name__}")
     if role is Role.Initiator:
-        return verify_binding(local, remote, actual, reg)
-    return verify_binding(remote, local, actual, reg)
+        return verify_binding(local, remote, actual, registry)
+    return verify_binding(remote, local, actual, registry)
 
 
-def verify(i: Offer, r: Offer, actual: SuiteId, reg: SuiteRegistry) -> SuiteId:
+def verify(
+    initiator: Offer,
+    responder: Offer,
+    actual: SuiteId,
+    registry: SuiteRegistry,
+) -> SuiteId:
     """verify_binding() for a caller that needs only the suite."""
-    return verify_binding(i, r, actual, reg).suite
+    return verify_binding(initiator, responder, actual, registry).suite
 
 
 def verify_as(
@@ -194,7 +208,7 @@ def verify_as(
     local: Offer,
     remote: Offer,
     actual: SuiteId,
-    reg: SuiteRegistry,
+    registry: SuiteRegistry,
 ) -> SuiteId:
     """verify_binding_as() for a caller that needs only the suite."""
-    return verify_binding_as(role, local, remote, actual, reg).suite
+    return verify_binding_as(role, local, remote, actual, registry).suite

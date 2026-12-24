@@ -126,10 +126,9 @@ class QuicIntegrationTest(unittest.TestCase):
             ):
                 self.assertEqual(len(guard.observations), 1)
                 args, kwargs, outcome = guard.observations[-1]
-                self.assertEqual(args[0], str(peer))
-                self.assertEqual(args[1], "/quic-v1")
-                self.assertEqual(args[2], True)
-                self.assertIsNone(args[3])
+                self.assertEqual(args, (str(peer), "/quic-v1"))
+                self.assertIs(kwargs["authenticated"], True)
+                self.assertIsNone(kwargs["binding"])
                 self.assertEqual(kwargs.get("tls_group"), X25519_MLKEM768)
                 self.assertEqual(outcome.verdict, picr.Verdict.Accept)
                 pin = guard.pin(str(peer))
@@ -312,9 +311,9 @@ class QuicIntegrationTest(unittest.TestCase):
                     (listener_guard, dialer.get_id()),
                 ):
                     [(args, kwargs, _)] = guard.observations
-                    self.assertEqual(
-                        args, (str(peer), "/webtransport", True, None)
-                    )
+                    self.assertEqual(args, (str(peer), "/webtransport"))
+                    self.assertIs(kwargs["authenticated"], True)
+                    self.assertIsNone(kwargs["binding"])
                     self.assertEqual(kwargs["tls_group"], X25519_MLKEM768)
                     self.assertEqual(guard.pin(str(peer)).level, 3)
 
@@ -340,7 +339,7 @@ class QuicIntegrationTest(unittest.TestCase):
         from libp2p.crypto.ed25519 import create_new_key_pair
         from libp2p.peer.id import ID
         from libp2p.transport.webrtc.connection import WebRTCConnection
-        from picr_libp2p.adapter import DowngradeRefused, install
+        from picr_libp2p.adapter import RefusedError, install
 
         def inbound():
             peer = ID.from_pubkey(create_new_key_pair().public_key)
@@ -358,7 +357,7 @@ class QuicIntegrationTest(unittest.TestCase):
                 self.assertEqual(
                     len(network.get_connections(accepted.peer_id)), 1
                 )
-                with self.assertRaises(DowngradeRefused):
+                with self.assertRaises(RefusedError):
                     await network.add_conn(refused, direction="inbound")
                 self.assertTrue(refused.is_closed)
                 self.assertEqual(network.get_connections(refused.peer_id), [])

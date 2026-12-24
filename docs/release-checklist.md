@@ -21,7 +21,7 @@ builds anything.
 | `pyproject.toml` of `picr-py` and `picr-libp2p-py`, with the `picr==` dependency | `0.3.0a0`, the PEP 440 form |
 | `impl/picr-libp2p-go/go.mod`, the required `picr-go` | `v0.3.0-alpha` |
 | `CHANGELOG.md` | `Unreleased` becomes `0.3.0-alpha`, and a new `Unreleased` goes on top |
-| Every `README.md` that names a PICR version | `0.3.0-alpha` or `0.3.0a0` |
+| Every `README.md` that names a PICR version, and the install lines in `docs/add-picr-to-a-node.md` | `0.3.0-alpha` or `0.3.0a0` |
 
 `PICR_VERSION`, `STANDARD_REGISTRY_VERSION` and the version of the pin
 snapshot are versions of the protocol and its data. They do not follow the

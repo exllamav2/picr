@@ -325,7 +325,7 @@ before the configured capacity. Reject incomplete records, invalid
 flags, invalid levels, a level of zero without a binding, duplicate
 or unordered keys and trailing bytes. File loads keep refresh times
 after `now` as stored and report their count. The checksum cannot detect
-malicious replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+malicious replacement or rollback. See [recovery](../../docs/integration-guide.md#recovery-after-a-failed-load).
 
 **Vectors.** `positive` cases contain exact complete
 snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the

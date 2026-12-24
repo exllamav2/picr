@@ -18,6 +18,7 @@ pub use pinfile::{PinFileCreateError, PinFileOpenError, PinFileStatus, create_pi
 
 /// How a negotiated libp2p security protocol maps to a PICR suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a mapper has only these answers")]
 pub enum ProtocolSuite {
     /// The protocol id itself fixes the key exchange suite.
     Fixed(SuiteId),
@@ -36,6 +37,7 @@ pub enum ProtocolSuite {
 
 /// The three-answer suite evidence resolved for one session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum SuiteReport {
     /// This suite was measured or fixed by the authenticated protocol. Even
     /// suite 0 or a suite outside the registry is evidence.
@@ -175,6 +177,7 @@ impl Shared {
 
 /// What the dialer should know before connecting to a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DialAdvice {
     /// The lowest PQ level this peer may run at without a level finding.
     pub required_pq_level: u8,

@@ -14,7 +14,7 @@ import type {
 } from "@libp2p/interface";
 
 import { PicrConnectionEncrypter } from "./encrypter.ts";
-import { Guard } from "./guard.ts";
+import { Guard, countNegotiation, refuseNegotiation } from "./guard.ts";
 import { NegotiationError, encodeNegotiation, runNegotiation } from "./negotiation.ts";
 import type { NegotiationRole } from "./negotiation.ts";
 
@@ -84,11 +84,11 @@ async function negotiate(
     if (!verified && host.required) {
       throw new NegotiationError("Absent", session);
     }
-    host.guard.countNegotiation(verified ? "verified" : "absent");
+    countNegotiation(host.guard, verified ? "verified" : "absent");
     return secured;
   } catch (error) {
     if (error instanceof NegotiationError) {
-      host.guard.refusedNegotiation(error);
+      refuseNegotiation(host.guard, error);
       // Close instead of reset, so that a list that was just sent still reaches
       // the peer. js-libp2p resets a connection that is open after an error.
       await connection.close({ signal: options?.signal }).catch(() => connection.abort(error));

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import test from "node:test";
 
+import * as main from "../src/index.ts";
 import * as persist from "../src/persist.ts";
 
 const SPECIFIER = /\b(?:from\s*|import\s*\(?\s*)["']([^"']+)["']/g;
@@ -40,6 +41,30 @@ test("the import walk finds the Node modules behind the persist entry", () => {
   const found = externalImports("persist.ts");
   assert.ok(found.includes("persist.ts -> node:fs"), found.join(", "));
   assert.ok(found.every((entry) => isBuiltin(entry.split(" -> ")[1]!)), found.join(", "));
+});
+
+// Every name in these lists is a promise to the hosts that use it. What only the
+// files of this package need must not be here.
+test("the main entry exports these names and no others", () => {
+  assert.deepEqual(Object.keys(main).sort(), [
+    "Action", "ConfigError", "DAY", "GROUP", "GlobalMinAboveMaxError", "InitiatorMalformedError",
+    "InvalidActionError", "InvalidRoleError", "MAX_PQ_LEVEL", "MAX_SUITES", "MismatchError",
+    "NegoError", "NoMutualSuiteError", "OfferDuplicateSuiteError", "OfferError",
+    "OfferMinPqLevelOutOfRangeError", "OfferNoSuitesError", "OfferTooManySuitesError",
+    "OfferTrailingBytesError", "OfferTruncatedError", "OfferUnsupportedVersionError", "PICR_VERSION",
+    "PinStore", "RegistryDuplicateSuiteError", "RegistryError", "RegistryLevelAboveMaxError",
+    "ResponderMalformedError", "Role", "STANDARD_REGISTRY_VERSION", "Session",
+    "StaticPinAboveMaxError", "SuiteRegistry", "UnknownSuiteError", "Verdict", "VerifiedBinding",
+    "ZeroCapacityError", "ZeroMaxAgeError", "classicalSuiteInfo", "decodeOffer", "defaultPinPolicy",
+    "encodeOffer", "enforcePolicy", "expected", "hybridSuiteInfo", "newOffer", "pqOnlySuiteInfo",
+    "reportOnlyPolicy", "standardRegistry", "standardRegistryWith", "validateOffer", "validatePinPolicy",
+    "verify", "verifyAs", "verifyBinding", "verifyBindingAs",
+  ]);
+  assert.deepEqual(Object.getOwnPropertyNames(main.PinStore.prototype).sort(), [
+    "bindingExpected", "clearStaticPin", "constructor", "export", "isEmpty", "len", "observe",
+    "observeUnauthenticated", "pin", "pins", "policy", "requiredPqLevel", "reset", "restore",
+    "setStaticPin",
+  ]);
 });
 
 test("file persistence is exported from picr-js/persist only", async () => {

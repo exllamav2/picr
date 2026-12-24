@@ -5,7 +5,10 @@ from itertools import permutations, product
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl/picr-py"))
-from picr import NoMutualSuite, Offer, Pin, PinPolicy, PinStore, Session, Verdict, expected
+from picr import (
+    NoMutualSuiteError, Offer, Pin, PinPolicy, PinStore, Session, Verdict,
+    expected, verify_binding,
+)
 from picr.suite import SuiteInfo, SuiteRegistry, group
 
 # Two synthetic uses of a withdrawn component. No claim about real groups.
@@ -21,6 +24,12 @@ REG = SuiteRegistry.standard_with([
 ])
 AGE = 3
 PEER = "peer"
+
+
+def bound_session(time, suite):
+    """A session with a real proof: both peers offer only this suite."""
+    offer = Offer.new(0, [suite])
+    return Session.bound(time, verify_binding(offer, offer, suite, REG))
 
 
 def store_with(pin=None, static=0):
@@ -48,7 +57,7 @@ def admit(store, s):
 def history(ids):
     store = store_with()
     for time, suite in enumerate(ids):
-        out = store.observe(PEER, Session(time, True, suite, False), REG)
+        out = store.observe(PEER, Session.unbound(time, suite), REG)
         assert out.verdict == Verdict.Accept
     return store.pin(PEER, len(ids) - 1)
 
@@ -66,25 +75,25 @@ def witnesses():
         raise AssertionError("expected ambiguous provenance")
 
     store = store_with()
-    store.observe(PEER, Session(0, True, OLD, False), REG)
-    out = store.observe(PEER, Session(1, True, OLD, False), REG)
+    store.observe(PEER, Session.unbound(0, OLD), REG)
+    out = store.observe(PEER, Session.unbound(1, OLD), REG)
     assert out.verdict == Verdict.Accept and not out.events
     assert store.pin(PEER, 1) == Pin(3, False, 1, OLD)
     print("v2 after local withdrawal with no gate:", out, store.pin(PEER, 1))
     store.reset(PEER, 1)
-    assert store.observe(PEER, Session(2, True, CLASSICAL, False), REG).verdict == Verdict.Accept
+    assert store.observe(PEER, Session.unbound(2, CLASSICAL), REG).verdict == Verdict.Accept
 
     # No numerical floor can separate OLD and NEW, nor exclude OTHER at 5.
     for floor in range(6):
         assert (REG.pq_level(OLD) >= floor) == (REG.pq_level(NEW) >= floor)
         assert REG.pq_level(OTHER) >= floor
 
-    # The normal below-pin bound exception survives withdrawal unless gated.
+    # A binding does not help below a live pin, with the gate or without it.
     pin = history([OLD])
-    weak = Session(1, True, CLASSICAL, True)
-    assert store_with(pin).observe(PEER, weak, REG).verdict == Verdict.Accept
+    weak = bound_session(1, CLASSICAL)
+    assert store_with(pin).observe(PEER, weak, REG).verdict == Verdict.Refuse
     assert not admit(store_with(pin), weak)
-    print("Reset permits classical. Bound classical also passes a live v2 learned pin.")
+    print("Reset permits classical. Bound classical below a live pin is refused.")
 
 
 def offer_matrix():
@@ -103,7 +112,7 @@ def offer_matrix():
                        and REG.pq_level(x) >= max(fa, fb)), None)
         try:
             chosen = expected(i, r, REG)
-        except NoMutualSuite:
+        except NoMutualSuiteError:
             chosen = None
         assert chosen == answer and chosen not in DENIED and chosen != UNREVIEWED
         count += 1
@@ -124,7 +133,11 @@ def admission_matrix():
     count = accepted = 0
     for pin, static, t, (x, bound, blind) in product(pins, (0, 3, 5), (1, AGE), inputs):
         store = store_with(pin, static)
-        ok = admit(store, Session(t, True, x, bound, blind))
+        if blind:
+            session = Session.unobservable(t)
+        else:
+            session = bound_session(t, x) if bound else Session.unbound(t, x)
+        ok = admit(store, session)
         floor = max(static, pin.level if pin and t < AGE else 0)
         # Independent positive allow table for this reduced universe.
         allowed = {NEW: 3, TOP: 5, LOWER: 1, CLASSICAL: 0}

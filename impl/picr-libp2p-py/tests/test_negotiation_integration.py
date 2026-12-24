@@ -33,7 +33,7 @@ from hosts import (
 )
 from picr_libp2p import (
     DowngradeGuard,
-    DowngradeRefused,
+    RefusedError,
     NegotiationError,
     NegotiationErrorKind,
     install,
@@ -296,7 +296,7 @@ class NegotiationIntegrationTest(HostTestCase):
             with contextlib.suppress(SwarmDialAllFailedError):
                 await dialer.dial(listener)
             await wait_until(lambda: listener.errors, "nothing was refused")
-            self.assertIsInstance(listener.errors[0], DowngradeRefused)
+            self.assertIsInstance(listener.errors[0], RefusedError)
             await self.assert_stats(
                 listener, refused=1, suite_weakened=1, negotiation_verified=1
             )

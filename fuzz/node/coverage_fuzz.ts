@@ -14,7 +14,7 @@ const PERSIST_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/persist.ts")
 const NEGOTIATION_URL = pathToFileURL(path.join(ROOT, "impl/picr-libp2p-js/src/negotiation.ts")).href;
 const PIN_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/pin.ts")).href;
 const VALIDATION_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/validation.ts")).href;
-const MAX_KEY_BYTES = 1024;
+const MAX_PIN_SNAPSHOT_KEY_BYTES = 1024;
 
 class Rng {
   #state: number;
@@ -328,7 +328,7 @@ function snapshotTarget(data: Buffer, context: any): void {
     throw new Error("wrong count of future records");
   }
   for (const [peer, pin] of records) {
-    if (Buffer.byteLength(peer, "utf8") > MAX_KEY_BYTES) {
+    if (Buffer.byteLength(peer, "utf8") > MAX_PIN_SNAPSHOT_KEY_BYTES) {
       throw new Error("decoded oversize key");
     }
     if (pin.level > context.suiteModule.MAX_PQ_LEVEL) {

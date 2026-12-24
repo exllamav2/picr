@@ -307,8 +307,8 @@ sessions. For another authenticated self-securing transport, use
 `self_securing_transport(transport, handle, protocol_id)`; it applies the
 same unobservable observation and refusal point. It fits the WebRTC
 transport of rust-libp2p, with the protocol id `/webrtc-direct`. That was
-checked by hand with `libp2p-webrtc` 0.10.0-alpha on 24 December 2026; no
-test here covers it.
+checked by hand with the alpha of `libp2p-webrtc` 0.10 on 24 December 2026;
+no test here covers it.
 
 libp2p-quic 0.14 does not expose the inner quinn connection after
 authentication. quinn 0.11's handshake-data type can carry the negotiated

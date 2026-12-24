@@ -7,7 +7,8 @@
 # manifest must name that version, ecosystem spellings are derived from
 # it (PEP 440 pre-release "a0", Go module "v" prefix), the Go guard must
 # require the matching picr-go module version, the changelog must have a
-# section for it, and no README may name another PICR version.
+# section for it, the install lines must name it, and no README may name
+# another PICR version.
 #
 # The script only reads files. It prints every mismatch and then exits
 # nonzero. release.yml runs it on the pushed tag, so a release cannot ship
@@ -121,14 +122,27 @@ else
     report_bad "CHANGELOG.md has no '## $VERSION' section"
 fi
 
+# The lines that install a release straight from GitHub.
+RELEASES=https://github.com/exllamav2/picr/releases/download
+for page in README.md docs/add-picr-to-a-node.md; do
+    want "$page" "go get github.com/exllamav2/picr/impl/picr-libp2p-go@v$VERSION" "$page installs the Go guard v$VERSION"
+    want "$page" "tag = \"v$VERSION\"" "$page installs the Rust guard v$VERSION"
+    for package in picr-js picr-libp2p-js; do
+        want "$page" "$RELEASES/v$VERSION/$package-$VERSION.tgz" "$page installs $package $VERSION"
+    done
+    for package in picr-py picr-libp2p-py; do
+        want "$page" "picr@v$VERSION#subdirectory=impl/$package\"" "$page installs $package v$VERSION"
+    done
+done
+
 # Every PICR version so far looks like 0.2.0-alpha, or 0.2.0a0 in Python.
 stale=$(find . \( -name node_modules -o -name target -o -name dist -o -name .git \) -prune \
-    -o -name README.md -exec grep -HnE '(^|[^0-9.])0\.[0-9]+\.[0-9]+(-(alpha|beta|rc)|(a|b|rc)[0-9])' {} + |
+    -o \( -name README.md -o -name add-picr-to-a-node.md \) -exec grep -HnE '(^|[^0-9.])0\.[0-9]+\.[0-9]+(-(alpha|beta|rc)|(a|b|rc)[0-9])' {} + |
     grep -vF -e "$VERSION" -e "$PY_VERSION" || true)
 if [ -z "$stale" ]; then
-    report_ok "no README names another version"
+    report_ok "no README and no install page names another version"
 else
-    report_bad "a README names another version:"
+    report_bad "a README or the install page names another version:"
     echo "$stale" | cut -c1-160
 fi
 

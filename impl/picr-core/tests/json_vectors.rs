@@ -603,7 +603,7 @@ fn json_pin_unobservable_marker() {
         "unobservable": true,
     });
     let session = pin_session(&session, &reg);
-    assert!(session.unobservable_evidence());
+    assert!(session.is_unobservable());
 
     // Drive the marker through the same observe path the case runner uses:
     // an unobservable session is accepted, emits the unknown-suite global
@@ -753,7 +753,7 @@ fn json_pin_unobservable_marker_unauthenticated() {
         }),
         &reg,
     );
-    assert!(session.unobservable_evidence());
+    assert!(session.is_unobservable());
     let mut store = PinStore::<String>::new(PinPolicy::default()).unwrap();
     let out = store.observe_unauthenticated(&"peer".to_string(), &session, &reg);
     assert_eq!(out.verdict, Verdict::Accept);

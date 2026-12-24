@@ -30,6 +30,7 @@ const WIRE_FIXED32: u64 = 5;
 /// returns `Ok(None)` for it. Every variant here is malformed input and
 /// must abort the handshake in every policy mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OfferCarrierError {
     /// Protobuf field number zero or above the protobuf maximum.
     InvalidFieldNumber(u64),

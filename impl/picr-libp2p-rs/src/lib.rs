@@ -16,6 +16,9 @@
 //! protocols inside the secured channel, which also covers their first
 //! connection.
 
+// An error type that another release may extend is #[non_exhaustive].
+#![warn(clippy::exhaustive_enums)]
+
 pub mod bp_t_noise;
 mod evidence;
 mod handle;

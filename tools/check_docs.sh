@@ -141,7 +141,7 @@ def check_target(source: Path, line: int, target: str, kind: str) -> None:
 
 inline_link = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
 reference_definition = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)")
-html_attribute = re.compile(r"\b(?:href|src)=[\"']([^\"']+)[\"']")
+html_attribute = re.compile(r"\b(?:href|src|srcset)=[\"']([^\"']+)[\"']")
 
 for markdown in scoped_files():
     text = markdown.read_text(encoding="utf-8", errors="replace")
@@ -205,6 +205,40 @@ def check_snippets() -> None:
             problems.append(f"{rel}: example not shown on any page (no snippet marker)")
 
 
+def check_changes() -> None:
+    """A <!-- changes from: path --> marker must be followed by a diff block
+    that shows what an existing node has to change. Every line of the result
+    must be in the file, in the same order, so the diff cannot go out of date."""
+    global checked
+    marker = re.compile(r"^<!--\s*changes from:\s*(\S+)\s*-->\s*$")
+    for markdown in scoped_files():
+        lines = markdown.read_text(encoding="utf-8", errors="replace").splitlines()
+        for index, line in enumerate(lines):
+            match = marker.match(line)
+            if not match:
+                continue
+            label = f"{markdown.relative_to(root)}:{index + 1}"
+            target = root / match.group(1)
+            if not target.is_file():
+                problems.append(f"{label}: file not found: {match.group(1)}")
+                continue
+            if index + 1 >= len(lines) or lines[index + 1] != "```diff" or "```" not in lines[index + 2 :]:
+                problems.append(f"{label}: marker is not followed by a diff block")
+                continue
+            block = lines[index + 2 : lines.index("```", index + 2)]
+            if not any(shown.startswith("+") for shown in block):
+                problems.append(f"{label}: the diff adds nothing")
+            source = iter(target.read_text(encoding="utf-8").splitlines())
+            for shown in block:
+                wanted = shown[1:].strip()
+                if shown.startswith("-") or not wanted:
+                    continue
+                if not any(actual.strip() == wanted for actual in source):
+                    problems.append(f"{label}: {match.group(1)} has no line {wanted!r} at this place")
+                    break
+            checked += 1
+
+
 def check_js_versions() -> None:
     package = root / "impl/picr-libp2p-js"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
@@ -264,6 +298,7 @@ def check_examples() -> None:
 
 check_js_versions()
 check_snippets()
+check_changes()
 
 if problems:
     print("documentation check failed:", file=sys.stderr)

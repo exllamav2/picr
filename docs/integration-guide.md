@@ -1,10 +1,13 @@
 # PICR integration guide
 
-For an engineer adding PICR to a transport or a libp2p implementation.
-Read `spec/draft-v0.2.md` first; this guide is the practical half. It
-covers where the two PICR calls sit in a handshake, how to build an
-offer, how to fill a `Session`, policy choices, a conformance
-checklist, and per-stack notes. The reference code is `impl/picr-core`
+For an engineer who adds PICR to a transport or to a libp2p implementation.
+For a node on go-libp2p, rust-libp2p, js-libp2p or py-libp2p a guard has
+already done this work; see [Add PICR to a node](add-picr-to-a-node.md).
+
+Read the [specification](../spec/draft-v0.2.md) first; this guide is the
+practical half. It covers where the two PICR calls sit in a handshake, how to
+build an offer, how to fill a `Session`, policy choices, how to keep the pins, a
+conformance checklist, and notes for each stack. The reference code is `impl/picr-core`
 (Rust), with ports in `impl/picr-py` (Python), `impl/picr-go` (Go),
 and `impl/picr-js` (TypeScript). If ports disagree, check the draft and shared vectors
 and report the conflicting case.
@@ -128,8 +131,7 @@ from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group
 reg = picr.SuiteRegistry.standard()
 pins = PinStore(PinPolicy.enforce())
 suites = [group.X25519_MLKEM768, group.X25519]
-if reg.check_own_offer(suites) is not None:
-    raise ValueError("unknown local suite")
+reg.check_own_offer(suites)
 local = Offer.new(0, suites)
 payload = local.encode()
 remote = Offer.decode(bytes.fromhex("0002030111ec"))
@@ -244,7 +246,9 @@ for (const [session, expected] of [
 }
 ```
 
-**Lockout under enforce.** With `on_weakened = Refuse`, once a peer has a
+### When a peer is locked out
+
+With `on_weakened = Refuse`, once a peer has a
 live pin, a later session below the pinned level is refused and the
 host closes the connection, also when its offers were bound and verified.
 Global and static floors refuse it too. A refused session changes
@@ -252,7 +256,9 @@ nothing, so it does not refresh the pin. An honest peer whose transport
 moved to a weaker group therefore stays refused until its pin expires after
 `max_age` (180 days by default) or an operator resets it.
 
-**Reset steps.** Reset only after verifying the peer out of band.
+### Reset a pin
+
+Reset a pin only after you have verified the peer another way.
 
 1. Call the reset method on the store that holds the pin. Rust
    `PinStore::reset(&peer, now)`, Python `PinStore.reset(peer, now)`, Go
@@ -264,12 +270,14 @@ moved to a weaker group therefore stays refused until its pin expires after
 2. Persist that audit event like any other event.
 3. Replace the persisted pin set so the reset survives a restart. A merge
    that only adds or updates records would resurrect the deleted pin.
-   See [snapshot handling](ADOPTION.md#file-backed-pin-persistence). A
-   libp2p guard with a [pin file](design/pin-files.md) does this by itself.
+   See [section 5](#5-keep-the-pins-over-a-restart). A libp2p guard with a
+   [pin file](design/pin-files.md) does this by itself.
 
 Static pins are configuration and survive a reset.
 
-**Guard statistics.** All four libp2p guards expose a `GuardStats`
+### Counters
+
+All four libp2p guards expose a `GuardStats`
 snapshot: Go `Guard.Stats()`, Rust `PicrHandle::stats()`, js-libp2p
 `guard.stats()`, and py-libp2p `guard.stats()`. Accepted and refused fields
 count sessions; finding fields count finding events, so one session can
@@ -495,10 +503,11 @@ Two port details to keep in mind:
   transports differ in binding support unless you key by
   `(peer, transport)`; see below.
 - `on_unknown_suite`: `Log` by default. Setting it to `Refuse` refuses
-  unknown-suite and unobservable sessions. On stacks where some
-  transports cannot report a suite (Rust QUIC, stdlib-ssl TLS in
-  py-libp2p, inbound Node TLS on v26), this refuses those paths even
-  though they did not weaken a learned pin.
+  unknown-suite and unobservable sessions. Where a transport cannot
+  report its suite, this refuses all of its sessions, even though they
+  did not weaken a learned pin. [Withdrawing a
+  suite](ADOPTION.md#withdrawing-a-suite) lists these transports for each
+  stack.
 - `global_min_pq_level` applies to every observation. A positive value
   refuses classical, unknown and unobservable sessions.
 - `set_static_pin(peer, level)` applies from first contact with an
@@ -506,7 +515,7 @@ Two port details to keep in mind:
   refuses a violation. This is the answer for peers that matter before any
   history exists; first contact is otherwise unprotected (spec §9). For the
   choice between TLS and Noise, the experimental negotiation check of
-  [section 6](#6-per-stack-notes) is another one.
+  [section 7](#7-per-stack-notes) is another one.
 - `max_age` and `capacity`: pins expire lazily after `max_age`
   unrefreshed; a longer value protects longer and also keeps lockout
   risk longer. Identities are cheap, so an attacker can fill the
@@ -528,7 +537,160 @@ Two port details to keep in mind:
   lockout but stops the comparison across transports. Neither choice
   extends enforcement to a path that bypasses the guard.
 
-## 5. Conformance checklist
+## 5. Keep the pins over a restart
+
+The four libp2p guards keep their pins in a [pin file](design/pin-files.md) by
+themselves. This section is for a host that calls a core directly.
+
+All four cores write the same format, [PICRPINS
+v1](../tests/vectors/README.md#pin_snapshotjson), for stores whose keys are
+strings. If your peers are libp2p peers, use the base58 text of the peer ID as
+the key. Then the guards and `python -m picr.pin_file` can read the file too.
+
+- **One writer for each path**, also across processes. A save replaces the
+  whole file, so it can undo what another writer saved.
+- **A private directory and a fixed path.** Load follows symbolic links. Save
+  replaces a link at the path with a file and leaves its target alone. A link
+  that leads nowhere can look like a missing file.
+- **A save is atomic on a local file system.** It writes a temporary file with
+  mode 0600 next to the target, syncs it and renames it, so a reader sees the
+  old file or the new one. The sync of the directory is best effort: a power
+  loss can undo the rename. A crash can leave the temporary file. Never use one
+  automatically.
+- **The checksum finds damage, not an attacker.** Whoever can write the file can
+  lower pins, and an older copy of the file is valid too.
+- **Static pins are configuration** and are not in the file.
+
+In TypeScript the functions are in `picr-js/persist`, because they need the
+file system modules of Node. The main entry `picr-js` imports none.
+
+### Loading
+
+A load checks the whole file before it builds a store, so a damaged file never
+gives half of the pins. It refuses a path that is not a regular file, a file
+above 64 MiB, a wrong checksum, a key above 1024 bytes, and keys that are not in
+ascending order.
+
+A pin whose time is ahead of the clock is kept as stored. A host can start
+before its clock is right, for example a board without a battery clock that
+starts in 1970, and it keeps all its pins this way. Rust
+`load_from_file_with_report`, Go `LoadPinStoreWithReport`, TypeScript
+`loadPinStoreWithReport` and Python `load_pin_store_with_report` return the
+number of these pins. If it is not zero, the clock of this host, or of the host
+that wrote the file, is or was wrong. Check it. A pin dated far in the future
+lasts until the clock has passed that time by `max_age`; `reset` removes it
+earlier.
+
+Start the node after the time service if you can. A pin that is first learned
+while the clock is behind can expire as soon as the clock is corrected.
+
+### Load errors
+
+[Shared vectors](../tests/vectors/pin_snapshot.json) test the kinds that depend
+only on the bytes, listed there in `canonical_error_kinds`. The tests of each
+port also cover the file system and the capacity.
+
+| Kind | Meaning |
+| --- | --- |
+| `checksum_mismatch` | the CRC-32 trailer does not match the preceding bytes; checked before parsing |
+| `bad_magic` | the `PICRPINS` magic is wrong |
+| `unsupported_version` | the format version is not supported |
+| `truncated` | the file ends before the minimum header/trailer or a declared field |
+| `trailing_bytes` | bytes remain after the declared records |
+| `unsorted` | keys are not in strictly ascending UTF-8 byte order; duplicates are the same kind |
+| `key_too_long` | a peer key exceeds 1024 UTF-8 bytes |
+| `count_over_remaining` | the declared record count cannot fit in the remaining input |
+| `count_over_capacity` | the declared record count exceeds the configured pin-store capacity |
+| `invalid_utf8` | a peer key is not valid UTF-8 |
+| `binding_not_boolean` | a binding flag is neither 0 nor 1 |
+| `invalid_suite_tag` | a suite tag is neither 0 nor 1 |
+| `level_above_maximum` | a pin level exceeds the maximum PQ level |
+| `no_evidence` | a record has level 0 without verified binding evidence |
+| `not_regular_file` | the opened path is not a regular file |
+| `too_large` | the input or encoded output exceeds the 64 MiB cap |
+
+Each language reports them in its own way:
+
+| Condition | Rust | Go | TypeScript | Python |
+| --- | --- | --- | --- | --- |
+| missing file | `PinStoreLoadError::NotFound` | `errors.Is(err, fs.ErrNotExist)` | `PinSnapshotNotFoundError`, `code === "ENOENT"` | `FileNotFoundError` |
+| non-regular file | `PinStoreLoadError::NotRegularFile` | `ErrPinSnapshotNotRegularFile` | `PinSnapshotNotRegularFileError` | `PinSnapshotNotRegularFileError` |
+| oversize input | `PinStoreLoadError::TooLarge` | `ErrPinSnapshotTooLarge` | `PinSnapshotTooLargeError` | `PinSnapshotTooLargeError` |
+| unsupported version | `PinStoreLoadError::UnsupportedVersion` | `ErrPinSnapshotUnsupportedVersion` | `PinSnapshotUnsupportedVersionError` | `PinSnapshotUnsupportedVersionError` |
+| corrupt structural input | `PinStoreLoadError::Corrupt { reason, .. }` | `PinSnapshotCorruptError.Reason` | `PinSnapshotCorruptError.reason` | `PinSnapshotCorruptError.reason` |
+
+Rust exposes encode-cap failures as typed `PinStoreEncodeError` values inside
+its `io::Result` save API. For these size limits TypeScript and Python
+use `PinSnapshotEncodeError` with `reason` equal to `key_too_long` or
+`too_large`. In Go an overlong key is a `PinSnapshotCorruptError`
+with reason `key_too_long`, while encoded output over the cap is
+`ErrPinSnapshotTooLarge`.
+
+### Recovery after a failed load
+
+Initialize an empty store only on a known first start or after an
+explicit operator reset. On a normal restart, stop on **any** load
+error, including a missing file. Leave the original intact and alert
+the operator. This also prevents an automatic restart from overwriting
+the file after a failed attempt to quarantine it.
+
+- For `count_over_capacity` check the configured capacity. A lower limit
+  can reject a valid snapshot. Restore the previous limit and retry.
+- For an unsupported version or an oversized file, check the producing
+  software and its limits before treating the file as damaged.
+- For I/O, path or policy failures, correct the configuration and retry.
+- For confirmed damage, stop all writers. Preserve the original in a
+  new private directory before restoring a trusted backup. If creating
+  the directory or moving the file fails, stop. Keep any existing
+  quarantine copy. Do not claim a successful move until it succeeds.
+
+These restart fragments use the host's path and current time. Propagate
+errors to the operator. They intentionally have no empty-store fallback.
+Drop the explicit save if no observations changed the store.
+
+Rust (inside a function returning `Result<(), Box<dyn std::error::Error>>`,
+with `path: &Path`, `now: u64` and a host alert function):
+
+```rust
+let policy = picr_core::PinPolicy::default();
+let report = picr_core::PinStore::<String>::load_from_file_with_report(path, policy, now)?;
+if report.future_records != 0 {
+    alert_operator(&format!("{} pins are dated in the future, check the clock", report.future_records));
+}
+let pins = report.store;
+// Process observations under the store lock, then commit the new state.
+pins.save_to_file(path)?;
+```
+
+Go (inside a function returning `error`, with `path string`, `policy
+picr.PinPolicy`, `now uint64` and a host alert function):
+
+```go
+report, err := picr.LoadPinStoreWithReport(path, policy, now)
+if err != nil {
+	return fmt.Errorf("cannot restore learned pins: %w", err)
+}
+if report.FutureRecords != 0 {
+	alertOperator(fmt.Sprintf("%d pins are dated in the future, check the clock", report.FutureRecords))
+}
+store := report.Store
+// Process observations and save under the same store mutex.
+if err := picr.SavePinStore(path, store); err != nil {
+	return err
+}
+```
+
+Starting empty opens a downgrade window: until fresh positive evidence
+is learned, a peer that had a stronger learned pin can be accepted at a
+weaker level under learned-pin policy. Treat the quarantine alert as a
+security-relevant incident and prefer operator review before reconnecting
+high-value peers.
+
+Static pins are configuration and are not included. Treat a valid snapshot
+as trusted input, keep it in host-protected state, and use a clock that
+does not move backwards across restarts.
+
+## 6. Conformance checklist
 
 Host obligations, one line each. Section numbers are spec draft v0.2.
 
@@ -585,8 +747,8 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   transport's and binding check's own results (§7.6).
 - To retain protection across restarts open the libp2p guard with a
   [pin file](design/pin-files.md), use the
-  [snapshot helpers](ADOPTION.md#file-backed-pin-persistence), or export
-  and restore the records (§7.6). Reapply static pins separately.
+  [snapshot helpers](#5-keep-the-pins-over-a-restart), or export and restore
+  the records (§7.6). Reapply static pins separately.
 
 Then run the conformance vectors in `tests/vectors/`
 (`tests/vectors/offer.json`, `tests/vectors/nego.json`,
@@ -603,7 +765,7 @@ the negotiation check cases of `tests/vectors/bp_c_libp2p.json`. Run
 new port needs its own replayer. `docs/testing.md` summarizes the invariants
 behind the adversarial, fuzz, mutation, and guard-edge coverage.
 
-## 6. Per-stack notes
+## 7. Per-stack notes
 
 Install the wrapper for each enabled transport. Share one guard across
 connections for the same peer. An unguarded path bypasses the store,

@@ -13,7 +13,7 @@ import {
   loadPins,
   savePins,
 } from "picr-js/persist";
-import type { SnapshotStamp } from "picr-js/persist";
+import type { PinSnapshotStamp } from "picr-js/persist";
 
 import { Guard, peerKey } from "./guard.ts";
 import type { GuardOptions, PinFileStatus } from "./guard.ts";
@@ -82,7 +82,7 @@ function isPeerKey(text: string): boolean {
 
 class PinFileGuard extends Guard {
   readonly #logger: GuardLogger;
-  #file: { path: string; stamp: SnapshotStamp } | null = null;
+  #file: { path: string; stamp: PinSnapshotStamp } | null = null;
   // How many changes there were, and how many of them are in the file.
   #changes = 0;
   #saved = 0;
@@ -192,7 +192,7 @@ class PinFileGuard extends Guard {
     }
   }
 
-  async #save(file: { path: string; stamp: SnapshotStamp }): Promise<void> {
+  async #save(file: { path: string; stamp: PinSnapshotStamp }): Promise<void> {
     this.#cancelPlan();
     const changes = this.#changes;
     this.#urgent = false;

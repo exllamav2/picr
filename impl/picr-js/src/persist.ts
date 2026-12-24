@@ -50,10 +50,10 @@ let tempCounter = 0;
 export const PIN_SNAPSHOT_VERSION = 1;
 
 /** Maximum complete snapshot size accepted by all four implementations. */
-export const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+export const MAX_PIN_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 
 /** Maximum peer-key byte length in the interoperable snapshot format. */
-export const MAX_KEY_BYTES = 1024;
+export const MAX_PIN_SNAPSHOT_KEY_BYTES = 1024;
 
 /** Base class for pin snapshot encoding and validation errors. */
 export class PinSnapshotError extends Error {
@@ -109,7 +109,7 @@ export class PinSnapshotTooLargeError extends PinSnapshotError {
   readonly reason = "too_large";
 
   constructor(path: string) {
-    super(`pin snapshot ${path} exceeds ${MAX_SNAPSHOT_BYTES} bytes`, path);
+    super(`pin snapshot ${path} exceeds ${MAX_PIN_SNAPSHOT_BYTES} bytes`, path);
   }
 }
 
@@ -137,7 +137,7 @@ export class PinSnapshotChangedError extends PinSnapshotError {
  * Recognizes one version of a snapshot by its content: the length of the file
  * and the CRC-32 at its end. A copy of the file has the same stamp.
  */
-export interface SnapshotStamp {
+export interface PinSnapshotStamp {
   readonly size: number;
   readonly checksum: number;
 }
@@ -145,7 +145,7 @@ export interface SnapshotStamp {
 /** The records of a snapshot, in the order of the file, and its stamp. */
 export interface LoadedPins {
   pins: Array<[string, Pin]>;
-  stamp: SnapshotStamp;
+  stamp: PinSnapshotStamp;
 }
 
 /** Result of loading a snapshot. */
@@ -201,14 +201,14 @@ function* encodeParts(
         throw new PinSnapshotEncodeError(pathName, impossible);
       }
       const length = Buffer.byteLength(peer, "utf8");
-      if (length > MAX_KEY_BYTES) {
+      if (length > MAX_PIN_SNAPSHOT_KEY_BYTES) {
         throw new PinSnapshotEncodeError(pathName, "key_too_long");
       }
       size += MIN_RECORD_LEN + length + (pin.lastSuite == null ? 0 : 2);
     }
     // Check the total before allocating the wire bytes.
     total += size;
-    if (total > MAX_SNAPSHOT_BYTES) {
+    if (total > MAX_PIN_SNAPSHOT_BYTES) {
       throw new PinSnapshotEncodeError(pathName, "too_large");
     }
 
@@ -242,7 +242,7 @@ function encodeSnapshot(pathName: string, store: PinStore): Buffer {
   return Buffer.concat([...encodeParts(pathName, PinStore.prototype.export.call(store))]);
 }
 
-function stampOf(snapshot: Buffer): SnapshotStamp {
+function stampOf(snapshot: Buffer): PinSnapshotStamp {
   return { size: snapshot.length, checksum: snapshot.readUInt32LE(snapshot.length - CRC_LEN) };
 }
 
@@ -329,7 +329,7 @@ function decodeSnapshot(input: Buffer, capacity: number): Array<[string, Pin]> {
 
   for (let index = 0; index < count; index++) {
     const keyLengthWide = reader.u64();
-    if (keyLengthWide > BigInt(MAX_KEY_BYTES)) {
+    if (keyLengthWide > BigInt(MAX_PIN_SNAPSHOT_KEY_BYTES)) {
       throw new ValidationFailure("key_too_long");
     }
     if (keyLengthWide > BigInt(reader.remaining())) {
@@ -479,7 +479,7 @@ function writeAtomic(target: string, data: Buffer): void {
 async function writeAtomicAsync(
   target: string,
   data: Buffer,
-  last: SnapshotStamp | undefined,
+  last: PinSnapshotStamp | undefined,
 ): Promise<void> {
   requireFileName(target);
   // Checked twice: here to save the work, and below because of the time between.
@@ -502,7 +502,7 @@ async function writeAtomicAsync(
   await syncDirectoryAsync(path.dirname(target));
 }
 
-function requireUnchanged(target: string, last: SnapshotStamp | undefined): void {
+function requireUnchanged(target: string, last: PinSnapshotStamp | undefined): void {
   if (last === undefined) {
     return;
   }
@@ -548,7 +548,7 @@ function readCappedRegularFile(target: string): Buffer {
     if (!metadata.isFile()) {
       throw new PinSnapshotNotRegularFileError(target);
     }
-    if (metadata.size > MAX_SNAPSHOT_BYTES) {
+    if (metadata.size > MAX_PIN_SNAPSHOT_BYTES) {
       throw new PinSnapshotTooLargeError(target);
     }
     // A short read must not retain an entire new chunk per call. Keep
@@ -556,8 +556,8 @@ function readCappedRegularFile(target: string): Buffer {
     // to detect a file that grew after fstat.
     const chunks: Buffer[] = [];
     let total = 0;
-    while (total <= MAX_SNAPSHOT_BYTES) {
-      const size = total === 0 ? metadata.size + 1 : MAX_SNAPSHOT_BYTES + 1 - total;
+    while (total <= MAX_PIN_SNAPSHOT_BYTES) {
+      const size = total === 0 ? metadata.size + 1 : MAX_PIN_SNAPSHOT_BYTES + 1 - total;
       const chunk = Buffer.alloc(Math.min(READ_CHUNK, size));
       let used = 0;
       while (used < chunk.length) {
@@ -634,8 +634,8 @@ export async function createPinFile(targetPath: string): Promise<void> {
 export async function savePins(
   targetPath: string,
   pins: Iterable<readonly [string, Pin]>,
-  last?: SnapshotStamp,
-): Promise<SnapshotStamp> {
+  last?: PinSnapshotStamp,
+): Promise<PinSnapshotStamp> {
   requireSnapshotPath(targetPath);
   const parts: Buffer[] = [];
   for (const part of encodeParts(targetPath, [...pins])) {

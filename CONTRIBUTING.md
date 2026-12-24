@@ -37,7 +37,4 @@ not delete or weaken a failing test to make a change pass.
 
 ## Repo layout
 
-- `docs/research/`: dated research notes and analyses
-- `spec/`: the protocol specification (draft until tagged otherwise)
-- `impl/`: reference implementation
-- `tests/`: conformance vectors
+The [README](README.md#what-is-where) lists the folders.

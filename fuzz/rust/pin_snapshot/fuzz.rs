@@ -88,7 +88,7 @@ pub fn fuzz_input(input: &[u8]) {
     );
     for (peer, pin) in &records {
         assert!(
-            peer.len() as u64 <= picr_core::MAX_KEY_BYTES,
+            peer.len() as u64 <= picr_core::MAX_PIN_SNAPSHOT_KEY_BYTES,
             "decoded oversize key"
         );
         assert!(pin.level <= MAX_PQ_LEVEL, "decoded level above maximum");

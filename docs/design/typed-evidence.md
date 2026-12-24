@@ -40,11 +40,10 @@ wrap the transport's own identity verification. The authenticated
 authenticated and neither reads nor writes per-peer state.
 
 `Unobservable` cannot be `Bound`: a verified binding is minted only from
-an observed suite. Legacy data claiming `binding_verified=true` with no
-registry-known suite is therefore not representable. Typed runners
-translate it to unbound evidence, matching how the legacy logic treated
-it for findings and pin state; the claim is recorded as dropped input,
-not as a produced event.
+an observed suite. No session can claim a binding for a missing suite or
+for one that the registry does not know. The specification forbids such a
+claim (section 7), so the shared vectors do not contain one, and the
+runners of all four cores reject it.
 
 ## Policy mapping
 
@@ -150,9 +149,9 @@ This stops mistakes, not a host that wants to lie: `object.__new__` and
 for the same reason as in TypeScript.
 
 In the libp2p guard, `check_offers` returns the proof and
-`after_handshake` takes it or `None`. A proof for another suite than the
-transport reports raises `ValueError`. A transport that ran the check
-itself hands the proof to the adapter as `picr_binding`.
+`after_handshake` takes it, or `None`, as `binding`. A proof for another
+suite than the transport reports raises `ValueError`. A transport that ran
+the check itself hands the proof to the adapter as `picr_binding`.
 
 ## Port and vector status
 

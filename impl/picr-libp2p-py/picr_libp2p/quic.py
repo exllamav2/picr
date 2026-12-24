@@ -393,13 +393,13 @@ def _report(
     peer_str, protocol_id, authenticated, group = facts
     if protocol_id is None:
         return guard.after_unobservable_handshake(
-            peer_str, authenticated, now=now, transport=transport
+            peer_str, authenticated=authenticated, now=now, transport=transport
         )
     return guard.after_handshake(
         peer_str,
         protocol_id,
-        authenticated,
-        None,
+        authenticated=authenticated,
+        binding=None,
         now=now,
         tls_group=group,
         group_capture=group_capture,
