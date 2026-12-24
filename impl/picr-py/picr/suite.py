@@ -223,6 +223,6 @@ class group:
 
 
 # Version of SuiteRegistry.standard(). Bumped whenever an entry is
-# added. Entries are never changed or removed; reclassifying a suite
-# after cryptanalysis is open question Q4 in the spec.
+# added. Entries are never changed or removed. A host withdraws a suite
+# in its own configuration, not here (spec v0.2 section 11 Q4).
 STANDARD_REGISTRY_VERSION = 2
