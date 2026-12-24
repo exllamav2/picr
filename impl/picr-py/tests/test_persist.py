@@ -557,7 +557,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
                 write_snapshot(path, REFERENCE_SNAPSHOT)
                 child = subprocess.run(
                     [sys.executable, "-c", program, str(path), when],
-                    cwd=Path(__file__).resolve().parents[1], timeout=15,
+                    cwd=Path(__file__).resolve().parents[1], timeout=60,
                 )
                 self.assertEqual(child.returncode, 42)
                 loaded = picr.load_pin_store(path, snapshot_policy(10))

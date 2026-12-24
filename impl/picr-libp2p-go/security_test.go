@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	tptu "github.com/libp2p/go-libp2p/p2p/net/upgrader"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	"github.com/libp2p/go-libp2p/p2p/security/insecure"
@@ -231,6 +233,20 @@ func stripOneConnection(dialer net.Conn, upstream string) {
 	both.Wait()
 }
 
+// untilAnswered returns the error of connect. On Windows it repeats a connect
+// that failed without a reason: go-libp2p closes a connection with a reset, and
+// there a reset drops what the other side has received but not read yet. So a
+// dialer can miss the answer of a listener that refuses at the same time.
+func untilAnswered(connect func() error) error {
+	for range 20 {
+		err := connect()
+		if runtime.GOOS != "windows" || err == nil || errors.Is(err, ErrNegotiation) || errors.Is(err, ErrRefused) {
+			return err
+		}
+	}
+	return connect()
+}
+
 func connectInfo(dialer host.Host, info peer.AddrInfo) error {
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
@@ -289,9 +305,13 @@ func TestNegotiationCheckRefusesStripOnFirstContact(t *testing.T) {
 		requireNoPin(t, dialerGuard, listener.ID())
 	})
 	t.Run("with the check", func(t *testing.T) {
-		dialerGuard, listenerGuard := newTestGuard(t, picr.DefaultPinPolicy()), newTestGuard(t, picr.DefaultPinPolicy())
-		dialer, listener := newCheckedHost(t, dialerGuard), newCheckedHost(t, listenerGuard)
-		err := connectInfo(dialer, stripProxy(t, listener))
+		var dialerGuard, listenerGuard *Guard
+		var dialer, listener host.Host
+		err := untilAnswered(func() error {
+			dialerGuard, listenerGuard = newTestGuard(t, picr.DefaultPinPolicy()), newTestGuard(t, picr.DefaultPinPolicy())
+			dialer, listener = newCheckedHost(t, dialerGuard), newCheckedHost(t, listenerGuard)
+			return connectInfo(dialer, stripProxy(t, listener))
+		})
 		requireNegotiationRefusal(t, err, NegotiationError{
 			Kind: NegotiationMismatch, Peer: listener.ID(), Ran: noise.ID, Expected: libp2ptls.ID,
 		})
@@ -411,7 +431,10 @@ func TestNegotiationCheckKeepsLearnedFloor(t *testing.T) {
 	dialer.Peerstore().ClearAddrs(first.ID())
 
 	second := listen(WithSecurityProtocols(SecurityProtocol{ID: noise.ID, Constructor: NoiseConstructor(listenerGuard)}))
-	err := connectHosts(dialer, second)
+	err := untilAnswered(func() error {
+		dialer.Network().(*swarm.Swarm).Backoff().Clear(second.ID())
+		return connectHosts(dialer, second)
+	})
 	if !errors.Is(err, ErrRefused) || errors.Is(err, ErrNegotiation) {
 		t.Fatalf("got %v; want a refusal by the pin store", err)
 	}

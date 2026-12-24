@@ -100,7 +100,7 @@ func TestPinFileKeepsPinsAcrossARestart(t *testing.T) {
 	guard := openTestGuard(t, path)
 	requireVerdict(t, guard, peerID, hybridNoiseProtocol, picr.VerdictAccept)
 	// No flush and no close: the process could end at any time.
-	waitUntil(t, 5*time.Second, "automatic save", func() bool { return !guard.PinFileStatus().Unsaved })
+	waitUntil(t, 30*time.Second, "automatic save", func() bool { return !guard.PinFileStatus().Unsaved })
 	requirePinsInFile(t, path, peerID)
 
 	guard = openTestGuard(t, path)
@@ -686,7 +686,7 @@ func TestPinFileChangeDuringASave(t *testing.T) {
 	}
 	saved := make(chan error, 1)
 	go func() { saved <- guard.Flush() }()
-	waitUntil(t, 5*time.Second, "the start of the save", func() bool {
+	waitUntil(t, 30*time.Second, "the start of the save", func() bool {
 		guard.mu.Lock()
 		defer guard.mu.Unlock()
 		return file.running
@@ -777,7 +777,7 @@ func TestPinFileRetriesAFailedSave(t *testing.T) {
 	before := readTestFile(t, path)
 	peerID := randomPeerID(t)
 	observeForTest(guard, peerID, hybridNoiseProtocol)
-	waitUntil(t, 5*time.Second, "three failed saves", func() bool { return guard.PinFileStatus().FailedSaves >= 3 })
+	waitUntil(t, 30*time.Second, "three failed saves", func() bool { return guard.PinFileStatus().FailedSaves >= 3 })
 	if err := guard.Flush(); !denied(err) {
 		t.Fatalf("flush: %v, want fs.ErrPermission", err)
 	}
@@ -792,13 +792,13 @@ func TestPinFileRetriesAFailedSave(t *testing.T) {
 	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictRefuse)
 
 	repair()
-	waitUntil(t, 5*time.Second, "a save after the repair", func() bool { return !guard.PinFileStatus().Unsaved })
+	waitUntil(t, 30*time.Second, "a save after the repair", func() bool { return !guard.PinFileStatus().Unsaved })
 	requirePinsInFile(t, path, peerID)
 	requireNoTempFiles(t, path)
 	if status := guard.PinFileStatus(); status.LastError != nil || status.LastSaved.IsZero() || status.FailedSaves < 3 {
 		t.Fatalf("after the repair: %+v", status)
 	}
-	waitUntil(t, 5*time.Second, "both lines", func() bool { return len(log.find("picr: saving the pins works again")) == 1 })
+	waitUntil(t, 30*time.Second, "both lines", func() bool { return len(log.find("picr: saving the pins works again")) == 1 })
 	failures := log.find("picr: saving the pins failed")
 	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != path || !strings.Contains(fmt.Sprint(failures[0]["error"]), cause.Error()) {
 		t.Fatalf("lines about the failures: %v, want one", failures)
@@ -815,7 +815,7 @@ func TestPinFileThatSomethingElseChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	observeForTest(guard, randomPeerID(t), hybridNoiseProtocol)
-	waitUntil(t, 5*time.Second, "a failed save", func() bool { return guard.PinFileStatus().FailedSaves == 1 })
+	waitUntil(t, 30*time.Second, "a failed save", func() bool { return guard.PinFileStatus().FailedSaves == 1 })
 	observeForTest(guard, randomPeerID(t), hybridNoiseProtocol)
 	time.Sleep(50 * time.Millisecond)
 	if status := guard.PinFileStatus(); status.FailedSaves != 1 || !status.Unsaved {

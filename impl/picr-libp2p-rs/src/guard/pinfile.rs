@@ -711,7 +711,7 @@ mod tests {
                 eprintln!("skipped: this user ignores file modes");
                 return None;
             }
-            Some(|| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap())
+            Some(move || fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap())
         }
         #[cfg(windows)]
         {
@@ -723,7 +723,7 @@ mod tests {
                 .share_mode(FILE_SHARE_READ)
                 .open(path)
                 .unwrap();
-            Some(|| drop(reader))
+            Some(move || drop(reader))
         }
     }
 

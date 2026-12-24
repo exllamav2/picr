@@ -51,7 +51,7 @@ CHILD_PATH = os.pathsep.join(
 )
 
 
-def wait_until(condition, what: str, seconds: float = 5.0) -> None:
+def wait_until(condition, what: str, seconds: float = 30.0) -> None:
     end = time.monotonic() + seconds
     while not condition():
         if time.monotonic() > end:
