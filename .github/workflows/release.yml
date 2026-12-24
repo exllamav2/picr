@@ -61,6 +61,12 @@ jobs:
         env:
           NAME: ${{ steps.version.outputs.name }}
         run: sha256sum --check "$NAME.tar.gz.sha256"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      # The install page links these two files on the release.
+      - name: Build npm tarballs
+        run: tools/release/npm_pack.sh dist/npm
       - name: Stage SBOM next to tarball
         env:
           NAME: ${{ steps.version.outputs.name }}
@@ -91,4 +97,6 @@ jobs:
             "dist/$NAME.tar.gz" \
             "dist/$NAME.tar.gz.sha256" \
             "dist/$NAME.spdx.json" \
-            "dist/$NAME.tar.gz.sigstore.json"
+            "dist/$NAME.tar.gz.sigstore.json" \
+            "dist/npm/picr-js-${TAG#v}.tgz" \
+            "dist/npm/picr-libp2p-js-${TAG#v}.tgz"
