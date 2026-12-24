@@ -101,7 +101,8 @@ func main() {
 guarded security upgrades for `SwarmBuilder`; see its
 [README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
 `quic_transport` wrapper, shown below: a `with_quic()` node without it
-is unguarded.
+is unguarded. Many programs set up Noise only. The guard learns nothing from
+Noise, so add TLS, as the program below does.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
@@ -186,7 +187,9 @@ npm install \
 ```
 
 The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
-itself, so your project needs them as its own dependencies.
+itself, so your project needs them as its own dependencies. [Verifying a
+release](../README.md#verifying-a-release) says how to check the two files
+first.
 
 In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:

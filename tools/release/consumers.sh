@@ -203,10 +203,19 @@ EOF
 
 
 js_check() {
+    # The page installs the two tarballs of a release, and "Use a checkout"
+    # names the folders. A pushed tag builds the tarballs with this script.
+    "$SRC/tools/release/npm_pack.sh" "$WORK/npm"
+    js_project tarballs "$WORK"/npm/picr-js-*.tgz "$WORK"/npm/picr-libp2p-js-*.tgz
     # The page tells the user to run this first: npm only links a file:
     # package and does not install what it depends on.
     (cd "$SRC/impl/picr-libp2p-js" && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
-    dir=$WORK/js-consumer
+    js_project folders "$SRC/impl/picr-js" "$SRC/impl/picr-libp2p-js"
+}
+
+# js_project <name> <picr-js> <picr-libp2p-js>
+js_project() {
+    dir=$WORK/js-$1
     mkdir "$dir"
     cp "$SRC/impl/picr-libp2p-js/examples/add_picr.ts" "$dir/"
     cat >"$dir/package.json" <<EOF
@@ -219,8 +228,8 @@ js_check() {
     "libp2p": "3.5.6",
     "@libp2p/tcp": "11.0.36",
     "@libp2p/yamux": "8.0.14",
-    "picr-js": "file:$SRC/impl/picr-js",
-    "picr-libp2p-js": "file:$SRC/impl/picr-libp2p-js"
+    "picr-js": "file:$2",
+    "picr-libp2p-js": "file:$3"
   }
 }
 EOF
@@ -250,7 +259,7 @@ EOF
         node add_picr.ts
         node pin.ts
     )
-    echo "js: example ran, pin file round trip ok"
+    echo "js: example ran, pin file round trip ok ($1)"
 }
 
 

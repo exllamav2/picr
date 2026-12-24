@@ -21,12 +21,15 @@ PICR is research software, and no outside expert has reviewed it. Read the
 [Tested libp2p versions](add-picr-to-a-node.md#tested-libp2p-versions) lists
 the versions of each stack that the guards work with, and how to test another.
 
-Four rules hold for every node:
+Five rules hold for every node:
 
 - **One guard for the whole node.** If TLS and Noise had a guard each, a peer
   with a pin from TLS could come back over Noise as a first contact.
 - **No transport beside the guard.** A transport that the guard does not see is
   unprotected. Not even a floor or a static pin applies there.
+- **Every security protocol proves who the peer is.** Leave plaintext out of the
+  list, also where the libp2p stack has it by default, as py-libp2p does. Over
+  plaintext a peer without a pin could be anybody.
 - **Pins in a [pin file](design/pin-files.md).** Without one, every restart
   turns every peer into a first contact.
 - **Somebody looks.** The guard writes a warning to the log of the program when
