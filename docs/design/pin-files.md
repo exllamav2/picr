@@ -294,7 +294,9 @@ shorten the pauses.
   that program allows it. A virus scanner may open every new file for a moment,
   so a save tries again there for about a second, unless the pin file changes in
   the meantime. Then it fails like any other: the guard tries again by itself,
-  and Flush and Close return the error, so call them again. The temporary file
-  can stay in the folder after such a failure.
+  and Flush and Close return the error, so call them again. Without a stamp, the
+  save that fails can be the one with the newer records, so save the newest
+  records again after its error. The temporary file can stay in the folder after
+  such a failure.
 - Windows cannot sync a folder. After a power failure, the file can be the one
   from before the last save.
