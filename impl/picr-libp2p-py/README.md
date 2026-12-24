@@ -46,7 +46,7 @@ unobservable session. It neither reads nor changes the learned pin.
 | `picr_libp2p/quic.py` | Every connection that does not use the upgrader, and the aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so these connections are judged before swarm registration and application stream dispatch. |
 | `picr_libp2p/tls_group.py` | Reads the negotiated group of a TLS connection from Python's `ssl` module, where that module can report it. |
 | `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md), which connects this guard with the other three. |
-| `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, `test_negotiation.py`, and most of `test_adapter.py` and `test_tls_group.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, the two-host test in `test_tls_group.py`, `test_integration.py`, `test_negotiation_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
+| `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, `test_negotiation.py`, and most of `test_adapter.py` and `test_tls_group.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, the two-host test in `test_tls_group.py`, `test_integration.py`, `test_negotiation_integration.py`, `test_relay.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
 
 ## Running the tests
 
