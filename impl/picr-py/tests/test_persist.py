@@ -775,6 +775,12 @@ class PinRecordTests(unittest.TestCase):
             with self.assertRaises(picr.PinSnapshotChangedError) as raised:
                 picr.save_pins(path, records(300), stamp)
         self.assertEqual(raised.exception.reason, "changed")
+        self.assertEqual(raised.exception.path, str(path))
+        self.assertEqual(
+            str(raised.exception),
+            f"pin snapshot {path} was changed by another program, so it was "
+            "not overwritten",
+        )
         self.assertEqual(path.read_bytes(), other)
 
         path.write_bytes(other + b"x")

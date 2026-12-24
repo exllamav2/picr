@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use picr_core::{
-    Pin, PinPolicy, PinStore, PinStoreLoadError, PinStoreSaveError, create_pin_file, group,
-    load_pins, save_pins,
+    ConfigError, Pin, PinPolicy, PinStore, PinStoreEncodeError, PinStoreLoadError,
+    PinStoreSaveError, create_pin_file, group, load_pins, save_pins,
 };
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -810,4 +810,112 @@ fn pins_survive_a_start_in_1970() {
         Verdict::Refuse,
         "after one more restart"
     );
+}
+
+/// The log of a node shows these texts, and `source` leads to the cause.
+#[test]
+fn the_errors_name_the_file_and_the_cause() {
+    let path = PathBuf::from("pins.bin");
+    let source = || std::io::Error::other("no luck");
+    let errors: [(Box<dyn std::error::Error>, &str, Option<&str>); 14] = [
+        (
+            Box::new(PinStoreEncodeError::KeyTooLong { len: 5000 }),
+            "key_too_long: peer key is 5000 bytes, above the 1024 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreEncodeError::TooLarge { size: 67_108_865 }),
+            "too_large: encoded pin snapshot is 67108865 bytes, above the 67108864 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::NotFound {
+                path: path.clone(),
+                source: source(),
+            }),
+            "pin snapshot pins.bin not found",
+            Some("no luck"),
+        ),
+        (
+            Box::new(PinStoreLoadError::Io {
+                path: path.clone(),
+                source: source(),
+            }),
+            "could not read pin snapshot pins.bin",
+            Some("no luck"),
+        ),
+        (
+            Box::new(PinStoreLoadError::NotRegularFile { path: path.clone() }),
+            "pin snapshot pins.bin is not a regular file",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::TooLarge {
+                path: path.clone(),
+                size: 67_108_865,
+            }),
+            "pin snapshot pins.bin is 67108865 bytes, above the 67108864 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::Corrupt {
+                path: path.clone(),
+                reason: "checksum",
+            }),
+            "pin snapshot pins.bin is corrupt: checksum",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::UnsupportedVersion {
+                path: path.clone(),
+                version: 7,
+            }),
+            "pin snapshot pins.bin uses unsupported format version 7",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::InvalidPolicy(ConfigError::ZeroCapacity)),
+            "invalid pin policy: capacity must be above zero",
+            Some("capacity must be above zero"),
+        ),
+        (
+            Box::new(PinStoreSaveError::Changed { path: path.clone() }),
+            "pin snapshot pins.bin was changed by another program, so it was not overwritten",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::AlreadyExists { path: path.clone() }),
+            "pin snapshot pins.bin exists already, so it was not overwritten",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::InvalidRecord {
+                path: path.clone(),
+                reason: "level",
+            }),
+            "cannot save pin snapshot pins.bin: level",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::TooLarge {
+                path: path.clone(),
+                size: 67_108_865,
+            }),
+            "pin snapshot pins.bin is 67108865 bytes, above the 67108864 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::Io {
+                path,
+                source: source(),
+            }),
+            "could not save pin snapshot pins.bin",
+            Some("no luck"),
+        ),
+    ];
+    for (error, text, cause) in errors {
+        assert_eq!(error.to_string(), text);
+        let found = error.source().map(ToString::to_string);
+        assert_eq!(found.as_deref(), cause, "{text}");
+    }
 }
