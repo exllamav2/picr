@@ -16,8 +16,9 @@ use picr_core::{
 
 use super::{Guard, Shared, lock};
 
-// slow_save_share keeps saving at about 1% of the time: the next save waits
-// this many times as long as the last one took.
+// This keeps saving at about 1% of the time: the next save waits this many times
+// as long as the last one took, but at most `slow`. A crash in that time loses
+// the change.
 const SLOW_SAVE_SHARE: u32 = 100;
 
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +35,7 @@ impl Default for PinFileDelays {
             save: Duration::from_secs(1),
             refresh: Duration::from_secs(60 * 60),
             retry: Duration::from_secs(10),
-            slow: Duration::from_secs(60),
+            slow: Duration::from_secs(10),
         }
     }
 }

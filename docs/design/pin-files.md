@@ -92,15 +92,16 @@ store could have (`level_above_maximum`, `no_evidence`).
 - The delay starts with the first unsaved change, so a busy node cannot
   postpone its save.
 - A slow save makes the next one wait 100 times as long as it took, at most
-  one minute. Saving takes about 1 % of the time or less. No save is planned
-  while one runs, because the pause depends on it.
+  ten seconds. So saving takes about 1 % of the time or less, unless one save
+  needs more than 0.1 seconds. No save is planned while one runs, because the
+  pause depends on it.
 - A change that arrives during a save belongs to the next one.
 - The delays use a clock that no time service changes.
 - Flush saves at once. Close saves at once and ends the automatic saves. The
   guard then still works in memory. Both do nothing without a pin file.
 - A JavaScript or Python program that ends without close first saves a new pin
-  or a reset that is due. That holds up its end for a second, or for up to a
-  minute after a slow save. With close it ends at once. A Go or Rust program
+  or a reset that is due. That holds up its end for a second, or for up to ten
+  seconds after a slow save. With close it ends at once. A Go or Rust program
   does not wait, so it loses such a change.
 
 ### Locks
@@ -264,8 +265,8 @@ shorten the pauses.
 
 ## Limits
 
-- A crash loses the changes of the last second. After a slow save it can be up
-  to a minute.
+- A crash loses the changes of the last second. On a slow disk it can be the
+  last ten seconds and the time that the save takes.
 - Open only reads. If the node may not write to the directory, the log says so
   after the first change, which can take an hour if no new peer comes.
 - A pin file has at most 64 MiB. That is enough for about 900,000 pins. With

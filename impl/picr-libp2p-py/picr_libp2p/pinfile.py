@@ -48,8 +48,9 @@ class _Delays:
     refresh: float = 3600.0
     # After a save that failed.
     retry: float = 10.0
-    # The longest pause after a slow save.
-    slow: float = 60.0
+    # The longest pause after a slow save. A crash in that time loses the
+    # change.
+    slow: float = 10.0
 
 
 @dataclass(frozen=True)
