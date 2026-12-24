@@ -363,6 +363,22 @@
       }
     },
     {
+      "name": "absent_fixed64_up_to_the_end",
+      "payload_hex": "a9060000000000000000",
+      "comment": "an unknown fixed64 field that fills the payload to its last byte is skipped",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "name": "absent_fixed32_up_to_the_end",
+      "payload_hex": "ad0600000000",
+      "comment": "an unknown fixed32 field that fills the payload to its last byte is skipped",
+      "expect": {
+        "outcome": "absent"
+      }
+    },
+    {
       "name": "absent_legacy_field_100_offer",
       "payload_hex": "220ba206080002030211ec001d",
       "comment": "v0.2.0-alpha picr_offer used field 100 (a2 06); pre-registration number. An old-format carrier is an unknown field: absent, not an offer.",
