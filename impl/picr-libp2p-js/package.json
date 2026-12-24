@@ -18,7 +18,7 @@
   "dependencies": {
     "@libp2p/interface": "3.5.0",
     "@libp2p/noise": "17.0.13",
-    "@libp2p/tls": "3.1.17",
+    "@libp2p/tls": "3.1.18",
     "@libp2p/utils": "7.4.7",
     "picr-js": "file:../picr-js"
   },
