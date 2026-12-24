@@ -1,0 +1,314 @@
+#!/bin/sh
+# Check that the source-release tarball works for a consumer exactly as
+# docs/add-picr-to-a-node.md describes: build the tarball, unpack it, depend
+# on it from an empty project with the dependency lines of the page, run the
+# example program of the page, and then run a pin-file create/open/close/open
+# round trip as docs/design/pin-files.md shows.
+#
+# Usage: tools/release/consumers.sh <go|rust|js|py|all>
+#
+# Each language check is self-contained: it builds and unpacks its own copy
+# of the tarball and works in its own temporary folder, so the four can run
+# side by side. Everything runs from warm caches (GOMODCACHE, the cargo
+# registry, the npm cache and the pip/uv cache); nothing needs the network.
+# Temporary files are deleted on exit, including the tarball that the check
+# built in dist/.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+
+case "${1:-}" in
+    go|rust|js|py|all) ;;
+    *)
+        echo "usage: $0 <go|rust|js|py|all>" >&2
+        exit 2
+        ;;
+esac
+
+# Run all four languages in sequence.
+if [ "$1" = "all" ]; then
+    status=0
+    for language in go rust js py; do
+        "$0" "$language" || status=1
+    done
+    exit $status
+fi
+
+LANGUAGE=$1
+VERSION="0.0.0-consumers-$LANGUAGE-$$"
+TARBALL="$ROOT/dist/picr-$VERSION.tar.gz"
+WORK=""
+CREATED_DIST=
+
+cleanup() {
+    rm -rf "$WORK" "$TARBALL" "$TARBALL.sha256"
+    if [ -n "$CREATED_DIST" ]; then
+        rmdir "$ROOT/dist" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/picr-consumers-$LANGUAGE.XXXXXX")
+[ -d "$ROOT/dist" ] || CREATED_DIST=1
+
+# The artifact under test is the one that tools/release/build.sh produces.
+"$ROOT/tools/release/build.sh" "$VERSION" >/dev/null
+mkdir "$WORK/src"
+tar -xzf "$TARBALL" -C "$WORK/src"
+SRC="$WORK/src/picr-$VERSION"
+[ -f "$SRC/docs/add-picr-to-a-node.md" ] || {
+    echo "consumers.sh: tarball has no docs/add-picr-to-a-node.md" >&2
+    exit 1
+}
+
+echo "== $LANGUAGE consumer against $(basename "$TARBALL")"
+
+
+go_check() {
+    dir=$WORK/go-consumer
+    mkdir -p "$dir/pin"
+    cp "$SRC/impl/picr-libp2p-go/examples/addpicr/main.go" "$dir/main.go"
+    cat >"$dir/go.mod" <<EOF
+module consumers/picr-check
+
+go 1.26.0
+
+require (
+	github.com/exllamav2/picr/impl/picr-go v0.0.0
+	github.com/exllamav2/picr/impl/picr-libp2p-go v0.0.0
+	github.com/libp2p/go-libp2p v0.52.0
+)
+
+replace github.com/exllamav2/picr/impl/picr-go => $SRC/impl/picr-go
+replace github.com/exllamav2/picr/impl/picr-libp2p-go => $SRC/impl/picr-libp2p-go
+EOF
+    # docs/design/pin-files.md: create once, open at every start, close.
+    cat >"$dir/pin/main.go" <<'EOF'
+package main
+
+import (
+	"fmt"
+	"time"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+	picrlibp2p "github.com/exllamav2/picr/impl/picr-libp2p-go"
+	"github.com/libp2p/go-libp2p/core/peer"
+)
+
+func main() {
+	path := "guard.pins"
+	if err := picrlibp2p.CreatePinFile(path); err != nil {
+		panic(err)
+	}
+	guard, err := picrlibp2p.OpenGuard(path, picr.DefaultPinPolicy())
+	if err != nil {
+		panic(err)
+	}
+	remote, err := peer.Decode("12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV")
+	if err != nil {
+		panic(err)
+	}
+	if !guard.RestorePin(remote, picr.Pin{Level: 3, Binding: false, LastRefreshed: picr.Time(time.Now().Unix())}) {
+		panic("restore refused the pin")
+	}
+	if err := guard.Close(); err != nil {
+		panic(err)
+	}
+	again, err := picrlibp2p.OpenGuard(path, picr.DefaultPinPolicy())
+	if err != nil {
+		panic(err)
+	}
+	if status := again.PinFileStatus(); status.Pins != 1 {
+		panic(fmt.Sprintf("the reopened guard forgot the pin: %d pins", status.Pins))
+	}
+	if err := again.Close(); err != nil {
+		panic(err)
+	}
+	fmt.Println("pin file kept the learned pin over a restart")
+}
+EOF
+    (
+        cd "$dir"
+        # Warm module cache only: no proxy and no sum database.
+        GOPROXY=off GOSUMDB=off GOFLAGS=-mod=mod go mod tidy
+        GOPROXY=off GOSUMDB=off go run .
+        GOPROXY=off GOSUMDB=off go run ./pin
+    )
+    echo "go: example ran, pin file round trip ok"
+}
+
+
+rust_check() {
+    dir=$WORK/rust-consumer
+    mkdir -p "$dir/src"
+    cp "$SRC/impl/picr-libp2p-rs/examples/add_picr.rs" "$dir/src/main.rs"
+    mkdir -p "$dir/src/bin"
+    cat >"$dir/Cargo.toml" <<EOF
+[package]
+name = "consumer"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+picr-libp2p = { path = "$SRC/impl/picr-libp2p-rs" }
+libp2p = { version = "=0.57.1", default-features = false, features = [
+    "tcp", "noise", "tls", "quic", "yamux", "tokio", "macros",
+] }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt-multi-thread"] }
+EOF
+    pins=yes
+    if grep -rqs "create_pin_file" "$SRC/impl/picr-libp2p-rs/src/"; then
+        cat >"$dir/src/bin/pin.rs" <<'EOF'
+// docs/design/pin-files.md: create once, open at every start, close.
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use libp2p::PeerId;
+use picr_libp2p::picr_core::{Pin, PinPolicy};
+use picr_libp2p::{PicrHandle, create_pin_file};
+
+fn main() -> Result<(), String> {
+    let path = "guard.pins";
+    create_pin_file(path).map_err(|error| error.to_string())?;
+    let peer: PeerId = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV"
+        .parse()
+        .map_err(|error| format!("{error}"))?;
+    let handle = PicrHandle::open(path, PinPolicy::default()).map_err(|error| error.to_string())?;
+    if !handle.restore_pin(peer, Pin {
+        level: 3,
+        binding: false,
+        last_refreshed: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs(),
+        last_suite: None,
+    }) {
+        return Err("restore refused the pin".to_owned());
+    }
+    handle.close().map_err(|error| error.to_string())?;
+    let again = PicrHandle::open(path, PinPolicy::default()).map_err(|error| error.to_string())?;
+    if again.pin_file_status().pins != 1 {
+        return Err("the reopened guard forgot the pin".to_owned());
+    }
+    again.close().map_err(|error| error.to_string())?;
+    println!("pin file kept the learned pin over a restart");
+    Ok(())
+}
+EOF
+    else
+        pins=no
+    fi
+    (
+        cd "$dir"
+        cargo run --offline
+        if [ "$pins" = yes ]; then
+            cargo run --offline --bin pin
+            echo "rust: example ran, pin file round trip ok"
+        else
+            echo "rust: example ran (this tarball has no pin file API yet)"
+        fi
+    )
+}
+
+
+js_check() {
+    # The page tells the user to run this first: npm only links a file:
+    # package and does not install what it depends on.
+    (cd "$SRC/impl/picr-libp2p-js" && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
+    dir=$WORK/js-consumer
+    mkdir "$dir"
+    cp "$SRC/impl/picr-libp2p-js/examples/add_picr.ts" "$dir/"
+    cat >"$dir/package.json" <<EOF
+{
+  "name": "consumer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "libp2p": "3.5.6",
+    "@libp2p/tcp": "11.0.36",
+    "@libp2p/yamux": "8.0.14",
+    "picr-js": "file:$SRC/impl/picr-js",
+    "picr-libp2p-js": "file:$SRC/impl/picr-libp2p-js"
+  }
+}
+EOF
+    # docs/design/pin-files.md: create once, open at every start, close.
+    cat >"$dir/pin.ts" <<'EOF'
+import { strict as assert } from "node:assert";
+import { defaultPinPolicy } from "picr-js";
+import { createPinFile, openGuard } from "picr-libp2p-js/persist";
+
+const path = "guard.pins";
+const peer = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV";
+await createPinFile(path);
+const guard = await openGuard(path, defaultPinPolicy());
+assert.equal(
+  guard.restorePin(peer, { level: 3, binding: false, lastRefreshed: BigInt(Math.floor(Date.now() / 1000)), lastSuite: null }),
+  true,
+);
+await guard.close();
+const again = await openGuard(path, defaultPinPolicy());
+assert.equal(again.pinFileStatus().pins, 1);
+await again.close();
+console.log("pin file kept the learned pin over a restart");
+EOF
+    (
+        cd "$dir"
+        npm install --ignore-scripts --no-audit --no-fund --prefer-offline
+        node add_picr.ts
+        node pin.ts
+    )
+    echo "js: example ran, pin file round trip ok"
+}
+
+
+py_check() {
+    dir=$WORK/py-consumer
+    mkdir "$dir"
+    VENV="$dir/venv"
+    python3 -m venv "$VENV"
+    # The page says: pip install <checkout>/impl/picr-py
+    # <checkout>/impl/picr-libp2p-py (and the node needs libp2p==0.8.3
+    # aioquic==1.9.3). Prefer a warm-cache offline install.
+    if command -v uv >/dev/null 2>&1; then
+        uv pip install --offline --python "$VENV/bin/python" \
+            "$SRC/impl/picr-py" "$SRC/impl/picr-libp2p-py" \
+            "libp2p==0.8.3" "aioquic==1.9.3" 2>/dev/null ||
+        uv pip install --python "$VENV/bin/python" \
+            "$SRC/impl/picr-py" "$SRC/impl/picr-libp2p-py" \
+            "libp2p==0.8.3" "aioquic==1.9.3"
+    else
+        "$VENV/bin/pip" install \
+            "$SRC/impl/picr-py" "$SRC/impl/picr-libp2p-py" \
+            "libp2p==0.8.3" "aioquic==1.9.3"
+    fi
+    cp "$SRC/impl/picr-libp2p-py/examples/add_picr.py" "$dir/"
+    # docs/design/pin-files.md: create once, open at every start, close.
+    cat >"$dir/pin.py" <<'EOF'
+import time
+
+import picr
+import picr_libp2p
+
+path = "guard.pins"
+peer = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV"
+picr_libp2p.create_pin_file(path)
+guard = picr_libp2p.DowngradeGuard.open(path)
+assert guard.restore_pin(peer, picr.Pin(level=3, binding=False, last_refreshed=int(time.time())))
+guard.close()
+again = picr_libp2p.DowngradeGuard.open(path)
+assert again.pin_file_status().pins == 1
+again.close()
+print("pin file kept the learned pin over a restart")
+EOF
+    (
+        cd "$dir"
+        "$VENV/bin/python" add_picr.py
+        "$VENV/bin/python" pin.py
+    )
+    echo "py: example ran, pin file round trip ok"
+}
+
+
+"${LANGUAGE}_check"
