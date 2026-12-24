@@ -1227,7 +1227,10 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
         guard.set_static_pin(pid("peer-wt"), 3)
         conn = FakeWebTransportConnection()
         del conn._remote_peer_id
-        self.assert_refused(conn, picr.BelowStaticPin)
+        conn._quic.tls.picr_capture_participated = True
+        # The group is there and not used, so no "recorded no TLS group".
+        with self.assertNoLogs("picr_libp2p.quic", "WARNING"):
+            self.assert_refused(conn, picr.BelowStaticPin)
         self.assertEqual(guard.export_pins(), ())
 
     def test_other_transports_are_unobservable(self) -> None:
