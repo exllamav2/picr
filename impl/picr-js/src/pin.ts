@@ -369,6 +369,9 @@ export class PinStore {
    * Process one completed handshake whose peer was not authenticated. `peer` is
    * only a label for the events. The global floor and `onUnknownSuite` apply,
    * and no state of any peer is read or written.
+   *
+   * `Verdict.Accept` says nothing about the pins of `peer`. Do not treat the
+   * connection as this peer: an attacker can claim any peer.
    */
   observeUnauthenticated(peer: string, session: Session, registry: SuiteRegistry): Outcome {
     return this.#observe(peer, session, registry, false);

@@ -60,9 +60,10 @@ transport that carries offers inside its handshake.
 | `Session.unobservable(time)` | This transport can never say which suite ran. |
 
 Call `observe` only when the transport authenticated the peer. In all other cases
-call `observe_unauthenticated`, which reads and writes no pins. [Typed session
-evidence](../../docs/design/typed-evidence.md#python) has the reasons and lists the
-old calls.
+call `observe_unauthenticated`, which reads and writes no pins. Never treat such a
+connection as the peer that it claims to be: an attacker can claim any peer. [Typed
+session evidence](../../docs/design/typed-evidence.md#python) has the reasons and
+lists the old calls.
 
 ## Keep the pins in a file
 

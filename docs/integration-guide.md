@@ -41,8 +41,9 @@ PICR adds two calls to a transport's handshake path.
   that identity in an `AuthenticatedPeer` token; when identity was not
   authenticated, `observe_unauthenticated` (TypeScript
   `observeUnauthenticated`, Go `ObserveUnauthenticated`) applies only the
-  global checks and touches no per-peer state. On `Refuse` the host closes
-  the connection.
+  global checks and touches no per-peer state, so its verdict says nothing
+  about the pins of the peer that the connection claims (spec §7.6). On
+  `Refuse` the host closes the connection.
 
 **Check where the offers came from.** `verify`, `verify_as` and
 `verify_binding_as` check selection. The host authenticates the remote
@@ -714,7 +715,8 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
 - Call `observe` once per completed handshake, before application
   data; close the connection on `Refuse`. In Rust the authenticated
   call takes an `AuthenticatedPeer`; otherwise use
-  `observe_unauthenticated` (§7.2).
+  `observe_unauthenticated` (§7.2), and never treat the connection as the
+  peer that it claims (§7.6).
 - Serialize all calls on one store, not only `observe` calls for one
   peer; the store is not internally synchronized. `observe` can purge
   other peers' records (the capacity purge runs inside it in all four
