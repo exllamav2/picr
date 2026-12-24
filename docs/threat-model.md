@@ -150,7 +150,9 @@ QUIC.
 - **Go and JavaScript:** a security protocol that the host has forgotten to wrap
   still reaches the gater. Its sessions count as level 0 there. So a pinned peer
   is refused, and so is anybody who claims over plaintext to be that peer. Go
-  cannot see the group of TLS that is not wrapped, so that is unobservable.
+  cannot see the group of TLS that is not wrapped, so that is unobservable. Nor
+  can it see which protocol ran when it has dialed through a relay. If the guard
+  wraps no TLS, every such dial without a guard is unobservable.
 - **Rust:** the guard does not see a security protocol that it does not wrap.
   `with_observe_unguarded_transports(false)` turns all checks off for the
   transports that secure themselves, such as QUIC.

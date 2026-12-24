@@ -31,8 +31,9 @@ Five rules hold for every node:
   is.** Leave plaintext out of the list, also where the libp2p stack has it by
   default, as py-libp2p does. Over plaintext anybody can claim to be any peer.
   The guards refuse such a claim for a peer with a pin, in Go and JavaScript
-  with the gater. The one for Rust does not see a protocol that it does not
-  wrap.
+  with the gater. Two gaps are left. A Go host whose guard wraps no TLS does not
+  hold a dial through a relay against the learned pin. And the guard for Rust
+  does not see a protocol that it does not wrap.
 - **Pins in a [pin file](design/pin-files.md).** Without one, every restart
   turns every peer into a first contact.
 - **Somebody looks.** The guard writes a warning to the log of the program when
