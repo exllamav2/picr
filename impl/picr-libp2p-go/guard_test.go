@@ -168,11 +168,11 @@ func TestBindingExpectedPassthrough(t *testing.T) {
 
 func TestCustomSuiteMapperIsUsed(t *testing.T) {
 	// This label is unit-test plumbing only. No hybrid cryptography runs here.
-	mapper := func(protocolID protocol.ID, _ sec.SecureConn) (picr.SuiteID, bool) {
+	mapper := func(protocolID protocol.ID, _ sec.SecureConn) SuiteReport {
 		if protocolID != "/private-security/1.0" {
-			return 0, false
+			return SuiteMissing()
 		}
-		return picr.GroupX25519MLKEM768, true
+		return SuiteRan(picr.GroupX25519MLKEM768)
 	}
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(mapper))
 	peerID := randomPeerID(t)

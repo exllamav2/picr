@@ -249,10 +249,10 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 	// suite, the session must report the same one, or the handshake is refused.
 	// Otherwise verify and observe could disagree on what was bound.
 	if edh.suiteKnown {
-		observed, known := b.guard.mapper(b.id, sconn)
-		if !known || observed != edh.suite {
+		observed, measured := b.guard.mapper(b.id, sconn).Measured()
+		if !measured || observed != edh.suite {
 			_ = sconn.Close()
-			return nil, fmt.Errorf("%w: verified suite %#x, session reports %#x (known %t)", ErrBindingSuite, edh.suite, observed, known)
+			return nil, fmt.Errorf("%w: verified suite %#x, session reports %#x (measured %t)", ErrBindingSuite, edh.suite, observed, measured)
 		}
 	}
 	session := &bindSession{

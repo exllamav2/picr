@@ -75,14 +75,14 @@ func TestNewGaterRequiresGuard(t *testing.T) {
 
 func TestTLSOverTCPIsNotObservedByQUICGater(t *testing.T) {
 	var tlsCalls atomic.Int32
-	secureMapper := func(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
+	secureMapper := func(protocolID protocol.ID, conn sec.SecureConn) SuiteReport {
 		if protocolID == libp2ptls.ID {
 			tlsCalls.Add(1)
 		}
 		return DefaultSuiteMapper(protocolID, conn)
 	}
 	var quicCalls atomic.Int32
-	quicMapper := func(conn network.Conn) (picr.SuiteID, bool) {
+	quicMapper := func(conn network.Conn) SuiteReport {
 		quicCalls.Add(1)
 		return DefaultQUICSuiteMapper(conn)
 	}

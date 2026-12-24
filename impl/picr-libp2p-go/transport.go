@@ -190,7 +190,7 @@ func (t *Transport) observe(sconn sec.SecureConn) error {
 	var outcome picr.Outcome[peer.ID]
 	if reporter, ok := sconn.(validatedSuiteReporter); ok {
 		if suite, known := reporter.validatedSuite(); known {
-			outcome = t.guard.observeBindingSuite(sconn, t.inner.ID(), verified, suite, known)
+			outcome = t.guard.observeBindingReport(sconn, t.inner.ID(), verified, SuiteRan(suite))
 		} else {
 			outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
 		}

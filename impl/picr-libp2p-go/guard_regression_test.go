@@ -126,7 +126,7 @@ func TestTransportAuditQueueDropsOldestEvents(t *testing.T) {
 			SecureConn: newFakeSecureConn(peerID),
 			binding:    bindingAbsent,
 		}
-		guard.observeBindingSuite(conn, noise.ID, false, picr.GroupX25519, true)
+		guard.observeBindingReport(conn, noise.ID, false, SuiteRan(picr.GroupX25519))
 	}
 
 	events := guard.DrainTransportEvents()

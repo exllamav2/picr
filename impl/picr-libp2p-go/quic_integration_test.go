@@ -66,12 +66,12 @@ func TestRealQUICHybridPinsDialer(t *testing.T) {
 		t.Fatalf("listener guard: %v", err)
 	}
 	var mappedSuite atomic.Uint32
-	quicMapper := func(conn network.Conn) (picr.SuiteID, bool) {
-		suite, ok := DefaultQUICSuiteMapper(conn)
-		if ok {
+	quicMapper := func(conn network.Conn) SuiteReport {
+		report := DefaultQUICSuiteMapper(conn)
+		if suite, measured := report.Measured(); measured {
 			mappedSuite.Store(uint32(suite))
 		}
-		return suite, ok
+		return report
 	}
 	dialerGuard, err := NewGuard(picr.DefaultPinPolicy(), WithQUICSuiteMapper(quicMapper))
 	if err != nil {

@@ -62,8 +62,11 @@ func TestBindNoiseConstructionValidatesGuard(t *testing.T) {
 // panic on a nil connection. The handshake still works, because the guard
 // calls the mapper with the real session.
 func TestBindNoiseConstructionNeverCallsConnMapper(t *testing.T) {
-	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(_ protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
-		return picr.GroupX25519, conn.RemotePeer() != ""
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(_ protocol.ID, conn sec.SecureConn) SuiteReport {
+		if conn.RemotePeer() == "" {
+			return SuiteMissing()
+		}
+		return SuiteRan(picr.GroupX25519)
 	}))
 	offer := newOffer(t, 0, picr.GroupX25519)
 	key := generateIdentity(t)
@@ -136,12 +139,12 @@ func TestBindNoiseFreezesOfferAtConstruction(t *testing.T) {
 
 func TestBindObservesValidatedSuiteOnce(t *testing.T) {
 	var calls atomic.Uint64
-	mapper := func(_ protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
+	mapper := func(_ protocol.ID, conn sec.SecureConn) SuiteReport {
 		calls.Add(1)
 		if _, wrapped := conn.(*bindSession); wrapped {
-			return 0, false
+			return SuiteMissing()
 		}
-		return picr.GroupX25519, true
+		return SuiteRan(picr.GroupX25519)
 	}
 	initiatorGuard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(mapper))
 	responderGuard := newTestGuard(t, picr.DefaultPinPolicy())
@@ -166,8 +169,8 @@ func TestBindObservesValidatedSuiteOnce(t *testing.T) {
 // uses the handshake suite for noise.ID (X25519). A guard mapper that reports
 // the hybrid suite for the same session disagrees, so both sides refuse.
 func TestBindRefusesSuiteDivergence(t *testing.T) {
-	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(protocol.ID, sec.SecureConn) (picr.SuiteID, bool) {
-		return picr.GroupX25519MLKEM768, true
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(protocol.ID, sec.SecureConn) SuiteReport {
+		return SuiteRan(picr.GroupX25519MLKEM768)
 	}))
 	offer := newOffer(t, 0, picr.GroupX25519)
 	out, in, _ := handshake(t, newBindPeer(t, guard, offer), newBindPeer(t, guard, offer), 0, 0)
