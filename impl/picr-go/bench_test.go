@@ -28,13 +28,7 @@ func benchKey(i int) [32]byte {
 }
 
 func benchSession(suite SuiteID, bound bool) Session {
-	s := suite
-	return Session{
-		Time:                  benchNow + 200,
-		IdentityAuthenticated: true,
-		Suite:                 &s,
-		BindingVerified:       bound,
-	}
+	return regressionSession(benchNow+200, suite, bound)
 }
 
 func benchOffer(n int) Offer {

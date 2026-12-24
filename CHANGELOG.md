@@ -55,6 +55,13 @@
   throws a `TypeError` for the plain objects of 0.2.0-alpha.
   [The design note](docs/design/typed-evidence.md#typescript) lists the old
   and the new calls.
+- **Breaking:** Go takes typed session evidence too. `Session` has no public
+  fields any more. `SessionBound` needs the `VerifiedBinding` that only
+  `VerifyBinding` and `VerifyBindingAs` return. `SessionUnbound` and
+  `SessionUnobservable` are for all other handshakes. `Observe` is for
+  authenticated peers, and `ObserveUnauthenticated` for the rest.
+  [The design note](docs/design/typed-evidence.md#go) lists the old and the
+  new calls.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 
