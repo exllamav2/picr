@@ -115,9 +115,10 @@ Test layers and the invariants they check are described in
 
 ## test_invocation
 
-Status: **Met**. The standard tool commands are shown in
-[README.md](../README.md) ("See it": `cargo test -p picr-core`) and in
-[docs/testing.md](testing.md). CI uses the same commands; see
+Status: **Met**. The README of each package shows its standard test command,
+for example `cargo test -p picr-core` for [the Rust
+core](../impl/picr-core/README.md). [docs/testing.md](testing.md) lists the
+tools that compare the languages. CI uses the same commands; see
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 ## test_continuous_integration
@@ -131,8 +132,8 @@ commands listed under `test`.
 Status: **Met**.
 
 - [CONTRIBUTING.md](../CONTRIBUTING.md), section "Test policy", says new
-  behaviour needs a test, bug fixes should start from a failing test, and
-  a failing test must not be deleted or weakened to make a change pass.
+  behaviour needs a test, a bug fix starts with a failing test if possible,
+  and a failing test must not be deleted or weakened to make a change pass.
 - [docs/testing.md](testing.md), section "Maintenance rule", says that a
   failing implementation must not be fixed by deleting or weakening its
   negative case, and that behavior changes update the shared oracle and

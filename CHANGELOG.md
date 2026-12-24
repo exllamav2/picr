@@ -399,6 +399,9 @@ Gone without a new name:
   as one of three parts. `docs/ADOPTION.md` has the order of a rollout and how
   to go back. How a host without a guard keeps its pins is now in
   `docs/integration-guide.md`.
+- `docs/testing.md` starts with what is tested and what the tests cannot show.
+  The audit of 14 December 2026 is now research note 021.
+- `tools/check_docs.sh` also checks links whose text goes over several lines.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs
