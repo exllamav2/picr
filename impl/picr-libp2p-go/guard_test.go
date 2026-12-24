@@ -447,6 +447,26 @@ func TestGuardRejectsUnsetAction(t *testing.T) {
 	}
 }
 
+// With one of these, the guard would crash or block at its first session.
+func TestGuardRejectsUnusableOptions(t *testing.T) {
+	for name, option := range map[string]GuardOption{
+		"no registry":          WithRegistry(nil),
+		"no suite mapper":      WithSuiteMapper(nil),
+		"no QUIC suite mapper": WithQUICSuiteMapper(nil),
+		"no clock":             WithClock(nil),
+		"audit capacity 0":     WithAuditCapacity(0),
+		"audit capacity -1":    WithAuditCapacity(-1),
+	} {
+		if _, err := NewGuard(picr.DefaultPinPolicy(), option); err == nil {
+			t.Errorf("%s: NewGuard returned no error", name)
+		}
+	}
+	// An option that a program leaves out changes nothing.
+	if _, err := NewGuard(picr.DefaultPinPolicy(), nil); err != nil {
+		t.Errorf("a missing option: %v", err)
+	}
+}
+
 func TestAuditChannelFullDropsOldestEvents(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithAuditCapacity(1))
 	firstPeer := randomPeerID(t)
