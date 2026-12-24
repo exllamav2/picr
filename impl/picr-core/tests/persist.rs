@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use picr_core::{
-    ConfigError, Pin, PinPolicy, PinStore, PinStoreEncodeError, PinStoreLoadError,
+    ConfigError, MAX_PQ_LEVEL, Pin, PinPolicy, PinStore, PinStoreEncodeError, PinStoreLoadError,
     PinStoreSaveError, create_pin_file, group, load_pins, save_pins,
 };
 
@@ -280,26 +280,31 @@ fn save_with_an_old_stamp_recreates_a_missing_file() {
 fn save_rejects_records_no_store_could_have() {
     let dir = TestDir::new();
     let path = dir.path().join("pins.bin");
-    let mut pins = BTreeMap::new();
-    pins.insert(
-        "peer".to_string(),
-        Pin {
-            level: 0,
-            binding: false,
+    let pins = |level, binding| {
+        let pin = Pin {
+            level,
+            binding,
             last_refreshed: 1,
             last_suite: None,
-        },
-    );
-
-    let error = save_pins(&path, &pins, None).unwrap_err();
-    assert!(matches!(
-        error,
-        PinStoreSaveError::InvalidRecord {
-            reason: "no_evidence",
-            ..
+        };
+        BTreeMap::from([("peer".to_string(), pin)])
+    };
+    for (pins, expected) in [
+        (pins(0, false), "no_evidence"),
+        (pins(MAX_PQ_LEVEL + 1, true), "level_above_maximum"),
+    ] {
+        match save_pins(&path, &pins, None).unwrap_err() {
+            PinStoreSaveError::InvalidRecord { reason, .. } => assert_eq!(reason, expected),
+            error => panic!("{error:?}"),
         }
-    ));
+    }
     assert!(!path.exists());
+
+    for (level, binding) in [(MAX_PQ_LEVEL, false), (0, true)] {
+        let pins = pins(level, binding);
+        save_pins(&path, &pins, None).unwrap();
+        assert_eq!(load_pins(&path, 1).unwrap().0, pins);
+    }
 }
 
 #[test]
