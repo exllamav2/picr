@@ -19,6 +19,11 @@
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- Python has `load_pins` and `save_pins` for hosts that have pin records but
+  no store. The stamp that `load_pins` returns lets `save_pins` refuse to
+  overwrite a file that another program has written
+  (`PinSnapshotChangedError`). `PinStore.pins()` copies all records fast
+  enough to do it under a lock.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count
