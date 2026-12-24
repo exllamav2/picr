@@ -1427,9 +1427,10 @@ stderr:
         let peer = PeerId::random();
 
         let guard = open_fast(&link);
+        // On Windows this path starts with \\?\, as Rust writes real paths.
         assert_eq!(
-            guard.pin_file_status().path.as_deref(),
-            Some(real.as_path())
+            guard.pin_file_status().path,
+            Some(fs::canonicalize(&real).unwrap())
         );
         learn(&guard, peer);
         guard.close().unwrap();
