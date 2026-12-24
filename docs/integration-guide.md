@@ -264,7 +264,8 @@ moved to a weaker group therefore stays refused until its pin expires after
 2. Persist that audit event like any other event.
 3. Replace the persisted pin set so the reset survives a restart. A merge
    that only adds or updates records would resurrect the deleted pin.
-   See [snapshot handling](ADOPTION.md#file-backed-pin-persistence).
+   See [snapshot handling](ADOPTION.md#file-backed-pin-persistence). A
+   libp2p guard with a [pin file](design/pin-files.md) does this by itself.
 
 Static pins are configuration and survive a reset.
 
@@ -511,8 +512,10 @@ Two port details to keep in mind:
   store: capacity bounds memory, live pins are never evicted, and a
   full store just stops pinning new peers (`StoreFull`, spec §7.2
   rule 6).
-- Persistence: `pins.iter()` yields every `(&peer, &Pin)` record and
-  `pins.restore(peer, pin)` loads them back. `restore` rejects
+- Persistence: the libp2p guards can keep their pins in a
+  [pin file](design/pin-files.md). For other storage, `pins.iter()` yields
+  every `(&peer, &Pin)` record and `pins.restore(peer, pin)` loads them
+  back. `restore` rejects
   records the store could never produce (level above 5, level 0 with
   no binding) and new peers over the capacity. It keeps a
   `last_refreshed` that is ahead of the clock as stored. Otherwise it
@@ -579,8 +582,9 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   (§7.6).
 - Create authenticated peer and bound session evidence only from the
   transport's and binding check's own results (§7.6).
-- To retain protection across restarts use the
-  [snapshot helpers](ADOPTION.md#file-backed-pin-persistence) or export
+- To retain protection across restarts open the libp2p guard with a
+  [pin file](design/pin-files.md), use the
+  [snapshot helpers](ADOPTION.md#file-backed-pin-persistence), or export
   and restore the records (§7.6). Reapply static pins separately.
 
 Then run the conformance vectors in `tests/vectors/`
@@ -607,7 +611,7 @@ the limits in [section 3](#3-filling-session-evidence-correctly).
 
 | Guard | Where to install it | What the host can observe |
 |---|---|---|
-| [Rust](../impl/picr-libp2p-rs/README.md) | Wrap the TCP security upgrade with `PicrSecurity`. Use `quic_transport` for QUIC. | Noise uses the protocol id. TLS uses the rustls group. QUIC is unobservable by default. Disabling that observation bypasses the checks. WebRTC is unguarded. |
+| [Rust](../impl/picr-libp2p-rs/README.md) | Wrap the TCP security upgrade with `PicrSecurity`. Use `quic_transport` for QUIC. | Noise uses the protocol id. TLS uses the rustls group. QUIC is unobservable by default. Disabling that observation bypasses the checks. WebRTC is unguarded unless `self_securing_transport` wraps it. |
 | [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC, WebTransport and WebRTC, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unobservable. |
 | [Python](../impl/picr-libp2p-py/README.md) | Call `install(host.get_network(), guard)` before starting the host. This wraps the security upgrader and `Swarm.add_conn`. | TLS reports its group from Python 3.15 on and is unobservable before. QUIC and WebTransport group capture depends on private aioquic methods. Review `require_group_capture` before relying on it. WebRTC is unobservable. |
 | [JavaScript](../impl/picr-libp2p-js/README.md) | Register `guardedTls` and `guardedNoise` in `connectionEncrypters`, and `guardedGater` as the `connectionGater`. | On the tested Node 26 release, the client can read the TLS group and the server cannot. WebTransport, WebRTC and QUIC are unobservable with the gater and unguarded without it. |

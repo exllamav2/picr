@@ -150,8 +150,11 @@ Pins are not forever. `max_age` (180 days by default) expires a pin
 that has not been refreshed. Expiry is lazy: the record is deleted the
 next time an authenticated, observable session is accepted for that
 peer, or by a capacity purge. Refusal leaves the record intact.
-`reset` is the audited per peer forget. `iter` and `restore` support
-persistence if protection should survive a restart.
+`reset` is the audited per peer forget.
+
+A restart forgets every pin unless the host keeps them. The libp2p guards
+can save them to a [pin file](design/pin-files.md) by themselves. A host
+with its own storage uses `iter` and `restore`.
 
 ## What it does not do
 
