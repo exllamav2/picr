@@ -13,15 +13,15 @@ use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade}
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
-use libp2p::swarm::{SwarmEvent, dummy};
-use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
+use libp2p::swarm::SwarmEvent;
+use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, ping, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
 use picr_libp2p::{
     CheckedSecurity, Guard, NegotiationError, RefusedError, SecurityPair, StreamEvidence,
     create_pin_file, noise_config, tls_config,
 };
 
-type InteropSwarm = Swarm<dummy::Behaviour>;
+type InteropSwarm = Swarm<ping::Behaviour>;
 
 struct Args {
     role: String,
@@ -33,6 +33,7 @@ struct Args {
     on_weakened: String,
     static_pin_level: u8,
     negotiation_check: bool,
+    ping: bool,
     timeout_secs: u64,
 }
 
@@ -41,6 +42,8 @@ struct SessionOutcome {
     security: Option<String>,
     recorded_suite: Option<u16>,
     connected: bool,
+    /// Whether a ping came back. None if the dialer has not sent one.
+    pinged: Option<bool>,
     refused: bool,
     error: Option<String>,
 }
@@ -284,18 +287,7 @@ async fn run() -> Result<(), RunFailure> {
         }
         outcome
     } else {
-        let dial = args
-            .dial
-            .as_deref()
-            .ok_or_else(|| "dialer requires --dial".to_owned())?;
-        let outcome = dial_outcome(
-            &mut swarm,
-            timeout,
-            dial,
-            &security_protocols,
-            args.registered_file.as_deref(),
-        )
-        .await?;
+        let outcome = dial_outcome(&mut swarm, timeout, &args, &security_protocols).await?;
         if outcome.connected
             && let Some(path) = args.registered_file.as_deref()
         {
@@ -325,6 +317,7 @@ fn parse_args() -> Result<Args, String> {
     let mut on_weakened = "refuse".to_owned();
     let mut static_pin_level = 0_u8;
     let mut negotiation_check = false;
+    let mut ping = false;
     let mut timeout_secs = 12_u64;
 
     let mut arguments = env::args().skip(1);
@@ -346,6 +339,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| format!("--static-pin-level must be a level, got {value:?}"))?;
             }
             "--negotiation-check" => negotiation_check = true,
+            "--ping" => ping = true,
             "--timeout" => {
                 let value = next_value("--timeout", &mut arguments)?;
                 timeout_secs = value
@@ -354,7 +348,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--static-pin-level level] [--negotiation-check] [--timeout seconds]"
+                    "usage: interop --role listener|dialer --mode tls|noise|auto [--key-file path] [--pins-file path] [--dial multiaddr] [--on-weakened refuse|log] [--static-pin-level level] [--negotiation-check] [--ping] [--timeout seconds]"
                         .to_owned(),
                 );
             }
@@ -388,6 +382,9 @@ fn parse_args() -> Result<Args, String> {
     if static_pin_level != 0 && role != "dialer" {
         return Err("static pin level is supported for dialers".to_owned());
     }
+    if ping && role != "dialer" {
+        return Err("ping is supported for dialers".to_owned());
+    }
     if timeout_secs == 0 {
         return Err("--timeout must be above zero".to_owned());
     }
@@ -401,6 +398,7 @@ fn parse_args() -> Result<Args, String> {
         on_weakened,
         static_pin_level,
         negotiation_check,
+        ping,
         timeout_secs,
     })
 }
@@ -533,8 +531,8 @@ fn tls_swarm(
             yamux::Config::default,
         )
         .map_err(|error| format!("tls security config: {error}"))?
-        .with_behaviour(|_| dummy::Behaviour)
-        .expect("dummy behaviour")
+        .with_behaviour(|_| ping::Behaviour::default())
+        .expect("ping behaviour")
         .build())
 }
 
@@ -565,8 +563,8 @@ fn combined_swarm(
             yamux::Config::default,
         )
         .map_err(|error| format!("combined security config: {error}"))?
-        .with_behaviour(|_| dummy::Behaviour)
-        .expect("dummy behaviour")
+        .with_behaviour(|_| ping::Behaviour::default())
+        .expect("ping behaviour")
         .build())
 }
 
@@ -587,8 +585,8 @@ fn noise_swarm(
             yamux::Config::default,
         )
         .map_err(|error| format!("noise security config: {error}"))?
-        .with_behaviour(|_| dummy::Behaviour)
-        .expect("dummy behaviour")
+        .with_behaviour(|_| ping::Behaviour::default())
+        .expect("ping behaviour")
         .build())
 }
 
@@ -615,8 +613,8 @@ fn checked_swarm(
                     yamux::Config::default,
                 );
             builder
-                .with_behaviour(|_| dummy::Behaviour)
-                .expect("dummy behaviour")
+                .with_behaviour(|_| ping::Behaviour::default())
+                .expect("ping behaviour")
                 .build()
         }};
     }
@@ -661,6 +659,7 @@ async fn listener_outcome(
                         security: recorded.as_ref().map(|session| session.protocol.clone()),
                         recorded_suite: recorded.and_then(|session| session.suite),
                         connected: true,
+                        pinged: None,
                         refused: false,
                         error: None,
                     };
@@ -690,6 +689,7 @@ async fn listener_outcome(
                             }),
                             recorded_suite: recorded.and_then(|session| session.suite),
                             connected: false,
+                            pinged: None,
                             refused: true,
                             error: Some(last_error.clone()),
                         };
@@ -750,14 +750,31 @@ async fn wait_for_close(swarm: &mut InteropSwarm, peer: PeerId) {
     .await;
 }
 
+/// Whether the first ping came back. A dialer has its connection before the
+/// listener has answered the muxer proposal, so only data that comes back shows
+/// that both peers can use it.
+async fn wait_for_ping(swarm: &mut InteropSwarm, target: PeerId) -> bool {
+    loop {
+        match swarm.select_next_some().await {
+            SwarmEvent::Behaviour(ping::Event { peer, result, .. }) if peer == target => {
+                return result.is_ok();
+            }
+            SwarmEvent::ConnectionClosed { peer_id, .. } if peer_id == target => return false,
+            _ => {}
+        }
+    }
+}
+
 async fn dial_outcome(
     swarm: &mut InteropSwarm,
     timeout: Duration,
-    dial: &str,
+    args: &Args,
     protocols: &SecurityProtocols,
-    registered_file: Option<&str>,
 ) -> Result<SessionOutcome, String> {
-    let address: Multiaddr = dial
+    let address: Multiaddr = args
+        .dial
+        .as_deref()
+        .ok_or_else(|| "dialer requires --dial".to_owned())?
         .parse()
         .map_err(|error| format!("parse dial multiaddr: {error}"))?;
     let target = peer_from_addr(&address)
@@ -771,7 +788,12 @@ async fn dial_outcome(
             match swarm.select_next_some().await {
                 SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == target => {
                     let recorded = protocols.get(&target);
-                    if let Some(path) = registered_file {
+                    let pinged = if args.ping {
+                        Some(wait_for_ping(swarm, target).await)
+                    } else {
+                        None
+                    };
+                    if let Some(path) = args.registered_file.as_deref() {
                         wait_for_marker(path, true).await;
                     } else {
                         wait_for_close(swarm, target).await;
@@ -781,6 +803,7 @@ async fn dial_outcome(
                         security: recorded.as_ref().map(|session| session.protocol.clone()),
                         recorded_suite: recorded.and_then(|session| session.suite),
                         connected: true,
+                        pinged,
                         refused: false,
                         error: None,
                     };
@@ -802,6 +825,7 @@ async fn dial_outcome(
                             .or_else(|| recorded.as_ref().map(|session| session.protocol.clone())),
                         recorded_suite: recorded.and_then(|session| session.suite),
                         connected: false,
+                        pinged: None,
                         refused,
                         error: Some(text),
                     };
@@ -879,13 +903,17 @@ fn print_outcome(guard: &Guard, args: &Args, local_peer: &PeerId, outcome: &Sess
         .as_deref()
         .map(|text| format!(",\"error\":{}", quote(text)))
         .unwrap_or_default();
+    let pinged = outcome
+        .pinged
+        .map(|pinged| format!(",\"pinged\":{pinged}"))
+        .unwrap_or_default();
     let stats = guard.stats();
     let negotiation = format!(
         "{{\"verified\":{},\"absent\":{},\"refused\":{}}}",
         stats.negotiation_verified, stats.negotiation_absent, stats.negotiation_refused
     );
     print_json_line(format!(
-        "{{\"type\":\"summary\",\"implementation\":\"rust\",\"role\":{},\"mode\":{},\"peer\":{},\"remote_peer\":{},\"connected\":{},\"refused\":{},\"security\":{},\"observed_suite\":{},\"observed_suite_hex\":{},\"pin\":{},\"negotiation\":{}{}}}",
+        "{{\"type\":\"summary\",\"implementation\":\"rust\",\"role\":{},\"mode\":{},\"peer\":{},\"remote_peer\":{},\"connected\":{},\"refused\":{},\"security\":{},\"observed_suite\":{},\"observed_suite_hex\":{},\"pin\":{},\"negotiation\":{}{}{}}}",
         quote(&args.role),
         quote(&args.mode),
         quote(&local_peer.to_string()),
@@ -897,6 +925,7 @@ fn print_outcome(guard: &Guard, args: &Args, local_peer: &PeerId, outcome: &Sess
         hex_or_null(observed_suite),
         pin_json,
         negotiation,
+        pinged,
         error
     ));
 }

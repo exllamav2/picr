@@ -404,6 +404,9 @@ Gone without a new name:
   the new case `first-contact-checked` and 70 cases in total.
 - `tools/interop/round_trips.py` measures the cost. A new connection is ready
   up to two round trips later, depending on the two implementations.
+- Every accepted connection in `tools/interop` now has to bring a libp2p ping
+  back. A Rust dialer has its connection before the listener has answered the
+  muxer proposal, so `connected` alone did not show that both peers can use it.
 
 ### Tests and documentation
 

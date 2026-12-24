@@ -22,6 +22,8 @@ import trio
 from libp2p import new_host
 from libp2p.crypto.ed25519 import create_new_key_pair
 from libp2p.crypto.x25519 import create_new_key_pair as create_noise_key
+from libp2p.host.ping import ID as PING
+from libp2p.host.ping import perform_ping_roundtrip
 from libp2p.peer.peerinfo import info_from_p2p_addr
 from libp2p.security.noise.transport import Transport as NoiseTransport
 from libp2p.security.tls.transport import TLSTransport
@@ -119,6 +121,19 @@ def quic_peer(network):
     return next(map(str, peers), None)
 
 
+async def ping(host, peer):
+    """Whether a ping came back. A dialer can have its connection before the
+    listener has answered the muxer proposal, so only data that comes back shows
+    that both peers can use it."""
+    try:
+        stream = await host.new_stream(peer, [PING])
+        await perform_ping_roundtrip(stream)
+        await stream.close()
+    except Exception:
+        return False
+    return True
+
+
 def print_findings(refusal):
     """The findings of a refused session, as the other helpers print them."""
     for event in refusal.outcome.events:
@@ -149,7 +164,7 @@ async def run(options):
         "mode": options.mode,
         "peer": str(host.get_id()),
     }
-    failure = None
+    failure = pinged = None
 
     listen = "udp/0/quic-v1" if options.mode == "quic" else "tcp/0"
     async with host.run(listen_addrs=[Multiaddr(f"/ip4/127.0.0.1/{listen}")]):
@@ -162,14 +177,16 @@ async def run(options):
                 )
             else:
                 try:
-                    address = Multiaddr(options.dial)
-                    await host.connect(info_from_p2p_addr(address))
+                    target = info_from_p2p_addr(Multiaddr(options.dial))
+                    await host.connect(target)
                 except Exception as error:
                     failure = str(error)
             remote, security, refusal = (
                 sessions[-1] if sessions else (quic_peer(network), None, None)
             )
             connected = refusal is None and failure is None
+            if connected and options.ping:
+                pinged = await ping(host, target.peer_id)
             if connected and options.registered_file:
                 marker = options.registered_file
                 if options.role == "listener":
@@ -195,6 +212,7 @@ async def run(options):
         security=security,
         observed_suite=suite,
         pin=None if pin is None else dataclasses.asdict(pin),
+        pinged=pinged,
         negotiation={
             "verified": stats.negotiation_verified,
             "absent": stats.negotiation_absent,
@@ -221,10 +239,13 @@ def parse_options():
     parser.add_argument("--dial")
     parser.add_argument("--registered-file", type=Path)
     parser.add_argument("--negotiation-check", action="store_true")
+    parser.add_argument("--ping", action="store_true")
     parser.add_argument("--timeout", type=float, default=12)
     options = parser.parse_args()
     if options.role == "dialer" and not options.dial:
         parser.error("a dialer needs --dial")
+    if options.role != "dialer" and options.ping:
+        parser.error("only a dialer can --ping")
     return options
 
 
