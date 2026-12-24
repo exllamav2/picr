@@ -10,6 +10,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	libp2pwebrtc "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
 )
 
@@ -25,6 +26,9 @@ func newWebRTCHost(t *testing.T, key crypto.PrivKey, guard *Guard, listen bool) 
 		libp2p.ConnectionGater(gater),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
+		// The limit of go-libp2p for a local address is 5 seconds. On a busy
+		// machine WebRTC can need more.
+		libp2p.SwarmOpts(swarm.WithDialTimeoutLocal(connectTimeout)),
 	}
 	if listen {
 		options = append(options, libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/webrtc-direct"))

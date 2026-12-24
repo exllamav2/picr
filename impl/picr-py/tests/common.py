@@ -1,4 +1,4 @@
-"""Shared helpers for the conformance vector tests.
+"""Shared helpers of the tests.
 
 Loads the language neutral JSON vectors the Rust reference crate is
 also checked against (tests/vectors/*.json at the repo root) and
@@ -6,10 +6,12 @@ compares errors and audit events against their recorded JSON forms.
 """
 
 import json
+import os
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,6 +19,26 @@ import picr
 
 PY_ROOT = Path(__file__).resolve().parents[1]
 VECTORS = PY_ROOT.parents[1] / "tests" / "vectors"
+
+
+# Windows has no such modes, and root may do everything.
+HAS_FILE_MODES = os.name == "posix" and os.geteuid() != 0
+
+
+@contextmanager
+def saves_fail(path: Any) -> Iterator[None]:
+    """Every save to path fails: on Unix its directory is read-only, and on
+    Windows another program has the file open."""
+    if os.name == "nt":
+        with open(path, "rb"):
+            yield
+        return
+    directory = os.path.dirname(path)
+    os.chmod(directory, 0o500)
+    try:
+        yield
+    finally:
+        os.chmod(directory, 0o700)
 
 
 def load(name: str) -> Any:

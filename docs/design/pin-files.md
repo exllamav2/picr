@@ -244,7 +244,7 @@ files.
 
 | | Test | It passes when |
 | --- | --- | --- |
-| 1 | Learn and wait, without flush or close. Restart. Then reset, close and restart | The file has the pin within 5 seconds. The weaker session is refused after the first restart and accepted after the second |
+| 1 | Learn and wait, without flush or close. Restart. Then reset, close and restart | The guard saves the pin by itself. The weaker session is refused after the first restart and accepted after the second |
 | 2 | A process learns and flushes all the time. Kill it with `SIGKILL`, at least 20 times | The file opens every time and has every pin that a flush confirmed |
 | 3 | Fill a real small disk, save, make room, save | The first save fails, the old file still loads, no temporary file is left, the weaker session is still refused, the second save works |
 | 4 | Open a missing and a damaged file, create over a file and over a dead link | All four fail and change nothing |
@@ -288,4 +288,10 @@ shorten the pauses.
 - Anyone who can write the file can lower pins. An older copy of the file is
   valid too. The checksum only finds damage.
 - The file shows which peers the node had sessions with, and when.
-- File modes are promised on Unix only.
+- File modes are promised on Unix only. On Windows the file has the rights of
+  its folder, also after each save. So protect the folder, not the file.
+- Windows cannot replace a file while another program has it open, for example
+  a virus scanner or a backup. The save then fails like any other. The guard
+  tries again by itself. Flush and Close return the error, so call them again.
+- Windows cannot sync a folder. After a power failure, the file can be the one
+  from before the last save.

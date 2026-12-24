@@ -160,7 +160,9 @@ test("pin snapshot round trip matches the shared binary schema", (t) => {
   requireNoTempFiles(dir);
 });
 
-test("pin snapshot file is restrictive mode 0600 and overwrite replaces mode", (t) => {
+test("pin snapshot file is restrictive mode 0600 and overwrite replaces mode", {
+  skip: process.platform === "win32" && "file modes are for Unix",
+}, (t) => {
   const dir = tempDir(t);
   const pathName = path.join(dir, "pins.bin");
   savePinStore(pathName, seedStore(100n, 90n));
@@ -416,9 +418,19 @@ test("failed save preserves existing snapshot and cleans temporary file", (t) =>
   savePinStore(pathName, seedStore(100n, 90n));
   const before = fs.readFileSync(pathName);
 
-  fs.chmodSync(dir, 0o555);
+  // Windows writes in every directory, so there it is away for a while.
+  const away = `${dir}-away`;
+  if (process.platform === "win32") {
+    fs.renameSync(dir, away);
+  } else {
+    fs.chmodSync(dir, 0o555);
+  }
   assert.throws(() => savePinStore(pathName, seedStore(150n, 140n)));
-  fs.chmodSync(dir, 0o700);
+  if (process.platform === "win32") {
+    fs.renameSync(away, dir);
+  } else {
+    fs.chmodSync(dir, 0o700);
+  }
   assert.deepEqual(fs.readFileSync(pathName), before);
   requireNoTempFiles(dir);
 });
@@ -465,6 +477,23 @@ test("successful overwrite atomically replaces an old snapshot", (t) => {
   requireNoTempFiles(dir);
 });
 
+// Windows does not let anybody replace a file that is open, or open a file that
+// is being replaced. A worker of the next test runs this too.
+function patiently<T>(action: () => T): T {
+  const end = Date.now() + 30_000;
+  for (;;) {
+    try {
+      return action();
+    } catch (error) {
+      const busy = ["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "");
+      if (process.platform !== "win32" || !busy || Date.now() > end) {
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    }
+  }
+}
+
 function pinsEqual(left: Array<[string, Pin]>, right: Array<[string, Pin]>): boolean {
   try {
     assert.deepEqual(left, right);
@@ -488,13 +517,14 @@ test("concurrent save and load never observes a torn snapshot", async (t) => {
   const mainUrl = new URL("../src/index.ts", import.meta.url).href;
   const persistUrl = new URL("../src/persist.ts", import.meta.url).href;
   const source = `
+    ${patiently.toString()}
     const { parentPort, workerData } = require("node:worker_threads");
     (async () => {
       const { defaultPinPolicy } = await import(workerData.mainUrl);
       const { loadPinStore, savePinStore } = await import(workerData.persistUrl);
       const store = loadPinStore(workerData.seedPath, defaultPinPolicy());
       for (let round = 0; round < 80; round++) {
-        savePinStore(workerData.targetPath, store);
+        patiently(() => savePinStore(workerData.targetPath, store));
       }
       parentPort.postMessage({ done: true });
     })().catch((error) => {
@@ -527,7 +557,7 @@ test("concurrent save and load never observes a torn snapshot", async (t) => {
   );
 
   while (!settled) {
-    const loaded = loadPinStore(target, snapshotPolicy(10));
+    const loaded = patiently(() => loadPinStore(target, snapshotPolicy(10)));
     const exported = loaded.export();
     assert.equal(
       pinsEqual(exported, first.export()) || pinsEqual(exported, second.export()),

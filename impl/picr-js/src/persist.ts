@@ -612,6 +612,11 @@ export function savePinStore(targetPath: string, store: PinStore): void {
  */
 export async function createPinFile(targetPath: string): Promise<void> {
   requireSnapshotPath(targetPath);
+  // On Windows, "wx" follows a link that leads nowhere.
+  if (fs.lstatSync(targetPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    const error = new Error(`EEXIST: file already exists, open '${targetPath}'`);
+    throw Object.assign(error, { code: "EEXIST", syscall: "open", path: targetPath });
+  }
   const file = fs.openSync(targetPath, "wx", 0o600);
   let openFile: number | null = file;
   try {

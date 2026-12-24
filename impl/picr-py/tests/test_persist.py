@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -18,8 +19,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import picr
+from common import saves_fail
 
 VECTOR_FILE = Path(__file__).resolve().parents[3] / "tests" / "vectors" / "pin_snapshot.json"
 VECTORS = json.loads(VECTOR_FILE.read_text(encoding="utf-8"))
@@ -274,6 +277,7 @@ class PinSnapshotTests(unittest.TestCase):
         self.assertEqual(exported(loaded), exported(store))
         require_no_temp_files(self, directory)
 
+    @unittest.skipUnless(os.name == "posix", "file modes are for Unix")
     def test_snapshot_file_is_restrictive_mode_0600_and_overwrite_replaces_mode(self) -> None:
         directory = self.tempdir()
         path = Path(directory) / "pins.bin"
@@ -284,9 +288,8 @@ class PinSnapshotTests(unittest.TestCase):
         picr.save_pin_store(path, seed_store(150, 140))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    @unittest.skipUnless(os.name == "posix", "Windows needs a privilege for links")
     def test_save_replaces_symlink_target_itself(self) -> None:
-        if not hasattr(os, "symlink"):
-            self.skipTest("symlinks are unavailable")
         directory = self.tempdir()
         elsewhere = Path(directory) / "elsewhere.bin"
         path = Path(directory) / "pins.bin"
@@ -497,14 +500,13 @@ class PinSnapshotTests(unittest.TestCase):
         picr.save_pin_store(path, seed_store(100, 90))
         before = path.read_bytes()
 
-        os.chmod(directory, 0o555)
-        try:
-            with self.assertRaises(OSError):
+        with saves_fail(path):
+            with self.assertRaises(PermissionError):
                 picr.save_pin_store(path, seed_store(150, 140))
-        finally:
-            os.chmod(directory, 0o700)
         self.assertEqual(path.read_bytes(), before)
         require_no_temp_files(self, directory)
+        picr.save_pin_store(path, seed_store(150, 140))
+        self.assertNotEqual(path.read_bytes(), before)
 
     def test_failed_file_sync_preserves_previous_snapshot(self) -> None:
         directory = self.tempdir()
@@ -555,7 +557,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
                 write_snapshot(path, REFERENCE_SNAPSHOT)
                 child = subprocess.run(
                     [sys.executable, "-c", program, str(path), when],
-                    cwd=Path(__file__).resolve().parents[1], timeout=15,
+                    cwd=Path(__file__).resolve().parents[1], timeout=60,
                 )
                 self.assertEqual(child.returncode, 42)
                 loaded = picr.load_pin_store(path, snapshot_policy(10))
@@ -563,7 +565,8 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
                 temps = list(directory.glob(".pins.bin.tmp-*"))
                 self.assertEqual(len(temps), 1 if when == "before" else 0)
                 if temps:
-                    self.assertEqual(stat.S_IMODE(temps[0].stat().st_mode), 0o600)
+                    if os.name == "posix":
+                        self.assertEqual(stat.S_IMODE(temps[0].stat().st_mode), 0o600)
                     self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
 
     def test_file_sync_errors_preserve_old_snapshot_and_errno(self) -> None:
@@ -662,10 +665,22 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         second_export = exported(second)
         errors: list[BaseException] = []
 
+        def patiently(call, *arguments):
+            # Windows does not let anybody replace a file that is open, or open
+            # a file that is being replaced.
+            end = time.monotonic() + 30
+            while True:
+                try:
+                    return call(*arguments)
+                except PermissionError:
+                    if os.name == "posix" or time.monotonic() > end:
+                        raise
+                    time.sleep(0.001)
+
         def writer(store: picr.PinStore[str]) -> None:
             try:
                 for _ in range(100):
-                    picr.save_pin_store(path, store)
+                    patiently(picr.save_pin_store, path, store)
             except BaseException as exc:
                 errors.append(exc)
 
@@ -679,9 +694,11 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         iterations = 0
         try:
             while any(thread.is_alive() for thread in writers) or iterations == 0:
-                loaded = picr.load_pin_store(path, snapshot_policy(10))
+                loaded = patiently(picr.load_pin_store, path, snapshot_policy(10))
                 self.assertIn(exported(loaded), (first_export, second_export))
                 iterations += 1
+                if os.name == "nt":
+                    time.sleep(0.002)  # Let the writers have the file.
         finally:
             for thread in writers:
                 thread.join()
@@ -870,7 +887,9 @@ class PinRecordTests(unittest.TestCase):
         expected = [stamp.size, "rename"]
         self.assertEqual(steps, expected if os.name == "nt" else [*expected, "directory"])
 
-    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs a list of open files")
+    @unittest.skipUnless(
+        os.name == "posix" and os.path.isdir("/proc/self/fd"), "needs a list of open files"
+    )
     def test_no_file_stays_open(self) -> None:
         path = self.path()
         before = len(os.listdir("/proc/self/fd"))

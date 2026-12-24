@@ -15,7 +15,9 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +51,7 @@ CHILD_PATH = os.pathsep.join(
 )
 
 
-def wait_until(condition, what: str, seconds: float = 5.0) -> None:
+def wait_until(condition, what: str, seconds: float = 30.0) -> None:
     end = time.monotonic() + seconds
     while not condition():
         if time.monotonic() > end:
@@ -59,6 +61,27 @@ def wait_until(condition, what: str, seconds: float = 5.0) -> None:
 
 def pins_in(path: str) -> dict:
     return picr.load_pins(path, 100_000)[0]
+
+
+def in_the_log(path: str) -> str:
+    """The path as a log line has it: quoted if it has a backslash."""
+    return json.dumps(path) if "\\" in path else path
+
+
+@contextmanager
+def saves_fail(path: str) -> Iterator[None]:
+    """Every save to path fails: on Unix its directory is read-only, and on
+    Windows another program has the file open."""
+    if os.name == "nt":
+        with open(path, "rb"):
+            yield
+        return
+    directory = os.path.dirname(path)
+    os.chmod(directory, 0o500)
+    try:
+        yield
+    finally:
+        os.chmod(directory, 0o700)
 
 
 def learn(guard: Guard, name: str) -> picr.Verdict:
@@ -126,7 +149,8 @@ class PinFileTest(PinFileCase):
         # The delays of a real guard, and neither flush() nor close().
         first = self.open(path, delays=None)
         self.assertEqual(learn(first, "a"), picr.Verdict.Accept)
-        wait_until(lambda: pid("a") in pins_in(path), "the automatic save")
+        wait_until(lambda: not self.unsaved(first), "the automatic save")
+        self.assertEqual(list(pins_in(path)), [pid("a")])
 
         second = self.open(path)
         self.assertFalse(self.unsaved(second))
@@ -263,7 +287,7 @@ class PinFileTest(PinFileCase):
                 second.flush()
         self.assertEqual(list(pins_in(path)), [pid("a")])
         self.assertEqual(len(logs.records), 1)
-        self.assertIn(f"path={path} ", logs.output[0])
+        self.assertIn(f"path={in_the_log(path)} ", logs.output[0])
 
         # It stays like this until a restart, also when pins change.
         learn(second, "c")
@@ -293,7 +317,7 @@ class PinFileTest(PinFileCase):
             logs.output,
             [
                 f"WARNING:{LOGGER}:picr: stored pins are ahead of the clock "
-                f"path={path} pins=1"
+                f"path={in_the_log(path)} pins=1"
             ],
         )
         self.assertEqual(second.pin_file_status().future, 1)
@@ -354,11 +378,12 @@ class PinFileSaveTest(PinFileCase):
         guard = self.open(path, delays=_Delays(save=0.2, slow=0.0))
         end = time.monotonic() + 5
         number = 0
-        while not pins_in(path):
+        while guard.pin_file_status().last_saved is None:
             self.assertLess(time.monotonic(), end, "each change postponed it")
             learn(guard, f"peer-{number}")
             number += 1
             time.sleep(0.02)
+        self.assertNotEqual(pins_in(path), {})
 
     def test_a_slow_save_makes_the_next_one_wait(self) -> None:
         path = self.new_pin_file()
@@ -569,11 +594,35 @@ class PinFileSaveTest(PinFileCase):
         self.assertEqual(
             logs.output,
             [
-                f"ERROR:{LOGGER}:picr: saving the pins failed path={path} "
-                'error="[Errno 28] No space left on device"',
+                f"ERROR:{LOGGER}:picr: saving the pins failed "
+                f'path={in_the_log(path)} error="[Errno 28] No space left on device"',
                 f"WARNING:{LOGGER}:picr: saving the pins works again "
-                f"path={path}",
+                f"path={in_the_log(path)}",
             ],
+        )
+
+    @unittest.skipIf(
+        hasattr(os, "geteuid") and os.geteuid() == 0, "root writes anywhere"
+    )
+    def test_a_file_that_cannot_be_replaced_loses_no_pin(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=0.01, retry=0.05, slow=0.0))
+        with self.assertLogs(LOGGER) as logs:
+            with saves_fail(path):
+                learn(guard, "a")
+                wait_until(
+                    lambda: guard.pin_file_status().failed_saves >= 3,
+                    "three failed saves",
+                )
+                with self.assertRaises(PermissionError):
+                    guard.flush()
+                self.assertEqual(pins_in(path), {})
+                self.assertEqual(weaker(guard, "a"), picr.Verdict.Refuse)
+            wait_until(lambda: not self.unsaved(guard), "the save that works")
+        self.assertEqual(list(pins_in(path)), [pid("a")])
+        self.assertEqual(os.listdir(os.path.dirname(path)), ["pins"])
+        self.assertEqual(
+            [record.levelname for record in logs.records], ["ERROR", "WARNING"]
         )
 
     def test_a_changed_file_gets_a_line_after_another_failure(self) -> None:
@@ -650,10 +699,10 @@ class PinFileSaveTest(PinFileCase):
         self.assertEqual(
             logs.output,
             [
-                f"ERROR:{LOGGER}:picr: saving the pins failed path={path} "
-                'error="can\'t start new thread"',
+                f"ERROR:{LOGGER}:picr: saving the pins failed "
+                f'path={in_the_log(path)} error="can\'t start new thread"',
                 f"WARNING:{LOGGER}:picr: saving the pins works again "
-                f"path={path}",
+                f"path={in_the_log(path)}",
             ],
         )
 

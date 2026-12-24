@@ -40,6 +40,8 @@ its imports, and CI runs it.
   `/plaintext/2.0.0`, which proves nothing: whoever answers can claim to be any peer.
   `install` writes a warning about such a list.
 - **Use Python 3.15 or newer.** Older versions cannot tell which group a TLS session ran.
+  On Windows, 3.13 is the newest version that needs no C compiler: `miniupnpc`, which
+  py-libp2p 0.8.3 uses, has no ready-made package for later ones (24 December 2026).
 - **Install the guard before the host listens or dials.** It does not judge connections
   that already exist.
 - **One guard for each host.** A second `install` with another guard raises `ValueError`.

@@ -264,10 +264,12 @@ class QuicIntegrationTest(unittest.TestCase):
         ):
             info = PeerInfo(listener.get_id(), [listener.get_addrs()[0]])
             await dialer.connect(info)
-            # The guard saves by itself while the host runs.
+            # The guard saves by itself while the host runs. Do not read the
+            # file before: Windows cannot replace a file that is open.
             with trio.fail_after(10):
-                while peer not in picr.load_pins(path, 10)[0]:
+                while guard.pin_file_status().last_saved is None:
                     await trio.sleep(0.05)
+            self.assertIn(peer, picr.load_pins(path, 10)[0])
         guard.close()
         return peer
 

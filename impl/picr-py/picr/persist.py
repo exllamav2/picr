@@ -24,6 +24,7 @@ behind.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import struct
@@ -401,6 +402,9 @@ def create_pin_file(path: Pathish) -> None:
     half way, it removes what it made. The file has mode 0600.
     """
     target = _path_string(path)
+    # On Windows, O_EXCL follows a link that leads nowhere.
+    if os.path.islink(target):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     os.close(os.open(target, flags, 0o600))
     try:
