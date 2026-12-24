@@ -26,9 +26,9 @@ tamarin-prover --derivcheck-timeout=0 --quit-on-warning --prove -D=OLDRULE picr_
 tamarin-prover --derivcheck-timeout=0 --quit-on-warning --prove -D=OLDWIRE picr_negotiation.spthy
 ```
 
-`OLDRULE` puts back a rule of v0.2.0-alpha: a bound session was exempt from
-`SuiteWeakened`. `OLDWIRE` puts back a second multistream-select header after a
-verified check, as in an early version of the check. Without
+`OLDRULE` puts back an old rule of the pin store: a bound session was exempt
+from `SuiteWeakened`. `OLDWIRE` puts back a second multistream-select header
+after a verified check, as in an early version of the check. Without
 `--derivcheck-timeout=0`, a busy machine can stop a well-formedness check
 early, and Tamarin then warns that the results might be wrong.
 
