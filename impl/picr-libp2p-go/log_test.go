@@ -436,14 +436,16 @@ func TestLoggerOption(t *testing.T) {
 }
 
 func TestPinsAheadOfTheClockAreLogged(t *testing.T) {
-	path := newPinFile(t)
+	path, peerID := newPinFile(t), randomPeerID(t)
 	guard := openTestGuard(t, path)
-	observeForTest(guard, randomPeerID(t), hybridNoiseProtocol)
+	observeForTest(guard, peerID, hybridNoiseProtocol)
 	if err := guard.Close(); err != nil {
 		t.Fatal(err)
 	}
 	log := new(testLog)
 	openTestGuard(t, path, WithLogger(log.logger()))
+	learned := guard.ExportPins()[peerID].LastRefreshed
+	openTestGuard(t, path, WithLogger(log.logger()), WithClock(func() picr.Time { return learned }))
 	if lines := log.find(""); len(lines) != 0 {
 		t.Fatalf("got the lines %v with a right clock, want none", lines)
 	}
