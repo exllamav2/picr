@@ -426,6 +426,29 @@ test("the default clock does not go back with the system clock", (t) => {
   assert.equal(guard.pin(pid("after"))?.lastRefreshed, 2_000_000_000n);
 });
 
+test("the guard refuses options of the wrong kind", () => {
+  const policy = defaultPinPolicy();
+  const wrong: Array<[object, RegExp]> = [
+    [{ registry: {} }, /registry must be a SuiteRegistry/],
+    [{ suiteMapper: "tls" }, /suiteMapper must be a function/],
+    [{ clock: 1_000n }, /clock must be a function/],
+  ];
+  for (const [options, message] of wrong) {
+    assert.throws(() => new Guard(policy, options as never), { name: "TypeError", message });
+  }
+  for (const auditCapacity of [0, -1, 1.5, Number.NaN]) {
+    assert.throws(() => new Guard(policy, { auditCapacity }), { name: "RangeError", message: /audit capacity/ });
+  }
+});
+
+test("the wrappers refuse what is not an encrypter, a factory or a guard", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const inner = { protocol: "/noise" } as never;
+  assert.throws(() => wrapConnectionEncrypter(null as never, guard), /inner connection encrypter must be an object/);
+  assert.throws(() => wrapConnectionEncrypter(inner, {} as never), /guard must be a Guard/);
+  assert.throws(() => wrapConnectionEncrypterFactory(inner, guard), /innerFactory must be a function/);
+});
+
 test("queued findings are independent of the returned outcome", () => {
   const guard = new Guard(defaultPinPolicy());
   guard.setStaticPin(pid("peer"), 2);

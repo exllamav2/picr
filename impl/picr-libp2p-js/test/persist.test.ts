@@ -251,6 +251,15 @@ test("a full disk stops neither the protection nor later saves", {
   ]);
 });
 
+test("open refuses a path that Node would change, and keeps the system's other errors", async (t) => {
+  const dir = tempDir(t);
+  // Node would replace the lone surrogate and report another file as missing.
+  await assert.rejects(open(path.join(dir, "pins\ud800")), { name: "TypeError", message: /well-formed/ });
+  const file = path.join(dir, "file");
+  fs.writeFileSync(file, "");
+  await assert.rejects(open(path.join(file, "pins")), { code: "ENOTDIR" });
+});
+
 test("open refuses every file that is not a complete pin file", async (t) => {
   const dir = tempDir(t);
   const missing = path.join(dir, "missing");
