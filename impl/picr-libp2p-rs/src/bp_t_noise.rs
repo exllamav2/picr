@@ -11,8 +11,11 @@ use picr_core::{
 
 /// `NoiseHandshakePayload.extensions` (field 4, length-delimited).
 pub const NOISE_EXTENSIONS_FIELD: u64 = 4;
-/// Experimental `NoiseExtensions.picr_offer` (field 100, length-delimited).
-pub const PICR_OFFER_FIELD: u64 = 100;
+/// Experimental `NoiseExtensions.picr_offer` (field 1561, length-delimited).
+///
+/// 1561 is unregistered experimental space: 1025 plus the first 8 bytes of
+/// SHA-256("picr_offer"), read big-endian, modulo 1023.
+pub const PICR_OFFER_FIELD: u64 = 1561;
 
 const MAX_FIELD_NUMBER: u64 = (1 << 29) - 1;
 
@@ -90,7 +93,7 @@ impl std::error::Error for OfferCarrierError {
 /// Noise profile.
 ///
 /// The output is exactly the `extensions` field bytes: tag `22`, the
-/// `NoiseExtensions` length, then field 100 holding the canonical offer
+/// `NoiseExtensions` length, then field 1561 holding the canonical offer
 /// bytes. It matches spec section 7 byte-for-byte. Invalid offers are
 /// rejected rather than truncated.
 pub fn encode_offer_field(offer: &Offer) -> Result<Vec<u8>, OfferError> {
@@ -442,12 +445,12 @@ mod tests {
         let responder = Offer::new(3, vec![group::X25519_MLKEM768, group::X25519]);
         assert_eq!(
             encode_offer_field(&responder).unwrap(),
-            hex_bytes("220ba206080002030211ec001d")
+            hex_bytes("220bca61080002030211ec001d")
         );
         let initiator = Offer::new(0, vec![group::X25519]);
         assert_eq!(
             encode_offer_field(&initiator).unwrap(),
-            hex_bytes("2209a2060600020001001d")
+            hex_bytes("2209ca610600020001001d")
         );
     }
 
@@ -455,7 +458,7 @@ mod tests {
     fn encoder_uses_multibyte_lengths_at_offer_length_128() {
         let suites = (0x1000..0x1000 + 62).collect();
         let encoded = encode_offer_field(&Offer::new(0, suites)).unwrap();
-        assert_eq!(&encoded[..7], &hex_bytes("228401a2068001")[..]);
+        assert_eq!(&encoded[..7], &hex_bytes("228401ca618001")[..]);
     }
 
     #[test]
@@ -474,11 +477,11 @@ mod tests {
     fn decoder_reports_exact_carrier_edges() {
         let cases: &[(&str, OfferCarrierError)] = &[
             (
-                "2212a2060600020001001da2060600020001001d",
+                "2212ca610600020001001dca610600020001001d",
                 OfferCarrierError::DuplicateOffer,
             ),
             (
-                "2203a00601",
+                "2203c86101",
                 OfferCarrierError::WrongOfferWireType(WIRE_VARINT),
             ),
             (
@@ -528,6 +531,16 @@ mod tests {
         assert_eq!(
             decode_offer_carrier(&payload),
             Err(OfferCarrierError::LengthExceedsInput)
+        );
+    }
+
+    #[test]
+    fn decoder_treats_legacy_field_100_as_absent() {
+        // The pre-1561 experimental field 100 is an unknown field now: a
+        // v0.2.0-alpha carrier counts as absent, not as an offer.
+        assert_eq!(
+            decode_offer_carrier(&hex_bytes("220ba206080002030211ec001d")),
+            Ok(None)
         );
     }
 

@@ -361,7 +361,7 @@ wire activity.
 
 `BindNoiseConstructor` is the EXPERIMENTAL, Go-only BP-T profile of
 [spec/bp-t-noise.md](../../spec/bp-t-noise.md). It carries a PICR offer
-in the Noise handshake payload, as protobuf field 100 written as an
+in the Noise handshake payload, as protobuf field 1561 written as an
 unknown field, and it verifies the peer's offer inside the handshake. It
 is not normative and is not part of draft-v0.2. Use it in place of
 `NoiseConstructor` on the `/noise` arm, and only when both peers run it:
