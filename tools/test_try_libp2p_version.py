@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -125,7 +131,7 @@ class PythonTest(unittest.TestCase):
             ["libp2p==0.8.3", "aioquic>=1.9.3,<1.11", "zeroconf==0.150.0"],
         )
 
-    def test_only_the_skips_of_ci_are_accepted(self) -> None:
+    def test_only_the_full_disk_skip_is_accepted(self) -> None:
         output = "\n".join(
             [
                 "test_a (t.T.test_a) ... ok",
@@ -134,7 +140,48 @@ class PythonTest(unittest.TestCase):
                 "test_d (t.T.test_d) ... skipped 'aioquic is not installed'",
             ]
         )
-        self.assertEqual(tool.unexpected_skips(output), ["test_d (t.T.test_d) ... skipped 'aioquic is not installed'"])
+        self.assertEqual(
+            tool.unexpected_skips(output),
+            [
+                "test_b (t.T.test_b) ... skipped 'PICR_NEGOTIATION_CASES is not set'",
+                "test_d (t.T.test_d) ... skipped 'aioquic is not installed'",
+            ],
+        )
+
+
+class NegotiationCasesTest(unittest.TestCase):
+    def test_the_file_holds_decode_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cases.json"
+            count = tool.write_negotiation_cases(path)
+            cases = json.loads(path.read_text(encoding="utf-8"))["decode"]
+        self.assertGreater(count, 0)
+        self.assertEqual(len(cases), count)
+        for case in cases:
+            self.assertEqual(set(case), {"name", "frame_hex", "role", "expect"})
+            self.assertIn(case["expect"]["result"], {"closed", "refused", "message"})
+
+    def test_the_tests_of_the_guard_see_the_cases(self) -> None:
+        seen = []
+
+        def runner(guard: Path, pins: list, options: object) -> tuple[bool, list[str]]:
+            path = os.environ.get("PICR_NEGOTIATION_CASES")
+            seen.append(json.loads(Path(path).read_text(encoding="utf-8"))["decode"] if path else None)
+            return True, ["github.com/libp2p/go-libp2p v0.52.0"]
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.dict(os.environ),
+            mock.patch.dict(tool.RUNNERS, {"go": runner}),
+            mock.patch.object(tool, "copy_tracked", return_value=0),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            os.environ.pop("PICR_NEGOTIATION_CASES", None)
+            work = Path(folder) / "work"
+            self.assertEqual(tool.main(["go", "--work", str(work)]), 0)
+            self.assertFalse(work.exists())
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0])
 
 
 if __name__ == "__main__":

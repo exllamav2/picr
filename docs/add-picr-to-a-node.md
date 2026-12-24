@@ -296,9 +296,9 @@ folders instead:
 ## Tested libp2p versions
 
 CI tests each guard with the versions in its lock file. On 24 December
-2026 the whole test suite of each guard, with the negotiation check, also
-passed with the versions in the second column. The runs used Go 1.27,
-Rust 1.100, Node 26.13 and Python 3.15.
+2026 the whole test suite of each guard, with the generated cases of the
+negotiation check, also passed with the versions in the second column.
+The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
 
 | Guard | Tests pass with | The package accepts |
 |---|---|---|
@@ -318,7 +318,11 @@ Rust 1.100, Node 26.13 and Python 3.15.
   `@libp2p/tls` returns. It is not documented. If a later release drops
   it, TLS sessions are unobservable.
 - The Python guard patches private methods of aioquic and reads private
-  parts of py-libp2p, so the extra accepts only versions that passed.
+  parts of py-libp2p. The extra therefore names py-libp2p 0.8.3 exactly,
+  and of aioquic only the releases up to 1.10, so that a fix in a later
+  1.10 release needs no new PICR release. If such a release changes the
+  private methods, the guard logs "aioquic TLS internals changed; QUIC
+  sessions unobservable".
   py-libp2p 0.8.1 and 0.8.2 do not install on Python 3.14 or 3.15. On
   Python 3.13, 0.8.2 failed a test with real QUIC connections.
 
@@ -332,7 +336,8 @@ python3 tools/try_libp2p_version.py python aioquic=<version> --python python3.15
 ```
 
 The script needs a checkout and the network. It changes the version in a
-copy of the checkout, runs the tests as CI does, and prints PASS or FAIL.
+copy of the checkout, runs the tests as CI does, with the generated cases
+of the negotiation check, and prints PASS or FAIL.
 
 ## Keep the pins over a restart
 

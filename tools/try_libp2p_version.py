@@ -7,6 +7,11 @@ tests of the guard as CI does. The checkout itself is not changed. The
 script needs the network to download packages, and the tool chain of the
 guard: Go, cargo, Node with npm, or Python.
 
+The tests also replay the generated cases of the negotiation check. CI
+runs them in another job, with tools/check_codec_properties.py
+negotiation. The script writes the same cases into the copy and sets
+PICR_NEGOTIATION_CASES, so that their test runs instead of being skipped.
+
 Usage:
   python3 tools/try_libp2p_version.py GUARD [NAME=VERSION ...] [options]
 
@@ -54,6 +59,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -83,11 +89,15 @@ GUARDS = {
     "python": "impl/picr-libp2p-py",
 }
 
-# The libp2p-py job of CI accepts these two skips and no other.
-ALLOWED_SKIPS = (
-    "PICR_NEGOTIATION_CASES is not set",
-    "run it with tools/small_disk.sh",
-)
+# The libp2p-py job of CI also accepts the skip of the generated negotiation
+# cases, because another job runs them. The script runs them, so it accepts
+# only the skip of the full-disk test.
+ALLOWED_SKIPS = ("run it with tools/small_disk.sh",)
+
+# The default seed and number of cases of tools/check_codec_properties.py,
+# which CI uses.
+NEGOTIATION_SEED = 20261222
+NEGOTIATION_CASES = 64
 
 PIN_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@/._-]*")
 PIN_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]*")
@@ -172,6 +182,19 @@ def unexpected_skips(output: str) -> list[str]:
         for line in output.splitlines()
         if "... skipped" in line and not any(reason in line for reason in ALLOWED_SKIPS)
     ]
+
+
+def write_negotiation_cases(path: Path) -> int:
+    """Write the generated negotiation cases of CI into path. Return their
+    number."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import check_codec_properties
+    finally:
+        sys.path.pop(0)
+    cases = check_codec_properties.negotiation(random.Random(NEGOTIATION_SEED), NEGOTIATION_CASES)
+    path.write_text(json.dumps(cases), encoding="utf-8")
+    return len(cases["decode"])
 
 
 def copy_tracked(root: Path, dest: Path) -> int:
@@ -312,6 +335,10 @@ def main(argv: list[str]) -> int:
     count = copy_tracked(ROOT, work / "src")
     guard = work / "src" / GUARDS[options.guard]
     print(f"copied {count} files to {work / 'src'}")
+    cases = work / "negotiation-cases.json"
+    print(f"wrote {write_negotiation_cases(cases)} generated negotiation cases to {cases}")
+    # Every command below inherits it.
+    os.environ["PICR_NEGOTIATION_CASES"] = str(cases)
 
     passed, versions = RUNNERS[options.guard](guard, pins, options)
     if passed and not options.keep:
