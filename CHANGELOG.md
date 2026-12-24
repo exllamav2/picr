@@ -377,7 +377,9 @@ Gone without a new name:
   a dialer sends after the exchange then no longer depend on the answer.
   No release had the check, so the id stays `/picr/negotiation/0.1.0`. A
   build from before this change expects a second header after a verified
-  check, so it cannot connect to a newer build when both run the check.
+  check. With a Go, Rust or Python listener, such a build and a newer one
+  cannot connect when both run the check. A JavaScript listener accepts
+  both.
   The verified cases of `tests/vectors/bp_c_libp2p.json` have `replay`
   now, and `tools/test_negotiation_check.py` models the continued
   negotiation. A Python dialer now loses no time with the check, also
