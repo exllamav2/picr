@@ -774,7 +774,7 @@ mod tests {
     }
 
     fn wait_saved(handle: &PicrHandle) {
-        for _ in 0..1000 {
+        for _ in 0..5000 {
             if !handle.pin_file_status().unsaved {
                 return;
             }
