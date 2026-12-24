@@ -1,29 +1,41 @@
 version: 2
+# A new version has to be a week old, so that a hijacked package has time to be
+# noticed. Security updates do not wait.
 updates:
   - package-ecosystem: cargo
     directory: /impl
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: cargo
     directory: /impl/picr-libp2p-rs
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: gomod
     directory: /impl/picr-go
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: gomod
     directory: /impl/picr-libp2p-go
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # The pre-modules v6.x tags on the go-libp2p repository root sort
       # above the real v0.x line and would be proposed as v6.0.23+incompatible.
@@ -34,23 +46,33 @@ updates:
     directory: /impl/picr-js
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: npm
     directory: /impl/picr-libp2p-js
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: npm
     directory: /tools/interop/browser
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: pip
     directory: /impl/picr-py
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: pip
     directory: /impl/picr-libp2p-py
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
