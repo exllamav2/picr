@@ -108,7 +108,7 @@ func TestSessionsWithoutBindingLeaveNoBindingAbsentEvent(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
 	guard.observe(newFakeSecureConn(peerID), noise.ID)
-	guard.observeQUIC(&fakeNetConn{remote: peerID})
+	guard.observeUpgraded(&fakeNetConn{remote: peerID})
 	if stats := guard.Stats(); stats.Accepted != 2 {
 		t.Fatalf("stats %+v; want 2 accepted sessions", stats)
 	}
