@@ -224,53 +224,37 @@ python3 tools/interop/round_trips.py --go-bin /tmp/picr-interop-go \
 
 ## Browser check
 
-`browser/runner.mjs` runs the JavaScript guard in a real browser, not in
-Node. Headless Chromium dials a Go listener built from
-`impl/picr-libp2p-go`: once over WebTransport and once over WebSocket with
-Noise and the negotiation check required on both sides.
+`browser/runner.mjs` runs the JavaScript guard in headless Chromium against
+two Go nodes from `impl/picr-libp2p-go/cmd/picr-browser`. Four checks run:
 
-The browser is launched with a fresh, empty profile that is deleted when
-the run ends; the profile and all other scratch files go to
-`PICR_TEST_DISK` (default: the system temp directory). Set
-`PLAYWRIGHT_BROWSERS_PATH` before `npm install` to keep the browser
-download there too. `CHROME_PATH` names a specific Chromium or Chrome
-binary; without it the script uses the browser that playwright installed.
+1. A WebSocket connection with Noise passes the negotiation check, which both
+   sides require.
+2. A WebTransport connection is accepted under the default policy. A browser
+   cannot say which key exchange ran, so the session is unobservable: it is
+   counted, and it teaches no pin.
+3. With a global floor of 1 the guard refuses the same connection
+   (`BelowGlobalFloor`).
+4. With a static pin of 3 it refuses it too (`BelowStaticPin`).
+
+esbuild bundles `browser/app.ts`, ordinary application code, without a
+replacement for any Node module. So the check also shows that the main entries
+of `picr-js` and `picr-libp2p-js` load in a browser.
+
+js-libp2p refuses to dial loopback and `ws` addresses from a browser unless the
+gater of the application has a `denyDialMultiaddr`. The check needs such
+addresses, so it passes one to `guardedGater`.
 
 ```sh
-PLAYWRIGHT_BROWSERS_PATH=/path/to/browsers npm install
-PLAYWRIGHT_BROWSERS_PATH=/path/to/browsers npx playwright install chromium
-PICR_TEST_DISK=/path/to/scratch node runner.mjs
+(cd impl/picr-js && npm ci --ignore-scripts)
+(cd impl/picr-libp2p-js && npm ci --ignore-scripts)
+(cd tools/interop/browser && npm ci --ignore-scripts)
+CHROME_PATH=/usr/bin/google-chrome node tools/interop/browser/runner.mjs
 ```
 
-Six checks run:
-
-1. WebSocket plus Noise connects to the Go `Security(guard,
-   RequireNegotiationCheck())` listener.
-2. The negotiation check is counted verified on the browser side
-   (`negotiationVerified`, no `negotiationRefused`).
-3. A WebTransport dial to the Go `NewGater` listener connects under the
-   default policy. A browser cannot say which key exchange QUIC-TLS used,
-   so the session is unobservable.
-4. That unobservable session is logged honestly: `transportUnobserved` and
-   `suiteUnknown` are counted, and no learned pin is written.
-5. The same dial under `globalMinPqLevel: 1` is refused with
-   `BelowGlobalFloor`.
-6. The same dial under a static pin of 3 for the Go peer is refused with
-   `BelowStaticPin`, matching the learned-floor behaviour the other
-   harnesses assert against transports that do expose their suite.
-
-The browser bundle is built with esbuild from `browser/app.ts`, which is
-ordinary application code: `checkedEncrypters(guard, { encrypters: [noise()],
-requireNegotiationCheck: true })` for the WebSocket node and
-`guardedGater(guard)` for the WebTransport node. Neither `picr-js` nor
-`picr-libp2p-js` needs a Node-only module on this path; the bundle builds
-with no shims.
-
-One browser default had to be turned off. js-libp2p's browser connection
-gater refuses private addresses and insecure WebSockets unless the
-application's gater defines `denyDialMultiaddr`. The test dials loopback
-and `ws`, so `guardedGater` is given a delegate that allows the dial; the
-PICR judgement still runs afterwards for the encrypted session.
+`CHROME_PATH` names an installed Chrome or Chromium. Without it the script uses
+the browser that `npx playwright install chromium` downloads. The browser gets
+an empty profile in a new folder below `PICR_TEST_DISK` (default: the temporary
+directory of the system), and the folder is deleted at the end.
 
 ## How to run
 

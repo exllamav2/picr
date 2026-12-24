@@ -275,6 +275,13 @@ jobs:
       - run: tools/interop/run.sh
         env:
           PICR_INTEROP_PYTHON: python
+      # The guard in the Chrome of the runner image. run.sh has installed the
+      # packages of picr-libp2p-js.
+      - run: npm ci --ignore-scripts
+        working-directory: tools/interop/browser
+      - run: node tools/interop/browser/runner.mjs
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
       - run: tools/mitm/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
