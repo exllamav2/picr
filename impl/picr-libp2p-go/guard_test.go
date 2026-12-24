@@ -176,6 +176,20 @@ func TestTheDefaultClockIsTheSystemTime(t *testing.T) {
 	}
 }
 
+func TestTheDefaultClockNeverGoesBack(t *testing.T) {
+	readings := []int64{-5, 1, 1_100_000, 900_000, 1_100_005}
+	next := 0
+	clock := monotonicClock(func() int64 {
+		next++
+		return readings[next-1]
+	})
+	for i, want := range []picr.Time{0, 1, 1_100_000, 1_100_000, 1_100_005} {
+		if got := clock(); got != want {
+			t.Errorf("reading %d: got %d, want %d", readings[i], got, want)
+		}
+	}
+}
+
 func TestExportRestoreRoundTrip(t *testing.T) {
 	original := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
@@ -244,6 +258,11 @@ func TestUnknownProtocolReportsUnknownSuite(t *testing.T) {
 	}
 	if !hasFinding(outcome.Events, peerID, want) {
 		t.Fatalf("outcome lacks SuiteUnknown: %#v", outcome.Events)
+	}
+	for _, event := range outcome.Events {
+		if event.Suite != nil {
+			t.Errorf("an event names the suite %#x; want none", *event.Suite)
+		}
 	}
 	if _, ok := guard.Pin(peerID); ok {
 		t.Fatal("unknown suite created a pin")

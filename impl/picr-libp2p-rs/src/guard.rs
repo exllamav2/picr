@@ -813,12 +813,19 @@ pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String,
 }
 
 fn system_clock() -> Arc<Clock> {
-    let last = AtomicU64::new(0);
-    Arc::new(move || {
-        let now = SystemTime::now()
+    monotonic_clock(|| {
+        SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
-            .unwrap_or(0);
+            .unwrap_or(0)
+    })
+}
+
+/// Repeats the latest time while `read` goes back.
+fn monotonic_clock(read: impl Fn() -> Time + Send + Sync + 'static) -> Arc<Clock> {
+    let last = AtomicU64::new(0);
+    Arc::new(move || {
+        let now = read();
         last.fetch_max(now, Ordering::Relaxed).max(now)
     })
 }
@@ -1196,6 +1203,21 @@ mod tests {
         guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
         let refreshed = guard.pin(&peer).expect("a new pin").last_refreshed;
         assert!((before..=seconds()).contains(&refreshed), "{refreshed}");
+    }
+
+    #[test]
+    fn the_default_clock_never_goes_back() {
+        let reading = Arc::new(AtomicU64::new(0));
+        let system = Arc::clone(&reading);
+        let clock = monotonic_clock(move || system.load(Ordering::Relaxed));
+        for (now, want) in [
+            (1_100_000, 1_100_000),
+            (900_000, 1_100_000),
+            (1_100_005, 1_100_005),
+        ] {
+            reading.store(now, Ordering::Relaxed);
+            assert_eq!(clock(), want);
+        }
     }
 
     #[test]
