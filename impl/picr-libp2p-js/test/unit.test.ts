@@ -9,6 +9,7 @@ import type {
   SecuredConnection,
   SecureConnectionOptions,
 } from "@libp2p/interface";
+import { serviceCapabilities, serviceDependencies } from "@libp2p/interface";
 import type { Pin } from "picr-js";
 import {
   Action,
@@ -447,6 +448,34 @@ test("the wrappers refuse what is not an encrypter, a factory or a guard", () =>
   assert.throws(() => wrapConnectionEncrypter(null as never, guard), /inner connection encrypter must be an object/);
   assert.throws(() => wrapConnectionEncrypter(inner, {} as never), /guard must be a Guard/);
   assert.throws(() => wrapConnectionEncrypterFactory(inner, guard), /innerFactory must be a function/);
+});
+
+test("a refusal says who was refused", async () => {
+  const guard = new Guard(defaultPinPolicy());
+  const peer = fakePeer("refused");
+  guard.setStaticPin(peer, 3);
+  const stream = { abort: () => {} } as unknown as MessageStream;
+  const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", peer, stream), guard);
+  await assert.rejects(wrapped.secureOutbound(stream), (error) => {
+    assert.ok(error instanceof RefusedError);
+    assert.deepEqual([error.name, error.protocol, error.peerKey], ["RefusedError", "/noise", pid("refused")]);
+    assert.equal(error.peer, peer);
+    return true;
+  });
+});
+
+test("the wrapper says what its encrypter provides and needs", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const declared = wrapConnectionEncrypter(
+    { protocol: "/noise", [serviceCapabilities]: ["provides"], [serviceDependencies]: ["needs"] } as never,
+    guard,
+  );
+  assert.deepEqual([declared[serviceCapabilities], declared[serviceDependencies]], [["provides"], ["needs"]]);
+  const silent = wrapConnectionEncrypter({ protocol: "/noise" } as never, guard);
+  assert.deepEqual(
+    [silent[serviceCapabilities], silent[serviceDependencies]],
+    [["@libp2p/connection-encryption"], []],
+  );
 });
 
 test("queued findings are independent of the returned outcome", () => {
