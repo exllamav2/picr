@@ -195,7 +195,7 @@ fn main() -> Result<(), String> {
 EOF
     (
         cd "$dir"
-        cargo run
+        cargo run --bin consumer
         cargo run --bin pin
     )
     echo "rust: example ran, pin file round trip ok"
