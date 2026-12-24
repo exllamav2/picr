@@ -216,7 +216,8 @@ protection of production traffic.
   3.5.6 and py-libp2p 0.8.3. They are tested with real connections on loopback
   and against each other. [Tested libp2p
   versions](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the other
-  versions that the tests passed with.
+  versions that the tests passed with. Kubo, Helia and two example programs of
+  libp2p were [tried with a guard](docs/ADOPTION.md#tried-with-real-programs).
 - **What a guard can see.** Some transports do not report their key exchange,
   for example WebRTC, QUIC in rust-libp2p and inbound TLS on Node.js. Floors
   and static pins apply there, learned pins do not. The [threat
