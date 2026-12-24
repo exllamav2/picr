@@ -1,0 +1,22 @@
+{
+  "name": "picr-browser-interop",
+  "private": true,
+  "type": "module",
+  "description": "Headless-Chromium interop check: js-libp2p with guardedGater and checkedEncrypters dials a Go NewGater node over WebTransport and WebSocket+Noise.",
+  "scripts": {
+    "test": "node runner.mjs"
+  },
+  "dependencies": {
+    "@libp2p/noise": "17.0.13",
+    "@libp2p/peer-id": "6.0.20",
+    "@libp2p/websockets": "10.1.31",
+    "@libp2p/webtransport": "6.0.52",
+    "@libp2p/yamux": "8.0.14",
+    "@multiformats/multiaddr": "13.0.3",
+    "esbuild": "0.27.2",
+    "libp2p": "3.5.6",
+    "picr-js": "file:../../../impl/picr-js",
+    "picr-libp2p-js": "file:../../../impl/picr-libp2p-js",
+    "playwright": "1.58.2"
+  }
+}

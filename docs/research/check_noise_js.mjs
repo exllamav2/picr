@@ -32,7 +32,7 @@ for (const name of ['t1_message3_initiator', 'malformed_no_suites',
   assert.deepEqual(extensions(name), absent)
 }
 assert.deepEqual(extensions('unknown_extension_sibling_fields').streamMuxers, ['y'])
-console.log('Stock decoder keeps the muxer and loses field 100 in four carrier cases')
+console.log('Stock decoder keeps the muxer and loses field 1561 in four carrier cases')
 
 // Feed a synthetic successful encrypter result into the real upgrade step.
 // Test the boundary on both sides, without constructing a live connection.

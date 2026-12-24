@@ -155,6 +155,56 @@ for markdown in scoped_files():
             check_target(markdown, line_number, match.group(1), "html")
 
 
+def check_snippets() -> None:
+    """A <!-- snippet: path --> marker must be followed by a fenced block
+    whose body is the file's content, so documentation shows exactly the
+    programs CI runs. Every impl/*/examples file named *add*picr* must be
+    shown on some page this way."""
+    global checked
+    marker = re.compile(r"^<!--\s*snippet:\s*(\S+)\s*-->\s*$")
+    shown_paths = set()
+    for markdown in scoped_files():
+        lines = markdown.read_text(encoding="utf-8", errors="replace").splitlines()
+        for index, line in enumerate(lines):
+            match = marker.match(line)
+            if not match:
+                continue
+            label = f"{markdown.relative_to(root)}:{index + 1}"
+            target = (root / match.group(1)).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                problems.append(f"{label}: snippet path escapes the repository")
+                continue
+            shown_paths.add(target.relative_to(root).as_posix())
+            if not target.is_file():
+                problems.append(f"{label}: snippet file not found: {match.group(1)}")
+                continue
+            if index + 1 >= len(lines) or not lines[index + 1].startswith("```"):
+                problems.append(f"{label}: snippet marker is not followed by a code block")
+                continue
+            end = index + 2
+            while end < len(lines) and lines[end] != "```":
+                end += 1
+            if end == len(lines):
+                problems.append(f"{label}: snippet code block is not closed")
+                continue
+            shown = "\n".join(lines[index + 2 : end]) + "\n"
+            actual = target.read_text(encoding="utf-8")
+            if shown != actual:
+                problems.append(
+                    f"{label}: snippet block does not match {match.group(1)}"
+                )
+            checked += 1
+    for example in sorted(root.glob("impl/*/examples/*add*picr*")):
+        rel = example.relative_to(root).as_posix()
+        covered = rel in shown_paths if example.is_file() else any(
+            path.startswith(rel + "/") for path in shown_paths
+        )
+        if not covered:
+            problems.append(f"{rel}: example not shown on any page (no snippet marker)")
+
+
 def check_js_versions() -> None:
     package = root / "impl/picr-libp2p-js"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
@@ -213,6 +263,7 @@ def check_examples() -> None:
 
 
 check_js_versions()
+check_snippets()
 
 if problems:
     print("documentation check failed:", file=sys.stderr)

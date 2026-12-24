@@ -1,7 +1,7 @@
 package picrlibp2p
 
 // EXPERIMENTAL. This is the codec for spec/bp-t-noise.md §2 and §7: a PICR
-// offer carried as the private field picr_offer (field 100) of
+// offer carried as the private field picr_offer (field 1561) of
 // NoiseExtensions, which sits in field 4 (extensions) of the Noise
 // handshake payload. It is not normative and is not part of draft-v0.2.
 //
@@ -20,7 +20,9 @@ const (
 	// noiseExtensionsField is NoiseHandshakePayload.extensions (spec §2).
 	noiseExtensionsField = 4
 	// picrOfferField is NoiseExtensions.picr_offer (spec §2, EXPERIMENTAL).
-	picrOfferField = 100
+	// 1561 is unregistered experimental space: 1025 plus the first 8 bytes
+	// of SHA-256("picr_offer"), read big-endian, modulo 1023.
+	picrOfferField = 1561
 	// maxFieldNumber is the largest field number protobuf allows.
 	maxFieldNumber = 1<<29 - 1
 )
@@ -158,8 +160,8 @@ func EncodeOfferField(offer picr.Offer) ([]byte, error) {
 }
 
 // encodeOfferExtension returns the NoiseExtensions body holding offer as
-// picr_offer (field 100). The BP-T handler puts it in the message's unknown
-// fields, since go-libp2p's generated type does not know field 100.
+// picr_offer (field 1561). The BP-T handler puts it in the message's
+// unknown fields, since go-libp2p's generated type does not know it.
 func encodeOfferExtension(offer picr.Offer) ([]byte, error) {
 	body, err := offer.Encode()
 	if err != nil {
@@ -176,8 +178,9 @@ func encodeOfferExtension(offer picr.Offer) ([]byte, error) {
 // is the BindingAbsent state of spec §6. The caller applies the unbound
 // session rules and does not abort. Any other outcome is an error that
 // wraps ErrOfferCarrierMalformed: bad framing, a wrong wire type for field 4
-// or 100, a second picr_offer (spec §8 Q3, rejected here), or an offer that
-// fails picr.DecodeOffer. The exact carrier error can be recovered with
+// or 1561, a second picr_offer (spec §8 Q3, rejected here), or an offer
+// that fails picr.DecodeOffer. The exact carrier error can be recovered
+// with
 // errors.As; OfferCarrierInvalidOfferError wraps the underlying offer error.
 func DecodeOfferCarrier(payload []byte) (picr.Offer, bool, error) {
 	var raw []byte

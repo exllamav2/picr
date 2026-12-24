@@ -271,6 +271,9 @@
 - `tools/check_release_version.sh` compares a release version with every
   package manifest, lock file, README, the Go module requirement and the
   changelog. `release.yml` runs it on the pushed tag before it builds.
+- `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
+  in each language. CI runs exactly those programs in each guard job, and
+  the documentation check verifies the page against them word for word.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs
@@ -457,12 +460,18 @@ package release versions.
   `cmd/picr-interop`.
 - EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
   (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
-  not part of draft-v0.2. The offer rides as protobuf field 100 written as
-  an unknown field (no fork, no proto change). Each side verifies the
+  not part of draft-v0.2. The offer rides as protobuf field 1561 written
+  as an unknown field (no fork, no proto change). Each side verifies the
   peer's offer inside the handshake. `NoiseConstructor` is unchanged.
+- The BP-T field number moved from 100 to 1561 (numbers through 1024
+  need a libp2p registration; 1561 = 1025 + SHA-256("picr_offer")[:8]
+  big-endian mod 1023). Wire tags stay two bytes, so no length bound
+  changes. Consequence: a v0.2.0-alpha BP-T peer now presents an
+  unknown field — its offer reads as absent, which is an audit event
+  (`BindingAbsent`), not a refusal.
 - Known limit: a peer whose protobuf decoder discards unknown fields reads
-  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
-  aborts) are resolved in `spec/bp-t-noise.md`.
+  the offer as absent. Spec Q1 (carrier), Q3 (duplicate `picr_offer`
+  aborts) and Q5 (field number) are resolved in `spec/bp-t-noise.md`.
 
 ### Active MITM demonstration
 

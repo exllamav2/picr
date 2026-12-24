@@ -2,7 +2,7 @@ package picrlibp2p
 
 // EXPERIMENTAL. This is the BP-T Noise transport of spec/bp-t-noise.md. It
 // runs the stock Noise handshake with a custom EarlyDataHandler, which
-// carries the PICR offer as field 100 (bind_codec.go) next to the muxer
+// carries the PICR offer as field 1561 (bind_codec.go) next to the muxer
 // list. It is not normative and is not part of draft-v0.2.
 //
 // Stock noise.Transport and noise.SessionTransport do not set

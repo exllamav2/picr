@@ -34,6 +34,9 @@ nonzero global floors are pre-history policy, not evidence.
 
 ## Pick the integration path
 
+[add-picr-to-a-node.md](add-picr-to-a-node.md) shows a complete,
+CI-verified program per language before reading the API detail below.
+
 ### go-libp2p host
 
 Use `impl/picr-libp2p-go` when the host already uses go-libp2p TCP-style
