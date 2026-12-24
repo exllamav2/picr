@@ -778,6 +778,11 @@ shows how to turn it on. An adapter of your own has to follow these rules:
   Every protocol in it has to authenticate the peer. Run the check whichever
   protocol was selected.
 - Do not offer muxers inside the security handshake.
+- After the exchange, let the muxer negotiation continue the same
+  multistream-select negotiation, whatever the result. Hide the exchange
+  from the local muxer negotiation as
+  [section 6.3](../spec/bp-c-libp2p.md#63-the-muxer-negotiation-after-the-exchange)
+  of the profile says.
 - Count peers that do not run the check. Report them as absent, not as
   verified.
 

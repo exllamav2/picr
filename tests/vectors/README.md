@@ -171,10 +171,10 @@ the length prefix. A `role` is `"dialer"` or `"listener"`.
   `result` is `"verified"`, `"absent"` or an error. The result must not
   depend on how `receive` is split into reads.
 
-An absent result also has `replay`. It describes the muxer negotiation that
-follows (spec section 6.3). The local side writes `local_write`, and
-`channel_write` arrives in the channel. The other peer sends
-`channel_read`, and the local side reads `local_read`.
+A verified or absent result also has `replay`. It describes the muxer
+negotiation that follows (spec section 6.3). The local side writes
+`local_write`, and `channel_write` arrives in the channel. The other peer
+sends `channel_read`, and the local side reads `local_read`.
 
 Errors use `{"error": {"kind": "<kind>"}}`. The kinds are `Mismatch`, which
 also has `expected`, `NoCommonProtocol`, `Malformed` and `Unexpected`, with

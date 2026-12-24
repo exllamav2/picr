@@ -347,6 +347,19 @@ Gone without a new name:
 
 ### Experimental negotiation check
 
+- **Changed wire, before its first release.** After a verified check the
+  muxer negotiation continues the same multistream-select negotiation, as
+  it already did when the peer does not run the check. Neither peer sends
+  a second header (spec sections 3 and 6.3, transcript T1). The bytes that
+  a dialer sends after the exchange then no longer depend on the answer.
+  No release had the check, so the id stays `/picr/negotiation/0.1.0`. A
+  build from before this change expects a second header after a verified
+  check, so it cannot connect to a newer build when both run the check.
+  The verified cases of `tests/vectors/bp_c_libp2p.json` have `replay`
+  now, and `tools/test_negotiation_check.py` models the continued
+  negotiation. A Python dialer now loses no time with the check, also
+  towards Rust and JavaScript listeners, where it lost one round trip
+  (`tools/interop` cost table, measured again).
 - Added `spec/bp-c-libp2p.md`, a check of the choice between TLS and Noise.
   An attacker can remove TLS from the plaintext multistream-select
   negotiation, and the pin store notices that only after an earlier hybrid

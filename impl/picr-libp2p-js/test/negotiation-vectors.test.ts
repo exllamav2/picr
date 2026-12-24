@@ -161,6 +161,8 @@ test("negotiation exchange vectors", async () => {
       }
       assert.equal(await run, result === "verified", name);
       assert.deepEqual(sent(), fromHex(send), `${name}: sent bytes`);
+      // The muxer negotiation follows every exchange that does not refuse.
+      assert.notEqual(replay, undefined, `${name}: no replay`);
       let unread = after;
       if (replay !== undefined) {
         // The local muxer negotiation does not notice the exchange.

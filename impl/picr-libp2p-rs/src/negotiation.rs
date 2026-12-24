@@ -170,13 +170,15 @@ where
     stream.flush().await
 }
 
-/// A finished exchange that did not refuse.
+/// A finished exchange that did not refuse. The muxer negotiation continues
+/// the one that the exchange started, and the local side still has to see the
+/// `unread` bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Exchange {
-    /// Both peers ran the check. They negotiate the muxer from the start.
-    Verified,
-    /// The peer does not run the check. The local muxer negotiation still has
-    /// to see the `unread` bytes.
+    /// Both peers ran the check. `unread` is the peer's header.
+    Verified { unread: Vec<u8> },
+    /// The peer does not run the check. `unread` is the peer's header, and on
+    /// a listener also the peer's first proposal.
     Absent { unread: Vec<u8> },
 }
 
@@ -234,7 +236,9 @@ impl NegotiationCheck {
         }
         let remote = decode(answer.line(), Role::Listener).map_err(malformed)?;
         check(&self.own, &remote, ran)?;
-        Ok(Exchange::Verified)
+        Ok(Exchange::Verified {
+            unread: header.bytes,
+        })
     }
 
     async fn listen<S>(&self, stream: &mut S, ran: &str) -> Result<Exchange, ExchangeError>
@@ -252,7 +256,9 @@ impl NegotiationCheck {
                 // both sides can report the reason.
                 send(stream, &self.listener_message).await?;
                 check(&remote, &self.own, ran)?;
-                return Ok(Exchange::Verified);
+                return Ok(Exchange::Verified {
+                    unread: header.bytes,
+                });
             }
             if !proposal.line().starts_with(FAMILY.as_bytes()) {
                 return Ok(Exchange::Absent {
@@ -267,10 +273,11 @@ impl NegotiationCheck {
 
 /// The secured stream after the negotiation check.
 ///
-/// It hides a finished exchange from the local muxer negotiation when the peer
-/// does not run the check. The header was already sent, so the one that the
-/// local side writes is dropped. The bytes that the exchange read are returned
-/// first. In every other case the stream only passes data through.
+/// It hides a finished exchange from the local muxer negotiation, which
+/// continues the negotiation that the exchange started. The header was already
+/// sent, so the one that the local side writes is dropped. The bytes that the
+/// exchange read for the muxer negotiation are returned first. After that the
+/// stream only passes data through.
 #[derive(Debug)]
 pub struct CheckedStream<S> {
     inner: S,
@@ -282,14 +289,11 @@ pub struct CheckedStream<S> {
 
 impl<S> CheckedStream<S> {
     pub(crate) fn new(inner: S, exchange: Exchange, observed_by: Option<GuardId>) -> Self {
-        let (unread, drop): (_, &[u8]) = match exchange {
-            Exchange::Verified => (Vec::new(), &[]),
-            Exchange::Absent { unread } => (unread, HEADER),
-        };
+        let (Exchange::Verified { unread } | Exchange::Absent { unread }) = exchange;
         Self {
             inner,
             unread,
-            drop,
+            drop: HEADER,
             observed_by,
         }
     }
@@ -633,13 +637,12 @@ mod tests {
                     Err(error) => assert_error(name, &error, &case["result"]["error"]),
                     Ok(exchange) => {
                         assert!(stream.receive.is_empty(), "{name}: unread bytes");
-                        match &exchange {
-                            Exchange::Verified => assert_eq!(case["result"], "verified", "{name}"),
-                            Exchange::Absent { .. } => {
-                                assert_eq!(case["result"], "absent", "{name}");
-                                assert_replay(name, &case["replay"], exchange, chunk);
-                            }
-                        }
+                        let state = match &exchange {
+                            Exchange::Verified { .. } => "verified",
+                            Exchange::Absent { .. } => "absent",
+                        };
+                        assert_eq!(case["result"], state, "{name}");
+                        assert_replay(name, &case["replay"], exchange, chunk);
                     }
                 }
             }
@@ -647,7 +650,7 @@ mod tests {
     }
 
     /// Run the recorded muxer negotiation of the local side over the stream
-    /// that an exchange with an unaware peer leaves behind.
+    /// that a finished exchange leaves behind.
     fn assert_replay(name: &str, replay: &Value, exchange: Exchange, chunk: usize) {
         let channel = Recorded::new(bytes(replay, "channel_read"), chunk);
         let mut stream = CheckedStream::new(channel, exchange, None);
@@ -669,23 +672,32 @@ mod tests {
     #[test]
     fn stream_refuses_other_first_bytes() {
         for write in [&b"\x0d/yamux/1.0.0\n"[..], b"\x13/multistream/1.0.1\n"] {
-            let exchange = Exchange::Absent { unread: Vec::new() };
-            let mut stream = CheckedStream::new(Recorded::new(Vec::new(), 4096), exchange, None);
-            let error = ready(stream.write_all(write)).expect_err("this is not the header");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-            assert!(stream.inner.sent.is_empty());
+            for exchange in [
+                Exchange::Verified { unread: Vec::new() },
+                Exchange::Absent { unread: Vec::new() },
+            ] {
+                let mut stream =
+                    CheckedStream::new(Recorded::new(Vec::new(), 4096), exchange, None);
+                let error = ready(stream.write_all(write)).expect_err("this is not the header");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(stream.inner.sent.is_empty());
+            }
         }
     }
 
     #[test]
-    fn verified_stream_passes_everything_through() {
+    fn stream_drops_only_the_first_header() {
         let channel = Recorded::new(b"from the peer".to_vec(), 4096);
-        let mut stream = CheckedStream::new(channel, Exchange::Verified, None);
-        ready(stream.write_all(b"to the peer")).expect("write");
+        let exchange = Exchange::Verified {
+            unread: HEADER.to_vec(),
+        };
+        let mut stream = CheckedStream::new(channel, exchange, None);
+        ready(stream.write_all(&[HEADER, b"to the peer"].concat())).expect("write");
+        ready(stream.write_all(HEADER)).expect("write");
         let mut read = Vec::new();
         ready(stream.read_to_end(&mut read)).expect("read");
-        assert_eq!(stream.inner.sent, b"to the peer");
-        assert_eq!(read, b"from the peer");
+        assert_eq!(stream.inner.sent, [&b"to the peer"[..], HEADER].concat());
+        assert_eq!(read, [HEADER, b"from the peer"].concat());
     }
 
     #[test]
