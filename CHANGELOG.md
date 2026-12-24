@@ -112,6 +112,9 @@ finding or event does.
   first suite that the registry does not know, like Go and TypeScript. Until
   now it returned that suite, so a host that did not look at the result
   checked nothing.
+- **Breaking:** the Python functions take `initiator`, `responder`, `session`,
+  `suite` and `registry`. Until now some of these arguments had the names `i`,
+  `r`, `s` and `reg`. Only calls that name them have to change.
 - **Breaking:** `restore` has no time argument any more, because the store
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
@@ -246,6 +249,9 @@ finding or event does.
   `on_unknown_suite` apply. Before, these connections were not judged at
   all. A transport of your own can report such a session with
   `after_unobservable_handshake`.
+- **Breaking:** `after_handshake` of the Python guard needs the names of all
+  arguments after the protocol id. Several of them are booleans, and nothing
+  reported a call that had two of them in the wrong order.
 - With Python 3.15 and OpenSSL 3.2 or newer, the Python guard reads the
   negotiated group of `/tls/1.0.0`. A hybrid TLS session then teaches the
   learned floor, and a classical one is refused below it. Older versions

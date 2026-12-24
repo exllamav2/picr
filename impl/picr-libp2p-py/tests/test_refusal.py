@@ -47,7 +47,9 @@ class RefusalLineTest(unittest.TestCase):
         return [record.getMessage() for record in logs.records[1:]]
 
     def observe(self, guard: DowngradeGuard, peer: str, protocol: str):
-        return guard.after_handshake(peer, protocol, True, None, now=T0)
+        return guard.after_handshake(
+            peer, protocol, authenticated=True, binding=None, now=T0
+        )
 
     def refuse(self, guard: DowngradeGuard, peer: str) -> list:
         """One refused Noise session of a peer with a static pin."""
@@ -121,7 +123,13 @@ class RefusalLineTest(unittest.TestCase):
 
         strict = picr.PinPolicy(on_binding_lost=picr.Action.Refuse)
         guard = self.make_guard(policy=strict)
-        guard.after_handshake(pid("peer"), HYBRID, True, HYBRID_PROOF, now=T0)
+        guard.after_handshake(
+            pid("peer"),
+            HYBRID,
+            authenticated=True,
+            binding=HYBRID_PROOF,
+            now=T0,
+        )
         [line] = self.lines(lambda: self.observe(guard, pid("peer"), HYBRID))
         self.assert_says(
             line,
@@ -161,7 +169,10 @@ class RefusalLineTest(unittest.TestCase):
                 guard.set_static_pin(pid("peer"), 1)
                 [line] = self.lines(
                     lambda: guard.after_unobservable_handshake(
-                        pid("peer"), True, now=T0, transport=transport
+                        pid("peer"),
+                        authenticated=True,
+                        now=T0,
+                        transport=transport,
                     )
                 )
                 self.assertIn(f" protocol={name} ", line)
@@ -175,7 +186,7 @@ class RefusalLineTest(unittest.TestCase):
         guard = self.make_guard(policy=unknown)
         [line] = self.lines(
             lambda: guard.after_unobservable_handshake(
-                pid("peer"), True, now=T0
+                pid("peer"), authenticated=True, now=T0
             )
         )
         self.assert_says(
@@ -339,7 +350,9 @@ class RefusalLineTest(unittest.TestCase):
     def test_no_value_can_start_a_new_line(self) -> None:
         guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
         [line] = self.lines(
-            lambda: guard.after_unobservable_handshake("no\npicr: x", False, now=T0)
+            lambda: guard.after_unobservable_handshake(
+                "no\npicr: x", authenticated=False, now=T0
+            )
         )
         self.assertNotIn("\n", line)
         self.assertIn(r'peer="no\npicr: x"', line)

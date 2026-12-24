@@ -129,13 +129,16 @@ class SuiteRegistry:
                 return info
         return None
 
-    def get(self, s: SuiteId) -> Optional[SuiteInfo]:
-        info = self._lookup(s)
+    def get(self, suite: SuiteId) -> Optional[SuiteInfo]:
+        """The attributes of the suite, or None if this registry does not
+        know it."""
+        info = self._lookup(suite)
         return SuiteInfo(info.pq_level, info.is_hybrid) if info is not None else None
 
-    def pq_level(self, s: SuiteId) -> Optional[int]:
-        """None if this registry does not know the suite."""
-        info = self._lookup(s)
+    def pq_level(self, suite: SuiteId) -> Optional[int]:
+        """The PQ level of the suite, or None if this registry does not
+        know it."""
+        info = self._lookup(suite)
         return info.pq_level if info is not None else None
 
     def check_own_offer(self, suites: Sequence[SuiteId]) -> None:

@@ -420,6 +420,7 @@ class DowngradeGuard:
         self,
         peer_id: str,
         protocol_id: Optional[str],
+        *,
         authenticated: bool,
         binding: Optional[VerifiedBinding],
         now: Optional[int] = None,
@@ -550,9 +551,9 @@ class DowngradeGuard:
     def after_unobservable_handshake(
         self,
         peer_id: str,
+        *,
         authenticated: bool,
         now: Optional[int] = None,
-        *,
         transport: Optional[str] = None,
     ) -> Outcome[str]:
         """Report one handshake of a transport that cannot name its suite.

@@ -416,8 +416,8 @@ class GuardedUpgrader:
         outcome = self.guard.after_handshake(
             peer_str,
             protocol_id,
-            authenticated,
-            binding,
+            authenticated=authenticated,
+            binding=binding,
             tls_group=tls_group,
             group_reported=group_reported,
         )

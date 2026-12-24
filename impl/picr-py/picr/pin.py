@@ -590,22 +590,22 @@ class PinStore(Generic[K]):
         self._static_pins.pop(peer, None)
 
     def observe(
-        self, peer: K, s: Session, reg: SuiteRegistry
+        self, peer: K, session: Session, registry: SuiteRegistry
     ) -> Outcome[K]:
         """Process one completed handshake. The transport must have
         authenticated peer, from its own verification result and never from
         which peer was dialed. Call before any application data is sent or
         accepted, and close the connection on Verdict.Refuse."""
-        return self._observe(peer, s, reg, True)
+        return self._observe(peer, session, registry, True)
 
     def observe_unauthenticated(
-        self, peer: K, s: Session, reg: SuiteRegistry
+        self, peer: K, session: Session, registry: SuiteRegistry
     ) -> Outcome[K]:
         """Process one completed handshake whose peer was not
         authenticated. peer is only a label for the events. The global floor
         and on_unknown_suite apply, and no state of any peer is read or
         written."""
-        return self._observe(peer, s, reg, False)
+        return self._observe(peer, session, registry, False)
 
     def _observe(
         self, peer: K, s: Session, reg: SuiteRegistry, authenticated: bool
