@@ -1616,6 +1616,56 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(guard._clock(), 1_100_000)
             self.assertEqual(guard._clock(), 1_100_005)
 
+    def test_dial_advice_is_a_frozen_value(self) -> None:
+        advice = self.make_guard().before_dial(pid("peer-advice"), now=T0)
+        self.assertEqual(hash(advice), hash(DialAdvice(**vars(advice))))
+        with self.assertRaises(FrozenInstanceError):
+            advice.required_pq_level = 0
+
+    def test_a_registry_of_the_host_is_used(self) -> None:
+        """A suite that the host leaves out of its registry is unknown."""
+        registry = picr.SuiteRegistry.standard().without([X25519_MLKEM768])
+        guard = self.make_guard(registry=registry)
+        peer = pid("peer-own-registry")
+        out = guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=None, now=T0
+        )
+        self.assertIs(guard.registry, registry)
+        self.assertEqual(findings(out), [picr.SuiteUnknown()])
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_no_protocol_has_no_binding_profile(self) -> None:
+        self.assertFalse(self.make_guard().has_binding_profile(None))
+
+    def test_a_session_without_proof_is_level_0_against_a_level_1_pin(self) -> None:
+        guard = self.make_guard()
+        peer = pid("peer-level-1")
+        self.assertTrue(
+            guard.restore_pin(
+                peer, picr.Pin(level=1, binding=False, last_refreshed=T0 - 1)
+            )
+        )
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=False, binding=None, now=T0
+        )
+        self.assertIn(picr.SuiteWeakened(pinned=1, actual=0), findings(out))
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+
+    def test_an_unobservable_session_takes_the_given_time(self) -> None:
+        guard = self.make_guard()
+        out = guard.after_unobservable_handshake(
+            pid("peer-unobservable-time"), authenticated=True, now=T0 + 5
+        )
+        self.assertTrue(out.events)
+        self.assertEqual({e.time for e in out.events}, {T0 + 5})
+
+    def test_pin_takes_the_given_time(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = pid("peer-pin-time")
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None)
+        self.assertIsNotNone(guard.pin(peer, now=T0 + 9))
+        self.assertIsNone(guard.pin(peer, now=T0 + 10))
+
 
 if __name__ == "__main__":
     unittest.main()
