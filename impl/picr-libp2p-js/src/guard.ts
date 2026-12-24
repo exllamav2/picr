@@ -16,7 +16,7 @@ import type {
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
 import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
-import type { SuiteMapper } from "./mapping.ts";
+import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
 
@@ -122,6 +122,7 @@ export class Guard {
   readonly #auditCapacity: number;
   readonly #events: AuditEvent[] = [];
   readonly #stats: GuardStats = zeroGuardStats();
+  readonly #observed = new WeakSet<PeerId>();
   #droppedEvents = 0;
 
   constructor(policy: PinPolicy, options: GuardOptions = {}) {
@@ -205,7 +206,35 @@ export class Guard {
   }
 
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
-    const mapped = this.#suiteMapper(protocol, secured);
+    const outcome = this.#observe(secured.remotePeer, this.#suiteMapper(protocol, secured));
+    this.#observed.add(secured.remotePeer);
+    return outcome;
+  }
+
+  /**
+   * Report one connection of a transport that secures itself and cannot say
+   * which key exchange it used, such as WebRTC. The transport must have
+   * authenticated `peer`. The global floor, the static pin of the peer and
+   * `onUnknownSuite` apply. The learned pin is neither read nor written (spec
+   * section 7.2 rule 8). `guardedGater` calls this.
+   */
+  observeUnobservableConnection(peer: PeerKey): Outcome {
+    return this.#observe(peer, UNOBSERVABLE);
+  }
+
+  /**
+   * Whether `observeSecuredConnection` has judged the connection that js-libp2p
+   * now asks its gater about. `guardedGater` calls this.
+   *
+   * Every handshake creates a new peer ID object, and js-libp2p hands that same
+   * object to the gater. The answer is true once per handshake. A transport that
+   * takes the object from one connection and uses it for another does not escape.
+   */
+  takeObserved(peer: PeerId): boolean {
+    return this.#observed.delete(peer);
+  }
+
+  #observe(peer: PeerKey, mapped: SuiteId | null | UnobservableSuite): Outcome {
     const unobservable = mapped === UNOBSERVABLE;
     const suite: SuiteId | null = mapped === UNOBSERVABLE ? null : mapped;
     const session: Session = {
@@ -215,7 +244,7 @@ export class Guard {
       bindingVerified: false,
       unobservable,
     };
-    const outcome = this.#store.observe(peerKey(secured.remotePeer), session, this.#registry);
+    const outcome = this.#store.observe(peerKey(peer), session, this.#registry);
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);
     return outcome;
