@@ -98,8 +98,6 @@ impl Drop for PinFileShared {
     }
 }
 
-/// Note a pin change that is not in the file yet. `urgent` changes the level,
-/// binding or set of pins; a newer time or suite alone is not urgent.
 /// Whether the multihash is one of a public key: the whole key if it has at most 42
 /// bytes, or else its SHA-256 hash. `PeerId` allows an empty key, and a hash that is
 /// too short.
@@ -111,6 +109,8 @@ pub(super) fn is_peer_id(peer: &PeerId) -> bool {
     }
 }
 
+/// Note a pin change that is not in the file yet. `urgent` changes the level,
+/// binding or set of pins; a newer time or suite alone is not urgent.
 pub(super) fn note_pin_change(shared: &mut Shared, urgent: bool) {
     let Some(file) = shared.pin_file.as_mut() else {
         return;
