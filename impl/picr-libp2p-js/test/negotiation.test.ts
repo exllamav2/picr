@@ -1,6 +1,7 @@
 // The negotiation check of spec/bp-c-libp2p.md over real loopback TCP, with
 // real TLS and Noise handshakes and a real yamux session.
 
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";

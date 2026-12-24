@@ -1,5 +1,6 @@
 // The warning for a refused session.
 
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TestContext } from "node:test";

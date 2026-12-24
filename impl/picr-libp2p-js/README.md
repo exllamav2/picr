@@ -427,6 +427,11 @@ npm ci --ignore-scripts
 node --test
 ```
 
+A test that takes more than 60 seconds ends the run, and so does a test
+file whose process does not exit after its last test, for example because
+a server is left open. `PICR_TEST_TIME_LIMIT` sets another number of
+seconds.
+
 The package-lock is already present for the exact dependency tree used
 here. Test coverage:
 

@@ -1,5 +1,6 @@
 // The one text form of a peer ID, against tests/vectors/peer_ids.json.
 
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
