@@ -157,6 +157,9 @@
 - `tools/check_release_version.sh` compares a release version against
   every package manifest, lockfile, Go module requirement and the
   changelog, and `release.yml` runs it on the pushed tag before building.
+- `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
+  in each language. CI runs exactly those programs in each guard job, and
+  the documentation check verifies the page against them word for word.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs

@@ -166,6 +166,8 @@ jobs:
           python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.log"
           ! grep -F "... skipped" "$RUNNER_TEMP/tests.log"
         shell: bash
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: PYTHONPATH="$PWD:$PWD/../picr-py" python examples/add_picr.py
 
   go:
     runs-on: ubuntu-latest
@@ -216,6 +218,8 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: go run ./examples/addpicr
 
   libp2p-js:
     runs-on: ubuntu-latest
@@ -232,6 +236,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc -p tsconfig.json --noEmit
       - run: node --test
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: node examples/add_picr.ts
       - run: ../../tools/release/npm_pack.sh
 
   interop:
@@ -292,6 +298,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: cargo run --example add_picr
 
   fuzz:
     runs-on: ubuntu-latest
