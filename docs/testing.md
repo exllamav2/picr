@@ -8,6 +8,7 @@ the code.
 
 | Layer | What it shows | Run it |
 |---|---|---|
+| Requirements | Every MUST, MUST NOT, SHOULD and SHOULD NOT of the specification has a test in each language, or the table says why not. | [`spec/requirements.md`](../spec/requirements.md); `python3 -m unittest tools/test_requirements.py` checks the table |
 | Shared vectors | All four languages give the same bytes, results and audit events for offers, negotiation, pins, pin files and the negotiation check. All four guards map protocols and TLS groups to the same suites. | The tests of each package. [`tests/vectors/`](../tests/vectors/README.md) describes the files. |
 | Random histories | Go, TypeScript and Python do what the Rust core does, also after restarts, with hostile records and with sessions that cannot report their suite. | `tools/difftest.sh` |
 | Model of the pin store | The Rust store agrees with a separate reference model in every history of a small world. | `cargo test -p picr-core --test model_check` in `impl` |
@@ -16,7 +17,7 @@ the code.
 | Model of the negotiation check | For every pair of short protocol lists, no change to the plaintext negotiation leads to a wrong result. | `python3 -m unittest tools/test_negotiation_check.py` |
 | Fuzzing | The decoders survive hostile bytes and give the same answer as the model. | The `fuzz` job in [`ci.yml`](../.github/workflows/ci.yml) lists the commands. |
 | Real connections | Each guard refuses a weaker session before the muxer or the application uses it. | The tests of each guard |
-| Between the languages | Nodes of all four stacks connect, pin each other and refuse a downgrade, with and without the negotiation check. Every guard starts with the pin file of every other guard. | [`tools/interop/run.sh`](../tools/interop/README.md) |
+| Between the languages | Nodes of all four stacks connect, send data both ways, pin each other and refuse a downgrade, with and without the negotiation check. Every guard starts with the pin file of every other guard. | [`tools/interop/run.sh`](../tools/interop/README.md) |
 | Under attack | A proxy removes TLS between real Go and Rust nodes. The result fits the policy in every case, and a classical peer causes no alarm. | [`tools/mitm/run.sh`](../tools/mitm/README.md) |
 | In a browser | The JavaScript guard works in Chrome. | [The browser check](../tools/interop/README.md#browser-check) |
 | Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Seven tests](design/pin-files.md#tests) in each guard |

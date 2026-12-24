@@ -845,17 +845,54 @@ class PinRecordTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "peer key is not a string")
         self.assertFalse(path.exists())
 
-    def test_the_directory_is_synced_after_the_rename(self) -> None:
-        # Without it, a power loss can bring the old file back.
+    def test_the_file_and_then_its_directory_reach_the_disk(self) -> None:
+        # Without this, a power loss can leave an empty file or the old one.
         path = self.path()
         steps = []
-        replace_file, sync = os.replace, picr.persist._fsync_directory
+        rename, sync = os.replace, os.fsync
+
+        def fsync(fd: int) -> None:
+            sync(fd)
+            status = os.fstat(fd)
+            steps.append("directory" if stat.S_ISDIR(status.st_mode) else status.st_size)
+
         with (
-            patch("os.replace", lambda *paths: (replace_file(*paths), steps.append("rename"))),
-            patch("picr.persist._fsync_directory", lambda directory: (sync(directory), steps.append(directory))),
+            patch("os.fsync", fsync),
+            patch("os.replace", lambda *paths: (rename(*paths), steps.append("rename"))),
         ):
-            picr.save_pins(path, records())
-        self.assertEqual(steps, ["rename", os.path.realpath(path.parent)])
+            stamp = picr.save_pins(path, records())
+        expected = [stamp.size, "rename"]
+        self.assertEqual(steps, expected if os.name == "nt" else [*expected, "directory"])
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs a list of open files")
+    def test_no_file_stays_open(self) -> None:
+        path = self.path()
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(3):
+            stamp = picr.save_pins(path, records())
+            picr.save_pins(path, records(), stamp)
+            picr.load_pins(path, 10)
+            with self.assertRaises(picr.PinSnapshotChangedError):
+                picr.save_pins(path, records(), replace(stamp, checksum=stamp.checksum ^ 1))
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_the_checks_of_the_open_file_decide(self) -> None:
+        # The path can lead to something else after the first look at it,
+        # and a file can grow while it is read.
+        path = self.path()
+        picr.save_pins(path, records())
+        regular = os.stat(path)
+        if os.name != "nt":
+            with patch("os.stat", return_value=regular):
+                with self.assertRaises(picr.PinSnapshotNotRegularFileError):
+                    picr.load_pins(path.parent, 10)
+        with patch("picr.persist.MAX_PIN_SNAPSHOT_BYTES", regular.st_size - 1):
+            with self.assertRaises(picr.PinSnapshotTooLargeError):
+                picr.load_pins(path, 10)
+            short = os.stat_result((*regular[:6], 0, *regular[7:]))
+            with patch("os.fstat", return_value=short):
+                with self.assertRaises(picr.PinSnapshotTooLargeError):
+                    picr.load_pins(path, 10)
 
     def test_save_refuses_records_that_no_store_could_have(self) -> None:
         path = self.path()
@@ -868,9 +905,17 @@ class PinRecordTests(unittest.TestCase):
             with self.assertRaises(picr.PinSnapshotEncodeError) as raised:
                 picr.save_pins(path, {"peer-a": pin})
             self.assertEqual(raised.exception.reason, reason)
-        for pin in (picr.Pin(3, 1, 1), picr.Pin(3, True, -1)):
-            with self.assertRaises((TypeError, ValueError)):
-                picr.save_pins(path, {"peer-a": pin})
+        for pin, error, text in (
+            (object(), TypeError, "^pin must be a Pin, got object$"),
+            (picr.Pin(True, True, 1), TypeError, "^pin.level must be"),
+            (picr.Pin(3, 1, 1), TypeError, "^pin.binding must be"),
+            (picr.Pin(3, True, -1), ValueError, "^pin.last_refreshed must be"),
+            (picr.Pin(3, True, 1, "1"), TypeError, "^pin.last_suite must be"),
+            (picr.Pin(3, True, 1, -1), ValueError, "^pin.last_suite must be"),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(error, text):
+                    picr.save_pins(path, {"peer-a": pin})
         self.assertEqual(path.read_bytes(), before)
 
     def test_store_pins_is_a_copy_of_the_records(self) -> None:

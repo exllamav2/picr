@@ -60,7 +60,11 @@ the BP-T profile for Noise made a host accept classical Noise below a
 learned hybrid TLS level that it refused without the profile. A binding
 claim for a missing or unknown suite, and a suite or binding on an
 unobservable session, must now be rejected; implementations may no
-longer discard them (§7, §7.2 rule 8).
+longer discard them (§7, §7.2 rule 8). The text now also states two
+rules that every implementation already followed: a suite id must not
+appear twice in an offer (§4), and a bound session whose suite the
+registry of the store does not know counts as unbound, with an unknown
+suite (§7, §7.2 rule 2).
 
 ## 1. Scope
 
@@ -259,7 +263,7 @@ Validation rules, applied identically by encoder and decoder:
 - `min_pq_level` MUST be in 0 to 5.
 - `n_suites` MUST be in 1 to 64. Zero and values above 64 are
   rejected.
-- No suite id may appear twice in one offer.
+- A suite id MUST NOT appear twice in one offer.
 - Suite ids are NOT required to be known to the local registry. A
   newer peer may offer suites an older one has never heard of; they
   simply never match in `expected` (§5). This is what lets the
@@ -398,8 +402,9 @@ Two notes on usage:
 
 - `verify` takes the initiator's offer first and the responder's
   second, because the initiator's order decides the selection. Callers
-  SHOULD use `verify_as(role, local, remote, actual, reg)`, which puts
-  `local` and `remote` in the right order for the caller's role.
+  SHOULD use `verify_as(role, local, remote, actual, reg)`, or
+  `verify_binding_as` when they need the proof of §7. Both put `local`
+  and `remote` in the right order for the caller's role.
   Passing `(mine, theirs)` on both sides can change the result. For
   example, swapping the roles in N2 selects 0x0301 instead of 0x11ec.
 - Each sender needs to know the ids in its own offer. The receiver can
@@ -500,21 +505,24 @@ Per peer the store keeps:
 A session is described to the store in one of three forms. An unbound
 session has the time and the suite that actually ran, if the transport
 can report one. A bound session has the time and the proof that
-`verify` returns, which names the suite that ran. An unobservable
-session has only the time; a transport class that cannot report the
-suite at all produces one (§7.2 rule 8). The host passes the session
-to `observe` when the transport authenticated the peer identity, and to
-`observe_unauthenticated` otherwise. Each of these is a host security
-assertion, not a transport claim: decide authentication from the
-transport's verification result of the peer identity, and make a bound
-session only from the result of `verify`, never from the mere presence
-of an offer.
+`verify_binding` returns: the result of `verify`, with the suite that
+ran. An unobservable session has only the time; a transport class that
+cannot report the suite at all produces one (§7.2 rule 8). The host
+passes the session to `observe` when the transport authenticated the
+peer identity, and to `observe_unauthenticated` otherwise. Each of these
+is a host security assertion, not a transport claim: decide
+authentication from the transport's verification result of the peer
+identity, and make a bound session only from the proof of
+`verify_binding`, never from the mere presence of an offer.
 
-`verify` passes only for a suite that the registry knows, so a bound
-session always has a known suite. An interface SHOULD make any other
-binding claim impossible; otherwise the implementation MUST reject the
-input. Audit events and the shared vectors still record the binding as
-a flag, `binding_verified`.
+`verify` passes only for a suite that its registry knows, so the
+suite of a bound session is always known to the registry of that
+check. An interface SHOULD make any other binding claim impossible;
+otherwise the implementation MUST reject the input. The registry of
+the store can know fewer suites. If it does not know the suite of a
+proof, the store counts the session as unbound, with an unknown suite
+(§7.2 rule 2). Audit events and the shared vectors still record the
+binding as a flag, `binding_verified`.
 
 ### 7.1 Policy
 
@@ -578,10 +586,10 @@ handshake, before any application data, and returns `Accept` or
    attacker writing to our store.
 2. **Evidence is what ran, and it takes effect immediately.** A
    session is evidence if its suite maps through the shared registry
-   to a `pq_level` above 0, or if it is bound. An unreported or
-   unknown suite is level 0 and produces `SuiteUnknown`. There is no
-   confirmation delay; see below
-   for why it was removed. The pin level is the highest level seen,
+   to a `pq_level` above 0, or if it is bound and that registry knows
+   its suite. An unreported or unknown suite is level 0 and produces
+   `SuiteUnknown`. There is no confirmation delay; see below for why
+   it was removed. The pin level is the highest level seen,
    and `binding` is set by any bound session, including one on a
    classical suite. That last case covers a peer that once bound its
    offer and later shows up without it, the stripped extension case
@@ -875,8 +883,8 @@ pins (see §9).
   session as unobservable (§7.2 rule 8) instead; reporting `None` for
   such a class refuses honest pinned peers with `SuiteWeakened`.
   Call `observe` only when the transport authenticated the peer
-  identity, and make a bound session only from the proof that `verify`
-  returns, never from offer contents.
+  identity, and make a bound session only from the proof that
+  `verify_binding` returns, never from offer contents.
 - Pass every authenticated session on every enabled transport to
   `observe`, as unobservable (§7.2 rule 8) when the transport class
   cannot say which one ran. A transport whose sessions never reach

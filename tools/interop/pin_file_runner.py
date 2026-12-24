@@ -53,7 +53,15 @@ class Checks:
         registered: Path | None = None,
     ) -> interop.Process:
         command = interop.command_for(
-            self.commands[implementation], role, mode, key, pins, dial, implementation, registered
+            self.commands[implementation],
+            role,
+            mode,
+            key,
+            pins,
+            dial,
+            implementation,
+            registered,
+            ping=role == "dialer",
         )
         return interop.Process(f"{name}: {implementation} {role}", command)
 
@@ -128,7 +136,12 @@ def check_dialer(side: SideResult, peer: str, *, connected: bool) -> None:
     process = side.process
     output = "\n".join(process.stdout_lines + process.stderr_lines)
     require(side.summary is not None, f"{process.name}: no summary\n{output}")
-    expected = {"connected": connected, "refused": not connected, "remote_peer": peer}
+    expected = {
+        "connected": connected,
+        "pinged": True if connected else None,
+        "refused": not connected,
+        "remote_peer": peer,
+    }
     actual = {field: side.summary.get(field) for field in expected}
     require(actual == expected, f"{process.name}: {actual} instead of {expected}\n{output}")
     code = 0 if connected else interop.REFUSED

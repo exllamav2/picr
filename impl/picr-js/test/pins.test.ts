@@ -44,7 +44,9 @@ function records(count: number): Array<[string, Pin]> {
   return store.export();
 }
 
-function replaceMethod(t: TestContext, method: "writeFile" | "fsync", replacement: Function): void {
+type Replaceable = "writeFile" | "fsync" | "fsyncSync" | "renameSync";
+
+function replaceMethod(t: TestContext, method: Replaceable, replacement: Function): void {
   const mock = t.mock.method(fsModule, method, replacement as never);
   syncBuiltinESMExports();
   t.after(() => {
@@ -216,6 +218,59 @@ for (const [method, code] of [["writeFile", "ENOSPC"], ["fsync", "EIO"]] as cons
     assert.deepEqual(fs.readdirSync(dir), ["pins"]);
   });
 }
+
+test("the file and then its directory reach the disk", async (t) => {
+  // Without this, a power loss can leave an empty file or the old one.
+  const file = path.join(tempDir(t), "pins");
+  const { fsync, fsyncSync, renameSync } = fs;
+  let steps: Array<number | string> = [];
+  const synced = (handle: number) => {
+    const status = fs.fstatSync(handle);
+    steps.push(status.isDirectory() ? "directory" : status.size);
+  };
+  replaceMethod(t, "fsync", (handle: number, done: (error: Error | null) => void) => {
+    synced(handle);
+    fsync(handle, done);
+  });
+  replaceMethod(t, "fsyncSync", (handle: number) => {
+    synced(handle);
+    fsyncSync(handle);
+  });
+  replaceMethod(t, "renameSync", (from: string, to: string) => {
+    renameSync(from, to);
+    steps.push("rename");
+  });
+  const directory = process.platform === "win32" ? [] : ["directory"];
+
+  await createPinFile(file);
+  assert.deepEqual(steps, [fs.statSync(file).size, ...directory]);
+  steps = [];
+  await savePins(file, [["a", PIN]]);
+  assert.deepEqual(steps, [fs.statSync(file).size, "rename", ...directory]);
+  steps = [];
+  savePinStore(file, new PinStore(defaultPinPolicy()));
+  assert.deepEqual(steps, [fs.statSync(file).size, "rename", ...directory]);
+});
+
+test("no file stays open", async (t) => {
+  const list = "/proc/self/fd";
+  if (!fs.existsSync(list)) {
+    t.skip("needs a list of open files");
+    return;
+  }
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  const before = fs.readdirSync(list).length;
+  for (let round = 0; round < 3; round++) {
+    await createPinFile(path.join(dir, `new-${round}`));
+    const stamp = await savePins(file, [["a", PIN]]);
+    await savePins(file, [["b", PIN]], stamp);
+    await assert.rejects(savePins(file, [["c", PIN]], stamp), PinSnapshotChangedError);
+    savePinStore(file, new PinStore(defaultPinPolicy()));
+    loadPins(file, CAPACITY);
+  }
+  assert.equal(fs.readdirSync(list).length, before);
+});
 
 test("createPinFile makes an empty snapshot and replaces nothing", async (t) => {
   const dir = tempDir(t);
