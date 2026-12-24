@@ -1,5 +1,6 @@
+import { brands, isBranded } from "./brand.ts";
 import { copyPolicy, impossibleRecord, sortPeers, validatePinRecord } from "./inputs.ts";
-import { Session } from "./session.ts";
+import type { Session } from "./session.ts";
 import { MAX_PQ_LEVEL, SuiteRegistry } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
 import {
@@ -293,7 +294,7 @@ export class PinStore {
 
   #observe(peer: string, session: Session, registry: SuiteRegistry, authenticated: boolean): Outcome {
     requirePeer(peer);
-    if (!(session instanceof Session)) {
+    if (!isBranded(session, brands.session)) {
       throw new TypeError("session must come from Session.bound, Session.unbound or Session.unobservable");
     }
     requireRegistry(registry);

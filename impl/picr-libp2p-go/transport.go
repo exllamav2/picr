@@ -198,6 +198,7 @@ func (t *Transport) observe(sconn sec.SecureConn) error {
 		outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
 	}
 	if outcome.Verdict != picr.VerdictRefuse {
+		t.guard.markObserved(sconn)
 		return nil
 	}
 	_ = sconn.Close()

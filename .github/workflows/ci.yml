@@ -111,6 +111,8 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s tests -v
         working-directory: impl/picr-libp2p-py
+      - run: ../../tools/small_disk.sh python -m unittest discover -s tests -p test_pinfile.py -k full_disk -v
+        working-directory: impl/picr-libp2p-py
 
   python-lint:
     runs-on: ubuntu-latest
@@ -216,6 +218,7 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+      - run: ../../tools/small_disk.sh go test -race -run FullDisk -v .
 
   libp2p-js:
     runs-on: ubuntu-latest

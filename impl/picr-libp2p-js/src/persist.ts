@@ -16,7 +16,8 @@ import {
 import type { SnapshotStamp } from "picr-js/persist";
 
 import { Guard, peerKey } from "./guard.ts";
-import type { GuardLogger, GuardOptions, PinFileStatus } from "./guard.ts";
+import type { GuardOptions, PinFileStatus } from "./guard.ts";
+import type { GuardLogger } from "./log.ts";
 
 export { createPinFile } from "picr-js/persist";
 

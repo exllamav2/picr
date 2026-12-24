@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { inspect } from "node:util";
 
 import {
   GROUP,
@@ -64,7 +65,11 @@ test("nobody can build or change a proof", () => {
 
   const forged: unknown[] = [
     { suite: HYBRID, picrVersion: PICR_VERSION },
+    { ...binding },
     Object.create(VerifiedBinding.prototype),
+    // An instance of the class by instanceof, with its own suite field.
+    Object.create(VerifiedBinding.prototype, { suite: { value: HYBRID } }),
+    new Proxy(binding, { get: (target, key) => (key === "suite" ? HYBRID : Reflect.get(target, key)) }),
     HYBRID,
     true,
     null,
@@ -89,10 +94,24 @@ test("a session is one of three kinds and does not change", () => {
     assert.equal(session.bindingVerified, bindingVerified);
     assert.equal(session.isUnobservable, isUnobservable);
     assert.throws(() => Object.assign(session, { suite: HYBRID }), TypeError);
-    assert.throws(() => Object.defineProperty(session, "bindingVerified", { value: true }), TypeError);
+    assert.throws(() => Object.defineProperty(session, "bindingVerified", { value: !bindingVerified }), TypeError);
   }
   // @ts-expect-error The constructor is private.
   assert.throws(() => new Session(Symbol("Session"), 7n, HYBRID, true, false), TypeError);
+});
+
+test("sessions and proofs show their fields when printed and compared", () => {
+  const binding = verifyBinding(initiator, responder, CLASSICAL, registry);
+  const line = (value: unknown) => inspect(value, { breakLength: Infinity });
+  assert.equal(line(binding), `VerifiedBinding { suite: ${CLASSICAL} }`);
+  assert.equal(
+    line(Session.bound(7n, binding)),
+    `Session { time: 7n, suite: ${CLASSICAL}, bindingVerified: true, isUnobservable: false }`,
+  );
+  assert.deepEqual(Session.unbound(1n, HYBRID), Session.unbound(1n, HYBRID));
+  assert.notDeepEqual(Session.unbound(1n, HYBRID), Session.unbound(2n, HYBRID));
+  assert.notDeepEqual(Session.unbound(1n, CLASSICAL), Session.bound(1n, binding));
+  assert.notDeepEqual(Session.unbound(1n, null), Session.unobservable(1n));
 });
 
 test("the store refuses everything that is not a session", () => {
@@ -103,6 +122,16 @@ test("the store refuses everything that is not a session", () => {
     { time: 2n, identityAuthenticated: true, suite: HYBRID, bindingVerified: true },
     { ...Session.unbound(2n, HYBRID) },
     Object.create(Session.prototype),
+    // An instance of the class by instanceof, with its own fields.
+    Object.create(Session.prototype, {
+      time: { value: 2n },
+      suite: { value: HYBRID },
+      bindingVerified: { value: true },
+      isUnobservable: { value: false },
+    }),
+    new Proxy(Session.unbound(2n, HYBRID), {
+      get: (target, key) => (key === "bindingVerified" ? true : Reflect.get(target, key)),
+    }),
     null,
     undefined,
   ];

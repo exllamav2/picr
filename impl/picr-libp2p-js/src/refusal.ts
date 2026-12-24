@@ -1,0 +1,133 @@
+/**
+ * The warning for a refused session or a refused negotiation check.
+ *
+ * One line with the peer, the protocol, the reason and the advice. At most one
+ * line per peer in 10 minutes, and lines for at most 100 peers in that time, so
+ * a peer that keeps trying cannot fill the log. A peer below its static pin
+ * gets its line even after 100 others. left_out counts the refusals without a
+ * line since the last one. The guards in all four languages use the same
+ * messages, fields and texts.
+ */
+import { Action } from "picr-js";
+import type { Outcome } from "picr-js";
+
+import type { GuardLogger } from "./log.ts";
+import type { NegotiationErrorKind } from "./negotiation.ts";
+
+declare const performance: { now(): number };
+
+const PERIOD_MS = 600_000;
+const MAX_PEERS = 100;
+
+export const REFUSED_SESSION = "picr: refused session";
+export const REFUSED_NEGOTIATION = "picr: refused negotiation check";
+
+// A level in a reason can have a note that explains it.
+const NOTE_UNOBSERVED = " (the transport cannot report its key exchange)";
+const NOTE_UNKNOWN_SUITE = " (the suite is unknown)";
+
+const ADVICE_STATIC_PIN = "a reset does not help against a static pin";
+const ADVICE_GLOBAL_FLOOR = "a reset does not help against the global floor";
+const ADVICE_UNKNOWN_SUITE = "a reset does not help: the policy refuses unknown suites";
+const ADVICE_REGISTRY = "add the suite to the registry if it is strong enough";
+const ADVICE_RESET = "if the peer changed on purpose, call reset(peer)";
+// Several findings can refuse one session. The first of their texts in this
+// order is the advice, because it holds even if the others are solved.
+const ADVICE_ORDER = [ADVICE_STATIC_PIN, ADVICE_GLOBAL_FLOOR, ADVICE_UNKNOWN_SUITE, ADVICE_REGISTRY, ADVICE_RESET];
+
+/** What to do about a refused negotiation check. */
+export function negotiationAdvice(kind: NegotiationErrorKind): string {
+  return kind === "Absent"
+    ? "update the peer or do not require the check"
+    : "a reset does not help against a refused negotiation check";
+}
+
+/** The reason and the advice for a session that the pin store refused. */
+export function describeRefusal(outcome: Outcome): { reason: string; advice: string } {
+  // A finding that the policy only logs is no reason, but it can explain one: a
+  // session with an unknown suite has level 0, whatever the suite is.
+  const kinds = outcome.events.map(({ kind }) => kind);
+  const unobserved = kinds.some((kind) => kind.kind === "TransportUnobserved");
+  const unknownSuite = !unobserved && kinds.some(
+    (kind) => kind.kind === "Finding" && kind.action !== Action.Refuse && kind.finding.kind === "SuiteUnknown",
+  );
+  const note = unobserved ? NOTE_UNOBSERVED : unknownSuite ? NOTE_UNKNOWN_SUITE : "";
+
+  const reasons: string[] = [];
+  const advices = new Set<string>();
+  for (const kind of kinds) {
+    if (kind.kind !== "Finding" || kind.action !== Action.Refuse) {
+      continue;
+    }
+    const { finding } = kind;
+    switch (finding.kind) {
+      case "SuiteUnknown":
+        reasons.push(`the suite is unknown${note}`);
+        advices.add(ADVICE_UNKNOWN_SUITE);
+        break;
+      case "BelowGlobalFloor":
+        reasons.push(`level ${finding.actual} is below the global floor ${finding.floor}${note}`);
+        advices.add(ADVICE_GLOBAL_FLOOR);
+        break;
+      case "BelowStaticPin":
+        reasons.push(`level ${finding.actual} is below the static pin ${finding.pinned}${note}`);
+        advices.add(ADVICE_STATIC_PIN);
+        break;
+      case "SuiteWeakened":
+        reasons.push(`level ${finding.actual} is below the learned pin ${finding.pinned}${note}`);
+        // A reset would give up the pin of a peer that has moved to a suite
+        // which this registry does not have.
+        advices.add(unknownSuite ? ADVICE_REGISTRY : ADVICE_RESET);
+        break;
+      case "BindingLost":
+        reasons.push("the session has no binding, but earlier sessions had one");
+        advices.add(ADVICE_RESET);
+        break;
+    }
+  }
+  const advice = ADVICE_ORDER.find((candidate) => advices.has(candidate)) ?? ADVICE_RESET;
+  return { reason: reasons.join("; "), advice };
+}
+
+/** Writes the refusal lines and counts the ones that are left out. */
+export class RefusalLog {
+  readonly #logger: GuardLogger;
+  // Peer to the time of its line, oldest first.
+  readonly #written = new Map<string, number>();
+  #leftOut = 0;
+
+  constructor(logger: GuardLogger) {
+    this.#logger = logger;
+  }
+
+  /** Let the next refusal of this peer write a line again. */
+  forget(peer: string): void {
+    this.#written.delete(peer);
+  }
+
+  /** Write the line, unless the limit says to leave it out. */
+  write(peer: string, protocol: string, reason: string, advice: string, message = REFUSED_SESSION): void {
+    // The operator has named the peers with a static pin. They get their line
+    // even if other peers, whose identities cost nothing, have used up the lines.
+    const named = advice === ADVICE_STATIC_PIN;
+    const now = performance.now();
+    for (const [oldest, time] of this.#written) {
+      if (now - time < PERIOD_MS) {
+        break;
+      }
+      this.#written.delete(oldest);
+    }
+    if (this.#written.has(peer) || (this.#written.size >= MAX_PEERS && !named)) {
+      this.#leftOut += 1;
+      return;
+    }
+    this.#written.set(peer, now);
+    const fields = { peer, protocol, reason, advice, left_out: this.#leftOut };
+    this.#leftOut = 0;
+    try {
+      this.#logger.warn(message, fields);
+    } catch {
+      // A broken logger must not change what happens to the connection.
+    }
+  }
+}

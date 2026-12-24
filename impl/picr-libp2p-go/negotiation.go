@@ -93,22 +93,24 @@ type NegotiationError struct {
 }
 
 func (e *NegotiationError) Error() string {
-	var reason string
+	return fmt.Sprintf("picr negotiation check refused connection with %s: %s", e.Peer, e.reason())
+}
+
+func (e *NegotiationError) reason() string {
 	switch e.Kind {
 	case NegotiationMismatch:
-		reason = fmt.Sprintf("both peers support %s, but the connection was secured with %s", e.Expected, e.Ran)
+		return fmt.Sprintf("both peers support %s, but the connection was secured with %s", e.Expected, e.Ran)
 	case NegotiationNoCommonProtocol:
-		reason = fmt.Sprintf("the peers list no common security protocol, but the connection was secured with %s", e.Ran)
+		return fmt.Sprintf("the peers list no common security protocol, but the connection was secured with %s", e.Ran)
 	case NegotiationMalformed:
-		reason = "malformed message: " + e.Detail
+		return "malformed message: " + e.Detail
 	case NegotiationUnexpected:
-		reason = "unexpected answer: " + e.Detail
+		return "unexpected answer: " + e.Detail
 	case NegotiationAbsent:
-		reason = "the peer does not run the check"
+		return "the peer does not run the check"
 	default:
-		reason = e.Kind.String()
+		return e.Kind.String()
 	}
-	return fmt.Sprintf("picr negotiation check refused connection with %s: %s", e.Peer, reason)
 }
 
 // Is reports whether target is ErrNegotiation.

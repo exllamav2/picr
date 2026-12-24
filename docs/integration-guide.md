@@ -455,7 +455,7 @@ Per-port API:
   per-session protocol unobservable by default when the group is
   unavailable. Review `require_group_capture` for stricter QUIC handling.
 - Go libp2p: `impl/picr-libp2p-go/mapping.go` (`groupUnobservable`)
-  and `guard.go` (`observeQUIC`).
+  and `guard.go` (`observeUpgraded`).
 - Rust libp2p observes sessions through `quic_transport` as unobservable
   by default. `with_observe_unguarded_transports(false)` disables that
   observation. Ordinary libp2p QUIC without the hook is unguarded.
@@ -467,9 +467,8 @@ Two port details to keep in mind:
   in `impl/picr-libp2p-go/mapping_test.go`. Missing TLS state on the
   TCP wrapper is unobservable. The default QUIC mapper needs
   `Conn.As` to expose a non-nil `*quic.Conn` to measure the group.
-  The [gater fallback](../impl/picr-libp2p-go/README.md#what-it-does)
-  can still recognize a QUIC-family address and apply global and
-  static floors without a measurement.
+  Without it the [gater](../impl/picr-libp2p-go/README.md#what-it-does)
+  still applies global and static floors, as it does for WebRTC.
 - js-libp2p on Node 26 cannot report the server side of TLS.
   `getEphemeralKeyInfo()` returns `null` on every server socket, so
   inbound `/tls/1.0.0` is unobservable (`impl/picr-libp2p-js/README.md`,
@@ -617,7 +616,7 @@ the limits in [section 3](#3-filling-session-evidence-correctly).
 | Guard | Where to install it | What the host can observe |
 |---|---|---|
 | [Rust](../impl/picr-libp2p-rs/README.md) | Wrap the TCP security upgrade with `PicrSecurity`. Use `quic_transport` for QUIC. | Noise uses the protocol id. TLS uses the rustls group. QUIC is unobservable by default. Disabling that observation bypasses the checks. WebRTC is unguarded. |
-| [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC and WebTransport, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unguarded. |
+| [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC, WebTransport and WebRTC, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unobservable. |
 | [Python](../impl/picr-libp2p-py/README.md) | Call `install(host.get_network(), guard)` before starting the host. This wraps the security upgrader and `Swarm.add_conn`. | TLS reports its group from Python 3.15 on and is unobservable before. QUIC and WebTransport group capture depends on private aioquic methods. Review `require_group_capture` before relying on it. WebRTC is unobservable. |
 | [JavaScript](../impl/picr-libp2p-js/README.md) | Register `guardedTls` and `guardedNoise` in `connectionEncrypters`, and `guardedGater` as the `connectionGater`. | On the tested Node 26 release, the client can read the TLS group and the server cannot. WebTransport, WebRTC and QUIC are unobservable with the gater and unguarded without it. |
 

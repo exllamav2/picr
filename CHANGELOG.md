@@ -19,6 +19,11 @@
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- Python has `load_pins` and `save_pins` for hosts that have pin records but
+  no store. The stamp that `load_pins` returns lets `save_pins` refuse to
+  overwrite a file that another program has written
+  (`PinSnapshotChangedError`). `PinStore.pins()` copies all records fast
+  enough to do it under a lock.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count
@@ -28,6 +33,11 @@
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
   form that reports `future_records`.
+- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
+  in Go. Load returns a stamp of the content, its length and checksum. A save
+  with that stamp fails instead of overwriting a file that another program
+  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
+  that no store could have.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
@@ -59,6 +69,18 @@
 
 ### libp2p guard prototypes
 
+- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
+  file once, `OpenGuard` loads it at every start, and the guard saves every
+  change by itself. Until now a restart lost all protection unless the host
+  exported the pins. A missing or damaged file is an error, a file that
+  another program changed is never overwritten, and saving does not hold up
+  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Go guard writes one warning when it refuses a session or a negotiation
+  check, with the peer, the reason and what helps, at most one line per peer in
+  10 minutes. Before, a refusal was only visible as a failed connection and in
+  the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- `GuardStats` in Go counts sessions of new peers that got no pin because the
+  store was full (`StoreFull`).
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
@@ -89,6 +111,13 @@
   does not expose its quic-go connection as unobservable. Before, it was
   skipped, and a global floor or static pin did not apply to it. The stock
   Go constructors reject a protocol id that does not match the transport.
+- The Go gater judges every connection that no wrapped security transport has
+  judged. WebRTC connections, and TCP connections of a host that installs only
+  the gater, are unobservable, so global floors, static pins and
+  `OnUnknownSuite` apply. Before, they were not judged at all. A relayed
+  connection through a QUIC relay is observed once, with its own key exchange.
+  Before, the gater judged it a second time by the address of the relay, and a
+  global floor refused it.
 - The Python guard now judges every connection of a host. WebTransport
   reports its TLS group like QUIC. WebRTC and any other transport that
   bypasses the upgrader is unobservable, so global floors, static pins and
@@ -123,6 +152,23 @@
   before the capture was installed is refused and counted as refused.
   The host clock no longer runs while the QUIC hook holds its lock.
 - Shrinking the Rust audit queue drops and counts the oldest events.
+- The Python and JavaScript guards store pins under the base58 form of a
+  peer ID. They convert a CID and reject other text. Before, a static pin
+  written as a CID never applied. The shared vector is
+  `tests/vectors/peer_ids.json`. The JavaScript guard now needs
+  `@libp2p/peer-id` at run time.
+- The Python and JavaScript guards count the sessions whose new peer got no
+  pin because the store was full (`store_full`, `storeFull`).
+- The Python guard can keep its learned pins in a file. `create_pin_file`
+  makes it once, `DowngradeGuard.open` loads it at every start and saves
+  every change by itself, and `flush`, `close` and `pin_file_status` do what
+  they say. The rules are in `docs/design/pin-files.md`.
+- The Python and JavaScript guards log a warning for each refused session
+  and negotiation check, with the peer, the protocol, the reason and what to
+  do, at most once per peer in 10 minutes and for at most 100 peers in that
+  time. A peer below its static pin always gets its line.
+  `GuardOptions.logger` of the JavaScript guard takes another target than
+  the console.
 
 ### Experimental BP-T Noise
 
@@ -175,6 +221,8 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- A test of the Python or JavaScript libp2p guard that hangs ends the run
+  after 60 seconds, and so does a run that does not exit.
 - CI now type-checks `picr-js`, lints and type-checks both Python
   packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
   seconds on each pull request plus a longer weekly run, and repeats the

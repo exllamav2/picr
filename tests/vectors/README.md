@@ -133,6 +133,18 @@ against the standard registry. It has `name`, `role` (`"initiator"` or
 `nego.json`, `actual`, and `result`. `result` uses the same exact
 negotiation error schema as `nego.json`.
 
+## peer_ids.json
+
+The text forms of a libp2p peer ID. `peers` has one record for each key
+type. `publicKey` is the protobuf `PublicKey` message in hex. `peerId` is
+the base58 form, as `peer.ID.String()` of go-libp2p writes it. `cids` has
+the same ID as a CIDv1 with the `libp2p-key` codec, in base32 and in
+base36. A guard converts every text in `cids` to `peerId`. `invalid` has
+texts that a guard rejects, each with the reason.
+
+The Python and JavaScript guards read text, so they use this file. The Go
+and Rust guards take the peer ID type of their libp2p, which is binary.
+
 ## bp_c_libp2p.json
 
 Experimental oracle for the negotiation check in `spec/bp-c-libp2p.md`. It

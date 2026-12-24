@@ -91,6 +91,21 @@ except FileNotFoundError:
 picr.save_pin_store(path, store)
 ```
 
+A host or tool that has records but no store uses `load_pins` and
+`save_pins`. `load_pins(path, capacity)` returns the records as a dict and a
+stamp of the content they came from. `save_pins(path, pins, stamp)` writes
+them back and returns the new stamp. If the file has other content by then,
+it raises `PinSnapshotChangedError` and writes nothing. A missing file is
+written again. Without a stamp it replaces whatever is there. It refuses
+records that no store could have. `PinStore.pins()` copies the records of a
+store for `save_pins`, so that a lock is held only for the copy.
+
+```python
+pins, stamp = picr.load_pins(path, capacity=100_000)
+del pins[peer_id]  # for example
+stamp = picr.save_pins(path, pins, stamp)
+```
+
 Static pins are operator configuration rather than learned evidence and are
 deliberately not stored in the snapshot. `PinStore` remains unsynchronized.
 Restoring trusts the storage, so keep the snapshot in host-protected state
@@ -114,9 +129,11 @@ Module by module, mirroring `impl/picr-core/src`:
   `Session`, `Finding`, `EventKind`, `AuditEvent`, `Outcome`, `Pin`,
   `PinStore` (`observe`, `reset`, `restore`, `pin`,
   `required_pq_level`, `binding_expected`, `set_static_pin`,
-  `clear_static_pin`, `iter`), `Action`, `Verdict`, `ConfigError`.
+  `clear_static_pin`, `iter`, `pins`), `Action`, `Verdict`,
+  `ConfigError`.
 - `picr/persist.py` vs the Rust core's file persistence helpers:
   `save_pin_store`, `load_pin_store`, `load_pin_store_with_report`,
+  `save_pins`, `load_pins`, `PinSnapshotStamp`, `PinSnapshotChangedError`,
   `PIN_SNAPSHOT_VERSION`, `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`,
   `PinSnapshotError`, `PinSnapshotEncodeError`,
   `PinSnapshotCorruptError`, `PinSnapshotNotRegularFileError`,

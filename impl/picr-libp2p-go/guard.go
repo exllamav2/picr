@@ -3,11 +3,15 @@ package picrlibp2p
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
@@ -91,6 +95,8 @@ type TransportAuditEvent struct {
 // one session can increase several fields. TransportUnobserved counts
 // sessions whose transport could not report a suite, whether they were
 // accepted or refused; such a session never touches the learned record.
+// StoreFull counts sessions that would have pinned a new peer, but the store had
+// no room. The next weaker session of such a peer is not noticed.
 //
 // The Negotiation fields count the results of the negotiation check of
 // spec/bp-c-libp2p.md. A refused check is not in Refused, because the pin store
@@ -109,6 +115,7 @@ type GuardStats struct {
 	PostExpiryBelowPrior  uint64
 	PostExpiryBindingLost uint64
 	TransportUnobserved   uint64
+	StoreFull             uint64
 	NegotiationVerified   uint64
 	NegotiationAbsent     uint64
 	NegotiationRefused    uint64
@@ -136,6 +143,17 @@ type Guard struct {
 	droppedTransportEvents atomic.Uint64
 
 	stats GuardStats
+
+	// observed has the sessions that the wrapped security transport has judged
+	// and the gater has not seen yet.
+	observed map[any]struct{}
+
+	// logger is nil for slog.Default().
+	logger   *slog.Logger
+	refusals refusalLog
+
+	// file is nil without a pin file. It is set before the guard is shared.
+	file *pinFile
 }
 
 // GuardOption configures a Guard at construction time.
@@ -187,10 +205,9 @@ func WithQUICSuiteMapper(mapper QUICSuiteMapper) GuardOption {
 	}
 }
 
-// WithClock uses a custom clock. The clock must not move backwards,
-// including across restarts when pins are persisted. Calls through one
-// guard are serialized by the guard mutex. It must not call back into
-// the guard.
+// WithClock uses a custom clock. The clock should not move backwards while
+// the guard runs. Calls through one guard are serialized by the guard mutex. It
+// must not call back into the guard.
 func WithClock(clock func() picr.Time) GuardOption {
 	return func(guard *Guard) error {
 		if clock == nil {
@@ -231,6 +248,8 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		clock:           monotonicSystemClock(),
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
+		observed:        make(map[any]struct{}),
+		refusals:        refusalLog{lines: make(map[peer.ID]time.Time)},
 	}
 	for _, option := range options {
 		if option == nil {
@@ -241,6 +260,73 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		}
 	}
 	return guard, nil
+}
+
+// sessionMark identifies the handshake that made conn. The Noise and TLS
+// handshakes of go-libp2p make a new public key object for every session, and
+// the upgraded network.Conn returns the same object as the secure connection.
+//
+// The mark is a weak pointer to that object. The address alone would not do: Go
+// can give the address of a dead key to the key of another session before the
+// cleanup of the dead one has run.
+//
+// The mark is nil for a key type that is not from go-libp2p. The gater then
+// judges the session once more, as one that nothing has observed.
+func sessionMark(conn network.ConnSecurity) any {
+	switch key := conn.RemotePublicKey().(type) {
+	case *crypto.Ed25519PublicKey:
+		return weak.Make(key)
+	case *crypto.Secp256k1PublicKey:
+		return weak.Make(key)
+	case *crypto.ECDSAPublicKey:
+		return weak.Make(key)
+	case *crypto.RsaPublicKey:
+		return weak.Make(key)
+	default:
+		return nil
+	}
+}
+
+// markObserved tells the gater that the wrapped security transport has judged
+// this session. The mark stays until the gater takes it or the key is gone.
+func (g *Guard) markObserved(conn sec.SecureConn) {
+	mark := sessionMark(conn)
+	if mark == nil {
+		return
+	}
+	g.mu.Lock()
+	g.observed[mark] = struct{}{}
+	g.mu.Unlock()
+	switch key := conn.RemotePublicKey().(type) {
+	case *crypto.Ed25519PublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.Secp256k1PublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.ECDSAPublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.RsaPublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	}
+}
+
+func (g *Guard) forgetObserved(mark any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.observed, mark)
+}
+
+// takeObserved reports whether the wrapped security transport has judged this
+// session, and removes the mark.
+func (g *Guard) takeObserved(conn network.Conn) bool {
+	mark := sessionMark(conn)
+	if mark == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, observed := g.observed[mark]
+	delete(g.observed, mark)
+	return observed
 }
 
 // BeforeDial queries the store before dialing, as in spec section 7.4.
@@ -291,7 +377,8 @@ func (g *Guard) SetStaticPin(peerID peer.ID, level uint8) error {
 // Reset forgets everything learned about this peer. Static pins are
 // operator configuration and are left alone. The boolean is false when
 // there was no record. A reset event is subject to the same bounded audit
-// queue behavior as session events.
+// queue behavior as session events. With a pin file the reset is saved like any
+// other change, or at once by Flush.
 func (g *Guard) Reset(peerID peer.ID) (picr.AuditEvent[peer.ID], bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -299,12 +386,16 @@ func (g *Guard) Reset(peerID peer.ID) (picr.AuditEvent[peer.ID], bool) {
 	event, ok := g.store.Reset(peerID, now)
 	if ok {
 		g.enqueueLocked([]picr.AuditEvent[peer.ID]{event})
+		g.pinsChangedLocked(true)
 	}
+	// The next refusal of this peer is news.
+	delete(g.refusals.lines, peerID)
 	return event, ok
 }
 
-// ExportPins returns a copy of all records for persistence across
-// restarts. It can include stale records not yet removed by lazy expiry.
+// ExportPins returns a copy of all records, for a host that keeps them in its
+// own storage. OpenGuard does it with a file. The copy can include stale records
+// not yet removed by lazy expiry.
 func (g *Guard) ExportPins() map[peer.ID]picr.Pin {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -312,11 +403,20 @@ func (g *Guard) ExportPins() map[peer.ID]picr.Pin {
 }
 
 // RestorePin loads one persisted pin. Restoration trusts the storage it
-// reads from, as in spec section 7.5.
+// reads from, as in spec section 7.5. It returns false and changes nothing for
+// a pin that no store could have, and for a peer.ID that is not a peer ID.
 func (g *Guard) RestorePin(peerID peer.ID, pin picr.Pin) bool {
+	// OpenGuard would refuse the whole file because of such a record.
+	if _, ok := peerOfRecord(peerID.String()); !ok {
+		return false
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.store.Restore(peerID, pin)
+	if !g.store.Restore(peerID, pin) {
+		return false
+	}
+	g.pinsChangedLocked(true)
+	return true
 }
 
 // Events returns the bounded audit event channel. Events are in store
@@ -412,6 +512,8 @@ func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
 			}
 		case picr.TransportUnobserved:
 			s.TransportUnobserved++
+		case picr.StoreFull:
+			s.StoreFull++
 		}
 	}
 }
@@ -437,14 +539,43 @@ func (g *Guard) observeBindingSuite(conn sec.SecureConn, protocolID protocol.ID,
 	return g.observeSession(conn.RemotePeer(), protocolID, suitePointer(suite, known), unobservable, bindingVerified, absent)
 }
 
-func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
-	suite, known := g.quicMapper(conn)
-	// QUIC-family connections always negotiate a TLS group, so a mapper that
-	// reports none cannot tell which group ran.
-	return g.observeSession(conn.RemotePeer(), "", suitePointer(suite, known), !known, false, false)
+// observeUpgraded judges a connection that no wrapped security transport has
+// judged. A direct QUIC or WebTransport connection reports its TLS group. No
+// other connection shows its key exchange here.
+func (g *Guard) observeUpgraded(conn network.Conn) picr.Outcome[peer.ID] {
+	if directQUICFamilyConn(conn) {
+		suite, known := g.quicMapper(conn)
+		// QUIC-family connections always negotiate a TLS group, so a mapper that
+		// reports none cannot tell which group ran.
+		return g.observeSession(conn.RemotePeer(), protocolName(conn), suitePointer(suite, known), !known, false, false)
+	}
+	return g.observeSession(conn.RemotePeer(), protocolName(conn), nil, true, false, false)
+}
+
+// protocolName is the security protocol of a connection for the log. QUIC,
+// WebTransport and WebRTC have none, so their own name stands for it.
+func protocolName(conn network.Conn) protocol.ID {
+	state := conn.ConnState()
+	switch {
+	case state.Security != "":
+		return state.Security
+	case state.Transport != "":
+		return protocol.ID(state.Transport)
+	default:
+		return "native"
+	}
 }
 
 func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
+	outcome := g.judgeSession(peerID, protocolID, suite, unobservable, bindingVerified, bindingAbsent)
+	if outcome.Verdict == picr.VerdictRefuse {
+		reason, advice := describeRefusal(outcome.Events)
+		g.logRefusal(refusedSession, peerID, protocolID, reason, advice)
+	}
+	return outcome
+}
+
+func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := picr.Session{
@@ -456,7 +587,9 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *pi
 		// The other transports carry no PICR offer, so they pass false.
 		BindingVerified: bindingVerified,
 	}
+	before, _ := g.store.Pin(peerID, session.Time)
 	outcome := g.store.Observe(peerID, session, g.registry)
+	g.noteOutcomeLocked(peerID, before, outcome, session.Time)
 	if bindingAbsent {
 		g.enqueueTransportAuditLocked(TransportAuditEvent{
 			Peer:            peerID,
@@ -480,14 +613,22 @@ func (g *Guard) recordNegotiation(peerID peer.ID, protocolID protocol.ID, verifi
 	if err != nil && !errors.As(err, &refused) {
 		return
 	}
+	if refused != nil {
+		// This runs after the unlock below.
+		advice := adviceNegotiation
+		if refused.Kind == NegotiationAbsent {
+			advice = adviceCheckAbsent
+		}
+		defer g.logRefusal(refusedNegotiation, peerID, protocolID, refused.reason(), advice)
+	}
 	event := TransportAuditEvent{Peer: peerID, Protocol: protocolID}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
 	case refused != nil:
 		g.stats.NegotiationRefused++
-		reason := *refused
-		event.Kind, event.Negotiation = TransportAuditNegotiationRefused, &reason
+		copied := *refused
+		event.Kind, event.Negotiation = TransportAuditNegotiationRefused, &copied
 	case verified:
 		g.stats.NegotiationVerified++
 		return

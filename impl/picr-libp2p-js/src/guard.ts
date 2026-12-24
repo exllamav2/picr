@@ -16,6 +16,11 @@ import type {
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
 import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
+import { consoleLogger } from "./log.ts";
+import type { GuardLogger } from "./log.ts";
+import { canonicalPeerId } from "./peer-id.ts";
+import type { NegotiationError } from "./negotiation.ts";
+import { REFUSED_NEGOTIATION, RefusalLog, describeRefusal, negotiationAdvice } from "./refusal.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -32,7 +37,8 @@ export interface DialAdvice {
  * finding events, so one session can increase several fields.
  * `transportUnobserved` counts sessions whose transport could not report a
  * suite, whether they were accepted or refused; such a session never touches
- * the learned record. Stats are not audit events and are never dropped;
+ * the learned record. `storeFull` counts sessions whose new peer got no pin
+ * because the store was full. Stats are not audit events and are never dropped;
  * counting never changes a verdict.
  *
  * The `negotiation` fields count the results of the negotiation check of
@@ -51,6 +57,7 @@ export interface GuardStats {
   postExpiryBelowPrior: number;
   postExpiryBindingLost: number;
   transportUnobserved: number;
+  storeFull: number;
   negotiationVerified: number;
   negotiationAbsent: number;
   negotiationRefused: number;
@@ -68,19 +75,11 @@ function zeroGuardStats(): GuardStats {
     postExpiryBelowPrior: 0,
     postExpiryBindingLost: 0,
     transportUnobserved: 0,
+    storeFull: 0,
     negotiationVerified: 0,
     negotiationAbsent: 0,
     negotiationRefused: 0,
   };
-}
-
-/**
- * Where the guard writes its log lines. `message` is a fixed text, and `fields`
- * has everything that varies. `console` is one.
- */
-export interface GuardLogger {
-  warn(message: string, fields: Record<string, unknown>): void;
-  error(message: string, fields: Record<string, unknown>): void;
 }
 
 export interface GuardOptions {
@@ -88,7 +87,11 @@ export interface GuardOptions {
   suiteMapper?: SuiteMapper;
   clock?: () => Time;
   auditCapacity?: number;
-  /** Default: `console`. */
+  /**
+   * Gets a warning for each refused session and negotiation check, at most one
+   * per peer in 10 minutes, and the log lines about the pin file. The default
+   * writes one line to the console.
+   */
   logger?: GuardLogger;
 }
 
@@ -114,8 +117,9 @@ export interface PinFileStatus {
 
 export type PeerKey = PeerId | string;
 
+/** The store key of a peer: its peer ID in base58. Throws for other text. */
 export function peerKey(peer: PeerKey): string {
-  return typeof peer === "string" ? peer : peer.toString();
+  return canonicalPeerId(typeof peer === "string" ? peer : peer.toString());
 }
 
 function monotonicSystemClock(): () => Time {
@@ -149,6 +153,9 @@ function validateAuditCapacity(capacity: number): void {
  * kept. The handshake never waits for an audit
  * consumer, so an application that needs a complete trail must drain the
  * queue often enough and size it for bursts.
+ *
+ * Every method that takes a peer accepts a PeerId, its base58 text or its CID
+ * form, and keys the store by the base58 text. Other text throws a RangeError.
  */
 export class Guard {
   readonly #store: PinStore;
@@ -159,6 +166,7 @@ export class Guard {
   readonly #events: AuditEvent[] = [];
   readonly #stats: GuardStats = zeroGuardStats();
   readonly #observed = new WeakSet<PeerId>();
+  readonly #refusals: RefusalLog;
   #droppedEvents = 0;
 
   constructor(policy: PinPolicy, options: GuardOptions = {}) {
@@ -168,12 +176,15 @@ export class Guard {
     }
     const auditCapacity = options.auditCapacity ?? DEFAULT_AUDIT_CAPACITY;
     validateAuditCapacity(auditCapacity);
-    const { suiteMapper, clock } = options;
+    const { suiteMapper, clock, logger } = options;
     if (suiteMapper != null && typeof suiteMapper !== "function") {
       throw new TypeError("suiteMapper must be a function");
     }
     if (clock != null && typeof clock !== "function") {
       throw new TypeError("clock must be a function");
+    }
+    if (logger != null && (typeof logger.warn !== "function" || typeof logger.error !== "function")) {
+      throw new TypeError("logger must have warn and error functions");
     }
 
     this.#store = new PinStore(policy);
@@ -181,6 +192,7 @@ export class Guard {
     this.#suiteMapper = suiteMapper ?? defaultSuiteMapper;
     this.#clock = clock ?? monotonicSystemClock();
     this.#auditCapacity = auditCapacity;
+    this.#refusals = new RefusalLog(logger ?? consoleLogger);
   }
 
   beforeDial(peer: PeerKey): DialAdvice {
@@ -208,8 +220,11 @@ export class Guard {
     this.#store.setStaticPin(peerKey(peer), level);
   }
 
+  /** Forget what was learned about the peer. Its next refusal is logged again. */
   reset(peer: PeerKey): AuditEvent | null {
-    const event = this.#store.reset(peerKey(peer), this.#clock());
+    const key = peerKey(peer);
+    this.#refusals.forget(key);
+    const event = this.#store.reset(key, this.#clock());
     if (event !== null) {
       this.#enqueue([event]);
       this.pinsChanged(true);
@@ -282,7 +297,7 @@ export class Guard {
   }
 
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
-    const outcome = this.#observe(secured.remotePeer, this.#suiteMapper(protocol, secured));
+    const outcome = this.#observe(secured.remotePeer, protocol, this.#suiteMapper(protocol, secured));
     this.#observed.add(secured.remotePeer);
     return outcome;
   }
@@ -292,10 +307,11 @@ export class Guard {
    * which key exchange it used, such as WebRTC. The transport must have
    * authenticated `peer`. The global floor, the static pin of the peer and
    * `onUnknownSuite` apply. The learned pin is neither read nor written (spec
-   * section 7.2 rule 8). `guardedGater` calls this.
+   * section 7.2 rule 8). `guardedGater` calls this. `transport` is its name in
+   * the log line of a refusal.
    */
-  observeUnobservableConnection(peer: PeerKey): Outcome {
-    return this.#observe(peer, UNOBSERVABLE);
+  observeUnobservableConnection(peer: PeerKey, transport = "native"): Outcome {
+    return this.#observe(peer, transport, UNOBSERVABLE);
   }
 
   /**
@@ -310,7 +326,7 @@ export class Guard {
     return this.#observed.delete(peer);
   }
 
-  #observe(peer: PeerKey, mapped: SuiteId | null | UnobservableSuite): Outcome {
+  #observe(peer: PeerKey, protocol: string, mapped: SuiteId | null | UnobservableSuite): Outcome {
     const key = peerKey(peer);
     const now = this.#clock();
     const session = mapped === UNOBSERVABLE ? Session.unobservable(now) : Session.unbound(now, mapped);
@@ -324,7 +340,18 @@ export class Guard {
     } else if (before?.lastRefreshed !== after?.lastRefreshed || before?.lastSuite !== after?.lastSuite) {
       this.pinsChanged(false);
     }
+    if (outcome.verdict === Verdict.Refuse) {
+      const { reason, advice } = describeRefusal(outcome);
+      this.#refusals.write(key, protocol, reason, advice);
+    }
     return outcome;
+  }
+
+  /** Count and log one refusal of the negotiation check. `checkedEncrypters` calls this. */
+  refusedNegotiation(error: NegotiationError): void {
+    this.countNegotiation("refused");
+    const advice = negotiationAdvice(error.kind);
+    this.#refusals.write(String(error.peer), error.ran, error.reason, advice, REFUSED_NEGOTIATION);
   }
 
   /** Count one result of the negotiation check. `checkedEncrypters` calls this. */
@@ -375,6 +402,8 @@ export class Guard {
         }
       } else if (event.kind.kind === "TransportUnobserved") {
         this.#stats.transportUnobserved += 1;
+      } else if (event.kind.kind === "StoreFull") {
+        this.#stats.storeFull += 1;
       }
     }
   }
