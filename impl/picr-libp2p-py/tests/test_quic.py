@@ -506,6 +506,34 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().refused, 1)
         self.assertEqual(guard.stats().transport_unobserved, 1)
 
+    def test_a_stricter_duplicate_of_a_refusal_writes_no_line(self) -> None:
+        # The connection is refused already, so judging it again with
+        # require_group_capture is no new refusal. The line of the next peer
+        # must not count a line as left out.
+        guard = Guard(clock=lambda: T0)
+        guard.set_static_pin(pid("peer-quic"), 3)
+        guard.set_static_pin(pid("peer-other"), 3)
+        conn = FakeQuicConnection(group=None)
+        other = FakeQuicConnection(peer=pid("peer-other"), group=None)
+        with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
+            for strict in (False, True):
+                with self.assertRaises(RefusedError):
+                    run(
+                        enforce_connection(
+                            conn,
+                            guard,
+                            RefusedError,
+                            require_group_capture=strict,
+                        )
+                    )
+            with self.assertRaises(RefusedError):
+                run(enforce_connection(other, guard, RefusedError))
+        lines = [record.getMessage() for record in logs.records]
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn(f"peer={pid('peer-other')} ", lines[1])
+        self.assertTrue(lines[1].endswith(" left_out=0"), lines[1])
+        self.assertEqual(guard.stats().refused, 2)
+
     def test_memo_does_not_outlive_its_connection(self) -> None:
         memos = quic_module._IdentityWeakKeyDict()
         conn = FakeQuicConnection()
@@ -1029,6 +1057,86 @@ class QuicObservationTest(unittest.TestCase):
                 adapter_module.install(
                     network, guard, require_group_capture="false"
                 )
+
+    def test_install_with_a_bad_option_leaves_the_network_alone(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        upgrader = object()
+        network.upgrader = upgrader
+        add_conn = network.add_conn
+        with patch.dict(sys.modules, modules):
+            with self.assertRaises(TypeError):
+                adapter_module.install(
+                    network, Guard(clock=lambda: T0), require_group_capture=1
+                )
+        self.assertIs(network.upgrader, upgrader)
+        self.assertEqual(network.add_conn, add_conn)
+
+    def test_install_refuses_what_is_not_a_swarm(self) -> None:
+        modules, _ = fake_libp2p_swarm_modules()
+        network = FakeSwarm()
+        upgrader = object()
+        network.upgrader = upgrader
+        with patch.dict(sys.modules, modules):
+            with self.assertRaises(TypeError):
+                adapter_module.install(network, Guard(clock=lambda: T0))
+        self.assertIs(network.upgrader, upgrader)
+
+    def test_install_by_default_accepts_quic_without_group_capture(self) -> None:
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        network.upgrader = object()
+        guard = Guard(clock=lambda: T0)
+        with patch.dict(sys.modules, modules):
+            adapter_module.install(network, guard)
+        conn = FakeQuicConnection(group=None)
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture",
+            return_value=False,
+        ):
+            run(network.add_conn(conn, direction="inbound"))
+        self.assertFalse(conn.closed)
+        self.assertEqual(network.added, [(conn, "inbound")])
+        self.assertEqual(guard.stats().refused, 0)
+
+    def test_repeat_install_with_another_guard_after_the_upgrader_was_replaced(
+        self,
+    ) -> None:
+        """The QUIC hook still names the first guard, so nothing changes."""
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        plain = object()
+        network.upgrader = plain
+        with patch.dict(sys.modules, modules):
+            adapter_module.install(network, Guard(clock=lambda: T0))
+            hook = network.add_conn
+            network.upgrader = plain
+            with self.assertRaises(ValueError):
+                adapter_module.install(network, Guard(clock=lambda: T0))
+        self.assertIs(network.upgrader, plain)
+        self.assertIs(network.add_conn, hook)
+
+    def test_repeat_install_with_another_guard_after_add_conn_was_wrapped(
+        self,
+    ) -> None:
+        """The upgrader still names the first guard, so nothing changes."""
+        modules, Swarm = fake_libp2p_swarm_modules()
+        network = type("Net", (FakeSwarm, Swarm), {})()
+        network.upgrader = object()
+        with patch.dict(sys.modules, modules):
+            first_upgrader = adapter_module.install(
+                network, Guard(clock=lambda: T0)
+            )
+            hook = network.add_conn
+
+            async def add_conn(muxed_conn, direction="unknown"):
+                return await hook(muxed_conn, direction)
+
+            network.add_conn = add_conn
+            with self.assertRaises(ValueError):
+                adapter_module.install(network, Guard(clock=lambda: T0))
+        self.assertIs(network.upgrader, first_upgrader)
+        self.assertIs(network.add_conn, add_conn)
 
     def test_enforce_require_group_capture_is_genuine_bool(self) -> None:
         conn = FakeQuicConnection()

@@ -8,6 +8,7 @@ import os
 import sys
 import unittest
 from collections import OrderedDict
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,6 +100,24 @@ class VectorTest(unittest.TestCase):
                 line = run(read_frame(conn, session()))
                 self.assertEqual(conn.received, b"")
                 self.assertEqual(decode_message(line, case["role"]), protocols)
+
+    def test_a_long_message_keeps_the_low_bits_of_its_length(self) -> None:
+        """The two-byte lengths of the shared vectors are 128 and 1024,
+        whose low seven bits are zero."""
+        protocols = tuple(f"/protocol-{i:02d}/1.0.0" for i in range(9))
+        wire = encode_message("dialer", protocols)
+        self.assertEqual(len(wire), 2 + 202)
+        self.assertEqual(wire[:2], b"\xca\x01")
+        conn = FakeConn(wire, 1)
+        line = run(read_frame(conn, session()))
+        self.assertEqual(conn.received, b"")
+        self.assertEqual(decode_message(line, "dialer"), protocols)
+
+    def test_a_session_is_a_frozen_value(self) -> None:
+        value = session()
+        self.assertEqual(hash(value), hash(session()))
+        with self.assertRaises(FrozenInstanceError):
+            value.ran = TLS
 
     def test_malformed_messages(self) -> None:
         for case in VECTORS["malformed_messages"]:

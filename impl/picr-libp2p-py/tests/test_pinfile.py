@@ -235,6 +235,14 @@ class PinFileTest(PinFileCase):
             ["ERROR", "WARNING"],
         )
 
+    def test_a_path_in_bytes_is_refused_also_for_a_missing_file(self) -> None:
+        missing = os.fsencode(os.path.join(self.directory(), "missing"))
+        for call in (Guard.open, create_pin_file):
+            with self.subTest(call=call.__name__):
+                with self.assertRaisesRegex(TypeError, "path must be str"):
+                    call(missing)
+                self.assertFalse(os.path.lexists(missing))
+
     def test_open_and_create_refuse_and_change_nothing(self) -> None:
         directory = self.directory()
         missing = os.path.join(directory, "missing")
@@ -430,6 +438,18 @@ class PinFileSaveTest(PinFileCase):
         learn(guard, "a")
         wait_until(lambda: not self.unsaved(guard), "the first binding")
         self.assertTrue(pins_in(path)[pid("a")].binding)
+
+    def test_a_reset_is_saved_soon(self) -> None:
+        # Without flush() or close(): a process that is killed later must not
+        # bring the pin back.
+        path = self.new_pin_file()
+        guard = self.open(path)
+        self.assertEqual(learn(guard, "a"), picr.Verdict.Accept)
+        wait_until(lambda: not self.unsaved(guard), "the pin")
+        self.assertEqual(list(pins_in(path)), [pid("a")])
+        self.assertIsNotNone(guard.reset(pid("a")))
+        wait_until(lambda: not self.unsaved(guard), "the reset")
+        self.assertEqual(pins_in(path), {})
 
     def test_a_newer_time_does_not_hold_back_a_new_pin(self) -> None:
         path = self.new_pin_file()
