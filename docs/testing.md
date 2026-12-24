@@ -24,9 +24,12 @@ the code.
 | libp2p versions | Each guard passes its tests with older and newer versions of its libp2p packages. | `python3 tools/try_libp2p_version.py GUARD NAME=VERSION`, by hand, with the network; [the results](add-picr-to-a-node.md#tested-libp2p-versions) |
 | Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
 | Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
+| Real programs | Four existing programs work with a guard, together with nodes that have none. | By hand; [what it took](ADOPTION.md#tried-with-real-programs) |
+| Long runs | Thousands of hostile peers, restarts and killed processes leave no leak and no wrong pin. | By hand; [the results](#long-runs) |
 
-CI runs all of this on every pull request. For a change to one package, its own
-tests are enough to start with; the README of the package has the command.
+CI runs all of this on every pull request, except what the table marks as *by
+hand*. For a change to one package, its own tests are enough to start with; the
+README of the package has the command.
 
 Some tools need more than the languages:
 
@@ -58,10 +61,13 @@ of audit events, their fields, what is deleted and what is saved all count.
   operations, or four for a store that is full, with two or three peers. It says
   nothing about longer ones.
 - **It is all one computer.** The connections run over loopback. No test has the
-  delays and losses of a real network, or thousands of peers.
-- **Each guard is tested with one version of its libp2p.** Its `INTERNALS.md` names
-  the versions. Another version can behave differently, above all in Python, where
-  the guard reads the TLS group of a QUIC session from private parts of aioquic.
+  delays and losses of a real network, and the [long runs](#long-runs) took ten
+  minutes at most.
+- **CI tests each guard with one version of its libp2p.** Its `INTERNALS.md` names
+  the versions. [Others were tried by
+  hand](add-picr-to-a-node.md#tested-libp2p-versions). A version that nobody tried
+  can behave differently, above all in Python, where the guard reads the TLS group
+  of a QUIC session from private parts of aioquic.
 - **WebRTC is only half tested.** The Go guard has tests with real WebRTC
   connections. The others use a stand-in, and real connections were tried by hand
   on 24 December 2026.
@@ -69,9 +75,8 @@ of audit events, their fields, what is deleted and what is saved all count.
   for ten minutes once a week.
 - **The disk is healthy.** The tests kill the process and fill the disk. They do
   not cut the power, and they do not use a network file system.
-- **Linux comes first.** On macOS and Windows only the tests of each package
-  run. As Windows programs they have passed under Wine 11. A real Windows has
-  not run them yet.
+- **Linux comes first.** On macOS and Windows, CI runs only the tests of each
+  package.
 - **Time is not measured.** No test looks for something that an attacker could
   learn from how long a refusal takes.
 - **Nobody from outside has looked.** The code and its tests come from the same
@@ -184,6 +189,57 @@ vectors, so that every language runs it.
 This test has no unobservable sessions. The shared vectors, the model of the pin
 store, the tests of the Rust guard and `tools/difftest.sh` have them. The last one
 also compares the `TransportUnobserved` events of all four languages.
+
+## Long runs
+
+On 24 December 2026 we let every guard run for longer than a test can, on one
+computer and over loopback. CI does not repeat these runs.
+
+**Hostile peers.** One node with a guard, and thousands of peers that connect to
+it, each with a new connection:
+
+| The peer | Go | Rust | JavaScript | Python |
+|---|---|---|---|---|
+| comes with a suite below its learned pin | 10,000 | 10,000 | 10,000 | 3,000 |
+| comes with a suite below its static pin | 1,000 | 1,000 | 1,000 | |
+| fails the negotiation check | 5,000 | 5,000 | 5,000 | 1,500 |
+| stays silent, or sends half of its offer | 330 | 1,500 | 6,000 | 900 |
+| goes away right after the handshake | 10,000 | 10,000 | 10,000 | 3,000 |
+| gives up during the handshake | 10,000 | 10,000 | 10,000 | 3,000 |
+
+The guard refused every session that it had to refuse, before the muxer, and a
+silent peer lost its connection when its time was over. Afterwards no connection,
+task or open file was left. The memory went back, or it grew in the same way
+without a guard, for example in the list of peers that go-libp2p, js-libp2p and
+py-libp2p keep.
+
+**New peers all the time.** One node got 40,000 connections in Go and in Rust and
+10,000 in JavaScript, three of four from peers that it had not met. Its store had
+room for 1,000 pins. In JavaScript it learned none, because a js-libp2p node cannot
+see the group of a TLS session that it accepted. At the end the node had about as
+much memory in use as the same one without a guard: 16.4 and 15.1 MB of heap in Go,
+3.5 and 3.2 MB in Rust, 25.6 and 25.0 MB in JavaScript. In Python, 4,000
+connections gave the same picture.
+
+**Killed nodes.** Four nodes with pin files connected to each other for ten
+minutes. Their clock ran ahead, so that pins expired. Peers were reset and
+refused, and nodes were killed with `kill -9` and started again:
+
+| | Go | Rust | JavaScript | Python |
+|---|---|---|---|---|
+| Attempts to connect | 894 | 796 | 32,224 | 6,376 |
+| Killed nodes | 21 | 20 | 14 | 14 |
+
+At the end, the store, the file and a model of the pins were the same on every
+node. In JavaScript and Python every result on the way was compared with the model
+too, 65,812 and 13,012 times, without a difference.
+
+The runs also showed two things that are different now. On a slow disk a new pin
+reached its file up to a minute late; the limit is [ten seconds
+now](design/pin-files.md#when-the-guard-saves). And after a refusal, `reset` alone
+does not make the next connection work at once, because go-libp2p and py-libp2p
+wait before they dial that address again. The READMEs of both guards say so, and
+how to end the wait.
 
 ## Planted faults
 

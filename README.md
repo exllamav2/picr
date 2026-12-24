@@ -269,8 +269,7 @@ protection of production traffic.
 | `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.11, a C compiler and loopback TCP |
 
 CI runs every test on Linux, and the tests of each package on macOS and Windows
-too. The Windows tests have passed under Wine 11, but no real Windows has run
-them yet.
+too.
 
 ## Verifying a release
 

@@ -75,9 +75,9 @@ What the runs showed:
   Helia and py-libp2p put Noise first, and py-libp2p also offers plaintext, so
   the guard needs an explicit list with TLS first. The rust-libp2p example
   sets up Noise only, and the guard learns nothing until TLS is added.
-- **The pin file has to exist before the first start.** Kubo creates it in
-  `ipfs init`. A repository made before stops with `picr cannot open the pin
-  file: ... Create it once with CreatePinFile`.
+- **The pin file has to exist before the first start.** Our change to Kubo
+  creates it in `ipfs init`. With a repository made before that, the node stops
+  with `picr cannot open the pin file: ... Create it once with CreatePinFile`.
 - **A reset needs a way in.** The refusal line says `if the peer changed on
   purpose, call Reset(peer)`. Kubo has no command for that, so an operator stops
   the node and uses `python -m picr.pin_file`.
