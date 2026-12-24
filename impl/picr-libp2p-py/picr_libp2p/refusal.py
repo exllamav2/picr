@@ -1,7 +1,7 @@
 """The warning for a refused session or a refused negotiation check.
 
 A refusal shows up in the log without any setup: one line with the peer,
-the protocol, the reason and what to do. At most one line per peer in 10
+the protocol, the reason and the fix. At most one line per peer in 10
 minutes, and lines for at most 100 peers in that time, so a peer that
 keeps trying cannot fill the log. Each line says how many were left out
 since the last one. The guards in the other languages follow the same
@@ -19,6 +19,8 @@ from typing import Callable, Dict, Optional, Tuple
 
 import picr
 
+from .negotiation import NegotiationErrorKind
+
 logger = logging.getLogger(__name__)
 
 PERIOD_SECONDS = 600
@@ -28,64 +30,84 @@ MAX_PEERS = 100
 # so that no value can start a new line in the log.
 _PLAIN = re.compile(r"[A-Za-z0-9/._+-]+")
 
+_FIX_LEARNED = (
+    "if the peer has a good reason to be weaker now, forget its pin with "
+    "DowngradeGuard.reset"
+)
+_FIX_CHANGED = (
+    "something between the peers may have changed the negotiation, a reset "
+    "does not help"
+)
+_NEGOTIATION_FIXES = {
+    NegotiationErrorKind.Mismatch: _FIX_CHANGED,
+    NegotiationErrorKind.NoCommonProtocol: _FIX_CHANGED,
+    NegotiationErrorKind.Absent: "update the peer or do not require the check",
+}
+
 
 def describe_refusal(
     outcome: picr.Outcome[str], host_reason: Optional[str] = None
 ) -> Tuple[str, str]:
-    """The reason and the advice for a refused session.
+    """The reason and the fix for a refused session.
 
     host_reason is set when the adapter refused the session and not a
     finding of the pin store.
     """
-    unobserved = any(
-        isinstance(event.kind, picr.TransportUnobserved)
-        for event in outcome.events
-    )
-    note = " (the transport cannot report its key exchange)" if unobserved else ""
-    findings = [
-        event.kind.finding
-        for event in outcome.events
-        if isinstance(event.kind, picr.FindingEvent)
-        and event.kind.action is picr.Action.Refuse
-    ]
     reasons = []
-    for finding in findings:
-        if isinstance(finding, picr.BelowStaticPin):
-            reasons.append(
+    fixes = []
+    for event in outcome.events:
+        if not isinstance(event.kind, picr.FindingEvent):
+            continue
+        finding = event.kind.finding
+        # A finding that the policy only logs is no reason, but an unknown
+        # key exchange is why the level is 0.
+        if event.kind.action is not picr.Action.Refuse and not isinstance(
+            finding, picr.SuiteUnknown
+        ):
+            continue
+        if isinstance(finding, picr.SuiteUnknown):
+            reason = "the key exchange is not known"
+            fix = "add the suite to the registry or the mapper"
+        elif isinstance(finding, picr.BelowStaticPin):
+            reason = (
                 f"level {finding.actual} is below the static pin "
-                f"{finding.pinned}{note}"
+                f"{finding.pinned}"
             )
+            fix = "update the peer or change its static pin"
         elif isinstance(finding, picr.BelowGlobalFloor):
-            reasons.append(
+            reason = (
                 f"level {finding.actual} is below the global floor "
-                f"{finding.floor}{note}"
+                f"{finding.floor}"
             )
+            fix = "update the peer or lower the global floor"
         elif isinstance(finding, picr.SuiteWeakened):
-            reasons.append(
-                f"level {finding.actual} is below the learned pin "
-                f"{finding.pinned}{note}"
+            reason = (
+                f"level {finding.actual} is below the learned level "
+                f"{finding.pinned}"
             )
+            fix = _FIX_LEARNED
         elif isinstance(finding, picr.BindingLost):
-            reasons.append(
-                "the session has no binding, but earlier sessions had one"
-            )
-        elif isinstance(finding, picr.SuiteUnknown):
-            reasons.append(f"the suite is unknown{note}")
+            reason = "the session has no binding, an earlier one had"
+            fix = _FIX_LEARNED
+        else:
+            continue
+        reasons.append(reason)
+        if fix not in fixes:
+            fixes.append(fix)
     if host_reason is not None:
         reasons.append(host_reason)
+        fixes.append(
+            "install the guard before the listeners start, or do not set "
+            "require_group_capture"
+        )
+    return "; ".join(reasons), "; ".join(fixes)
 
-    kinds = {type(finding) for finding in findings}
-    if picr.BelowStaticPin in kinds:
-        advice = "a reset does not help against a static pin"
-    elif picr.BelowGlobalFloor in kinds:
-        advice = "a reset does not help against the global floor"
-    elif picr.SuiteUnknown in kinds:
-        advice = "a reset does not help: the policy refuses unknown suites"
-    elif host_reason is not None:
-        advice = "a reset does not help against require_group_capture"
-    else:
-        advice = "if the peer changed on purpose, call reset(peer)"
-    return "; ".join(reasons) or "the policy refused it", advice
+
+def negotiation_fix(kind: NegotiationErrorKind) -> str:
+    """What to do about a refused negotiation check."""
+    return _NEGOTIATION_FIXES.get(
+        kind, "look at the software of the peer, a reset does not help"
+    )
 
 
 class RefusalLog:
@@ -104,7 +126,7 @@ class RefusalLog:
             self._written.pop(peer_id, None)
 
     def write(
-        self, what: str, peer_id: str, protocol: str, reason: str, advice: str
+        self, peer_id: str, protocol: str, reason: str, fix: str
     ) -> None:
         """Write the line, unless the limit says to leave it out."""
         with self._lock:
@@ -119,16 +141,20 @@ class RefusalLog:
                 return
             self._written[peer_id] = now
             left_out, self._left_out = self._left_out, 0
-        logger.warning(
-            "picr: refused %s peer=%s protocol=%s reason=%s advice=%s "
-            "left_out=%d",
-            what,
-            _field(peer_id),
-            _field(protocol),
-            json.dumps(reason),
-            json.dumps(advice),
-            left_out,
-        )
+        try:
+            logger.warning(
+                "picr refused a session peer=%s protocol=%s reason=%s fix=%s "
+                "left_out=%d",
+                _field(peer_id),
+                _field(protocol),
+                json.dumps(reason),
+                json.dumps(fix),
+                left_out,
+            )
+        except Exception:
+            # A broken logging setup must not change what happens to the
+            # connection.
+            pass
 
 
 def _field(value: str) -> str:

@@ -219,8 +219,8 @@ test("both peers refuse an attack on first contact", async (t) => {
   // Each side writes one line.
   assert.equal(warn.mock.callCount(), 2);
   for (const { arguments: [line] } of warn.mock.calls) {
-    assert.match(String(line), /^picr: refused negotiation check peer=\S+ protocol=\/noise reason="both peers support /);
-    assert.match(String(line), /advice="a reset does not help against a refused negotiation check"/);
+    assert.match(String(line), /^picr refused a session peer=\S+ protocol=\/noise reason="both peers support /);
+    assert.match(String(line), /fix="something between the peers may have changed the negotiation, a reset does not help" left_out=0$/);
   }
   // This text is all that an application gets from js-libp2p.
   assert.equal(failure.name, "EncryptionFailedError");

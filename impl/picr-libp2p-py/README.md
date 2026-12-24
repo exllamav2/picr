@@ -451,11 +451,12 @@ session can increase several fields. Stats never change verdicts and are
 aggregate observability, not a replacement for the detailed audit events.
 
 A refused session and a refused negotiation check each write one warning
-to the `picr_libp2p.refusal` logger, with the peer, the protocol, the
-reason and what to do. A peer gets at most one line in 10 minutes, and
-lines go to at most 100 peers in that time; each line says how many were
-left out. `reset()` allows the next line for that peer. A reset helps only
-against a learned pin, and the line says so.
+to the `picr_libp2p.refusal` logger: `picr refused a session`, with the
+fields `peer`, `protocol`, `reason`, `fix` and `left_out`. A peer gets at
+most one line in 10 minutes, and lines go to at most 100 peers in that
+time; `left_out` counts the refusals without a line since the last one.
+`reset()` allows the next line for that peer. A reset helps only against a
+learned pin, and `fix` says what helps.
 Keying by peer ID alone makes a proof on one
 transport a requirement on all of them, which is the point and also an
 availability risk under the default `Refuse` posture for peers whose

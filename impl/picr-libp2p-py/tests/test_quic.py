@@ -403,8 +403,8 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(record.name, "picr_libp2p.refusal")
         self.assertIn(" protocol=/quic-v1 ", record.getMessage())
         self.assertIn(
-            "reason=\"require_group_capture is set and the connection cannot "
-            "report its TLS group\"",
+            "require_group_capture is set and the connection cannot report its "
+            "TLS group",
             record.getMessage(),
         )
         self.assertTrue(conn.closed)

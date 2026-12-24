@@ -380,7 +380,13 @@ def observe_connection(
     require_group_capture and capture participation in this handshake.
     """
     require_bool("group_capture", group_capture)
-    return _report(_connection_facts(connection), guard, None, group_capture)
+    return _report(
+        _connection_facts(connection),
+        guard,
+        None,
+        group_capture,
+        _transport_name(connection),
+    )
 
 
 def _report(
@@ -388,11 +394,12 @@ def _report(
     guard: DowngradeGuard,
     now: Optional[int],
     group_capture: bool,
+    transport: str,
 ) -> Outcome[str]:
     peer_str, protocol_id, authenticated, group = facts
     if protocol_id is None:
         return guard.after_unobservable_handshake(
-            peer_str, authenticated, now=now
+            peer_str, authenticated, now=now, transport=transport
         )
     return guard.after_handshake(
         peer_str,
@@ -520,7 +527,8 @@ async def enforce_connection(
                                 cached.authenticated,
                                 now=cached.time,
                                 superseded=cached.outcome,
-                                protocol_id=cached.protocol_id,
+                                protocol_id=cached.protocol_id
+                                or _transport_name(connection),
                             )
                             cached.replace_outcome(corrected, strict=True)
                             log_observation = True
@@ -550,7 +558,8 @@ async def enforce_connection(
                             peer_str,
                             authenticated,
                             now=sampled,
-                            protocol_id=protocol_id,
+                            protocol_id=protocol_id
+                            or _transport_name(connection),
                         )
                     else:
                         if (
@@ -571,6 +580,7 @@ async def enforce_connection(
                             guard,
                             sampled,
                             capture_at_handshake and require_group_capture,
+                            _transport_name(connection),
                         )
                     log_observation = True
                     memo = _CachedObservation(
@@ -698,6 +708,15 @@ def check_repeat_install(network: Any, guard: DowngradeGuard) -> None:
 def _connection_type_name(connection: Any) -> str:
     cls = type(connection)
     return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _transport_name(connection: Any) -> str:
+    """The protocol field of a refusal line without a security protocol."""
+    type_name = _connection_type_name(connection).lower()
+    for name in ("webtransport", "webrtc", "quic"):
+        if name in type_name:
+            return name
+    return "native"
 
 
 def _looks_like_unrecognised_quic(connection: Any) -> bool:

@@ -310,11 +310,13 @@ class NegotiationIntegrationTest(unittest.TestCase):
             self.assertEqual(len(logs.records), 2)
             for record in logs.records:
                 line = record.getMessage()
-                self.assertIn("picr: refused negotiation check peer=", line)
+                self.assertIn("picr refused a session peer=", line)
                 self.assertIn(" protocol=/noise ", line)
                 self.assertIn("but the connection was secured with", line)
                 self.assertIn(
-                    "a reset does not help against a refused negotiation", line
+                    "fix=\"something between the peers may have changed the "
+                    "negotiation, a reset does not help\"",
+                    line,
                 )
             # This is where an application finds the refusal.
             [attempt] = failure.__cause__.errors

@@ -6,10 +6,12 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
+import type { MessageStream } from "@libp2p/interface";
 import { Action, Verdict, defaultPinPolicy } from "picr-js";
 import type { PinPolicy } from "picr-js";
 
-import { Guard } from "../src/index.ts";
+import { Guard, PicrRefusedError, wrapConnectionEncrypter } from "../src/index.ts";
+import type { GuardLogger } from "../src/index.ts";
 import { pid } from "../test-support/peer-ids.ts";
 
 const HYBRID = "/noise-mlkem768-hfs/0.1.0";
@@ -24,9 +26,27 @@ function observe(guard: Guard, protocol: string, name: string) {
   return guard.observeSecuredConnection(protocol, secured);
 }
 
+interface Line {
+  message: string;
+  peer: string;
+  protocol: string;
+  reason: string;
+  fix: string;
+  left_out: number;
+}
+
+function collect(lines: Line[]): GuardLogger {
+  return {
+    warn: (message, fields) => {
+      lines.push({ message, ...fields } as Line);
+    },
+    error: () => assert.fail("a refusal is a warning"),
+  };
+}
+
 function makeGuard(policy: PinPolicy = defaultPinPolicy()) {
-  const lines: string[] = [];
-  const guard = new Guard(policy, { clock: () => 1_000n, warn: (line) => { lines.push(line); } });
+  const lines: Line[] = [];
+  const guard = new Guard(policy, { clock: () => 1_000n, logger: collect(lines) });
   return { guard, lines };
 }
 
@@ -43,15 +63,19 @@ function clockMilliseconds(t: TestContext): { now: number } {
   return clock;
 }
 
-test("the line names peer, protocol, reason and advice", () => {
+test("the line names peer, protocol, reason and fix", () => {
   const { guard, lines } = makeGuard();
   observe(guard, HYBRID, "peer");
   assert.deepEqual(lines, []);
   observe(guard, NOISE, "peer");
-  assert.deepEqual(lines, [
-    `picr: refused session peer=${pid("peer")} protocol=/noise reason="level 0 is below the learned pin 3" `
-    + 'advice="if the peer changed on purpose, call reset(peer)" left_out=0',
-  ]);
+  assert.deepEqual(lines, [{
+    message: "picr refused a session",
+    peer: pid("peer"),
+    protocol: "/noise",
+    reason: "level 0 is below the learned level 3",
+    fix: "if the peer has a good reason to be weaker now, forget its pin with Guard.reset",
+    left_out: 0,
+  }]);
 });
 
 test("an accepted session writes nothing", () => {
@@ -61,31 +85,34 @@ test("an accepted session writes nothing", () => {
   assert.deepEqual(lines, []);
 });
 
-test("the advice fits the reason", () => {
+test("the fix fits the reason", () => {
   const floor = makeGuard({ ...defaultPinPolicy(), globalMinPqLevel: 1 });
   observe(floor.guard, NOISE, "new");
-  assert.match(floor.lines[0], /reason="level 0 is below the global floor 1"/);
-  assert.match(floor.lines[0], /advice="a reset does not help against the global floor"/);
+  assert.equal(floor.lines[0].reason, "level 0 is below the global floor 1");
+  assert.equal(floor.lines[0].fix, "update the peer or lower the global floor");
 
-  // A reset would remove the learned pin, and the static pin would still refuse.
+  // Two reasons with different fixes join both.
   const pinned = makeGuard();
   observe(pinned.guard, HYBRID, "peer");
   refuse(pinned.guard, "peer");
-  assert.match(pinned.lines[0], /below the static pin 3; level 0 is below the learned pin 3/);
-  assert.match(pinned.lines[0], /advice="a reset does not help against a static pin"/);
+  assert.equal(pinned.lines[0].reason, "level 0 is below the static pin 3; level 0 is below the learned level 3");
+  assert.match(pinned.lines[0].fix, /^update the peer or change its static pin; if the peer has a good reason/);
 
   const unknown = makeGuard({ ...defaultPinPolicy(), onUnknownSuite: Action.Refuse });
   observe(unknown.guard, "/future/1.0.0", "peer");
-  assert.match(unknown.lines[0], /reason="the suite is unknown"/);
-  assert.match(unknown.lines[0], /advice="a reset does not help: the policy refuses unknown suites"/);
+  assert.equal(unknown.lines[0].reason, "the key exchange is not known");
+  assert.equal(unknown.lines[0].fix, "add the suite to the registry or the mapper");
 });
 
-test("a transport that secures itself is named native", () => {
-  const { guard, lines } = makeGuard();
-  guard.setStaticPin(pid("peer"), 1);
-  assert.equal(guard.observeUnobservableConnection(pid("peer")).verdict, Verdict.Refuse);
-  assert.match(lines[0], / protocol=native /);
-  assert.match(lines[0], /reason="level 0 is below the static pin 1 \(the transport cannot report its key exchange\)"/);
+test("a transport that secures itself has its name as protocol", () => {
+  for (const [transport, name] of [[undefined, "native"], ["webrtc-direct", "webrtc-direct"]] as const) {
+    const { guard, lines } = makeGuard();
+    guard.setStaticPin(pid("peer"), 1);
+    assert.equal(guard.observeUnobservableConnection(pid("peer"), transport).verdict, Verdict.Refuse);
+    assert.equal(lines[0].protocol, name);
+    // The unknown exchange is only logged, and it is the reason why the level is 0.
+    assert.equal(lines[0].reason, "the key exchange is not known; level 0 is below the static pin 1");
+  }
 });
 
 test("one line per peer in ten minutes", (t) => {
@@ -99,7 +126,7 @@ test("one line per peer in ten minutes", (t) => {
   clock.now += 1;
   refuse(guard, "peer");
   assert.equal(lines.length, 2);
-  assert.match(lines[1], / left_out=2$/);
+  assert.equal(lines[1].left_out, 2);
 });
 
 test("a reset allows the next line", () => {
@@ -121,32 +148,54 @@ test("lines for at most a hundred peers", (t) => {
   clock.now += TEN_MINUTES;
   observe(guard, NOISE, "late");
   assert.equal(lines.length, 101);
-  assert.match(lines[100], / left_out=3$/);
+  assert.equal(lines[100].left_out, 3);
 });
 
-test("the default target is console.warn", (t) => {
+test("the default logger writes one line to the console", (t) => {
   const warn = t.mock.method(console, "warn", () => {});
   const guard = new Guard(defaultPinPolicy());
   refuse(guard, "peer");
-  assert.equal(warn.mock.callCount(), 1);
-  assert.match(String(warn.mock.calls[0].arguments[0]), /^picr: refused session peer=/);
+  assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[
+    `picr refused a session peer=${pid("peer")} protocol=/noise reason="level 0 is below the static pin 3" `
+    + 'fix="update the peer or change its static pin" left_out=0',
+  ]]);
 });
 
-test("a failing log target does not change the verdict", () => {
-  const guard = new Guard(defaultPinPolicy(), {
-    warn: () => {
-      throw new Error("the log is gone");
-    },
-  });
-  refuse(guard, "peer");
-  assert.equal(guard.stats().refused, 1);
-  assert.throws(() => new Guard(defaultPinPolicy(), { warn: "console" as never }), TypeError);
-});
-
-test("no value can start a new line", () => {
-  const { guard, lines } = makeGuard();
-  guard.refusedNegotiation("no\npicr: x", "/noise\u2028y", 'said "a"\r');
+test("no value can start a new line on the console", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const guard = new Guard(defaultPinPolicy());
+  guard.refusedNegotiation({
+    kind: "Unexpected",
+    peer: "no\npicr: x",
+    ran: "/noise\u2028y",
+    reason: 'said "a"\r',
+  } as never);
   assert.equal(guard.stats().negotiationRefused, 1);
-  assert.doesNotMatch(lines[0], /[^\x20-\x7e]/);
-  assert.match(lines[0], /peer="no\\npicr: x" protocol="\/noise\\u2028y" reason="said \\"a\\"\\r"/);
+  const [line] = warn.mock.calls[0].arguments as [string];
+  assert.doesNotMatch(line, /[^\x20-\x7e]/);
+  assert.match(line, /peer="no\\npicr: x" protocol="\/noise\\u2028y" reason="said \\"a\\"\\r"/);
+  assert.match(line, /fix="look at the software of the peer, a reset does not help"/);
+});
+
+test("a failing logger changes neither the verdict nor the close", async () => {
+  const broken = (): never => {
+    throw new Error("the log is gone");
+  };
+  const guard = new Guard(defaultPinPolicy(), { logger: { warn: broken, error: broken } });
+  guard.setStaticPin(pid("peer"), 3);
+  const aborts: Error[] = [];
+  const connection = { abort: (error: Error) => aborts.push(error) } as unknown as MessageStream;
+  const secured = { connection, remotePeer: { toString: () => pid("peer") } as PeerId };
+  const secure = async () => secured;
+  const encrypter = wrapConnectionEncrypter({ protocol: NOISE, secureOutbound: secure, secureInbound: secure }, guard);
+
+  await assert.rejects(encrypter.secureInbound(connection), PicrRefusedError);
+  assert.equal(aborts.length, 1);
+  assert.equal(guard.stats().refused, 1);
+});
+
+test("a logger must have both functions", () => {
+  for (const logger of ["console", {}, { warn: () => {} }]) {
+    assert.throws(() => new Guard(defaultPinPolicy(), { logger: logger as never }), TypeError);
+  }
 });

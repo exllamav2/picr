@@ -51,7 +51,7 @@ class RefusalLineTest(unittest.TestCase):
 
         return self.lines(action)
 
-    def test_the_line_names_peer_protocol_reason_and_advice(self) -> None:
+    def test_the_line_names_peer_protocol_reason_and_fix(self) -> None:
         guard = self.make_guard()
         self.observe(guard, pid("peer"), HYBRID)
 
@@ -60,10 +60,10 @@ class RefusalLineTest(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                f"picr: refused session peer={pid('peer')} protocol=/noise "
-                'reason="level 0 is below the learned pin 3" '
-                'advice="if the peer changed on purpose, call reset(peer)" '
-                "left_out=0"
+                f"picr refused a session peer={pid('peer')} protocol=/noise "
+                'reason="level 0 is below the learned level 3" '
+                'fix="if the peer has a good reason to be weaker now, forget '
+                'its pin with DowngradeGuard.reset" left_out=0'
             ],
         )
 
@@ -74,41 +74,73 @@ class RefusalLineTest(unittest.TestCase):
             self.lines(lambda: self.observe(guard, pid("peer"), NOISE)), []
         )
 
-    def test_the_advice_fits_the_reason(self) -> None:
+    def test_the_fix_fits_the_reason(self) -> None:
         floor = picr.PinPolicy(global_min_pq_level=1)
         guard = self.make_guard(policy=floor)
         [line] = self.lines(lambda: self.observe(guard, pid("new"), NOISE))
-        self.assertIn('reason="level 0 is below the global floor 1"', line)
-        self.assertIn('advice="a reset does not help against the global floor"', line)
+        self.assertIn(
+            'reason="level 0 is below the global floor 1" '
+            'fix="update the peer or lower the global floor"',
+            line,
+        )
 
-        # A reset would remove the learned pin, and the static pin would
-        # still refuse.
+        # Two reasons with different fixes join both.
         guard = self.make_guard()
         self.observe(guard, pid("peer"), HYBRID)
         [line] = self.refuse(guard, pid("peer"))
-        self.assertIn("is below the static pin 3; level 0 is below the learned pin 3", line)
-        self.assertIn('advice="a reset does not help against a static pin"', line)
+        self.assertIn(
+            'reason="level 0 is below the static pin 3; '
+            'level 0 is below the learned level 3" '
+            'fix="update the peer or change its static pin; '
+            "if the peer has a good reason",
+            line,
+        )
 
         unknown = picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
         guard = self.make_guard(policy=unknown)
         [line] = self.lines(
             lambda: self.observe(guard, pid("peer"), "/future/1.0.0")
         )
-        self.assertIn('reason="the suite is unknown"', line)
-        self.assertIn("a reset does not help: the policy refuses unknown suites", line)
-
-    def test_a_transport_that_cannot_report_its_key_exchange(self) -> None:
-        guard = self.make_guard()
-        guard.set_static_pin(pid("peer"), 1)
-        [line] = self.lines(
-            lambda: guard.after_unobservable_handshake(pid("peer"), True, now=T0)
-        )
-        self.assertIn(" protocol=native ", line)
         self.assertIn(
-            'reason="level 0 is below the static pin 1 '
-            '(the transport cannot report its key exchange)"',
+            'reason="the key exchange is not known" '
+            'fix="add the suite to the registry or the mapper"',
             line,
         )
+
+    def test_a_transport_that_cannot_report_its_key_exchange(self) -> None:
+        for transport, name in ((None, "native"), ("webrtc", "webrtc")):
+            with self.subTest(name):
+                guard = self.make_guard()
+                guard.set_static_pin(pid("peer"), 1)
+                [line] = self.lines(
+                    lambda: guard.after_unobservable_handshake(
+                        pid("peer"), True, now=T0, transport=transport
+                    )
+                )
+                self.assertIn(f" protocol={name} ", line)
+                # The unknown exchange is only logged, and it is the reason
+                # why the level is 0.
+                self.assertIn(
+                    'reason="the key exchange is not known; '
+                    'level 0 is below the static pin 1"',
+                    line,
+                )
+
+    def test_a_broken_logging_setup_changes_nothing(self) -> None:
+        guard = self.make_guard()
+        guard.set_static_pin(pid("peer"), 3)
+
+        def broken(record: logging.LogRecord) -> bool:
+            raise RuntimeError("the log is gone")
+
+        logger = logging.getLogger(LOGGER)
+        logger.addFilter(broken)
+        self.addCleanup(logger.removeFilter, broken)
+
+        out = self.observe(guard, pid("peer"), NOISE)
+
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+        self.assertEqual(guard.stats().refused, 1)
 
     def test_one_line_per_peer_in_ten_minutes(self) -> None:
         guard = self.make_guard()

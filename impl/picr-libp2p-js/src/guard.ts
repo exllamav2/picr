@@ -16,8 +16,10 @@ import type {
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
 import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
+import { consoleLogger } from "./log.ts";
 import { canonicalPeerId } from "./peer-id.ts";
-import { RefusalLog, describeRefusal } from "./refusal.ts";
+import type { NegotiationError } from "./negotiation.ts";
+import { RefusalLog, describeRefusal, negotiationFix } from "./refusal.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -79,16 +81,25 @@ function zeroGuardStats(): GuardStats {
   };
 }
 
+/**
+ * Where the guard writes its warnings and errors. The message is a fixed text,
+ * and everything that varies is in the fields.
+ */
+export interface GuardLogger {
+  warn(message: string, fields: Record<string, unknown>): void;
+  error(message: string, fields: Record<string, unknown>): void;
+}
+
 export interface GuardOptions {
   registry?: SuiteRegistry;
   suiteMapper?: SuiteMapper;
   clock?: () => Time;
   auditCapacity?: number;
   /**
-   * Gets the warning for each refused session and negotiation check, at most
-   * one per peer in 10 minutes. The default is `console.warn`.
+   * Gets a warning for each refused session and negotiation check, at most one
+   * per peer in 10 minutes. The default writes one line to the console.
    */
-  warn?: (line: string) => void;
+  logger?: GuardLogger;
 }
 
 export type PeerKey = PeerId | string;
@@ -147,15 +158,15 @@ export class Guard {
     }
     const auditCapacity = options.auditCapacity ?? DEFAULT_AUDIT_CAPACITY;
     validateAuditCapacity(auditCapacity);
-    const { suiteMapper, clock, warn } = options;
+    const { suiteMapper, clock, logger } = options;
     if (suiteMapper != null && typeof suiteMapper !== "function") {
       throw new TypeError("suiteMapper must be a function");
     }
     if (clock != null && typeof clock !== "function") {
       throw new TypeError("clock must be a function");
     }
-    if (warn != null && typeof warn !== "function") {
-      throw new TypeError("warn must be a function");
+    if (logger != null && (typeof logger.warn !== "function" || typeof logger.error !== "function")) {
+      throw new TypeError("logger must have warn and error functions");
     }
 
     this.#store = new PinStore(policy);
@@ -163,7 +174,7 @@ export class Guard {
     this.#suiteMapper = suiteMapper ?? defaultSuiteMapper;
     this.#clock = clock ?? monotonicSystemClock();
     this.#auditCapacity = auditCapacity;
-    this.#refusals = new RefusalLog(warn ?? undefined);
+    this.#refusals = new RefusalLog(logger ?? consoleLogger);
   }
 
   beforeDial(peer: PeerKey): DialAdvice {
@@ -238,10 +249,11 @@ export class Guard {
    * which key exchange it used, such as WebRTC. The transport must have
    * authenticated `peer`. The global floor, the static pin of the peer and
    * `onUnknownSuite` apply. The learned pin is neither read nor written (spec
-   * section 7.2 rule 8). `guardedGater` calls this.
+   * section 7.2 rule 8). `guardedGater` calls this. `transport` is its name in
+   * the log line of a refusal.
    */
-  observeUnobservableConnection(peer: PeerKey): Outcome {
-    return this.#observe(peer, "native", UNOBSERVABLE);
+  observeUnobservableConnection(peer: PeerKey, transport = "native"): Outcome {
+    return this.#observe(peer, transport, UNOBSERVABLE);
   }
 
   /**
@@ -271,22 +283,16 @@ export class Guard {
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);
     if (outcome.verdict === Verdict.Refuse) {
-      const { reason, advice } = describeRefusal(outcome);
-      this.#refusals.write("session", key, protocol, reason, advice);
+      const { reason, fix } = describeRefusal(outcome);
+      this.#refusals.write(key, protocol, reason, fix);
     }
     return outcome;
   }
 
   /** Count and log one refusal of the negotiation check. `checkedEncrypters` calls this. */
-  refusedNegotiation(peer: PeerKey, protocol: string, reason: string): void {
+  refusedNegotiation(error: NegotiationError): void {
     this.countNegotiation("refused");
-    this.#refusals.write(
-      "negotiation check",
-      String(peer),
-      protocol,
-      reason,
-      "a reset does not help against a refused negotiation check",
-    );
+    this.#refusals.write(String(error.peer), error.ran, error.reason, negotiationFix(error.kind));
   }
 
   /** Count one result of the negotiation check. `checkedEncrypters` calls this. */

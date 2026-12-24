@@ -19,6 +19,7 @@ import type {
 } from "@libp2p/interface";
 import { peerIdFromPrivateKey } from "@libp2p/peer-id";
 import { tcp } from "@libp2p/tcp";
+import { multiaddr } from "@multiformats/multiaddr";
 import type { TCPComponents } from "@libp2p/tcp";
 import { Action, defaultPinPolicy } from "picr-js";
 import type { PinPolicy } from "picr-js";
@@ -320,4 +321,23 @@ test("guardedGater checks its arguments", () => {
   const guard = new Guard(defaultPinPolicy());
   assert.throws(() => guardedGater({} as Guard), /guard must be a Guard/);
   assert.throws(() => guardedGater(guard, null as unknown as ConnectionGater), /gater must be an object/);
+});
+
+test("the line of a refusal names the transport", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  for (const [address, name] of [
+    ["/ip4/127.0.0.1/udp/4001/webrtc-direct", "webrtc-direct"],
+    ["/ip4/127.0.0.1/udp/4001/quic-v1/webtransport", "webtransport"],
+    ["/ip4/127.0.0.1/tcp/4001", "native"],
+  ]) {
+    const peer = await peerId();
+    const guard = new Guard(defaultPinPolicy());
+    guard.setStaticPin(peer, 1);
+    const connection = { remoteAddr: multiaddr(address) } as MultiaddrConnection;
+    await assert.rejects(
+      async () => guardedGater(guard).denyInboundEncryptedConnection?.(peer, connection),
+      PicrRefusedError,
+    );
+    assert.match(String(warn.mock.calls.at(-1)?.arguments[0]), new RegExp(` protocol=${name} `), address);
+  }
 });

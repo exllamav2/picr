@@ -41,8 +41,9 @@ from picr import (
     verify_as,
 )
 
+from .negotiation import NegotiationError
 from .peer_id import canonical_peer_id
-from .refusal import RefusalLog, describe_refusal
+from .refusal import RefusalLog, describe_refusal, negotiation_fix
 
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
 # entries are the normative libp2p mapping in spec draft v0.2 section 3.
@@ -418,6 +419,8 @@ class DowngradeGuard:
         peer_id: str,
         authenticated: bool,
         now: Optional[int] = None,
+        *,
+        transport: Optional[str] = None,
     ) -> Outcome[str]:
         """Report one handshake of a transport that cannot name its suite.
 
@@ -426,12 +429,15 @@ class DowngradeGuard:
         section 7.2 rule 8): the global floor, the static pin of the peer
         and on_unknown_suite apply to it, while the learned record is
         neither read nor written. A transport that reports a suite for some
-        sessions belongs to after_handshake().
+        sessions belongs to after_handshake(). transport is its name in the
+        log line of a refusal.
 
         The caller must process the events and close the connection on
         Verdict.Refuse.
         """
-        return self._observe_unobservable(peer_id, authenticated, now)
+        return self._observe_unobservable(
+            peer_id, authenticated, now, protocol_id=transport
+        )
 
     def _unobservable_refusal(
         self,
@@ -507,8 +513,8 @@ class DowngradeGuard:
             return
         if superseded is not None and superseded.verdict is picr.Verdict.Refuse:
             return
-        reason, advice = describe_refusal(outcome, host_reason)
-        self._refusals.write("session", peer_id, protocol, reason, advice)
+        reason, fix = describe_refusal(outcome, host_reason)
+        self._refusals.write(peer_id, protocol, reason, fix)
 
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""
@@ -567,17 +573,14 @@ class DowngradeGuard:
     def _subtract_stats(self, outcome: Outcome[str]) -> None:
         self._apply_stats_increments(self._stats_increments(outcome), -1)
 
-    def _refused_negotiation(
-        self, peer_id: str, protocol: str, reason: str
-    ) -> None:
+    def _refused_negotiation(self, error: NegotiationError) -> None:
         """Count and log one refusal of the negotiation check."""
         self._count_negotiation("refused")
         self._refusals.write(
-            "negotiation check",
-            peer_id,
-            protocol,
-            reason,
-            "a reset does not help against a refused negotiation check",
+            error.peer_id,
+            error.ran,
+            error.reason,
+            negotiation_fix(error.kind),
         )
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:

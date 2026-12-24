@@ -88,7 +88,7 @@ async function negotiate(
     return secured;
   } catch (error) {
     if (error instanceof NegotiationError) {
-      host.guard.refusedNegotiation(peer, ran, error.reason);
+      host.guard.refusedNegotiation(error);
       // Close instead of reset, so that a list that was just sent still reaches
       // the peer. js-libp2p resets a connection that is open after an error.
       await connection.close({ signal: options?.signal }).catch(() => connection.abort(error));
