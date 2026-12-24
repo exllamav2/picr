@@ -173,13 +173,15 @@ func requireBindingAbsentEvent(t *testing.T, guard *Guard, peerID peer.ID) Trans
 	return event
 }
 
-// The guard passes the proof on to the store. It explains a suite below the
-// learned pin, which the store refuses without a proof.
+// The guard passes the proof on to the store. Classical Noise at first
+// contact leaves no pin; the same suite with a proof pins the binding.
 func TestGuardPassesTheProofOn(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
-	requireVerdict(t, guard, peerID, hybridNoiseProtocol, picr.VerdictAccept)
-	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictRefuse)
+	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictAccept)
+	if pin, ok := guard.Pin(peerID); ok {
+		t.Fatalf("pin %+v; want none without a proof", pin)
+	}
 	guard.DrainEvents()
 
 	outcome := guard.observe(newBoundConn(t, peerID, picr.GroupX25519), noise.ID)
@@ -190,11 +192,61 @@ func TestGuardPassesTheProofOn(t *testing.T) {
 	if event.Kind != (picr.BindingPinned{}) || !event.BindingVerified || event.Time != testTime || event.Suite == nil || *event.Suite != picr.GroupX25519 {
 		t.Fatalf("event %+v; want BindingPinned for X25519", event)
 	}
-	if pin, ok := guard.Pin(peerID); !ok || pin.Level != 3 || !pin.Binding {
-		t.Fatalf("pin %+v; want level 3 with a binding", pin)
+	if pin, ok := guard.Pin(peerID); !ok || pin.Level != 0 || !pin.Binding {
+		t.Fatalf("pin %+v; want level 0 with a binding", pin)
 	}
 	if events := guard.DrainTransportEvents(); len(events) != 0 {
 		t.Fatalf("transport events %+v; want none", events)
+	}
+}
+
+// A proof does not explain a suite below the learned pin, so the store
+// refuses the session as it does without a proof. The event shows the
+// verified binding, and the refused session sets no binding latch.
+func TestGuardRefusesABoundSessionBelowThePin(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	requireVerdict(t, guard, peerID, hybridNoiseProtocol, picr.VerdictAccept)
+	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictRefuse)
+	guard.DrainEvents()
+
+	outcome := guard.observe(newBoundConn(t, peerID, picr.GroupX25519), noise.ID)
+	if outcome.Verdict != picr.VerdictRefuse || len(outcome.Events) != 1 {
+		t.Fatalf("outcome %+v; want one event and a refusal", outcome)
+	}
+	event := outcome.Events[0]
+	weakened := picr.FindingEvent{Finding: picr.SuiteWeakened{Pinned: 3, Actual: 0}, Action: picr.ActionRefuse}
+	if event.Kind != weakened || !event.BindingVerified || event.Time != testTime || event.Suite == nil || *event.Suite != picr.GroupX25519 {
+		t.Fatalf("event %+v; want a refused SuiteWeakened{3,0} with a verified binding for X25519", event)
+	}
+	if pin, ok := guard.Pin(peerID); !ok || pin.Level != 3 || pin.Binding {
+		t.Fatalf("pin %+v; want level 3 without a binding", pin)
+	}
+	if events := guard.DrainTransportEvents(); len(events) != 0 {
+		t.Fatalf("transport events %+v; want none", events)
+	}
+}
+
+// Under a policy that only logs a weakened suite, the store accepts the bound
+// session, and the proof sets the binding latch.
+func TestGuardProofSetsTheLatchWhenWeakeningIsLogged(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.OnWeakened = picr.ActionLog
+	guard := newTestGuard(t, policy)
+	peerID := randomPeerID(t)
+	requireVerdict(t, guard, peerID, hybridNoiseProtocol, picr.VerdictAccept)
+	guard.DrainEvents()
+
+	outcome := guard.observe(newBoundConn(t, peerID, picr.GroupX25519), noise.ID)
+	if outcome.Verdict != picr.VerdictAccept || len(outcome.Events) != 2 {
+		t.Fatalf("outcome %+v; want two events and no refusal", outcome)
+	}
+	weakened := picr.FindingEvent{Finding: picr.SuiteWeakened{Pinned: 3, Actual: 0}, Action: picr.ActionLog}
+	if outcome.Events[0].Kind != weakened || outcome.Events[1].Kind != (picr.BindingPinned{}) || !outcome.Events[1].BindingVerified {
+		t.Fatalf("events %+v; want a logged SuiteWeakened{3,0}, then BindingPinned", outcome.Events)
+	}
+	if pin, ok := guard.Pin(peerID); !ok || pin.Level != 3 || !pin.Binding {
+		t.Fatalf("pin %+v; want level 3 with a binding", pin)
 	}
 }
 

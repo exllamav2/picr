@@ -90,7 +90,8 @@ absence.
    Apply [retirement](017-suite-retirement.md) independently. A successor
    does not confer permission to run a withdrawn mode.
 4. Compare the current proof to the live mark even on classical suites and
-   even when v2 would exempt a bound session from `SuiteWeakened`. Propose
+   for bound sessions too (v2 exempted them from `SuiteWeakened` until
+   24 December 2026). Propose
    separate events for a lower revision, an incomparable mode and missing
    version evidence. Record old and new modes, action, time, authenticated
    key and decision scope. Ordinary total absence still uses `BindingLost`

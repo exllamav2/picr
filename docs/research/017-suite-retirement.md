@@ -10,6 +10,9 @@ again at admission. During recovery, require the live floor even on bound
 sessions for the affected population. Make any relaxation a separate,
 audited operator decision. This last restriction is stronger than the
 ordinary v0.2 bound-session rule. None of these controls is a new default.
+(Since 24 December 2026 the ordinary rule compares bound sessions with the
+live floor too, draft v0.2 §7.2 rule 3, so that restriction is now the
+default.)
 
 ## Which decision does a pin make?
 
@@ -98,7 +101,8 @@ or restart. A sweep of the store cannot implement withdrawal.
    minimum can run, or it stays disabled. The experiment disables it.
    On a trusted authenticated path require
    `actual_level >= required_pq_level(peer, now)`. Otherwise a bound
-   classical choice can pass a live learned level 3 pin. Include this
+   classical choice can pass a live learned level 3 pin (until 24 December
+   2026; the store now refuses it by default). Include this
    minimum in the local offer when the peer is known ahead of time.
 4. **Serialize the decision.** Recheck policy generation under the same
    admission barrier as the floor query, store operation and release to

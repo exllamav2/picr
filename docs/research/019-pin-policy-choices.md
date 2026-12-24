@@ -44,7 +44,8 @@ inconsistent history is indeterminate. Persist the events before acting.
 For a complete session history instrument the host separately.
 
 **Counterexample.** Start at a live bound 5 and accept bound hybrid 3,
-then bound PQ-only 3. Neither session refreshes 5. There is no change
+then bound PQ-only 3 (since 24 December 2026 this needs a log policy for
+`SuiteWeakened`, see Q2). Neither session refreshes 5. There is no change
 event between them. At expiry a new record starts a new trail. Even
 during a live level 3 record, a missing prior suite is adopted silently.
 These are reasons to avoid treating silence as proof of continuity.
@@ -79,9 +80,10 @@ route can bind. A static suite minimum does not require a binding.
 
 **Important boundary for Noise.** First observe hybrid TLS at 3. Then
 observe verified classical Noise at 0 with both offers limited to Noise.
-The [core](../../impl/picr-py/picr/pin.py) accepts, sets the latch and
-leaves the level, timestamp and trail unchanged. Plain unbound Noise
-instead gets `SuiteWeakened` and default refusal. The narrow offers
+When this note was written, the [core](../../impl/picr-py/picr/pin.py)
+accepted, set the latch and left the level, timestamp and trail
+unchanged. Plain unbound Noise instead got `SuiteWeakened` and default
+refusal. The narrow offers
 cannot attest to a prior choice between TLS and Noise. The
 [experimental Go adapter](../../impl/picr-libp2p-go/bind_transport.go)
 can produce a verified Noise observation, whereas stock Noise cannot.
@@ -90,9 +92,19 @@ Do not treat a narrow profile as permission to cross a required floor.
 Until the full selection is covered, require a separate check of the
 live floor before admitting such a fallback, or configure a static
 minimum or disable that path. This is deployment guidance for a stricter
-host. The core's bound exception is deliberate, as shown by
-`honest_bound_classical_below_pin_is_not_a_finding` in the
-[shared vectors](../../tests/vectors/pin.json).
+host. The core's bound exception was deliberate at the time.
+
+**Update, 24 December 2026.** The cores no longer make the exception. A
+bound session below a live pin gets `SuiteWeakened`, and one below an
+expired pin gets `PostExpiryBelowPrior`, exactly like an unbound one. A
+Go host with BP-T on both sides accepted classical Noise below a live
+hybrid TLS pin that it refused without BP-T, so the exception made a
+host weaker than leaving the profile off. The
+[shared vector](../../tests/vectors/pin.json) is now
+`bound_classical_below_pin_is_weakened`. The cost is an honest case: two
+peers that order their offers differently can pick a lower suite than
+the learned pin, and that is now refused by default. Offers should list
+the strongest suite first.
 
 ## Q3. Should frequency determine the lifetime?
 
@@ -141,7 +153,7 @@ root with Python 3.11 or later. [The checks](check_pin_choices.py) use
 the Python port with authenticated synthetic sessions and standard ids.
 
 - Q1 varies prior absence or a binding pin at 5, freshness and both
-  binding flags. Of 16 cases, 11 accepted both sessions and 4 of those
+  binding flags. Of 16 cases, 8 accepted both sessions and 4 of those
   emitted `SuiteChanged` on the second. These are coverage counts,
   not frequency estimates.
 - Q2 checks 24 valid transitions with both loss actions and covers

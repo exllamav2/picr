@@ -273,12 +273,9 @@ also record them; Rust's `gen_traces` emits unobservable sessions only
 under its `--unobservable` flag. `TransportUnobserved` events carry
 only the common metadata fields.
 
-Legacy note for typed implementations: a session with
-`binding_verified: true` and no registry-known `suite` makes a claim
-the typed evidence API cannot represent. Ports using the typed API
-translate such a session to an unbound one and compare expected
-events with `binding_verified` rewritten to `false`; the legacy claim
-is recorded as dropped input, not as a produced event.
+A session with `binding_verified: true` names a suite that the registry
+knows. No core API can claim a binding for another suite, so the runners
+reject such a session.
 
 One capacity purge can expire several records in a single scan. Those
 `Expired` events are simultaneous victims of one hash table scan and

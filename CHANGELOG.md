@@ -2,8 +2,35 @@
 
 ## Unreleased
 
+### Security
+
+- **A verified binding no longer exempts a session from the learned
+  level.** Affected: v0.2.0-alpha, but only hosts that use the Go
+  `BindNoiseConstructor` or an own binding profile; without a binding every
+  session was compared. The four cores skipped the comparison for a bound
+  session because both offers were authenticated. But an offer covers only
+  the suites it lists: with the Go BP-T profile on both sides, a host
+  accepted classical Noise below a live hybrid TLS pin that it refused
+  without BP-T. A bound session below a live pin now gives
+  `SuiteWeakened`, and one below an expired pin gives
+  `PostExpiryBelowPrior`, as an unbound session does. The binding latch and
+  `BindingLost` are unchanged. Two honest peers whose offers list suites in
+  different orders can now refuse each other below a learned pin, so offers
+  should list the strongest suite first. Seven shared vector cases follow
+  the rule; two are renamed: `bound_classical_below_pin_is_weakened` (was
+  `honest_bound_classical_below_pin_is_not_a_finding`) and
+  `post_expiry_bound_below_prior_is_logged` (was
+  `post_expiry_bound_below_prior_has_no_post_findings`).
+
 ### Core implementations
 
+- A binding claim for a missing or unknown suite, and a suite or binding on
+  an unobservable session, must now be rejected (draft v0.2 §7 and §7.2
+  rule 8). No core API can make either claim. The shared vectors no longer
+  make one: their steps with such a claim are unbound sessions now, and
+  `unknown_suite_and_null_binding_claim_are_not_evidence` is
+  `unknown_and_unreported_suites_are_not_evidence`. The runners of all four
+  languages reject such a step instead of dropping the claim.
 - Rust `picr-core`, Go `picr-go`, TypeScript `picr-js`, and Python
   `picr-py` now provide matching atomic file-backed persistence helpers
   for string-keyed learned-pin stores. The shared PICRPINS v1 binary

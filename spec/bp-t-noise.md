@@ -241,10 +241,11 @@ peer (draft-v0.2 R4), so the host:
 
 Absence alone does not abort the handshake. A global floor or an
 authenticated peer's static pin can also refuse the classical suite.
-The Go handler keeps the absence state internally. Its public queue
-records pin-store events, so on first contact an unbound classical
-session may leave no event. A host that needs the explicit absence
-record must also log it at the handshake boundary.
+The Go guard records absence in its transport audit queue as one
+`TransportAuditBindingAbsent` entry per handshake, also on first
+contact, when the pin store itself reports nothing
+(`TestBindingAbsentFirstContactIsAudited` in
+`impl/picr-libp2p-go/guard_regression_test.go`).
 
 **Why an on-path attacker cannot produce `BindingAbsent`.** The
 `picr_offer` sits inside the Noise payload, which the AEAD protects
@@ -374,9 +375,12 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
 ## 8. Limits of this draft
 
 - A verified X25519-only exchange says nothing about an earlier TLS
-  proposal. It can pass below a learned hybrid TLS level because
-  draft-v0.2 §7.2 exempts verified bindings from `SuiteWeakened`.
-  The global floor and static pins still apply.
+  proposal. The pin store therefore compares it with a learned hybrid
+  TLS level like stock Noise, and the default policy refuses it
+  (draft-v0.2 §6 and §7.2 rule 3;
+  `TestRealTLSHybridPinMakesLaterBoundNoiseRefuse` in the Go guard).
+  Before 24 December 2026 the store exempted verified bindings, and
+  such a session passed.
 
 - No BP-C fallback. A peer that does not carry the field is handled
   only by the absent-state rules of §6.
@@ -411,19 +415,21 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
     until one exists.
   - Go (`bindEDH.Send` and `bindEDH.Received` in `impl/picr-libp2p-go/bind_transport.go`) is the
     implementation in this repository that carries field 1561.
-- No test here runs a BP-T peer against a stock Noise peer. The Go
-  tests in `bind_transport_test.go` run stock and BP-T pairs in
-  separate handshakes and compare only the muxer outcome. Each handshake
-  pairs two peers of the same kind.
+- One Go test runs a BP-T peer against a stock Noise peer, once as
+  initiator and once as responder
+  (`TestBindingAbsentFirstContactIsAudited` in
+  `guard_regression_test.go`). The tests in `bind_transport_test.go`
+  pair two peers of the same kind and compare only the muxer outcome.
 
 ## 9. Open questions
 
 - **Q1. Resolved.** The carrier is an unknown field, not a typed field
   (§2). No fork and no proto regeneration. The cost is §8: a decoder
   that discards unknown fields cannot carry the offer.
-- **Q2.** Is the identity variant of §4.2 wanted? It is a flag day
-  and needs a new protocol id. The default variant of §4.1 needs no
-  new signature.
+- **Q2. Resolved: no.** The identity variant of §4.2 is not wanted. The
+  payload AEAD already binds the offer to the authenticated static key
+  (§4.1), so the variant adds nothing against the attacker of this
+  draft. It would cost a flag day and a new protocol id.
 - **Q3. Resolved.** A duplicate `picr_offer` is malformed and aborts
   (§6). It is not last-value-wins. The Go codec does this in
   `DecodeOfferCarrier` (`bind_codec.go`).
@@ -434,21 +440,29 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   (020), so the experimental field moved from 100 to 1561, derived
   from SHA-256("picr_offer") (§2). Wire tags stay two bytes, so every
   length bound in §6 is unchanged.
-- **Q6.** Stock `identity_sig` prefix: the prefix in §4.1 is taken from
-  004 §4.3. It must be checked against libp2p's Noise sources before any
-  implementation relies on it. None are vendored here.
-- **Q7.** Should `BindingAbsent` ever refuse on its own, or only
-  through the §7.2 findings? This draft says only through the findings.
-- **Q8.** Rust transport integration: fork `libp2p-noise` or ask
-  upstream for a hook (raw unknown-field retention, a `Config` setter,
-  an `Output` getter)? The codec/verifier half now exists in
-  `impl/picr-libp2p-rs`; until a hook exists, §8 keeps end-to-end Rust
-  carriage out of scope. Source: research `picr-research-bpt-rust-js`,
-  not vendored here.
-- **Q9.** JS: is a field-1561 codec patch to `@libp2p/noise` worth
-  making, and does the upgrader keep `remoteExtensions`? The upgrader
-  level is unverified (§8). Timing also matters. With the stock
-  encrypter, `remoteExtensions` comes back only after message 3 is
-  written (015 §3, `performHandshake.ts:41-43`), so a check there cannot
-  run in the R3 window before the send. This is a reason not to treat
-  the JS path as strict BP-T without further work.
+- **Q6. Resolved.** The stock `identity_sig` prefix of §4.1 is
+  `noise-libp2p-static-key:` in go-libp2p v0.52.0
+  (`p2p/security/noise/handshake.go:24`), libp2p-noise 0.47.0
+  (`src/protocol.rs:34`) and py-libp2p 0.8.3
+  (`libp2p/security/noise/messages.py:19`). `@libp2p/noise` 17.0.13
+  has it at `dist/src/utils.js:44`, which
+  `docs/research/check_noise_js.mjs` checks.
+- **Q7. Resolved: only through the findings.** `BindingAbsent` does
+  not refuse on its own. The offer travels inside the encrypted
+  payload, so a network attacker cannot remove it (§6); absence means a
+  peer that does not send it, and refusing that alone protects nothing.
+  A host that wants strictness sets a static pin or a refusing
+  `OnBindingLost`.
+- **Q8. Resolved: no fork.** Rust keeps the codec and verifier in
+  `impl/picr-libp2p-rs` and waits for an upstream hook (raw
+  unknown-field retention, a `Config` setter, an `Output` getter). A
+  fork of `libp2p-noise` for one field would be a security-sensitive
+  burden. Until a hook exists, §8 keeps end-to-end Rust carriage out of
+  scope. Source: research `picr-research-bpt-rust-js`, not vendored
+  here.
+- **Q9. Resolved: no JavaScript patch.** With the stock encrypter,
+  `remoteExtensions` comes back only after message 3 is written (015
+  §3, `performHandshake.ts:41-43`), so a check there cannot run in the
+  R3 window before the send. A field-1561 codec patch to
+  `@libp2p/noise` would therefore not give strict BP-T. Whether the
+  upgrader keeps `remoteExtensions` stays unverified (§8).

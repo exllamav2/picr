@@ -730,7 +730,7 @@ fn main() {
         Verdict::Accept
     );
     println!(
-        "result     : accepted, no finding. Both offers were bound and verified,\n             so this is the peer's honest choice, not an attack; only the\n             dialer insisting on its learned floor can refuse it"
+        "result     : SuiteWeakened. Both offers were bound and verified, but\n             they cover only what they list, so the store compares the\n             session with the learned level like any other. Alice runs the\n             log-only posture of scenario 3; the default policy refuses"
     );
     println!("-- same peer, dialer puts required_pq_level into its offer floor");
     clock += 1;
