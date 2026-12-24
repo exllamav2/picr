@@ -119,7 +119,9 @@ func TestEventsAndPinsHaveTheirOwnSuite(t *testing.T) {
 	}
 }
 
-func TestProofExplainsASuiteBelowTheLearnedPin(t *testing.T) {
+// A proof covers only the suites its offers list, not the earlier choice
+// that led to them, so a bound session is compared with the level too.
+func TestProofDoesNotExplainASuiteBelowTheLearnedPin(t *testing.T) {
 	registry := StandardRegistry()
 	store := evidenceStore(t, DefaultPinPolicy())
 	store.Observe("peer", regressionSession(1, GroupX25519MLKEM768, false), registry)
@@ -128,8 +130,8 @@ func TestProofExplainsASuiteBelowTheLearnedPin(t *testing.T) {
 	requireOutcome(t, store.Observe("peer", regressionSession(2, GroupX25519, false), registry), VerdictRefuse, weakened)
 	requireOutcome(t, store.Observe("peer", SessionBound(3, VerifiedBinding{}), registry), VerdictRefuse,
 		FindingEvent{Finding: SuiteUnknown{}, Action: ActionLog}, weakened)
-	requireOutcome(t, store.Observe("peer", SessionBound(4, evidenceProof(t)), registry), VerdictAccept, BindingPinned{})
-	if pin, ok := store.Pin("peer", 4); !ok || pin.Level != 3 || !pin.Binding {
+	requireOutcome(t, store.Observe("peer", SessionBound(4, evidenceProof(t)), registry), VerdictRefuse, weakened)
+	if pin, ok := store.Pin("peer", 4); !ok || pin.Level != 3 || pin.Binding {
 		t.Fatalf("got the pin %+v", pin)
 	}
 }

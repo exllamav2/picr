@@ -260,6 +260,82 @@ func TestRealTLSHybridPinMakesLaterPlainNoiseRefuse(t *testing.T) {
 	requirePinLevel(t, dialerGuard, noiseListener.ID(), 3)
 }
 
+// The offer of BP-T lists only Noise suites. A verified exchange therefore
+// says nothing about the earlier choice between TLS and Noise, and the
+// learned TLS floor must hold for it exactly as for stock Noise.
+func TestRealTLSHybridPinMakesLaterBoundNoiseRefuse(t *testing.T) {
+	listenerKey := generateIdentity(t)
+	dialerKey := generateIdentity(t)
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	offer := picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519})
+	boundNoise := func(guard *Guard) libp2p.Option {
+		return libp2p.Security(noise.ID, BindNoiseConstructor(guard, offer))
+	}
+	newHost := func(key crypto.PrivKey, options ...libp2p.Option) host.Host {
+		h, err := libp2p.New(append(baseHostOptions(key), options...)...)
+		if err != nil {
+			t.Fatalf("new host: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = h.Close()
+		})
+		return h
+	}
+
+	listener := newHost(listenerKey, libp2p.Security(libp2ptls.ID, TLSConstructor(listenerGuard)), boundNoise(listenerGuard))
+	dialer := newHost(dialerKey, libp2p.Security(libp2ptls.ID, TLSConstructor(dialerGuard)), boundNoise(dialerGuard))
+	requireConnect(t, dialer, listener)
+	requireConnState(t, dialer, listener.ID(), libp2ptls.ID)
+	requirePinLevel(t, dialerGuard, listener.ID(), 3)
+	_ = dialerGuard.DrainEvents()
+
+	if err := dialer.Network().ClosePeer(listener.ID()); err != nil {
+		t.Fatalf("close first connection: %v", err)
+	}
+	waitNotConnected(t, dialer, listener.ID())
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close TLS listener: %v", err)
+	}
+
+	// The same identity without TLS: what a stripped list or a dial
+	// steered to a Noise-only address reaches.
+	noiseListener := newHost(listenerKey, boundNoise(listenerGuard))
+	err = connectHosts(dialer, noiseListener)
+	if err == nil {
+		t.Fatal("verified BP-T Noise reconnect succeeded below the learned TLS floor")
+	}
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("dial error does not unwrap to ErrRefused: %v", err)
+	}
+
+	events := dialerGuard.DrainEvents()
+	want := func(event picr.FindingEvent) bool {
+		finding, ok := event.Finding.(picr.SuiteWeakened)
+		return ok && finding.Pinned == 3 && finding.Actual == 0 && event.Action == picr.ActionRefuse
+	}
+	if !hasFinding(events, noiseListener.ID(), want) {
+		t.Fatalf("audit events lack refused SuiteWeakened finding: %#v", events)
+	}
+	verified := false
+	for _, event := range events {
+		verified = verified || (event.Peer == noiseListener.ID() && event.BindingVerified)
+	}
+	if !verified {
+		t.Fatalf("the refused session was not a verified BP-T session: %#v", events)
+	}
+	requirePinLevel(t, dialerGuard, noiseListener.ID(), 3)
+	if pin, _ := dialerGuard.Pin(noiseListener.ID()); pin.Binding {
+		t.Fatalf("a refused session latched the binding: %+v", pin)
+	}
+}
+
 func TestConcurrentTLSConnectionsShareGuard(t *testing.T) {
 	const peerCount = 12
 

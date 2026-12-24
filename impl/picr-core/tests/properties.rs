@@ -143,9 +143,8 @@ impl SessionSeed {
                 .expect("a known suite in a matching offer must verify");
             return Session::bound(self.time, binding);
         }
-        // A legacy binding claim with no known suite was already treated as
-        // unbound. The typed API cannot represent it, so the generator maps
-        // it to the decision-equivalent unbound input.
+        // No session can claim a binding for a missing or unknown suite, so
+        // the generator maps such a claim to an unbound session.
         Session::unbound(self.time, self.suite)
     }
 

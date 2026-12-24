@@ -392,8 +392,8 @@ Consequences:
   only a static pin, a nonzero global floor or the
   [negotiation check](#experimental-negotiation-check) prevents a downgrade.
 - The useful protection today is the learned floor: once a peer has run
-  a suite at PQ level 1 or above, a later unbound session below that
-  level produces `SuiteWeakened` and can be refused.
+  a suite at PQ level 1 or above, a later session below that level
+  produces `SuiteWeakened`, bound or not, and can be refused.
 
 The strict Noise check also cannot be done correctly in this simple
 wrapper. On the initiator, `@libp2p/noise` has already written message 3

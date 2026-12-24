@@ -33,8 +33,8 @@ PICR has two mechanisms that are easy to conflate:
    else. This detects substitution during that handshake, but only when a
    binding profile actually carries and verifies the offers.
 2. **Cross-session pinning.** Each host remembers what an authenticated
-   peer has actually run before. A later unbound session below the learned
-   post-quantum level is a finding. This detects regression over time, but
+   peer has actually run before. A later session below the learned
+   post-quantum level is a finding, bound or not. This detects regression over time, but
    it cannot protect first contact.
 
 The four cores implement both checks. Stock libp2p transports carry
@@ -44,12 +44,14 @@ Noise codec. Only Go's experimental [BP-T Noise constructor](../impl/picr-libp2p
 carries and verifies offers inside a real libp2p handshake.
 
 **The scope of the offer matters.** Two Go peers can verify matching
-classical Noise offers even after hybrid TLS was pinned. The store
-then sees a bound session and does not emit `SuiteWeakened`. The
-offers exclude the earlier TLS proposal, so this check cannot detect
-its removal. Use the stock wrapper for the learned-floor behavior
-tested in the loopback proof. A global floor or static pin can also
-reject classical Noise even when bound.
+classical Noise offers even after hybrid TLS was pinned. The offers
+exclude the earlier TLS proposal, so the binding cannot show that
+classical Noise was the peers' own choice. The store therefore compares
+a bound session with the learned level like an unbound one, and the
+default policy refuses it
+(`TestRealTLSHybridPinMakesLaterBoundNoiseRefuse` in the Go guard).
+Until 24 December 2026 a bound session was exempt, so turning BP-T on
+made a host weaker than the stock wrapper.
 
 **The negotiation check covers that choice.** It is EXPERIMENTAL and applies
 the first mechanism to protocol ids instead of suites
@@ -103,12 +105,14 @@ The pin store is deliberately conservative about evidence:
   its offer binding was verified. Refreshing an existing pin additionally
   requires evidence at or above the pin level. Stock classical Noise is level 0 and unbound. It cannot create a pin.
   Verified Go BP-T Noise can create a level-0 binding pin.
-- If a live pin says the peer previously ran a higher level, an unbound
-  session below that level is `SuiteWeakened`.
+- If a live pin says the peer previously ran a higher level, a session
+  below that level is `SuiteWeakened`, bound or not.
 - If a live pin says the peer previously completed a verified binding, an
   unbound session is `BindingLost`. This is possible after a verified Go BP-T handshake or a restore.
-- A bound, verified session below the pin is treated as the peers' honest
-  choice, not as weakening. Static pins and the global floor still apply.
+- A verified binding does not exempt a session from that comparison,
+  because it covers only the suites its offers list. Two honest peers
+  whose offers list suites in different orders can therefore refuse each
+  other below a learned pin. Offers should list the strongest suite first.
 - Pins expire lazily after `max_age` without refreshing evidence. The
   reference default is 180 days. Post-expiry downgrade and binding-loss
   findings are best-effort audit signals and are always log-only.
@@ -133,11 +137,11 @@ are in [the enforcement decision](design/learned-pin-default-enforcement.md).
 | First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade by the pin store. A weak peer and a stripped peer are indistinguishable without prior state; the default policy accepts classical first contact without a static pin. |
 | TLS is removed from the plaintext multistream-select negotiation, and both peers run the experimental negotiation check | Both peers refuse the connection, also on first contact, and before the pin store sees the session. `tools/mitm` demonstrates it with the attack that succeeds without the check. |
 | The negotiation check finds a peer that does not run it | Accepted by default and counted as absent. An attacker cannot cause this state, because the peer's answer comes through the secured channel. Such a peer has the same protection as without the check. A host can refuse it. |
-| A peer pinned at level 3 later completes an authenticated unbound classical session on an observable transport | `SuiteWeakened`; refused by default, or logged and accepted when the host explicitly sets `on_weakened = Log`. The guards demonstrate refusal with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates both the log-only and refusing outcomes when an active loopback proxy forces the multistream-select fallback. |
+| A peer pinned at level 3 later completes an authenticated classical session on an observable transport, bound or not | `SuiteWeakened`; refused by default, or logged and accepted when the host explicitly sets `on_weakened = Log`. The guards demonstrate refusal with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates both the log-only and refusing outcomes when an active loopback proxy forces the multistream-select fallback. |
 | A session uses a suite the registry does not know, or the transport reports no suite for it | On a measurable path `SuiteUnknown` logs by default. The session counts as unbound at level 0. A live positive learned pin also produces `SuiteWeakened` and default refusal. Static pins, the global floor and unknown-suite policy can independently refuse. |
 | The runtime or transport class cannot report what ran for this session (for example inbound TLS on Node 26) | `TransportUnobserved` plus `SuiteUnknown`. Global floors, static pins and the unknown-suite action still apply; the learned pin is neither read nor written. Unobservable is not a measured downgrade. |
 | A peer that once bound its offer later stops binding | `BindingLost` on an observable, unbound session while the binding pin is live. Logs by default. |
-| A live pin expires and a later unbound session is below the old level | `Expired` plus best-effort `PostExpiryBelowPrior`, always logged rather than refused. |
+| A live pin expires and a later session is below the old level | `Expired` plus best-effort `PostExpiryBelowPrior`, always logged rather than refused. |
 | A peer moves between two suites at the same PQ level | Not a downgrade finding. A refreshing session can produce `SuiteChanged` as audit evidence, but it is not a verdict-changing signal. |
 
 ## What the current guards cover
@@ -223,8 +227,8 @@ current design or deployment state:
   then can expire as soon as the clock is corrected.
 - **Decay.** An attacker who can keep strong evidence from completing
   for `max_age` lets the pin expire. While the pin is live, the default
-  `on_weakened = Refuse` blocks a weakened unbound session. After expiry,
-  an unbound session below the old level is only logged
+  `on_weakened = Refuse` blocks a weakened session. After expiry,
+  a session below the old level is only logged
   (`PostExpiryBelowPrior`) unless another check independently refuses the session.
 - **Store exhaustion.** Identity creation is cheap. An accepted, authenticated session with positive evidence
   creates a record for a new identity if space remains. Capacity prevents unbounded memory use, but a full

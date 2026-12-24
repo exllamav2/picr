@@ -7,8 +7,8 @@ fall back to classical key exchange. This guard applies the
 cross-session half of PICR (spec draft v0.2 section 7): for each
 authenticated peer ID it remembers the highest post-quantum level the
 peer has actually run with us, and whether the peer has ever bound its
-offer into the handshake. A later unbound session below the learned level
-is refused by default; binding-loss and unknown-suite findings are logged
+offer into the handshake. A later session below the learned level is
+refused by default, bound or not; binding-loss and unknown-suite findings are logged
 unless their separate policy actions are tightened.
 
 The guard is pure picr plus a protocol-id mapping. It does not import

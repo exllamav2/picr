@@ -1,11 +1,12 @@
 # Learned-pin enforcement default
 
 Date: 2026-12-14  
-Status: decided v0.2 behaviour; implemented in the four core ports
+Status: decided v0.2 behaviour; implemented in the four core ports;
+amended 2026-12-24 for bound sessions
 
 ## Decision
 
-For a peer with a **live learned pin**, an unbound session below that pin
+For a peer with a **live learned pin**, a session below that pin
 is **default-block**, not merely detect-and-report. In policy terms,
 `on_weakened` defaults to `Refuse` in the Rust, Go, Python, and
 TypeScript cores.
@@ -14,11 +15,13 @@ This decision is intentionally narrow:
 
 - it applies only to `SuiteWeakened`: positive prior evidence exists for
   the same authenticated peer, the pin is live, and the current session
-  is observable, lower and unbound;
+  is observable and lower;
 - it does not apply to first contact, because there is no pin yet;
-- it does not apply to a bound, verified session below the pin, because
-  authenticated offers make that the peers' honest choice rather than a
-  downgrade finding;
+- since 2026-12-24 it applies to a bound, verified session too. A binding
+  covers only the suites its offers list, not the earlier choice between
+  transports or security protocols: BP-T lists only Noise suites, so a
+  verified BP-T exchange cannot show that classical Noise was chosen
+  honestly over a hybrid TLS that the peer ran before;
 - `on_unknown_suite` and `on_binding_lost` still default to `Log`;
 - post-expiry findings remain best-effort audit and are always log-only;
 - violations of static pins or the global floor always refuse.
@@ -31,7 +34,7 @@ This decision is intentionally narrow:
    unread, or only written to a local log nobody monitors, the practical
    protection is close to zero.
 2. **The evidence is specific.** `SuiteWeakened` requires a live positive
-   pin and an observable, unbound session below it. This includes a
+   pin and an observable session below it. This includes a
    missing or unknown result on a measurable path. An unobservable
    transport class skips the learned comparison. That is
    exactly the regression the cross-session half of PICR exists to catch.
@@ -47,7 +50,8 @@ This decision is intentionally narrow:
    availability failure. That is the correct default for a security
    control, but it is not cost-free: an honest software rollback,
    configuration rollback, or heterogeneous transport rollout also looks
-   like weakening because current stock libp2p sessions are unbound.
+   like weakening. A binding would not change that: it does not exempt a
+   session from the learned level.
 5. **The escape must be easy and deliberate.** Measurement and migration
    deployments can opt out back to log-only behavior. Operators can also
    reset a peer after a verified honest rollback. Those escapes are
@@ -136,8 +140,9 @@ audit log.
 
 This is a behavior-breaking security default, not a claim that every
 deployment should never use `Log`. The main residual risk is honest
-rollback or heterogeneous transport rollout appearing as an unbound
-weakening before offer binding exists in stock transports. That risk is
+rollback or heterogeneous transport rollout appearing as weakening.
+Offer binding in stock transports would not change that (draft v0.2
+§7.2 rule 3). That risk is
 accepted deliberately for the v0.2 prototype because the alternative is a
 default that detects yet permits the attack. Revisit the decision only
 with operational data from real deployments, not as a speculative

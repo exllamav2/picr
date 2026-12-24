@@ -39,9 +39,9 @@ earlier protocol selection.
    data. Both sides must actually use the profile for this check to work.
 2. **Remember the peer.** A host can learn a floor from an authenticated
    peer's measured suite and record whether it has verified an offer
-   binding. By default a later observable, unbound session below a live
-   floor is refused. Losing a binding is logged. An unobservable session
-   skips the learned record. A verified binding can allow a lower suite.
+   binding. By default a later observable session below a live floor is
+   refused, bound or not. Losing a binding is logged. An unobservable
+   session skips the learned record.
 3. **Compare the security protocols.** Experimental. Two libp2p peers that
    both run the [negotiation check](spec/bp-c-libp2p.md) tell each other,
    inside the secured channel, which security protocols they support. If
@@ -146,7 +146,7 @@ Nothing is published to crates.io, npm, or PyPI.
 | `impl/picr-go` | Go port of the core (standard library only), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-js` | TypeScript port of the core (no dependencies, Node 26 runs it directly), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
-| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later unbound classical Noise session is refused by default while the pin is live. |
+| `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later classical Noise session, bound or not, is refused by default while the pin is live. |
 | `impl/picr-libp2p-js` | Experimental js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. Run `npm ci --ignore-scripts` there before `node --test`. |
 | `impl/picr-libp2p-py` | Wraps the py-libp2p security upgrader and observes QUIC through a separate swarm hook. |
 | `tests/vectors/` | Shared JSON vectors for the cores, guard mappers, experimental Noise codecs and the negotiation check. |

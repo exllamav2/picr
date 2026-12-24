@@ -602,9 +602,9 @@ fn session_from_spec(spec: &SessionSpec, reg: &SuiteRegistry) -> Session {
             .expect("a known suite in a matching offer must verify");
         return Session::bound(spec.time, binding);
     }
-    // random_session does not emit a binding claim without a known suite.
-    // This fallback is defensive: such a legacy claim was already treated
-    // as unbound for decisions, but its audit metadata has no typed form.
+    // random_session does not emit a binding claim without a known suite,
+    // and the replays of the other languages reject one. This fallback is
+    // defensive.
     Session::unbound(spec.time, spec.suite)
 }
 
@@ -856,9 +856,8 @@ fn random_session(rng: &mut Rng, time: u64, unobservable: bool) -> SessionSpec {
         70..=84 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
         _ => None,
     };
-    // Keep every true claim inside the typed Rust evidence universe. Python
-    // and Go echo the legacy claim in audit metadata, so emitting an
-    // inconsistent claim would make exact cross-language replay impossible.
+    // Claim a binding only for a suite that the registry knows. No session
+    // can claim one for another suite, and every replay rejects such a step.
     let binding_verified =
         rng.percent(55) && suite.is_some_and(|suite| KNOWN_SUITES.contains(&suite));
     SessionSpec {
