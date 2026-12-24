@@ -3,11 +3,13 @@
     python -m picr.pin_file create FILE
     python -m picr.pin_file show   FILE [PEER]
     python -m picr.pin_file check  FILE
-    python -m picr.pin_file reset  FILE [PEER]
+    python -m picr.pin_file reset  FILE (PEER | --all)
 
-The rules of the file are in docs/design/pin-files.md. Stop the node
-before ``reset``: a running guard keeps its pins in memory and stops
-saving when it sees the changed file (``PinSnapshotChangedError``).
+The format is shared by all four guards (docs/design/pin-files.md), so
+this works with the pin file of the Go, Rust, JavaScript and Python
+guards. Stop the node before ``reset``: a running guard keeps its pins
+in memory and stops saving when it sees the changed file
+(``PinSnapshotChangedError``).
 """
 
 from __future__ import annotations
@@ -16,15 +18,16 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from typing import NoReturn
 
 from .peer_id import canonical_peer_id
 from .persist import (
+    MAX_SNAPSHOT_BYTES,
     PinSnapshotChangedError,
     PinSnapshotError,
     PinSnapshotStamp,
-    _encode_snapshot,
-    _fsync_directory,
+    create_pin_file,
     load_pins,
     save_pins,
 )
@@ -36,14 +39,22 @@ _STOPPED = (
     "file, so the reset also needs a restart of the node"
 )
 
-# load_pins needs a capacity bound; a file fit for the reference policy
-# is what the tool accepts.
-_CAPACITY = PinPolicy().capacity
+# load_pins takes a capacity bound. A file physically cannot hold more
+# records than one record per minimal record length, so a bound this big
+# accepts every file that can exist; the node's own policy bound belongs
+# to its config, not to this tool.
+_CAPACITY = MAX_SNAPSHOT_BYTES
 
 
-def _fail(message: str) -> NoReturn:
+def _fail(message: str, code: int = 1) -> NoReturn:
     print(f"picr pin_file: {message}", file=sys.stderr)
-    raise SystemExit(1)
+    raise SystemExit(code)
+
+
+def _usage_fail(message: str) -> NoReturn:
+    print(f"picr pin_file: {message}", file=sys.stderr)
+    print("usage: picr pin_file reset FILE (PEER | --all)", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def _path(arg: str) -> str:
@@ -61,15 +72,15 @@ def _peer(text: str) -> str:
 
 
 def _load(path: str) -> tuple[dict[str, Pin], PinSnapshotStamp]:
-    if not os.path.isfile(path):
-        _fail(
-            f"{path}: no pin file. Create it once with "
-            f"'{sys.argv[0].rsplit('/', 1)[-1]} create FILE', or restore "
-            "a backup if the node had one"
-        )
     try:
         return load_pins(path, _CAPACITY)
-    except PinSnapshotError as error:
+    except FileNotFoundError:
+        _fail(
+            f"{path}: no pin file. Create it once with "
+            "'python -m picr.pin_file create FILE', or restore "
+            "a backup if the node had one"
+        )
+    except (PinSnapshotError, OSError) as error:
         _fail(str(error))
 
 
@@ -78,49 +89,54 @@ def _future_count(pins: dict[str, Pin]) -> int:
     return sum(pin.last_refreshed > now for pin in pins.values())
 
 
+def _is_peer_key(key: str) -> bool:
+    try:
+        return canonical_peer_id(key) == key
+    except (TypeError, ValueError):
+        return False
+
+
 def _non_peer_keys(pins: dict[str, Pin]) -> list[str]:
-    bad = []
-    for key in pins:
-        try:
-            if canonical_peer_id(key) != key:
-                bad.append(key)
-        except (TypeError, ValueError):
-            bad.append(key)
-    return bad
+    return [key for key in pins if not _is_peer_key(key)]
+
+
+def _shown_key(peer: str) -> str:
+    # A file can carry a key the guards would refuse; quote it instead of
+    # letting escapes and newlines reach the terminal raw.
+    return peer if _is_peer_key(peer) else repr(peer)
+
+
+def _when(last_refreshed: int) -> str:
+    try:
+        date = datetime.fromtimestamp(last_refreshed, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return str(last_refreshed)
+    return f"{last_refreshed} ({date:%Y-%m-%dT%H:%M:%SZ})"
 
 
 def _line(peer: str, pin: Pin) -> str:
     suite = "-" if pin.last_suite is None else f"0x{pin.last_suite:04x}"
     return (
-        f"{peer}  level={pin.level} binding={int(pin.binding)} "
-        f"last_refreshed={pin.last_refreshed} last_suite={suite}"
+        f"{_shown_key(peer)}  level={pin.level} binding={int(pin.binding)} "
+        f"last_refreshed={_when(pin.last_refreshed)} last_suite={suite}"
     )
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
     path = _path(args.file)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(path, flags, 0o600)
+        create_pin_file(path)
     except FileExistsError:
         _fail(f"{path}: exists; create never replaces anything")
-    except OSError as error:
-        _fail(f"{path}: {error.strerror or error}")
-    try:
-        os.write(fd, _encode_snapshot(path, []))
-        os.fsync(fd)
-        os.close(fd)
-    except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-        raise
-    _fsync_directory(os.path.dirname(os.path.realpath(path)) or ".")
+    except (PinSnapshotError, OSError) as error:
+        _fail(str(error))
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print(
+            "picr pin_file: running as root; the file is owned by root "
+            "with mode 0600 and the node's guard cannot open it. Run "
+            "create as the user of the node instead.",
+            file=sys.stderr,
+        )
     print(f"{path}: created empty pin file")
     return 0
 
@@ -145,15 +161,19 @@ def _cmd_show(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     path = _path(args.file)
-    try:
-        pins, _ = load_pins(path, _CAPACITY)
-    except (PinSnapshotError, OSError) as error:
-        _fail(str(error))
+    pins, _ = _load(path)
     bad = _non_peer_keys(pins)
     if bad:
         _fail(
             f"{path}: {len(bad)} record keys are not peer IDs in base58; "
             f"a guard refuses this file. First: {bad[0]!r}"
+        )
+    default_capacity = PinPolicy().capacity
+    if len(pins) > default_capacity:
+        print(
+            f"{path}: {len(pins)} pins: the guard needs a capacity of "
+            f"at least {len(pins)}",
+            file=sys.stderr,
         )
     future = _future_count(pins)
     if future:
@@ -167,19 +187,24 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_reset(args: argparse.Namespace) -> int:
-    path = _path(args.file)
+    if args.peer is None and not args.all:
+        _usage_fail("reset needs a PEER, or --all to remove every pin")
+    if args.peer is not None and args.all:
+        _usage_fail("reset takes a PEER or --all, not both")
+    # A save replaces the file and not a link to it (pin-files.md), so
+    # every operation below works on the real path.
+    path = os.path.realpath(_path(args.file))
     print(f"picr pin_file: {_STOPPED}", file=sys.stderr)
     pins, stamp = _load(path)
     metadata = os.stat(path)
-    if args.peer is None:
-        removed = len(pins)
+    if args.all:
+        removed = dict(pins)
         pins.clear()
     else:
         peer = _peer(args.peer)
         if peer not in pins:
             _fail(f"{path}: no pin for {peer}")
-        del pins[peer]
-        removed = 1
+        removed = {peer: pins.pop(peer)}
     try:
         save_pins(path, pins, stamp)
     except PinSnapshotChangedError:
@@ -187,7 +212,7 @@ def _cmd_reset(args: argparse.Namespace) -> int:
             f"{path}: the file changed while it was being reset; "
             "nothing was written. Is the node really stopped?"
         )
-    except PinSnapshotError as error:
+    except (PinSnapshotError, OSError) as error:
         _fail(str(error))
     # save_pins replaces the file, so a run as root would leave it owned
     # by root with mode 0600. Keep the owner and the mode of the file.
@@ -197,8 +222,9 @@ def _cmd_reset(args: argparse.Namespace) -> int:
         os.chmod(path, metadata.st_mode & 0o7777)
     except OSError:
         pass
-    what = "all pins" if args.peer is None else f"pin of {peer}"
-    print(f"{path}: reset removed {what} ({removed} records)")
+    for peer, pin in removed.items():
+        print(f"removed {_line(peer, pin)}")
+    print(f"{path}: reset removed {len(removed)} records")
     return 0
 
 
@@ -227,10 +253,11 @@ def main(argv: list[str] | None = None) -> int:
     check.set_defaults(run=_cmd_check)
 
     reset = commands.add_parser(
-        "reset", help="remove one pin, or all pins without PEER"
+        "reset", help="remove one pin, or all pins with --all"
     )
     reset.add_argument("file")
     reset.add_argument("peer", nargs="?", help="peer ID; any accepted text form")
+    reset.add_argument("--all", action="store_true", help="remove every pin")
     reset.set_defaults(run=_cmd_reset)
 
     args = parser.parse_args(argv)
@@ -238,4 +265,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # `show | head` closed the pipe; do not die with a traceback.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        sys.exit(0)

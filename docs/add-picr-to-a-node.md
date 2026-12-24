@@ -281,4 +281,5 @@ The exact log line, its fields and the matching advice are specified in
 the [What the guard logs](design/pin-files.md#what-the-guard-logs)
 table. A guard that keeps its pins in a [pin file](design/pin-files.md)
 can also be reset while it is stopped, with `python -m picr.pin_file
-reset FILE PEER` for the Python pin file.
+reset FILE PEER`. The file format is shared, so the tool works with the
+pin file of every guard.

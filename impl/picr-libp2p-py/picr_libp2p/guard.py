@@ -43,7 +43,7 @@ from picr import (
 )
 
 from .negotiation import NegotiationError
-from .peer_id import canonical_peer_id
+from picr.peer_id import canonical_peer_id
 from .pinfile import PinFile, PinFileStatus
 from .refusal import (
     REFUSED_NEGOTIATION,

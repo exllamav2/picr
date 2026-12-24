@@ -55,6 +55,17 @@ class CreateTest(unittest.TestCase):
             pins, _ = picr.load_pins(path, 10)
             self.assertEqual(pins, {})
 
+    def test_create_keeps_the_file_private_under_any_umask(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            mask = os.umask(0o777)
+            try:
+                code, _, _ = run("create", path)
+            finally:
+                os.umask(mask)
+            self.assertEqual(code, 0)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
     def test_create_never_replaces(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -72,6 +83,14 @@ class CreateTest(unittest.TestCase):
             code, _, _ = run("create", path)
             self.assertEqual(code, 1)
             self.assertFalse(os.path.exists(os.path.join(directory, "gone")))
+
+    def test_create_as_root_warns_about_the_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            with unittest.mock.patch.object(os, "geteuid", lambda: 0):
+                code, _, err = run("create", path)
+            self.assertEqual(code, 0)
+            self.assertIn("as the user of the node", err)
 
 
 class ShowTest(unittest.TestCase):
@@ -97,7 +116,21 @@ class ShowTest(unittest.TestCase):
             self.assertIn("level=3", out)
             self.assertIn("last_suite=0x11ec", out)
             self.assertIn("last_suite=-", out)
+            self.assertIn("2023-11-14T22:13:20Z", out)
             self.assertIn("2 pins", out)
+
+    def test_show_quotes_a_key_that_is_not_a_peer_id(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            evil = "a\x1b[31mRED\nfake  level=5"
+            seed(
+                path,
+                {evil: picr.Pin(level=1, binding=False, last_refreshed=1)},
+            )
+            code, out, _ = run("show", path)
+            self.assertEqual(code, 0)
+            self.assertNotIn("\x1b", out)
+            self.assertIn(repr(evil), out)
 
     def test_show_filters_a_peer_in_any_text_form(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -117,6 +150,14 @@ class ShowTest(unittest.TestCase):
             code, _, err = run("show", os.path.join(directory, "gone"))
             self.assertEqual(code, 1)
             self.assertIn("no pin file", err)
+            self.assertIn("python -m picr.pin_file create", err)
+
+    def test_show_reports_what_is_there(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            code, _, err = run("show", directory)
+            self.assertEqual(code, 1)
+            self.assertIn("not a regular file", err)
+            self.assertNotIn("no pin file", err)
 
 
 class CheckTest(unittest.TestCase):
@@ -162,8 +203,33 @@ class CheckTest(unittest.TestCase):
             self.assertIn("ok", out)
             self.assertIn("ahead of the clock", err)
 
+    def test_check_names_the_needed_capacity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=False, last_refreshed=T0)})
+            policy = unittest.mock.Mock()
+            policy.return_value.capacity = 0
+            with unittest.mock.patch.object(pin_file, "PinPolicy", policy):
+                code, out, err = run("check", path)
+            self.assertEqual(code, 0)
+            self.assertIn("capacity of at least 1", err)
+
 
 class ResetTest(unittest.TestCase):
+    def test_reset_needs_a_peer_or_all(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            code, _, err = run("reset", path)
+            self.assertEqual(code, 2)
+            self.assertIn("PEER", err)
+            pins, _ = picr.load_pins(path, 10)
+            self.assertIn(PEER, pins)
+            code, _, err = run("reset", path, PEER, "--all")
+            self.assertEqual(code, 2)
+            pins, _ = picr.load_pins(path, 10)
+            self.assertIn(PEER, pins)
+
     def test_reset_removes_one_peer_by_any_text_form(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -177,11 +243,12 @@ class ResetTest(unittest.TestCase):
             code, out, err = run("reset", path, PEER_CID)
             self.assertEqual(code, 0)
             self.assertIn("stopped", err)
-            self.assertIn(PEER, out)
+            self.assertIn(f"removed {PEER}", out)
+            self.assertIn("level=3", out)
             pins, _ = picr.load_pins(path, 10)
             self.assertEqual(set(pins), {OTHER})
 
-    def test_reset_without_a_peer_removes_all_pins(self) -> None:
+    def test_reset_all_removes_and_prints_every_pin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
             seed(
@@ -191,10 +258,27 @@ class ResetTest(unittest.TestCase):
                     OTHER: picr.Pin(level=5, binding=True, last_refreshed=T0),
                 },
             )
-            code, _, err = run("reset", path)
+            code, out, err = run("reset", path, "--all")
             self.assertEqual(code, 0)
             self.assertIn("stopped", err)
+            self.assertIn(f"removed {PEER}", out)
+            self.assertIn(f"removed {OTHER}", out)
+            self.assertIn("2 records", out)
             pins, _ = picr.load_pins(path, 10)
+            self.assertEqual(pins, {})
+
+    def test_reset_through_a_link_writes_the_real_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            real = os.path.join(directory, "data", "real")
+            link = os.path.join(directory, "link")
+            os.mkdir(os.path.dirname(real))
+            seed(real, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            os.symlink(real, link)
+            code, _, _ = run("reset", link, PEER)
+            self.assertEqual(code, 0)
+            # The link is still a link, and the real file lost the pin.
+            self.assertTrue(os.path.islink(link))
+            pins, _ = picr.load_pins(real, 10)
             self.assertEqual(pins, {})
 
     def test_reset_refuses_bad_or_missing_peers(self) -> None:
@@ -207,6 +291,8 @@ class ResetTest(unittest.TestCase):
             code, _, err = run("reset", path, OTHER)
             self.assertEqual(code, 1)
             self.assertIn("no pin", err)
+            code, _, err = run("reset", path, "")
+            self.assertEqual(code, 1)
             pins, _ = picr.load_pins(path, 10)
             self.assertIn(PEER, pins)
 
@@ -218,6 +304,20 @@ class ResetTest(unittest.TestCase):
             code, _, _ = run("reset", path, PEER)
             self.assertEqual(code, 0)
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+
+    def test_reset_as_root_keeps_the_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            owner = os.stat(path).st_uid, os.stat(path).st_gid
+            calls = []
+            with unittest.mock.patch.object(os, "geteuid", lambda: 0):
+                with unittest.mock.patch.object(
+                    os, "chown", lambda *a: calls.append(a)
+                ):
+                    code, _, _ = run("reset", path, PEER)
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, [(path, *owner)])
 
     def test_reset_detects_a_concurrent_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
