@@ -11,7 +11,7 @@ import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { GROUP, Verdict, defaultPinPolicy } from "picr-js";
-import type { Pin } from "picr-js";
+import type { Pin, SuiteId } from "picr-js";
 import {
   PinSnapshotChangedError,
   PinSnapshotCorruptError,
@@ -468,6 +468,22 @@ test("a session that teaches nothing needs no save", async (t) => {
   assert.equal(guard.pinFileStatus().unsaved, false);
   await guard.close();
   assert.deepEqual(fs.statSync(file, { bigint: true }), before);
+});
+
+test("a higher level of a pin is saved one second later", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  let suite: SuiteId = GROUP.X25519_MLKEM768;
+  const guard = await open(file, { suiteMapper: () => suite });
+  observe(guard, "a", HYBRID);
+  await guard.flush();
+
+  suite = GROUP.SECP384R1_MLKEM1024;
+  observe(guard, "a", HYBRID);
+  tick(1_000);
+  await until(() => !guard.pinFileStatus().unsaved, "the save of the higher level");
+  assert.equal(pinsIn(file)[0]![1].level, 5);
+  await guard.close();
 });
 
 test("a reset is saved one second later", async (t) => {

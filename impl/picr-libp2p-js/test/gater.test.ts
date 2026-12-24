@@ -322,6 +322,13 @@ test("a gater without the two methods denies nothing", async () => {
   assert.equal(await gater.denyOutboundEncryptedConnection?.(peer, CONNECTION), false);
 });
 
+test("guardedGater takes only the methods of a gater", () => {
+  const gater = { denyDialPeer: undefined, note: "kept by the application" } as ConnectionGater;
+  const judged = guardedGater(new Guard(defaultPinPolicy()), gater) as Record<string, unknown>;
+  // libp2p calls every method that it finds, so a value must not turn into one.
+  assert.deepEqual([judged.denyDialPeer, judged.note], [undefined, undefined]);
+});
+
 test("guardedGater checks its arguments", () => {
   const guard = new Guard(defaultPinPolicy());
   assert.throws(() => guardedGater({} as Guard), /guard must be a Guard/);
@@ -333,10 +340,14 @@ test("a refusal names the transport", async (t) => {
   const relay = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN";
   const unobserved = "the transport cannot report its key exchange";
   const unguarded = "no guard wraps its security protocol";
+  const hash = "uEiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
   for (const [address, name, note] of [
     ["/ip4/127.0.0.1/udp/4001/webrtc-direct", "webrtc-direct", unobserved],
     ["/ip4/127.0.0.1/udp/4001/quic-v1", "quic-v1", unobserved],
     ["/ip4/127.0.0.1/udp/4001/quic-v1/webtransport", "webtransport", unobserved],
+    // As libp2p announces them, with the hashes of the certificates.
+    [`/ip4/127.0.0.1/udp/4001/webrtc-direct/certhash/${hash}`, "webrtc-direct", unobserved],
+    [`/ip4/127.0.0.1/udp/4001/quic-v1/webtransport/certhash/${hash}/certhash/${hash}`, "webtransport", unobserved],
     [`/ip4/127.0.0.1/tcp/4001/p2p/${relay}/p2p-circuit/webrtc`, "webrtc", unobserved],
     // These three use an encrypter. Behind a relay the transport to the relay
     // says nothing about the connection with the peer.
