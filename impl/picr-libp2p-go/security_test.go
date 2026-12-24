@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
@@ -657,7 +658,8 @@ func checkAgainst(t *testing.T, ctx context.Context, guard *Guard, role negotiat
 }
 
 // TestNegotiationCheckEndsStalledPeers has a peer that completes the security
-// handshake and then stops at some point of the exchange.
+// handshake and then stops at some point of the exchange. It runs on a fake
+// clock, so a slow machine does not reach the limit during the handshake.
 func TestNegotiationCheckEndsStalledPeers(t *testing.T) {
 	header := appendNegotiationFrame(nil, multistreamHeader)
 	for _, role := range []negotiationRole{negotiationDialer, negotiationListener} {
@@ -671,39 +673,40 @@ func TestNegotiationCheckEndsStalledPeers(t *testing.T) {
 			for _, want := range []error{context.DeadlineExceeded, context.Canceled, os.ErrDeadlineExceeded} {
 				for _, reads := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s, %s, %v, reads %t", role, name, want, reads), func(t *testing.T) {
-						t.Parallel()
-						const limit = 200 * time.Millisecond
-						ctx, cancel := context.WithCancel(context.Background())
-						timeout := negotiationTimeout
-						switch want {
-						case context.DeadlineExceeded:
-							ctx, cancel = context.WithTimeout(context.Background(), limit)
-						case context.Canceled:
-							time.AfterFunc(limit, cancel)
-						default:
-							timeout = limit
-						}
-						defer cancel()
-						guard := newTestGuard(t, picr.DefaultPinPolicy())
-						started := time.Now()
-						conn, err := checkAgainst(t, ctx, guard, role, timeout, func(conn net.Conn) {
-							if reads {
-								go func() { _, _ = io.Copy(io.Discard, conn) }()
+						synctest.Test(t, func(t *testing.T) {
+							const limit = time.Second
+							ctx, cancel := context.WithCancel(context.Background())
+							timeout := negotiationTimeout
+							switch want {
+							case context.DeadlineExceeded:
+								ctx, cancel = context.WithTimeout(context.Background(), limit)
+							case context.Canceled:
+								time.AfterFunc(limit, cancel)
+							default:
+								timeout = limit
 							}
-							_, _ = conn.Write(sent)
+							defer cancel()
+							guard := newTestGuard(t, picr.DefaultPinPolicy())
+							started := time.Now()
+							conn, err := checkAgainst(t, ctx, guard, role, timeout, func(conn net.Conn) {
+								if reads {
+									go func() { _, _ = io.Copy(io.Discard, conn) }()
+								}
+								_, _ = conn.Write(sent)
+							})
+							if conn != nil || !errors.Is(err, want) {
+								t.Fatalf("got %v, %v; want %v", conn, err, want)
+							}
+							if errors.Is(err, ErrNegotiation) {
+								t.Fatalf("%v is a refusal; want a connection error", err)
+							}
+							if elapsed := time.Since(started); elapsed != limit {
+								t.Fatalf("the exchange ended after %s, want %s", elapsed, limit)
+							}
+							if stats := guard.Stats(); stats != (GuardStats{}) {
+								t.Fatalf("an unfinished exchange was counted: %+v", stats)
+							}
 						})
-						if conn != nil || !errors.Is(err, want) {
-							t.Fatalf("got %v, %v; want %v", conn, err, want)
-						}
-						if errors.Is(err, ErrNegotiation) {
-							t.Fatalf("%v is a refusal; want a connection error", err)
-						}
-						if elapsed := time.Since(started); elapsed > 5*time.Second {
-							t.Fatalf("the exchange ended after %s", elapsed)
-						}
-						if stats := guard.Stats(); stats != (GuardStats{}) {
-							t.Fatalf("an unfinished exchange was counted: %+v", stats)
-						}
 					})
 				}
 			}
