@@ -737,21 +737,41 @@ fn capacity_purge_reports_expired_victim_level_and_binding() {
     );
 }
 
-// Weakness: restore accepted future dated or evidence-free records that observe could never make.
+// Weakness: a host that started with a wrong clock lost its pins, because restore rejected their times.
 #[test]
-fn restore_rejects_future_refresh_and_empty_evidence() {
+fn restore_keeps_a_refresh_ahead_of_the_clock() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Refuse,
+        max_age: 60,
+        ..PinPolicy::default()
+    });
+    let pin = Pin {
+        level: 3,
+        binding: false,
+        last_refreshed: 1000,
+        last_suite: Some(HYBRID3),
+    };
+    assert!(store.restore("peer", pin, 10));
+
+    for time in [10, 1000, 1059] {
+        assert_eq!(store.pin(&"peer", time), Some(pin));
+        let weak = session(&reg, time, Some(CLASSICAL), false);
+        let out = store.observe(&auth_peer("peer"), &weak, &reg);
+        assert_eq!(out.verdict, Verdict::Refuse, "at {time}");
+    }
+    // A refresh with the wrong clock does not move the time back.
+    let strong = session(&reg, 20, Some(HYBRID3), false);
+    store.observe(&auth_peer("peer"), &strong, &reg);
+    assert_eq!(store.pin(&"peer", 1059), Some(pin));
+    assert_eq!(store.pin(&"peer", 1060), None);
+}
+
+// Weakness: restore accepted evidence-free records that observe could never make.
+#[test]
+fn restore_rejects_empty_evidence() {
     let mut store = new_store(PinPolicy::default());
 
-    assert!(!store.restore(
-        "future",
-        Pin {
-            level: 3,
-            binding: false,
-            last_refreshed: 11,
-            last_suite: None,
-        },
-        10,
-    ));
     assert!(!store.restore(
         "empty",
         Pin {

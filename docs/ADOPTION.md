@@ -223,13 +223,19 @@ TypeScript raises `PinSnapshotNotFoundError` with `code === "ENOENT"`, and
 Python raises the usual `FileNotFoundError`.
 
 A record whose `last_refreshed` timestamp is ahead of the host clock is
-clamped to the supplied `now` instead of rejecting the snapshot. Rust
-`load_from_file_with_report`, Go `LoadPinStoreWithReport`, TypeScript
-`loadPinStoreWithReport`, and Python `load_pin_store_with_report` return the
-number of clamped records (`clamped_records` in Rust and Python,
-`ClampedRecords` in Go, and `clampedRecords` in TypeScript). A nonzero
-count means the host clock or the snapshot source deserves investigation;
-the clamp preserves pin protection while avoiding a startup failure.
+kept as stored. A host can start before its clock is right, for example a
+board without a battery clock that starts in 1970, and keeps all its pins
+this way. Rust `load_from_file_with_report`, Go `LoadPinStoreWithReport`,
+TypeScript `loadPinStoreWithReport`, and Python `load_pin_store_with_report`
+return the number of such records (`future_records` in Rust and Python,
+`FutureRecords` in Go, and `futureRecords` in TypeScript). A count above
+zero means that this host's clock, or the clock of the host that wrote the
+file, is or was wrong. Check it. A pin dated far in the future lasts until
+the clock has passed that time by `max_age`; `reset` removes it earlier.
+
+Start the node after the time service if you can. A pin that is first
+learned while the clock is behind can expire as soon as the clock is
+corrected.
 
 The following table covers load failures across the four ports.
 [Shared snapshot vectors](../tests/vectors/pin_snapshot.json) exercise
@@ -300,8 +306,8 @@ with `path: &Path`, `now: u64` and a host alert function):
 ```rust
 let policy = picr_core::PinPolicy::default();
 let report = picr_core::PinStore::<String>::load_from_file_with_report(path, policy, now)?;
-if report.clamped_records != 0 {
-    alert_operator(&format!("clamped {} future pin timestamps", report.clamped_records));
+if report.future_records != 0 {
+    alert_operator(&format!("{} pins are dated in the future, check the clock", report.future_records));
 }
 let pins = report.store;
 // Process observations under the store lock, then commit the new state.
@@ -316,8 +322,8 @@ report, err := picr.LoadPinStoreWithReport(path, policy, now)
 if err != nil {
 	return fmt.Errorf("cannot restore learned pins: %w", err)
 }
-if report.ClampedRecords != 0 {
-	alertOperator(fmt.Sprintf("clamped %d future pin timestamps", report.ClampedRecords))
+if report.FutureRecords != 0 {
+	alertOperator(fmt.Sprintf("%d pins are dated in the future, check the clock", report.FutureRecords))
 }
 store := report.Store
 // Process observations and save under the same store mutex.

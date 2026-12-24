@@ -735,9 +735,14 @@ class PinStore(Generic[K]):
     def restore(self, peer: K, pin: Pin, now: Time) -> bool:
         """Load a persisted record. Refuses a record observe() could
         never have produced (level above the maximum, neither level nor
-        binding, refreshed in the future relative to `now`) or one that
-        would exceed capacity. Beyond that, restoring trusts the storage
-        it reads from: anyone who can write it can lower pins."""
+        binding) or one that would exceed capacity. Beyond that, restoring
+        trusts the storage it reads from: anyone who can write it can lower
+        pins.
+
+        `last_refreshed` is kept as stored, also when it is ahead of the
+        host's clock. A host can start before its clock is right, and it
+        must not lose its pins then. Such a pin lasts until the clock has
+        passed that time by `max_age`. reset() removes it earlier."""
         if not isinstance(pin, Pin):
             raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
         # Frozen dataclasses can still share a mutable __dict__.
@@ -748,10 +753,8 @@ class PinStore(Generic[K]):
         if pin.last_suite is not None:
             require_u16("pin.last_suite", pin.last_suite)
         require_u64("now", now)
-        impossible = (
-            pin.level > MAX_PQ_LEVEL
-            or (pin.level == 0 and not pin.binding)
-            or pin.last_refreshed > now
+        impossible = pin.level > MAX_PQ_LEVEL or (
+            pin.level == 0 and not pin.binding
         )
         if impossible:
             return False

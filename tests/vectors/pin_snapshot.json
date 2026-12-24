@@ -343,18 +343,18 @@
       "comment": "key length does not fit a native signed integer"
     }
   ],
-  "clamp": {
-    "name": "future-timestamps-clamped",
-    "hex": "5049435250494e530100000003000000000000000900000000000000612d636c616d7065640101960000000000000001ec110900000000000000622d70726573656e7403006400000000000000000900000000000000632d636c616d7065640001ffffffffffffffff01ffff05e72bea",
+  "future": {
+    "name": "future-timestamps-kept",
+    "hex": "5049435250494e530100000003000000000000000800000000000000612d6675747572650101960000000000000001ec110900000000000000622d70726573656e7403006400000000000000000800000000000000632d6675747572650001ffffffffffffffff01ffff93178263",
     "now": "100",
     "capacity": 16,
-    "clamped_records": 2,
+    "future_records": 2,
     "records": [
       {
-        "peer": "a-clamped",
+        "peer": "a-future",
         "level": 1,
         "binding": true,
-        "last_refreshed": "100",
+        "last_refreshed": "150",
         "last_suite": "0x11ec"
       },
       {
@@ -365,10 +365,10 @@
         "last_suite": null
       },
       {
-        "peer": "c-clamped",
+        "peer": "c-future",
         "level": 0,
         "binding": true,
-        "last_refreshed": "100",
+        "last_refreshed": "18446744073709551615",
         "last_suite": "0xffff"
       }
     ]

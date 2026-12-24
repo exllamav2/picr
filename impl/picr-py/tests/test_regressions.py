@@ -887,7 +887,6 @@ class PinStoreTests(unittest.TestCase):
     def test_restore_rejects_inconsistent_records(self) -> None:
         store = new_store(policy())
         self.assertFalse(store.restore("no-evidence", Pin(level=0, binding=False, last_refreshed=0), 0))
-        self.assertFalse(store.restore("future", Pin(level=3, binding=False, last_refreshed=11), 10))
         self.assertFalse(store.restore("high-level", Pin(level=6, binding=True, last_refreshed=0), 0))
         self.assertTrue(store.is_empty())
 

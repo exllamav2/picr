@@ -971,6 +971,11 @@ fn hostile_roundtrip_entries(
     stale.last_refreshed = now.saturating_sub(max_age);
     entries.push(("peer-import-stale".to_string(), stale));
 
+    // F3b: a record ahead of the clock is accepted and keeps its time.
+    let mut ahead = random_valid_pin(rng, now, max_age, mode);
+    ahead.last_refreshed = now.saturating_add(1 + rng.below(100));
+    entries.push(("peer-import-ahead".to_string(), ahead));
+
     // F3b: enough fresh new-peer records to overflow capacity no matter how
     // many live records the exported half of the round trip carried. Restore
     // never purges them; only same-peer replacement remains possible.
@@ -1433,6 +1438,9 @@ fn edge_case(seed: u64, index: usize, ordinal: usize) -> CaseSpec {
             vec![
                 edge_restore("peer-restore-equal", 50, 5, true, 50, Some(0x0202)),
                 edge_restore("peer-restore-future", 50, 5, true, 51, Some(0x0202)),
+                edge_query("peer-restore-future", 50),
+                edge_query("peer-restore-future", 60),
+                edge_query("peer-restore-future", 61),
                 edge_restore("peer-restore-empty", 50, 0, false, 0, None),
                 edge_restore("peer-restore-max-level", 50, 5, true, 0, Some(0x0202)),
                 edge_restore("peer-restore-bad-level", 50, 6, true, 0, Some(0x0202)),

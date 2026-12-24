@@ -26,7 +26,6 @@ class PinModel:
         if (
             pin["level"] > 5
             or (not pin["level"] and not pin["binding"])
-            or pin["last_refreshed"] > now
             or (peer not in self.pins and len(self.pins) >= self.policy["capacity"])
         ):
             return False

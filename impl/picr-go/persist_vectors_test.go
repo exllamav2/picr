@@ -20,27 +20,27 @@ type pinSnapshotVectorRecord struct {
 }
 
 type pinSnapshotVectorCase struct {
-	Name           string                    `json:"name"`
-	Hex            string                    `json:"hex"`
-	Now            string                    `json:"now"`
-	Capacity       int                       `json:"capacity"`
-	Records        []pinSnapshotVectorRecord `json:"records"`
-	Error          string                    `json:"error"`
-	ClampedRecords int                       `json:"clamped_records"`
+	Name          string                    `json:"name"`
+	Hex           string                    `json:"hex"`
+	Now           string                    `json:"now"`
+	Capacity      int                       `json:"capacity"`
+	Records       []pinSnapshotVectorRecord `json:"records"`
+	Error         string                    `json:"error"`
+	FutureRecords int                       `json:"future_records"`
 }
 
 type pinSnapshotVectors struct {
 	Positive []pinSnapshotVectorCase `json:"positive"`
 	Negative []pinSnapshotVectorCase `json:"negative"`
-	Clamp    pinSnapshotVectorCase   `json:"clamp"`
-	Clamps   []pinSnapshotVectorCase `json:"clamps"`
+	Future   pinSnapshotVectorCase   `json:"future"`
+	Futures  []pinSnapshotVectorCase `json:"futures"`
 }
 
 func snapshotVectors(t *testing.T) pinSnapshotVectors {
 	t.Helper()
 	var vectors pinSnapshotVectors
 	loadVectorJSON(t, "pin_snapshot.json", &vectors)
-	vectors.Clamps = []pinSnapshotVectorCase{vectors.Clamp}
+	vectors.Futures = []pinSnapshotVectorCase{vectors.Future}
 	if path := os.Getenv("PICR_SNAPSHOT_CASES"); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -50,12 +50,12 @@ func snapshotVectors(t *testing.T) pinSnapshotVectors {
 		if err := json.Unmarshal(data, &extra); err != nil {
 			t.Fatal(err)
 		}
-		if len(extra.Positive) == 0 || len(extra.Negative) == 0 || len(extra.Clamps) == 0 {
+		if len(extra.Positive) == 0 || len(extra.Negative) == 0 || len(extra.Futures) == 0 {
 			t.Fatal("empty generated snapshot group")
 		}
 		vectors.Positive = append(vectors.Positive, extra.Positive...)
 		vectors.Negative = append(vectors.Negative, extra.Negative...)
-		vectors.Clamps = append(vectors.Clamps, extra.Clamps...)
+		vectors.Futures = append(vectors.Futures, extra.Futures...)
 	}
 	return vectors
 }
@@ -149,8 +149,8 @@ func TestPinSnapshotPositiveVectorsRoundTripExactly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.ClampedRecords != 0 {
-				t.Fatalf("clamped records = %d, want 0", report.ClampedRecords)
+			if report.FutureRecords != 0 {
+				t.Fatalf("future records = %d, want 0", report.FutureRecords)
 			}
 			requireVectorPins(t, report.Store, testCase.Records)
 		})
@@ -177,18 +177,31 @@ func TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds(t *testing.T) {
 	}
 }
 
-func TestPinSnapshotClampVectorClampsAndReportsFutureTimestamps(t *testing.T) {
-	for _, testCase := range snapshotVectors(t).Clamps {
+func TestPinSnapshotFutureVectorKeepsAndCountsFutureTimestamps(t *testing.T) {
+	for _, testCase := range snapshotVectors(t).Futures {
 		t.Run(testCase.Name, func(t *testing.T) {
 			path := writeVectorSnapshot(t, testCase.Hex)
 			report, err := LoadPinStoreWithReport(path, snapshotTestPolicy(testCase.Capacity), parseVectorTime(t, testCase.Now))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.ClampedRecords != testCase.ClampedRecords {
-				t.Fatalf("clamped records = %d, want %d", report.ClampedRecords, testCase.ClampedRecords)
+			if report.FutureRecords != testCase.FutureRecords {
+				t.Fatalf("future records = %d, want %d", report.FutureRecords, testCase.FutureRecords)
 			}
 			requireVectorPins(t, report.Store, testCase.Records)
+
+			// A host that loads and saves while its clock is behind changes
+			// nothing.
+			if err := SavePinStore(path, report.Store); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := hex.EncodeToString(saved); got != testCase.Hex {
+				t.Fatalf("save after load = %s, want %s", got, testCase.Hex)
+			}
 		})
 	}
 }

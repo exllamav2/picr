@@ -122,10 +122,15 @@ export class PinSnapshotUnsupportedVersionError extends PinSnapshotError {
   }
 }
 
-/** Result of loading a snapshot, including repair metadata. */
+/** Result of loading a snapshot. */
 export interface PinStoreLoadReport {
   store: PinStore;
-  clampedRecords: number;
+  /**
+   * Records with a `lastRefreshed` after the supplied `now`. They are kept as
+   * stored. A count above zero means that this clock or the clock of the host
+   * that wrote the file was wrong.
+   */
+  futureRecords: number;
 }
 
 function requireSnapshotPath(value: string): void {
@@ -225,16 +230,7 @@ class Reader {
   }
 }
 
-interface DecodedSnapshot {
-  records: Array<[string, Pin]>;
-  clampedRecords: number;
-}
-
-function decodeSnapshot(
-  input: Buffer,
-  now: Time,
-  capacity: number,
-): DecodedSnapshot {
+function decodeSnapshot(input: Buffer, capacity: number): Array<[string, Pin]> {
   if (input.length < MIN_SNAPSHOT_LEN) {
     throw new ValidationFailure("truncated");
   }
@@ -267,7 +263,6 @@ function decodeSnapshot(
   // overwrite the record of a different peer.
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let previousKey: Buffer | null = null;
-  let clampedRecords = 0;
 
   for (let index = 0; index < count; index++) {
     const keyLengthWide = reader.u64();
@@ -295,7 +290,7 @@ function decodeSnapshot(
       throw new ValidationFailure("binding_not_boolean");
     }
     const binding = bindingByte === 1;
-    let lastRefreshed = reader.u64();
+    const lastRefreshed = reader.u64();
     const suiteTag = reader.u8();
     let lastSuite: number | null = null;
     if (suiteTag === TAG_SUITE) {
@@ -310,16 +305,12 @@ function decodeSnapshot(
     if (level === 0 && !binding) {
       throw new ValidationFailure("no_evidence");
     }
-    if (lastRefreshed > now) {
-      lastRefreshed = now;
-      clampedRecords += 1;
-    }
     records.push([peer, { level, binding, lastRefreshed, lastSuite }]);
   }
   if (reader.remaining() !== 0) {
     throw new ValidationFailure("trailing_bytes");
   }
-  return { records, clampedRecords };
+  return records;
 }
 
 function tempPath(target: string): string {
@@ -468,16 +459,16 @@ export function savePinStore(targetPath: string, store: PinStore): void {
 }
 
 /**
- * Load a learned-pin snapshot and return the store plus clamping metadata.
+ * Load a learned-pin snapshot and count the records dated in the future.
  *
  * The checksum is verified before structural parsing. The complete file is
  * then validated before the store is constructed, so corrupt, truncated,
  * malformed, wrong-version, unsorted, duplicate-key, over-capacity, or
  * impossible records reject the load without producing a partially restored
  * store. A missing file raises `PinSnapshotNotFoundError` with `code` equal
- * to `ENOENT`. Records refreshed after `now` are clamped to `now` and
- * counted in `PinStoreLoadReport.clampedRecords`. Static pins are
- * configuration and are not restored.
+ * to `ENOENT`. Every timestamp is kept as stored, and
+ * `PinStoreLoadReport.futureRecords` counts those after `now`. Static pins
+ * are configuration and are not restored.
  */
 export function loadPinStoreWithReport(
   targetPath: string,
@@ -498,9 +489,9 @@ export function loadPinStoreWithReport(
     throw error;
   }
 
-  let decoded: DecodedSnapshot;
+  let records: Array<[string, Pin]>;
   try {
-    decoded = decodeSnapshot(input, now, fixedPolicy.capacity);
+    records = decodeSnapshot(input, fixedPolicy.capacity);
   } catch (error) {
     if (error instanceof ValidationFailure) {
       if (error.version !== null) {
@@ -512,19 +503,22 @@ export function loadPinStoreWithReport(
   }
 
   const store = new PinStore(fixedPolicy);
-  for (const [peer, pin] of decoded.records) {
+  let futureRecords = 0;
+  for (const [peer, pin] of records) {
+    if (pin.lastRefreshed > now) {
+      futureRecords += 1;
+    }
     if (!store.restore(peer, pin, now)) {
       throw new PinSnapshotCorruptError(targetPath, "validated snapshot record was rejected");
     }
   }
-  return { store, clampedRecords: decoded.clampedRecords };
+  return { store, futureRecords };
 }
 
 /**
  * Load a learned-pin snapshot from `targetPath` into a fresh store.
  *
- * Use `loadPinStoreWithReport` when the count of records clamped because
- * their refresh timestamp was in the future is needed.
+ * Use `loadPinStoreWithReport` for the count of records dated in the future.
  */
 export function loadPinStore(targetPath: string, policy: PinPolicy, now: Time): PinStore {
   return loadPinStoreWithReport(targetPath, policy, now).store;

@@ -13,10 +13,10 @@ import picr
 
 VECTOR_FILE = Path(__file__).resolve().parents[3] / "tests" / "vectors" / "pin_snapshot.json"
 VECTORS = json.loads(VECTOR_FILE.read_text(encoding="utf-8"))
-EXTRA = {"positive": [], "negative": [], "clamps": []}
+EXTRA = {"positive": [], "negative": [], "futures": []}
 if generated := os.environ.get("PICR_SNAPSHOT_CASES"):
     EXTRA = json.loads(Path(generated).read_text(encoding="utf-8"))
-    if not all(EXTRA[key] for key in ("positive", "negative", "clamps")):
+    if not all(EXTRA[key] for key in ("positive", "negative", "futures")):
         raise ValueError("empty generated snapshot group")
 
 
@@ -71,7 +71,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
                     picr.save_pin_store(path, original)
                     self.assertEqual(path.read_bytes(), bytes.fromhex(case["hex"]))
                     report = picr.load_pin_store_with_report(path, policy, now)
-                    self.assertEqual(report.clamped_records, 0)
+                    self.assertEqual(report.future_records, 0)
                     actual = exported(report.store)
                     expected = [
                         (record["peer"], expected_pin(record))
@@ -103,19 +103,24 @@ class PinSnapshotVectorTests(unittest.TestCase):
                             picr.load_pin_store(path, policy, 200)
                         self.assertEqual(caught.exception.reason, case["error"])
 
-    def test_clamp_vector(self) -> None:
+    def test_future_vector(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            for case in [VECTORS["clamp"], *EXTRA["clamps"]]:
+            for case in [VECTORS["future"], *EXTRA["futures"]]:
                 with self.subTest(case=case["name"]):
-                    report, _ = self.load_vector(
+                    report, path = self.load_vector(
                         directory, case, vector_u64(case["now"]), case["capacity"]
                     )
-                    self.assertEqual(report.clamped_records, case["clamped_records"])
+                    self.assertEqual(report.future_records, case["future_records"])
                     expected = [
                         (record["peer"], expected_pin(record))
                         for record in case["records"]
                     ]
                     self.assertEqual(exported(report.store), expected)
+
+                    # A host that loads and saves while its clock is behind
+                    # changes nothing.
+                    picr.save_pin_store(path, report.store)
+                    self.assertEqual(path.read_bytes(), bytes.fromhex(case["hex"]))
 
     def test_every_vector_case_is_consumed_by_this_file(self) -> None:
         # The explicit length assertions above pin fixture coverage. This
@@ -170,7 +175,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual(VECTORS["clamp"]["name"], "future-timestamps-clamped")
+        self.assertEqual(VECTORS["future"]["name"], "future-timestamps-kept")
 
 
 if __name__ == "__main__":

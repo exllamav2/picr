@@ -772,11 +772,19 @@ refreshing the time or suite.
 
 `iter` exposes all records and `restore` loads them back, for hosts
 that want protection to survive a restart. `restore` rejects a record
-the store could never have produced: a level above 5, a record with
-level 0 and no binding, or a `last_refreshed` in the future relative
-to the supplied time. It also rejects a record for a new peer when the
+the store could never have produced: a level above 5, or a record with
+level 0 and no binding. It also rejects a record for a new peer when the
 store is already at capacity. Replacing an existing peer's record does
 not increase occupancy and is not rejected for capacity.
+
+`restore` keeps `last_refreshed` as stored, also when it is ahead of
+the host's clock. A host can start before its clock is right: a board
+without a battery clock starts in 1970 until its time service answers.
+If the record were rejected, or its time moved back to such a clock,
+the peer would lose its protection, at once or when the clock is
+corrected. Keeping the stored time errs on the strict side. The pin
+lasts until the clock has passed that time by `max_age`, and `reset`
+removes it earlier.
 
 *Implementation note.* A successful individual restore replaces the
 whole record silently. A rejected restore leaves the store unchanged.
@@ -786,10 +794,9 @@ process the audit event returned by a successful `reset`.
 
 The optional [PICRPINS v1 snapshot
 format](../tests/vectors/README.md#pin_snapshotjson) stores records
-with string keys. File readers clamp future timestamps to the supplied
-time and count the changes before restoring a new store. Direct
-`restore` still rejects future timestamps. Hosts supply policy and
-static pins separately.
+with string keys. File readers keep every timestamp as stored too. They
+count the records that are ahead of the clock, so that the host can warn
+its operator. Hosts supply policy and static pins separately.
 
 `restore` never purges stale records. For a new peer, its capacity
 check counts every record already present, including stale records
@@ -817,7 +824,10 @@ pins (see §9).
   restarts. The store treats backwards time as no time passing. A
   clock that jumps forward expires pins early, and a far future
   timestamp makes a pin last until the clock catches up; the store
-  cannot detect either.
+  cannot detect either. Where possible, start after the time service
+  has set the clock. Restored pins survive a start with a clock that is
+  behind (§7.5), but a pin that is first learned at such a time carries
+  it and can expire as soon as the clock is corrected.
 - Persist pins through `iter` and `restore` if protection should
   survive a restart. In py-libp2p the peerstore is in memory and
   capped at 1000 peers, so this is not free.
@@ -968,8 +978,12 @@ Known weaknesses:
 - **Clock jumps forward.** The store cannot tell a jump from real
   time passing; it expires pins early.
 - **Far future timestamps.** A session or restored pin stamped far in
-  the future makes the pin last until the clock catches up. `restore`
-  only rejects a `last_refreshed` ahead of the current time.
+  the future makes the pin last until the clock has passed that time by
+  `max_age`. The store accepts both. File readers report how many
+  records are ahead of the clock, and `reset` removes such a pin.
+- **A clock that is behind.** Stored pins keep their time and stay in
+  force, but a pin that is first learned then can expire as soon as the
+  clock is corrected (§7.6). The peer is then a first contact again.
 - **PICR version rollback is unsolved.** A `Session` carries no PICR
   or binding profile version, so a future v3 peer forced back to v2
   produces sessions that look identical to honest v2 sessions. D4

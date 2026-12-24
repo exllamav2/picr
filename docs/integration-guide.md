@@ -388,6 +388,9 @@ Common mistakes, each a real failure mode:
   no time passing, so pins stop refreshing. A forward jump expires
   pins early, and a far future timestamp makes a pin last until the
   clock catches up; the store cannot detect either (spec §7.6, §9).
+  A start with a clock that is behind does not weaken restored pins,
+  because they keep their stored time. A pin that is first learned then
+  can expire as soon as the clock is corrected.
 
 ### Reported suite, absent suite, or unobservable
 
@@ -516,10 +519,10 @@ Two port details to keep in mind:
 - Persistence: `pins.iter()` yields every `(&peer, &Pin)` record and
   `pins.restore(peer, pin, now)` loads them back. `restore` rejects
   records the store could never produce (level above 5, level 0 with
-  no binding, `last_refreshed` in the future, over capacity) and
-  otherwise trusts the storage: anyone who can write it can lower
-  pins (spec §7.5, §9). Without persistence, protection ends at
-  restart.
+  no binding) and new peers over the capacity. It keeps a
+  `last_refreshed` that is ahead of the clock as stored. Otherwise it
+  trusts the storage: anyone who can write it can lower pins (spec
+  §7.5, §9). Without persistence, protection ends at restart.
 - A single key per peer lets a pin learned over TLS cover a later
   observable, unbound Noise session. It can also block a legitimate
   change of transport. A separate key per `(peer, transport)` avoids that

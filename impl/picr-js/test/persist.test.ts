@@ -659,7 +659,7 @@ test("overriding export cannot publish duplicate snapshot keys", (t) => {
   assert.deepEqual(loadPinStore(target, defaultPinPolicy(), 1n).pin("peer", 1n), pin);
 });
 
-test("reload enforces clamped pin under current policy", (t) => {
+test("reload enforces future pin under current policy", (t) => {
   const target = path.join(tempDir(t), "pins");
   const original = seedStore(100n, 90n);
   original.setStaticPin("peer-a", 5);
@@ -669,19 +669,47 @@ test("reload enforces clamped pin under current policy", (t) => {
   assert.equal(original.requiredPqLevel("peer-a", 100n), 3);
 
   const policy = { ...snapshotPolicy(10), maxAge: 10n };
-  const { store, clampedRecords } = loadPinStoreWithReport(target, policy, 50n);
-  assert.equal(clampedRecords, 2);
-  assert.equal(store.requiredPqLevel("peer-a", 59n), 3);
-  assert.equal(store.bindingExpected("peer-a", 59n), true);
-  const before = store.pin("peer-a", 59n);
-  assert.equal(before?.lastRefreshed, 50n);
-  const out = store.observe("peer-a", {
-    time: 59n, suite: GROUP.X25519, identityAuthenticated: true, bindingVerified: false,
-  }, standardRegistry());
-  assert.equal(out.verdict, Verdict.Refuse);
-  assert.deepEqual(store.pin("peer-a", 59n), before);
-  assert.equal(store.requiredPqLevel("peer-a", 60n), 0);
-  assert.equal(store.bindingExpected("peer-a", 60n), false);
+  const { store, futureRecords } = loadPinStoreWithReport(target, policy, 50n);
+  assert.equal(futureRecords, 2);
+  const before = store.pin("peer-a", 50n);
+  assert.equal(before?.lastRefreshed, 100n);
+  // The policy's maxAge of 10 counts from the stored time, not from 50.
+  for (const time of [50n, 109n]) {
+    assert.equal(store.requiredPqLevel("peer-a", time), 3);
+    assert.equal(store.bindingExpected("peer-a", time), true);
+    const out = store.observe("peer-a", {
+      time, suite: GROUP.X25519, identityAuthenticated: true, bindingVerified: false,
+    }, standardRegistry());
+    assert.equal(out.verdict, Verdict.Refuse);
+    assert.deepEqual(store.pin("peer-a", time), before);
+  }
+  assert.equal(store.requiredPqLevel("peer-a", 110n), 0);
+  assert.equal(store.bindingExpected("peer-a", 110n), false);
+});
+
+// A board without a battery clock can start in 1970 and get the right time
+// later. Its pins must work before and after, and a save in between must not
+// damage them.
+test("pins survive a start in 1970", (t) => {
+  const right = 1_798_100_000n;
+  const target = path.join(tempDir(t), "pins");
+  const policy = snapshotPolicy(10);
+  const verdict = (store: PinStore, suite: number, time: bigint) => store.observe("peer-a", {
+    time, suite, identityAuthenticated: true, bindingVerified: false,
+  }, standardRegistry()).verdict;
+
+  const first = new PinStore(policy);
+  assert.equal(verdict(first, GROUP.X25519_MLKEM768, right), Verdict.Accept);
+  savePinStore(target, first);
+
+  const second = loadPinStore(target, policy, 60n);
+  assert.equal(verdict(second, GROUP.X25519, 60n), Verdict.Refuse, "in 1970");
+  assert.equal(verdict(second, GROUP.X25519_MLKEM768, 61n), Verdict.Accept);
+  savePinStore(target, second);
+  assert.equal(verdict(second, GROUP.X25519, right + 300n), Verdict.Refuse, "after the time was set");
+
+  const third = loadPinStore(target, policy, right + 400n);
+  assert.equal(verdict(third, GROUP.X25519, right + 400n), Verdict.Refuse, "after one more restart");
 });
 
 test("a bare file name stages in the working directory", (t) => {

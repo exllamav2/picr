@@ -551,6 +551,17 @@ export class PinStore {
     return new Map(this.export());
   }
 
+  /**
+   * Load a persisted record. Returns false for a record `observe` could never
+   * have produced (level above the maximum, neither level nor binding) and
+   * for one that would exceed capacity. Otherwise restoring trusts the
+   * storage it reads from: anyone who can write it can lower pins.
+   *
+   * `lastRefreshed` is kept as stored, also when it is ahead of the host's
+   * clock. A host can start before its clock is right, and it must not lose
+   * its pins then. Such a pin lasts until the clock has passed that time by
+   * `maxAge`. `reset` removes it earlier.
+   */
   restore(peer: string, pin: Pin, now: Time): boolean {
     requirePeer(peer);
     requireObject("pin", pin);
@@ -558,8 +569,7 @@ export class PinStore {
     validatePinRecord(stored);
     requireU64("now", now);
     const impossible = stored.level > MAX_PQ_LEVEL ||
-      (stored.level === 0 && !stored.binding) ||
-      stored.lastRefreshed > now;
+      (stored.level === 0 && !stored.binding);
     if (impossible) {
       return false;
     }

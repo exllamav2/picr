@@ -1144,16 +1144,6 @@ fn pin_restore_rejects_inconsistent_records() {
         0,
     ));
     assert!(!store.restore(
-        "future",
-        Pin {
-            level: 3,
-            binding: false,
-            last_refreshed: 11,
-            last_suite: None,
-        },
-        10,
-    ));
-    assert!(!store.restore(
         "high-level",
         Pin {
             level: MAX_PQ_LEVEL + 1,

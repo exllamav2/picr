@@ -45,8 +45,8 @@ before parsing, requires strictly sorted keys of at most 1024 bytes, and
 validates the complete file before constructing a fresh store. A missing
 path matches `errors.Is(err, fs.ErrNotExist)`; corrupt, truncated,
 malformed, wrong-version, over-capacity, or impossible records are rejected
-with typed snapshot errors. Future `LastRefreshed` timestamps are clamped
-to `now`; the report form returns the clamped record count.
+with typed snapshot errors. A `LastRefreshed` ahead of `now` is kept as
+stored; the report form counts such records.
 
 Use this fragment inside a function returning `error`, importing `errors`,
 `io/fs` and `github.com/exllamav2/picr/impl/picr-go` as `picr`.

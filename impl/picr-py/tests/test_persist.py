@@ -132,7 +132,7 @@ def exported(store: picr.PinStore[str]) -> list[tuple[str, picr.Pin]]:
 
 
 class PinSnapshotTests(unittest.TestCase):
-    def test_reload_enforces_clamped_pin_under_current_policy(self) -> None:
+    def test_reload_enforces_future_pin_under_current_policy(self) -> None:
         path = Path(self.tempdir()) / "pins"
         original = seed_store(100, 90)
         original.set_static_pin("peer-a", 5)
@@ -141,18 +141,55 @@ class PinSnapshotTests(unittest.TestCase):
 
         policy = picr.PinPolicy(max_age=10, capacity=10)
         report = picr.load_pin_store_with_report(path, policy, 50)
-        self.assertEqual(report.clamped_records, 2)
+        self.assertEqual(report.future_records, 2)
         store = report.store
-        self.assertEqual(store.required_pq_level("peer-a", 59), 3)
-        self.assertTrue(store.binding_expected("peer-a", 59))
-        before = store.pin("peer-a", 59)
-        self.assertEqual(before.last_refreshed, 50)
-        session = picr.Session(59, True, picr.group.X25519, False)
-        out = store.observe("peer-a", session, picr.SuiteRegistry.standard())
-        self.assertEqual(out.verdict, picr.Verdict.Refuse)
-        self.assertEqual(store.pin("peer-a", 59), before)
-        self.assertEqual(store.required_pq_level("peer-a", 60), 0)
-        self.assertFalse(store.binding_expected("peer-a", 60))
+        before = store.pin("peer-a", 50)
+        self.assertEqual(before.last_refreshed, 100)
+        # The policy's max_age of 10 counts from the stored time, not from 50.
+        for now in (50, 109):
+            with self.subTest(now=now):
+                self.assertEqual(store.required_pq_level("peer-a", now), 3)
+                self.assertTrue(store.binding_expected("peer-a", now))
+                session = picr.Session(now, True, picr.group.X25519, False)
+                out = store.observe("peer-a", session, picr.SuiteRegistry.standard())
+                self.assertEqual(out.verdict, picr.Verdict.Refuse)
+                self.assertEqual(store.pin("peer-a", now), before)
+        self.assertEqual(store.required_pq_level("peer-a", 110), 0)
+        self.assertFalse(store.binding_expected("peer-a", 110))
+
+    def test_pins_survive_a_start_in_1970(self) -> None:
+        """A board without a battery clock can start in 1970 and get the
+        right time later. Its pins must work before and after, and a save in
+        between must not damage them."""
+        right = 1_798_100_000
+        path = Path(self.tempdir()) / "pins"
+        policy = picr.PinPolicy(capacity=10)
+        registry = picr.SuiteRegistry.standard()
+
+        def verdict(store: picr.PinStore[str], suite: int, now: int) -> picr.Verdict:
+            session = picr.Session(now, True, suite, False)
+            return store.observe("peer-a", session, registry).verdict
+
+        store: picr.PinStore[str] = picr.PinStore(policy)
+        self.assertEqual(
+            verdict(store, picr.group.X25519_MLKEM768, right), picr.Verdict.Accept
+        )
+        picr.save_pin_store(path, store)
+
+        store = picr.load_pin_store(path, policy, 60)
+        self.assertEqual(verdict(store, picr.group.X25519, 60), picr.Verdict.Refuse)
+        self.assertEqual(
+            verdict(store, picr.group.X25519_MLKEM768, 61), picr.Verdict.Accept
+        )
+        picr.save_pin_store(path, store)
+        self.assertEqual(
+            verdict(store, picr.group.X25519, right + 300), picr.Verdict.Refuse
+        )
+
+        store = picr.load_pin_store(path, policy, right + 400)
+        self.assertEqual(
+            verdict(store, picr.group.X25519, right + 400), picr.Verdict.Refuse
+        )
 
     def test_peer_keys_use_str_contents(self) -> None:
         class Peer(str):

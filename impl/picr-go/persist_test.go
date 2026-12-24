@@ -616,7 +616,7 @@ func TestFailedStatStopsBeforeOpen(t *testing.T) {
 	}
 }
 
-func TestReloadEnforcesClampedPinUnderCurrentPolicy(t *testing.T) {
+func TestReloadEnforcesFuturePinUnderCurrentPolicy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pins")
 	original := seedSnapshotStore(t, 100, 90)
 	if err := original.SetStaticPin("peer-a", 5); err != nil {
@@ -634,20 +634,75 @@ func TestReloadEnforcesClampedPinUnderCurrentPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := report.Store
-	if report.ClampedRecords != 2 || store.RequiredPQLevel("peer-a", 59) != 3 || !store.BindingExpected("peer-a", 59) {
-		t.Fatalf("expected only the clamped learned pin after reload: %+v", report)
+	if report.FutureRecords != 2 {
+		t.Fatalf("future records = %d, want 2", report.FutureRecords)
 	}
 	before := store.Pins()
-	if before["peer-a"].LastRefreshed != 50 {
-		t.Fatalf("expected clamped timestamp: %+v", before)
+	if before["peer-a"].LastRefreshed != 100 {
+		t.Fatalf("the stored timestamp changed: %+v", before)
 	}
-	session := regressionSession(59, suitePointer(GroupX25519), true, false)
-	if out := store.Observe("peer-a", session, StandardRegistry()); out.Verdict != VerdictRefuse {
-		t.Fatalf("accepted downgrade after reload: %+v", out)
+	// The policy's MaxAge of 10 counts from the stored time, not from 50.
+	for _, now := range []Time{50, 109} {
+		if store.RequiredPQLevel("peer-a", now) != 3 || !store.BindingExpected("peer-a", now) {
+			t.Fatalf("expected only the learned pin at %d after reload", now)
+		}
+		session := regressionSession(now, suitePointer(GroupX25519), true, false)
+		if out := store.Observe("peer-a", session, StandardRegistry()); out.Verdict != VerdictRefuse {
+			t.Fatalf("accepted downgrade at %d after reload: %+v", now, out)
+		}
+		requireSameSnapshotPins(t, store.Pins(), before)
 	}
-	requireSameSnapshotPins(t, store.Pins(), before)
-	if store.RequiredPQLevel("peer-a", 60) != 0 || store.BindingExpected("peer-a", 60) {
+	if store.RequiredPQLevel("peer-a", 110) != 0 || store.BindingExpected("peer-a", 110) {
 		t.Fatal("pin should expire at the current policy boundary")
+	}
+}
+
+// A board without a battery clock can start in 1970 and get the right time
+// later. Its pins must work before and after, and a save in between must not
+// damage them.
+func TestPinsSurviveAStartIn1970(t *testing.T) {
+	const right = Time(1_798_100_000)
+	path := filepath.Join(t.TempDir(), "pins")
+	policy := snapshotTestPolicy(10)
+	verdict := func(store *PinStore[string], suite SuiteID, now Time) Verdict {
+		return store.Observe("peer-a", regressionSession(now, suitePointer(suite), true, false), StandardRegistry()).Verdict
+	}
+	load := func(now Time) *PinStore[string] {
+		store, err := LoadPinStore(path, policy, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	save := func(store *PinStore[string]) {
+		if err := SavePinStore(path, store); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := NewPinStore[string](policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := verdict(store, GroupX25519MLKEM768, right); got != VerdictAccept {
+		t.Fatalf("hybrid session: %v", got)
+	}
+	save(store)
+
+	store = load(60)
+	if got := verdict(store, GroupX25519, 60); got != VerdictRefuse {
+		t.Fatalf("classical session in 1970: %v", got)
+	}
+	if got := verdict(store, GroupX25519MLKEM768, 61); got != VerdictAccept {
+		t.Fatalf("hybrid session in 1970: %v", got)
+	}
+	save(store)
+	if got := verdict(store, GroupX25519, right+300); got != VerdictRefuse {
+		t.Fatalf("classical session after the time was set: %v", got)
+	}
+
+	if got := verdict(load(right+400), GroupX25519, right+400); got != VerdictRefuse {
+		t.Fatalf("classical session after one more restart: %v", got)
 	}
 }
 

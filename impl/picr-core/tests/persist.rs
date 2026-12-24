@@ -561,7 +561,7 @@ fn serialized_observe_and_save_share_one_capacity_slot() {
 }
 
 #[test]
-fn reload_enforces_clamped_pin_under_current_policy() {
+fn reload_enforces_future_pin_under_current_policy() {
     use picr_core::{AuthenticatedPeer, Session, SuiteRegistry, Verdict};
     let dir = TestDir::new();
     let path = dir.path().join("pins");
@@ -576,17 +576,63 @@ fn reload_enforces_clamped_pin_under_current_policy() {
         ..policy(10)
     };
     let report = PinStore::load_from_file_with_report(path, config, 50).unwrap();
-    assert_eq!(report.clamped_records, 2);
+    assert_eq!(report.future_records, 2);
     let mut store = report.store;
-    assert_eq!(store.required_pq_level(&name, 59), 3);
-    assert!(store.binding_expected(&name, 59));
-    let before = store.pin(&name, 59).unwrap();
-    assert_eq!(before.last_refreshed, 50);
+    let before = store.pin(&name, 50).unwrap();
+    assert_eq!(before.last_refreshed, 100);
     let peer = AuthenticatedPeer::authenticate_with(&name, |_| true).unwrap();
-    let session = Session::unbound(59, Some(group::X25519));
-    let out = store.observe(&peer, &session, &SuiteRegistry::standard());
-    assert_eq!(out.verdict, Verdict::Refuse);
-    assert_eq!(store.pin(&name, 59), Some(before));
-    assert_eq!(store.required_pq_level(&name, 60), 0);
-    assert!(!store.binding_expected(&name, 60));
+    // The policy's max_age of 10 counts from the stored time, not from 50.
+    for time in [50, 109] {
+        assert_eq!(store.required_pq_level(&name, time), 3);
+        assert!(store.binding_expected(&name, time));
+        let session = Session::unbound(time, Some(group::X25519));
+        let out = store.observe(&peer, &session, &SuiteRegistry::standard());
+        assert_eq!(out.verdict, Verdict::Refuse, "at {time}");
+        assert_eq!(store.pin(&name, time), Some(before));
+    }
+    assert_eq!(store.required_pq_level(&name, 110), 0);
+    assert!(!store.binding_expected(&name, 110));
+}
+
+/// A board without a battery clock can start in 1970 and get the right time
+/// later. Its pins must work before and after, and a save in between must not
+/// damage them.
+#[test]
+fn pins_survive_a_start_in_1970() {
+    use picr_core::{AuthenticatedPeer, Session, SuiteRegistry, Verdict};
+    const RIGHT: u64 = 1_798_100_000;
+    let dir = TestDir::new();
+    let path = dir.path().join("pins");
+    let name = "peer-a".to_owned();
+    let peer = AuthenticatedPeer::authenticate_with(&name, |_| true).unwrap();
+    let registry = SuiteRegistry::standard();
+    let classical = |store: &mut PinStore<String>, time| {
+        let session = Session::unbound(time, Some(group::X25519));
+        store.observe(&peer, &session, &registry).verdict
+    };
+    let hybrid = |store: &mut PinStore<String>, time| {
+        let session = Session::unbound(time, Some(group::X25519_MLKEM768));
+        store.observe(&peer, &session, &registry).verdict
+    };
+
+    let mut store = PinStore::new(policy(10)).unwrap();
+    assert_eq!(hybrid(&mut store, RIGHT), Verdict::Accept);
+    store.save_to_file(&path).unwrap();
+
+    let mut store = PinStore::load_from_file(&path, policy(10), 60).unwrap();
+    assert_eq!(classical(&mut store, 60), Verdict::Refuse, "in 1970");
+    assert_eq!(hybrid(&mut store, 61), Verdict::Accept);
+    store.save_to_file(&path).unwrap();
+    assert_eq!(
+        classical(&mut store, RIGHT + 300),
+        Verdict::Refuse,
+        "after the time was set"
+    );
+
+    let mut store = PinStore::load_from_file(&path, policy(10), RIGHT + 400).unwrap();
+    assert_eq!(
+        classical(&mut store, RIGHT + 400),
+        Verdict::Refuse,
+        "after one more restart"
+    );
 }

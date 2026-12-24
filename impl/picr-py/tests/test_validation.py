@@ -576,13 +576,6 @@ class RestoreValidationTests(unittest.TestCase):
                 0,
             )
         )
-        self.assertFalse(
-            store.restore(
-                "future",
-                picr.Pin(level=3, binding=True, last_refreshed=2),
-                1,
-            )
-        )
 
     def test_valid_domain_boundaries_restore(self) -> None:
         store = picr.PinStore(picr.PinPolicy())
@@ -591,8 +584,10 @@ class RestoreValidationTests(unittest.TestCase):
             binding=False,
             last_refreshed=U64_MAX,
         )
-        self.assertTrue(store.restore("peer", pin, U64_MAX))
-        self.assertEqual(store.pin("peer", U64_MAX), pin)
+        for now in (0, U64_MAX):
+            with self.subTest(now=now):
+                self.assertTrue(store.restore("peer", pin, now))
+                self.assertEqual(store.pin("peer", now), pin)
 
 
 class StoreTimeValidationTests(unittest.TestCase):

@@ -62,8 +62,8 @@ before parsing, requires strictly sorted keys of at most 1024 bytes, and
 validates the complete file before constructing a fresh store. A missing
 path returns `PinStoreLoadError::NotFound`, while corrupt, truncated,
 malformed, wrong-version, over-capacity, or impossible records are
-rejected. Future `last_refreshed` timestamps are clamped to `now`; the
-report form returns the clamped record count.
+rejected. A `last_refreshed` ahead of `now` is kept as stored; the report
+form counts such records.
 
 Inside a function returning `Result<(), Box<dyn std::error::Error>>`:
 

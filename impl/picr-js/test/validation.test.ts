@@ -242,7 +242,7 @@ test("session and restore inputs are strictly validated", () => {
   assert.equal(store.restore("restored", validPin, 0n), true);
   assert.equal(store.restore("bad-semantic", { level: 6, binding: true, lastRefreshed: 0n }, 0n), false);
   assert.equal(store.restore("bad-empty", { level: 0, binding: false, lastRefreshed: 0n }, 0n), false);
-  assert.equal(store.restore("bad-future", { level: 1, binding: true, lastRefreshed: 1n }, 0n), false);
+  assert.equal(store.restore("future", { level: 1, binding: true, lastRefreshed: 1n }, 0n), true);
   assert.throws(() => store.restore("bad-type", { ...validPin, level: true as unknown as number }, 0n), TypeError);
   assert.throws(() => store.restore("bad-range", { ...validPin, level: 0x100 }, 0n), RangeError);
   assert.throws(() => store.restore("bad-binding", { ...validPin, binding: 1 as unknown as boolean }, 0n), TypeError);
