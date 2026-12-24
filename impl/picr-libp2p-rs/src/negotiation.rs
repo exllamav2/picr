@@ -37,6 +37,7 @@ pub struct NegotiationError {
     pub peer: PeerId,
     /// The protocol that secured the connection.
     pub ran: String,
+    /// Why the check refused the connection.
     pub kind: NegotiationErrorKind,
 }
 

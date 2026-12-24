@@ -99,8 +99,8 @@ store could have (`level_above_maximum`, `no_evidence`).
   guard then still works in memory. Both do nothing without a pin file.
 - A JavaScript or Python program that ends without close first saves a new pin
   or a reset that is due. That holds up its end for a second, or for up to a
-  minute after a slow save. With close it ends at once. A Go program never
-  waits.
+  minute after a slow save. With close it ends at once. A Go or Rust program
+  does not wait, so it loses such a change.
 
 ### Locks
 
@@ -226,6 +226,9 @@ files.
 | 5 | Two guards on one file, both learn, both save | The second save fails with `PinSnapshotChangedError`, and the first guard's pin is in the file |
 | 6 | Learn, restart with the clock in 1970, learn from another peer, save, correct the clock, restart | The weaker session is refused at every step |
 | 7 | Observe, reset and flush from several threads at once, then close | The file has exactly the pins in memory. In Go the race detector runs |
+
+[`tools/interop`](../../tools/interop/README.md#pin-files) also starts every
+guard with the file of every other guard.
 
 `tools/small_disk.sh` runs a command with `PICR_SMALL_DIR` set to a 64 KiB
 file system. Test 3 is skipped without it. The test must never fill a normal

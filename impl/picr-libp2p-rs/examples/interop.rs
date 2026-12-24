@@ -17,10 +17,10 @@ use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
 use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
-use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, Pin, PinPolicy};
+use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
 use picr_libp2p::{
     CheckedSecurity, NegotiationError, PicrError, PicrHandle, SecurityPair, StreamEvidence,
-    noise_config, tls_config,
+    create_pin_file, noise_config, tls_config,
 };
 
 type InteropSwarm = Swarm<dummy::Behaviour>;
@@ -234,8 +234,7 @@ async fn run() -> Result<(), RunFailure> {
         on_weakened,
         ..PinPolicy::default()
     };
-    let handle = PicrHandle::new(policy).map_err(|error| format!("new guard: {error}"))?;
-    restore_pins(args.pins_file.as_deref(), &handle)?;
+    let handle = new_handle(args.pins_file.as_deref(), policy)?;
     if args.static_pin_level != 0 {
         let dial = args
             .dial
@@ -307,7 +306,11 @@ async fn run() -> Result<(), RunFailure> {
         }
         outcome
     };
-    print_outcome(&handle, &args, &local_peer, &outcome)?;
+    print_outcome(&handle, &args, &local_peer, &outcome);
+    drop(swarm);
+    handle
+        .close()
+        .map_err(|error| format!("close guard: {error}"))?;
     if outcome.refused {
         return Err(RunFailure::Refused);
     }
@@ -490,91 +493,16 @@ fn write_file_atomic(path: &str, bytes: &[u8]) -> io::Result<()> {
     ))
 }
 
-fn restore_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
-    let Some(path) = path else {
-        return Ok(());
+/// The guard, with the pin file if there is one. A missing file is created, so
+/// that a check needs no extra step for the first start.
+fn new_handle(pins_file: Option<&str>, policy: PinPolicy) -> Result<PicrHandle, String> {
+    let Some(path) = pins_file else {
+        return PicrHandle::new(policy).map_err(|error| format!("new guard: {error}"));
     };
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("read pins {path}: {error}")),
-    };
-    let mut saw_header = false;
-    for (index, line) in text.lines().enumerate() {
-        let line_number = index + 1;
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !saw_header {
-            if line != "picr-pins-v1" {
-                return Err(format!("pins {path} has unsupported header {line:?}"));
-            }
-            saw_header = true;
-            continue;
-        }
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() != 4 {
-            return Err(format!(
-                "pins {path} line {line_number} has {} fields, want 4",
-                fields.len()
-            ));
-        }
-        let peer: PeerId = fields[0]
-            .parse()
-            .map_err(|_| format!("pins {path} line {line_number} has a bad peer id"))?;
-        let level: u8 = fields[1]
-            .parse()
-            .map_err(|_| format!("pins {path} line {line_number} has a bad level"))?;
-        let binding = match fields[2] {
-            "0" => false,
-            "1" => true,
-            _ => {
-                return Err(format!(
-                    "pins {path} line {line_number} binding must be 0 or 1"
-                ));
-            }
-        };
-        let last_refreshed: u64 = fields[3]
-            .parse()
-            .map_err(|_| format!("pins {path} line {line_number} has a bad time"))?;
-        let pin = Pin {
-            level,
-            binding,
-            last_refreshed,
-            last_suite: None,
-        };
-        if !handle.restore_pin(peer, pin) {
-            return Err(format!(
-                "pins {path} line {line_number} was refused by the pin store"
-            ));
-        }
+    if !FsPath::new(path).exists() {
+        create_pin_file(path).map_err(|error| format!("create pin file: {error}"))?;
     }
-    if !saw_header {
-        return Err(format!("pins {path} has no picr-pins-v1 header"));
-    }
-    Ok(())
-}
-
-fn export_pins(path: Option<&str>, handle: &PicrHandle) -> Result<(), String> {
-    let Some(path) = path else {
-        return Ok(());
-    };
-    let mut rows = Vec::new();
-    for (peer, pin) in handle.export_pins() {
-        let binding = if pin.binding { 1 } else { 0 };
-        rows.push(format!(
-            "{peer} {} {binding} {}",
-            pin.level, pin.last_refreshed
-        ));
-    }
-    rows.sort();
-    let mut text = "picr-pins-v1\n".to_owned();
-    for row in rows {
-        text.push_str(&row);
-        text.push('\n');
-    }
-    write_file_atomic(path, text.as_bytes()).map_err(|error| format!("write pins {path}: {error}"))
+    PicrHandle::open(path, policy).map_err(|error| format!("open guard: {error}"))
 }
 
 fn build_swarm(
@@ -962,12 +890,7 @@ where
     }
 }
 
-fn print_outcome(
-    handle: &PicrHandle,
-    args: &Args,
-    local_peer: &PeerId,
-    outcome: &SessionOutcome,
-) -> Result<(), String> {
+fn print_outcome(handle: &PicrHandle, args: &Args, local_peer: &PeerId, outcome: &SessionOutcome) {
     let events = handle.drain_events();
     let mut observed_suite = None;
     for event in &events {
@@ -1018,7 +941,6 @@ fn print_outcome(
         negotiation,
         error
     ));
-    export_pins(args.pins_file.as_deref(), handle)
 }
 
 fn audit_json(event: &AuditEvent<PeerId>) -> String {
@@ -1154,25 +1076,6 @@ mod tests {
         ));
         fs::create_dir_all(&path).expect("create test directory");
         path
-    }
-
-    #[test]
-    fn restore_pins_requires_header() {
-        let handle = PicrHandle::new(PinPolicy::default()).expect("new handle");
-        let peer = PeerId::random();
-        for (index, body) in ["".to_owned(), "\n".to_owned(), format!("\n{peer} 3 0 1\n")]
-            .into_iter()
-            .enumerate()
-        {
-            let directory = test_dir(&format!("header{index}"));
-            let path = directory.join("pins");
-            fs::write(&path, body).expect("write pins fixture");
-            let path = path.to_string_lossy().into_owned();
-            assert!(
-                restore_pins(Some(&path), &handle).is_err(),
-                "accepted a pins file without a header: {path}"
-            );
-        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

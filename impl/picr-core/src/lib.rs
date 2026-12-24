@@ -45,6 +45,7 @@
 //! )));
 //! ```
 
+#![warn(missing_docs)]
 // An error type that another release may extend is #[non_exhaustive].
 #![warn(clippy::exhaustive_enums)]
 

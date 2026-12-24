@@ -7,8 +7,9 @@ learned-floor guards:
 - `impl/picr-libp2p-rs`, using rust-libp2p 0.57.1
 - `impl/picr-libp2p-js`, using js-libp2p 3.5.6 on Node 26
 
-A second script covers the experimental [negotiation check](#negotiation-check).
-There, `impl/picr-libp2p-py`, using py-libp2p 0.8.3, takes part as well.
+Two more scripts cover the [pin files](#pin-files) and the experimental
+[negotiation check](#negotiation-check). There, `impl/picr-libp2p-py`, using
+py-libp2p 0.8.3, takes part as well.
 
 The harness uses real libp2p TCP connections, real Noise or TLS handshakes,
 and real yamux setup. It does not simulate the negotiated security suite.
@@ -30,16 +31,16 @@ pair:
 5. Rust TLS listener, JavaScript TLS dialer.
 6. JavaScript TLS listener, Rust TLS dialer.
 
-Each TLS dialer exports its learned pin. Checks 7 through 12 then restart
-the same listener identity with Noise only and start the same dialer
-identity with its exported pin restored:
+Each TLS dialer has a [pin file](../../docs/design/pin-files.md). Checks 7
+through 12 then restart the same listener identity with Noise only and start
+the same dialer identity with its pin file:
 
-7. Go Noise listener, Rust dialer restores its pin.
-8. Rust Noise listener, Go dialer restores its pin.
-9. Go Noise listener, JavaScript dialer restores its pin.
-10. JavaScript Noise listener, Go dialer restores its pin.
-11. Rust Noise listener, JavaScript dialer restores its pin.
-12. JavaScript Noise listener, Rust dialer restores its pin.
+7. Go Noise listener, Rust dialer.
+8. Rust Noise listener, Go dialer.
+9. Go Noise listener, JavaScript dialer.
+10. JavaScript Noise listener, Go dialer.
+11. Rust Noise listener, JavaScript dialer.
+12. JavaScript Noise listener, Rust dialer.
 
 In each case the dialer must refuse the classical Noise downgrade. The
 next three checks exercise static-pin refusal without relying on learned
@@ -54,8 +55,8 @@ history:
 
 The last two checks cover enforcement by the listening side:
 
-16. A Go listener accepts a Rust TLS dialer and exports its learned pin.
-17. The Go listener restarts with that pin and refuses the same Rust dialer
+16. A Go listener with a pin file accepts a Rust TLS dialer.
+17. The Go listener restarts with that file and refuses the same Rust dialer
     when it returns with Noise only.
 
 The static-pin scenarios are representative cross-stack enforcement checks;
@@ -164,6 +165,26 @@ harness synchronization only; it carries no protocol evidence. When the
 helpers are run manually without `--registered-file`, they fall back to the
 older brief wait for connection close.
 
+## Pin files
+
+`pin_file_runner.py` checks that a node can move to another language and keep
+its [pin file](../../docs/design/pin-files.md). The guards use their public
+functions for the file, and the script reads it with `impl/picr-py`.
+
+1. Each guard creates a file and learns the same peer over a hybrid key
+   exchange. The file then has exactly this pin, with level 3.
+2. Each guard opens a copy of each file and dials the peer, which now offers
+   only plain Noise. The guard has to refuse because of the learned pin. The
+   file must not change.
+3. The same guard learns another peer. The file then has both pins, and the
+   first one is as it was.
+4. Each guard with an empty file accepts the peer over plain Noise. So it is
+   the pin that makes the difference.
+
+These are 24 lines of output for four languages, or 15 without Python. Python
+learns over QUIC, because before version 3.15 it cannot see the group of a TLS
+connection over TCP. The others learn over TLS.
+
 ## Negotiation check
 
 `negotiation_runner.py` runs the EXPERIMENTAL check of
@@ -269,9 +290,9 @@ the repository root relative to itself. It builds the Go and Rust interop
 programs, installs the locked JavaScript dependencies with
 `npm ci --ignore-scripts`, runs all seventeen scenarios, prints every JSON
 line produced by the programs, and exits nonzero on the first failed
-assertion or process error. Then it runs the negotiation check. That part
-prints one line for each connection, and all output of a connection that
-fails.
+assertion or process error. Then it runs the checks of the pin files and the
+negotiation check. These parts print one line for each check, and all output
+of a check that fails.
 
 Python takes part when `PICR_INTEROP_PYTHON` names a Python interpreter that
 has py-libp2p. Otherwise the script says that Python is left out:
@@ -315,7 +336,7 @@ started by the same scenario. Every helper process has an internal timeout,
 and the Python harness applies its own wait limits. On failure or normal
 completion the harness terminates any child processes it still owns.
 
-## Output and persistence format
+## Output and files
 
 Each program prints JSON Lines on stdout. A `ready` line contains the peer
 id and a loopback multiaddr ending in `/p2p/<peer>`. Each `audit` line is
@@ -333,17 +354,10 @@ session. Exit 1 means helper usage, startup, timeout, or unexpected
 runtime failure.
 
 All helpers use the same Ed25519 libp2p private-key protobuf encoding
-for their per-scenario key files, so a peer identity can be reused across
-implementations. The harness currently gives each implementation role its
-own key file, but the encoding is deliberately not implementation-specific.
+for their key files, so a peer identity can move between implementations. The
+checks of the pin files do that.
 
-Pins are persisted in a simple text format shared by the Go, Rust and
-JavaScript helpers. The first line is `picr-pins-v1`. Each later line is:
-
-```text
-<peer id> <level> <binding 0 or 1> <last refreshed unix time>
-```
-
-This test format omits `last_suite`. It cannot be loaded by the
-[core snapshot helpers](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart),
-which use a binary `PICRPINS` file with a checksum.
+`--pins-file` names the [pin file](../../docs/design/pin-files.md) of the
+helper's guard. The helper creates a missing file, opens the guard with it, and
+closes the guard at the end. A real node must not create a missing file at
+every start.
