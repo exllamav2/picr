@@ -2,34 +2,84 @@
 
 ## Unreleased
 
+This release fixes a gap in the pin store and two in the guards, and keeps the
+pins over a restart. Two peers that both take part can now protect their first
+contact too. The guards judge more transports and say why they refuse a session.
+Many public names have changed, because the four languages now use the same words.
+
 ### Security
 
-- **A verified binding no longer exempts a session from the learned
-  level.** Affected: v0.2.0-alpha, but only hosts that use the Go
-  `BindNoiseConstructor` or an own binding profile; without a binding every
-  session was compared. The four cores skipped the comparison for a bound
-  session because both offers were authenticated. But an offer covers only
-  the suites it lists: with the Go BP-T profile on both sides, a host
-  accepted classical Noise below a live hybrid TLS pin that it refused
-  without BP-T. A bound session below a live pin now gives
-  `SuiteWeakened`, and one below an expired pin gives
-  `PostExpiryBelowPrior`, as an unbound session does. The binding latch and
-  `BindingLost` are unchanged. Two honest peers whose offers list suites in
-  different orders can now refuse each other below a learned pin, so offers
-  should list the strongest suite first. Seven shared vector cases follow
-  the rule; two are renamed: `bound_classical_below_pin_is_weakened` (was
-  `honest_bound_classical_below_pin_is_not_a_finding`) and
-  `post_expiry_bound_below_prior_is_logged` (was
-  `post_expiry_bound_below_prior_has_no_post_findings`).
+- **A verified binding no longer exempts a session from the learned level.** You
+  are affected only if you use v0.2.0-alpha with the Go `BindNoiseConstructor` or
+  with a binding profile of your own. The cores did not compare a bound session
+  with the pin, because both offers were authenticated. But an offer covers only
+  the suites that it lists. With the Go profile on both sides, a host accepted
+  classical Noise below a live hybrid TLS pin, and without the profile it refused
+  the same session. A bound session below a live pin is now `SuiteWeakened`, and
+  one below an expired pin `PostExpiryBelowPrior`, like any other.
+  Two honest peers whose offers list the same suites in different orders can now
+  refuse each other below a pin. Offers should list the strongest suite first.
+- **Python guard: a session that does not prove its peer no longer passes for a
+  peer with a pin.** You are affected if you use the Python guard of
+  v0.2.0-alpha. py-libp2p hands such a connection to the application as the peer
+  that it claims: over `/plaintext/2.0.0`, which ends the default security list
+  of `new_host`, and over TLS with AutoTLS. The guard gave it to the store as
+  unauthenticated, and the store holds such a session against no pin. So somebody
+  who knew only the public key of a peer was accepted as that peer, also with a
+  static pin. Now such a session counts as level 0 for the pins of the peer that
+  it claims: below a static pin it is refused, below a learned pin `on_weakened`
+  decides. It still changes no pin. `install` warns
+  about a security list with a protocol that does not prove the peer.
+- **Go and JavaScript: a security protocol without a guard no longer lets a
+  session past the pins.** You are affected if your host offers a security
+  protocol that the guard does not wrap, such as Noise beside a wrapped TLS, or
+  plaintext. v0.2.0-alpha judged such a session nowhere: the Go gater looked only
+  at QUIC and WebTransport, and JavaScript had no gater. So an attacker who
+  removed TLS from the negotiation got classical Noise accepted for a peer with a
+  hybrid pin, and over plaintext anybody could pass for a peer with a pin, also
+  with a static pin. Now the gater, `NewGater` in Go and the new `guardedGater` in
+  JavaScript, holds such a session against every pin of the peer that it claims,
+  as level 0. A session of plaintext, or of a protocol that the gater cannot
+  name, changes no pin, and its log line says to wrap every protocol. Without the
+  gater, nothing sees such a session. `Security(guard)` in Go and
+  `checkedEncrypters(guard)` in JavaScript wrap every protocol, and a host with
+  another one does not start.
+  - Go knows Noise by its name, so such a session counts as classical Noise. TLS
+    that is not wrapped stays unobservable, because its group does not show. One
+    path is left: a host whose guard wraps no TLS does not hold a dial through a
+    relay against the learned pin, because go-libp2p does not show which
+    protocol ran there.
+  - js-libp2p does not tell the gater which encrypter ran. So TLS that is not
+    wrapped counts as level 0 too, even when it was hybrid. WebRTC through a relay
+    needs wrapped encrypters for a peer with a pin, because its signalling
+    connection runs over the relay.
 
-### Breaking: new names
+### Breaking changes
 
-The four languages now use the same words for the same things. There are no
-aliases for the old names. In Python, every exception ends with `Error`, and no
-finding or event does.
+**New names.** There are no aliases for the old ones. In Python, every exception
+ends with `Error`, and no finding or event does. Old code that reads
+`session.unobservable` does not fail: in Python it gets a method, which is always
+true, and in TypeScript `undefined`.
 
 | Package | v0.2.0-alpha | Now |
 |---|---|---|
+| `picr-libp2p` (Rust) | `PicrHandle` | `Guard` |
+| `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `Guard::observe_unobservable()` |
+| `picr-libp2p` (Rust) | `PicrSecurity` | `GuardedSecurity` |
+| `picr-libp2p` (Rust) | `PicrSecurity::handle()` | `GuardedSecurity::guard()` |
+| `picr-libp2p` (Rust) | `PicrError` | `GuardError` |
+| `picr-libp2p` (Rust) | `QuicTransportError` | `GuardError<libp2p_quic::Error>` |
+| `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
+| `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
+| `picr-js` | the field `session.unobservable` | `session.isUnobservable` |
+| `picr` (Python) | the field `session.unobservable` | `session.is_unobservable` |
+| `picr-libp2p-js` | `PicrConnectionEncrypter` | `GuardedEncrypter` |
+| `picr-libp2p-js` | `PicrRefusedError` | `RefusedError` |
+| `picr-js` | `enforce()` | `enforcePolicy()` |
+| `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
+| `picr_libp2p` (Python) | `DowngradeGuard` | `Guard` |
+| `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
+| `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
 | `picr` (Python) | `Truncated` | `OfferTruncatedError` |
 | `picr` (Python) | `TrailingBytes` | `OfferTrailingBytesError` |
 | `picr` (Python) | `UnsupportedVersion` | `OfferUnsupportedVersionError` |
@@ -50,504 +100,204 @@ finding or event does.
 | `picr` (Python) | `StaticPinAboveMax` | `StaticPinAboveMaxError` |
 | `picr` (Python) | `ZeroMaxAge` | `ZeroMaxAgeError` |
 | `picr` (Python) | `ZeroCapacity` | `ZeroCapacityError` |
-| `picr_libp2p` (Python) | `DowngradeGuard` | `Guard` |
-| `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
-| `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
-| `picr-js` | `enforce()` | `enforcePolicy()` |
-| `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
-| `picr-libp2p-js` | `PicrConnectionEncrypter` | `GuardedEncrypter` |
-| `picr-libp2p-js` | `PicrRefusedError` | `RefusedError` |
-| `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
-| `picr-libp2p` (Rust) | `PicrHandle` | `Guard` |
-| `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `Guard::observe_unobservable()` |
-| `picr-libp2p` (Rust) | `PicrSecurity` | `GuardedSecurity` |
-| `picr-libp2p` (Rust) | `PicrSecurity::handle()` | `GuardedSecurity::guard()` |
-| `picr-libp2p` (Rust) | `PicrError` | `GuardError` |
-| `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
 
-Gone without a new name:
+**All cores**
 
-- `PinStore.purge` of `picr-js`. No other core had it. `observe` removes expired
-  pins by itself when it needs the space.
-- The input checks that `picr-js` exported, such as `requireU8`,
-  `saturatingSubU64` and `U64_MAX`. They are for its own files.
-- The alias `QuicTransportError` of `picr-libp2p` (Rust). `quic_transport`
-  returns a `GuardError` like the security upgrades.
+- **A session says what is known about it.** Go, TypeScript and Python now have
+  what Rust had: a session is bound, unbound or unobservable. A bound one needs
+  the `VerifiedBinding` that only a successful verification returns, so a host
+  cannot claim by mistake that a check ran. `observe` is for authenticated peers,
+  and `observe_unauthenticated` for the others. The latter checks no pin, so never
+  treat such a connection as the peer that it claims. [The design
+  note](docs/design/typed-evidence.md) lists the old and the new calls.
+  An authenticated peer without a verified binding, before and now:
 
-### Core implementations
+  | Core | v0.2.0-alpha | Now |
+  |---|---|---|
+  | Go | `store.Observe(peer, picr.Session{Time: now, IdentityAuthenticated: true, Suite: &suite}, registry)` | `store.Observe(peer, picr.SessionUnbound(now, &suite), registry)` |
+  | TypeScript | `store.observe(peer, { time: now, identityAuthenticated: true, suite, bindingVerified: false }, registry)` | `store.observe(peer, Session.unbound(now, suite), registry)` |
+  | Python | `store.observe(peer, Session(time=now, identity_authenticated=True, suite=suite, binding_verified=False), registry)` | `store.observe(peer, Session.unbound(now, suite), registry)` |
 
-- A binding claim for a missing or unknown suite, and a suite or binding on
-  an unobservable session, must now be rejected (draft v0.2 §7 and §7.2
-  rule 8). No core API can make either claim. The shared vectors no longer
-  make one: their steps with such a claim are unbound sessions now, and
-  `unknown_suite_and_null_binding_claim_are_not_evidence` is
-  `unknown_and_unreported_suites_are_not_evidence`. The runners of all four
-  languages reject such a step instead of dropping the claim.
-- Rust `picr-core`, Go `picr-go`, TypeScript `picr-js`, and Python
-  `picr-py` now provide matching atomic file-backed persistence helpers
-  for string-keyed learned-pin stores. The shared PICRPINS v1 binary
-  snapshot is written through a unique same-directory mode-0600 temporary
-  file, flushed and fsynced, and atomically renamed into place. It carries
-  a little-endian IEEE CRC-32 trailer verified before parsing, a 64 MiB
-  file cap, a 1024-byte key cap, and canonical strictly sorted keys.
-  Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
-  and impossible records are rejected without producing a partially
-  restored store. All four implementations consume the shared
-  `tests/vectors/pin_snapshot.json` positive, negative, and future cases,
-  and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
-  across all writer/reader pairs. Static pins remain operator configuration
-  and are not serialized. The TypeScript helpers are exported from
-  `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
-- All four cores can create an empty pin file: `create_pin_file` in Rust and
-  Python, `CreatePinFile` in Go and `createPinFile` in `picr-js/persist`. It
-  never replaces a file, so a host that calls it again cannot lose its pins.
-- Python has `load_pins` and `save_pins` for hosts that have pin records but
-  no store. The stamp that `load_pins` returns lets `save_pins` refuse to
-  overwrite a file that another program has written
-  (`PinSnapshotChangedError`). `PinStore.pins()` copies all records fast
-  enough to do it under a lock.
-- `python -m picr.pin_file` manages the pin file of any guard with the
-  node stopped: `create` writes the empty file once, `show` lists
-  records, `check` validates the file as a guard's open would (including
-  the peer-ID key rule and records dated ahead of the clock), and
-  `reset` removes one peer's pin, or all of them with `--all`. `reset`
-  warns that the node must be stopped — a running guard stops saving
-  when it sees the changed file — writes through the real path of a
-  link, passes the stamp through `save_pins` so a concurrent write is
-  not overwritten, and keeps the owner and mode of the file when run as
-  root. `create` warns when it runs as root.
-- **Changed rule:** a pin with a refresh time ahead of the clock is kept as
-  stored. `restore` rejected such a record until now, so a host that started
-  before its clock was right lost the pin. File loads keep it too and count
-  such records in their report (`future_records`). The specification
-  (§7.5, §7.6, §9) and the shared vectors changed with it.
-- **Breaking:** Python takes typed session evidence, like the other ports.
-  `Session.bound` needs the `VerifiedBinding` that only `verify_binding` and
-  `verify_binding_as` return, so a host cannot claim by mistake that a check
-  ran. `Session.unbound` and `Session.unobservable` are for all other
-  handshakes. `observe` is for authenticated peers, and
-  `observe_unauthenticated` for the rest. The old `Session(...)` call and
-  plain objects raise `TypeError`. In the guard, `after_handshake` takes the
-  proof or `None` instead of a boolean, `check_offers` returns it, and a
-  transport reports `picr_binding` instead of `picr_binding_verified`.
-  [The README](impl/picr-py/README.md#sessions) lists the old and the new
-  calls.
-- **Breaking:** `check_own_offer` in Python raises `UnknownSuiteError` for the
-  first suite that the registry does not know, like Go and TypeScript. Until
-  now it returned that suite, so a host that did not look at the result
-  checked nothing.
-- **Breaking:** the Python functions take `initiator`, `responder`, `session`,
-  `suite` and `registry`. Until now some of these arguments had the names `i`,
-  `r`, `s` and `reg`. Only calls that name them have to change.
-- **Breaking:** `restore` has no time argument any more, because the store
-  does not need the clock to accept a record. The same goes for
-  `restore_pin` of the Python guard. File loads take the time only in the
-  form that reports `future_records`.
-- **Breaking:** the error types of both Rust crates are `#[non_exhaustive]`, so
-  a `match` on one of them needs a `_` arm. A later release can then add a
-  reason without breaking hosts. The same goes for `DialAdvice`, which only the
-  guard creates. `Verdict`, `Action`, `Finding`, `EventKind`, `SessionEvidence`
-  and `Role` stay as they are, because a host has to handle every case.
-- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
-  in Go. Load returns a stamp of the content, its length and checksum. A save
-  with that stamp fails instead of overwriting a file that another program
-  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
-  that no store could have.
-- Snapshot saves keep owner access under a restrictive umask, resolve a
-  symlinked parent directory once, and keep the previous file when a sync
-  or the close of the temporary file fails. On Unix, Rust now reports that
-  close error. Rust and Go stop on a failed file type check before opening
-  a path that could block.
-- On Windows a save tries again for about a second while another program, such
-  as a virus scanner, has one of its two files open. It stops when the pin file
-  has changed by then.
-- On macOS a save in Python empties the cache of the drive, like a save in the
-  other three languages.
-- Snapshot loads report `count_over_remaining` for a record count the file
-  cannot hold and `count_over_capacity` for a valid count above the policy
-  capacity. Go saves reject an uninitialized store and classify invalid
-  UTF-8 keys.
-- TypeScript and Python copy the policies, pins, suite metadata and offers
-  they validate, so later changes by the caller cannot alter them.
-  TypeScript also decodes a `Uint8Array` from another realm, exports pins
-  in UTF-8 key order and rejects ill-formed snapshot paths.
-- **Breaking:** TypeScript takes typed session evidence, like Rust.
-  `Session` is now a class. `Session.bound` needs the `VerifiedBinding`
-  that only `verifyBinding` and `verifyBindingAs` return, so a host cannot
-  claim a check that did not run. `Session.unbound` and
-  `Session.unobservable` are for all other handshakes. `observe` is for
-  authenticated peers, and `observeUnauthenticated` for the rest. The store
-  throws a `TypeError` for the plain objects of 0.2.0-alpha.
-  [The design note](docs/design/typed-evidence.md#typescript) lists the old
-  and the new calls.
-- **Breaking:** Go takes typed session evidence too. `Session` has no public
-  fields any more. `SessionBound` needs the `VerifiedBinding` that only
-  `VerifyBinding` and `VerifyBindingAs` return. `SessionUnbound` and
-  `SessionUnobservable` are for all other handshakes. `Observe` is for
-  authenticated peers, and `ObserveUnauthenticated` for the rest.
-  [The design note](docs/design/typed-evidence.md#go) lists the old and the
-  new calls.
-- A registry can leave out suites that a host withdraws: `without` in Rust,
-  TypeScript and Python, and `Without` in Go. A suite that the registry does
-  not have is an error (`UnknownSuiteError`, in Rust the new variant
-  `UnknownSuite` of `RegistryError`). [The adoption
-  guide](docs/ADOPTION.md#withdrawing-a-suite) has the steps.
-- `picr-js/persist` has `savePins` and `loadPins` for plain records.
-  `savePins` does not block the event loop, and it can refuse to replace a
-  file that another program changed. `PinStore.export` is about three
-  times as fast.
-- Copies of a Go or Python pin store share their expiry bound, so a due
-  capacity purge is no longer skipped. All copies still need one lock.
+  For a peer that is not authenticated, give the same session to
+  `ObserveUnauthenticated`, `observeUnauthenticated` or `observe_unauthenticated`.
+  A bound session takes the proof that only a successful verification returns:
+  `SessionBound(now, binding)` in Go, `Session.bound(now, binding)` in TypeScript
+  and Python. Rust had these types already.
+- **`restore` has no time argument any more**, and neither has `restore_pin` of the
+  Python guard. A pin that is ahead of the clock is kept as it is. Before, a host
+  that started before its clock was right lost it.
+- `picr-js` no longer exports `PinStore.purge` and its input checks, such as
+  `requireU8` and `U64_MAX`. A full store removes its expired pins by itself.
+- In Python, `check_own_offer` raises `UnknownSuiteError` for a suite that the
+  registry does not know, as in Go and TypeScript. It returned that suite before,
+  so a host that did not look at the result checked nothing. The functions and
+  methods take `initiator`, `responder`, `session`, `suite` and `registry` instead
+  of `i`, `r`, `s` and `reg`. Only calls that name these arguments have to change.
+- In Go and TypeScript, an error about a wrong policy names the field as the
+  language writes it, `MaxAge` or `maxAge` instead of `max_age`. This also changes
+  `InvalidActionError.Field` in Go.
+- In Rust, the error types of both crates and `DialAdvice` are
+  `#[non_exhaustive]`. A `match` on one of them needs a `_` arm.
 
-### libp2p guard prototypes
+**Guards**
 
-- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
-  file once, `OpenGuard` loads it at every start, and the guard saves every
-  change by itself. Until now a restart lost all protection unless the host
-  exported the pins. A missing or damaged file is an error, a file that
-  another program changed is never overwritten, and saving does not hold up
-  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
-- The Rust guard can keep its learned pins in the same file format.
-  `create_pin_file` makes the file once, `Guard::open` loads it at every
-  start, and the guard saves changes by itself without holding up handshakes.
-  It has the sticky changed-file error, `flush`, `close` and
-  `pin_file_status`, and writes the contract's refusal and pin-file lines to
-  `tracing`.
-- The Go guard writes one warning when it refuses a session or a negotiation
-  check, with the peer, the reason and what helps, at most one line per peer in
-  10 minutes. Before, a refusal was only visible as a failed connection and in
-  the audit events. `WithLogger` takes another logger than `slog.Default()`.
-- With a policy that only logs weaker sessions (`on_weakened = Log`), the guards
-  of all four languages write the warning `picr: weaker session accepted` for a
-  session below the learned pin, with the peer and the reason. The limits are
-  the ones for refusals, but counted apart, so these lines never use up the line
-  of a refusal. Before, only the counters and the audit events had such a
-  session.
-- **Breaking:** a refused session gives a `RefusedError` in all four languages.
-  It has the peer, the protocol and the outcome, and its text is `picr pin
-  store refused session with <peer> negotiated as <protocol>: level 0 is below
-  the learned pin 3 [SuiteWeakened]`. A finding that the policy only logs is no
-  longer in the text. In Rust, it is a type of its own and not only a variant of
-  the error of the upgrade. In Python, it has the new field `protocol`.
-- A host can get the refusal out of the errors that its libp2p puts around it.
-  Rust has `RefusedError::find` and `NegotiationError::find`. Python has
-  `find` as a class method of `RefusedError`, `NegotiationError` and
-  `OfferVerificationError`. In Go, `errors.As` does it. js-libp2p keeps only
-  the text, so the words `picr pin store refused session` will not change.
-- `GuardStats` in Go counts sessions of new peers that got no pin because the
-  store was full (`StoreFull`).
-- **Breaking:** a suite mapper of the Go or the Rust guard gives one of three
-  answers: the suite that ran, no suite this time, or a transport that can
-  never tell. In Go, `SuiteMapper`, `QUICSuiteMapper`, `DefaultSuiteMapper`,
-  `DefaultQUICSuiteMapper`, `TLSGroupSuite` and `QUICGroupSuite` return a
+- **A refusal has the same form everywhere:** a `RefusedError` with the peer, the
+  protocol and the outcome, and the text `picr pin store refused session with
+  <peer> negotiated as <protocol>: <reason> [<findings>]`. In Rust it was only a
+  variant of a generic enum. `quic_transport` returns `GuardError<E>` too.
+- **A suite mapper in Go and Rust gives one of three answers:** the suite that
+  ran, no suite this time, or a transport that can never tell. In Go it returns a
   `SuiteReport` instead of a suite and a boolean: `SuiteRan(suite)`,
-  `SuiteMissing()` or `SuiteUnobservable()`. In Rust, `Guard::suite_for`
-  returns a `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for
-  the suite that ran, and a mapper can answer `ProtocolSuite::Unobservable`.
-  Before, the QUIC mapper of a Go host could not say that the suite is missing,
-  and no mapper could name a private transport that cannot report one.
-- **Breaking:** the streams of `GuardedSecurity` in Rust are a `GuardedStream`
-  around the stream of the inner upgrade. It says which guard has judged the
-  session, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
-  with the same guard counts a session once. Before, it counted each time.
-- Rust has `self_securing_transport` for transports that authenticate the peer
-  in their own handshake and cannot report the suite. `quic_transport` uses it.
-  The crate also has permanent WebSocket, relay, simultaneous-role,
-  concurrent-dial and cancelled-dial regression tests.
-- The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
-  observability parity with Go: accepted/refused session counters, one
-  counter per finding kind, and a transport-unobserved counter, none of
-  them dropped with audit events. Rust exposes a locked snapshot copy as
-  `Guard::stats()` on both TCP and QUIC observation paths, JavaScript
-  returns a fresh copy from `guard.stats()`, and Python returns a frozen
-  dataclass from `guard.stats()`. Counting never changes verdicts and is
-  independent of bounded audit-queue loss.
-- picr-libp2p-rs now has explicit real-transport fallback coverage for the
-  parts of the Go QUIC-to-TCP test that public rust-libp2p APIs can
-  honestly express: negative controls showing QUIC is unobservable, creates
-  no learned pin, and leaves an existing pin untouched; TCP/Noise refusal
-  after a real hybrid TLS pin; acceptance when the later TLS session meets
-  the floor; and report-only logging without pin loss.
-- The loopback interop harness now covers Go, Rust, and JavaScript in both
-  directions of each pair. JavaScript outbound TLS observes
-  X25519MLKEM768 and pins level 3; inbound TLS on Node 26 is honestly
-  recorded as unobservable. Learned-pin Noise downgrade refusal is checked
-  for all six pair directions, with additional static-pin refusal checks
-  across Go/JavaScript, JavaScript/Rust and Rust/Go, and one check where the
-  listening side refuses the downgrade.
-- The Python guard now holds one lock for every pin store access. Before,
-  exporting pins while another thread observed a new peer could raise
-  "dictionary changed size during iteration".
-- The Rust and Python guards apply clock readings in the order they reach
-  the store, so a delayed thread cannot record a pin with an older time.
-- The Go gater observes a QUIC, QUIC v1 or WebTransport connection that
-  does not expose its quic-go connection as unobservable. Before, it was
-  skipped, and a global floor or static pin did not apply to it. The stock
-  Go constructors reject a protocol id that does not match the transport.
-- The Go gater judges every connection that no wrapped security transport has
-  judged. Before, it judged only QUIC and WebTransport. WebRTC, and TLS that
-  the host does not wrap, are unobservable, so global floors, static pins and
-  `OnUnknownSuite` apply. Noise that the host does not wrap counts as X25519,
-  by the name of the protocol. A session of any other protocol that the host
-  does not wrap, such as plaintext, counts as level 0 against every pin of the
-  peer that it claims, and it changes no pin. Its log line says to wrap every
-  protocol. go-libp2p does not show the protocol of a connection that the host
-  has dialed through a relay. When the guard wraps TLS, such a session without
-  a guard counts as level 0 too. Otherwise it is unobservable, so a host whose
-  guard wraps no TLS does not hold a dial through a relay against the learned
-  pin. A relayed connection through a QUIC relay is observed once, with its own
-  key exchange. Before, the gater judged it a second time by the address of
-  the relay, and a global floor refused it.
-- The Python guard now judges every connection of a host. WebTransport
-  reports its TLS group like QUIC. WebRTC and any other transport that
-  bypasses the upgrader is unobservable, so global floors, static pins and
-  `on_unknown_suite` apply. Before, these connections were not judged at
-  all. A transport of your own can report such a session with
-  `after_unobservable_handshake`.
-- **Breaking:** `after_handshake` of the Python guard needs the names of all
-  arguments after the protocol id. Several of them are booleans, and nothing
-  reported a call that had two of them in the wrong order.
-- With Python 3.15 and OpenSSL 3.2 or newer, the Python guard reads the
-  negotiated group of `/tls/1.0.0`. A hybrid TLS session then teaches the
-  learned floor, and a classical one is refused below it. Older versions
-  cannot report the group, and these sessions stay unobservable.
-- The JavaScript guard can keep its pins in a file. `openGuard` from
-  `picr-libp2p-js/persist` loads them and saves every change, and
-  `createPinFile` makes the file once. Before, a restart ended the learned
-  protection unless the host saved the pins itself.
-  [Pin files](docs/design/pin-files.md) has the rules.
-- JavaScript has `guardedGater`, a connection gater that judges every
-  connection that no wrapped encrypter has judged. js-libp2p runs no encrypter
-  for WebRTC, WebTransport and QUIC, so before, no floor and no static pin
-  applied to them. These sessions are unobservable. The gater knows them by
-  their names in the address. Every other connection that reaches it unjudged
-  comes from an encrypter that the host does not wrap, which can be plaintext.
-  It counts as level 0 against every pin of the peer that it claims, and it
-  changes no pin. js-libp2p does not say which encrypter ran, so TLS that the
-  host does not wrap counts as level 0 too, even when it was hybrid. WebRTC
-  through a relay needs wrapped encrypters for a peer with a pin, because its
-  signalling connection runs over the relay. A host has to install the gater.
-- In Go and JavaScript, queued audit events are independent copies, and
-  wrapping a transport twice with one guard counts a handshake once. A
-  repeated Python `install` with the same guard also counts it once, and
-  so does wrapping a `GuardedUpgrader` again. Python rejects a second
-  wrapper with a different guard or protocol set.
-- The Python `libp2p` extra now names py-libp2p and aioquic with the
-  versions the tests have run against. Before, it accepted any version.
-- The Rust guard accepts every libp2p 0.57 release from 0.57.1 on, and the
-  JavaScript guard accepts newer releases of its five `@libp2p` packages
-  with the same major version. Before, both asked for one exact version.
-  An application could then not take a newer libp2p release with a
-  security fix before a new PICR release, and npm gave the guard its own
-  copy of each package when the application had another version. The lock
-  files keep the tests on the versions they had.
-- Refusing a connection in the Python and JavaScript guards keeps the
-  original refusal when closing fails. Python limits the close to one
-  second and completes it when the task is cancelled.
-- The Python guard rejects flags that are not booleans and peer ids that
-  are not strings. With `require_group_capture`, a QUIC handshake that ran
-  before the capture was installed is refused and counted as refused.
-  The host clock no longer runs while the QUIC hook holds its lock.
-- Shrinking the Rust audit queue drops and counts the oldest events.
-- The Python and JavaScript guards store pins under the base58 form of a
-  peer ID. They convert a CID and reject other text. Before, a static pin
-  written as a CID never applied. The shared vector is
-  `tests/vectors/peer_ids.json`. The JavaScript guard now needs
-  `@libp2p/peer-id` at run time.
-- The Python and JavaScript guards count the sessions whose new peer got no
-  pin because the store was full (`store_full`, `storeFull`).
-- The Python guard can keep its learned pins in a file. `create_pin_file`
-  makes it once, `Guard.open` loads it at every start and saves
-  every change by itself, and `flush`, `close` and `pin_file_status` do what
-  they say. The rules are in `docs/design/pin-files.md`.
-- The Python and JavaScript guards log a warning for each refused session
-  and negotiation check, with the peer, the protocol, the reason and what to
-  do, at most once per peer in 10 minutes and for at most 100 peers in that
-  time. A peer below its static pin always gets its line.
-  `GuardOptions.logger` of the JavaScript guard takes another target than
-  the console.
-- The Python guard ships its type annotations (`py.typed`), as `picr` does.
-  Type checkers treated everything from `picr_libp2p` as untyped.
-- Every public name of the Python packages and the Rust crates has a
-  description. For an error, a finding or an event it says when it occurs. In
-  Rust, Clippy fails in CI when one is missing.
+  `SuiteMissing()` or `SuiteUnobservable()`. So do `DefaultSuiteMapper`,
+  `DefaultQUICSuiteMapper`, `TLSGroupSuite` and `QUICGroupSuite`. In Rust,
+  `suite_for` returns a `SuiteReport`, and a mapper can answer
+  `ProtocolSuite::Unobservable`.
+- In Rust, the stream of a wrapped security upgrade is a `GuardedStream` around
+  the inner one. It knows which guard has judged the session, so a wrapper inside
+  another one counts it once.
+- In Python, `after_handshake` needs the names of all arguments after the protocol
+  id. It takes the proof of a binding or `None` instead of a boolean, and
+  `check_offers` returns that proof. A transport reports `picr_binding` instead of
+  `picr_binding_verified`.
+- **The offer of the experimental Noise profile moved from protobuf field 100 to
+  1561**, because libp2p assigns the numbers through 1024 itself. A v0.2.0-alpha
+  peer and a newer one do not see each other's offers. The session is then judged
+  like one without an offer.
 
-### Experimental BP-T Noise
+### New
 
-- **Breaking:** the offer moved from protobuf field 100 to 1561. libp2p
-  assigns the numbers through 1024 itself; 1561 is 1025 +
-  SHA-256("picr_offer")[:8], big-endian, mod 1023. Wire tags stay two bytes,
-  so no length bound changes. A v0.2.0-alpha peer and a newer one do not see
-  each other's offers: the Go guard records `BindingAbsent`, and the pin store
-  decides about the session as if nobody had sent an offer.
-- Added `tests/vectors/bp_t_noise.json`, a shared machine-readable oracle
-  for the experimental Noise offer carrier. It covers the section 7 T1/T2
-  transcripts, valid single- and multi-suite carriers, maximum and
-  protobuf-length boundary sizes, ignored sibling fields, absent carriers,
-  malformed/truncated/duplicate/oversized/bad-wire-type inputs, invalid
-  offers, and role-aware verification outcomes.
-- `impl/picr-libp2p-go` now runs every shared BP-T Noise vector against
-  the existing codec and verifier, including byte-for-byte canonical
-  carrier encodings.
-- `impl/picr-libp2p-rs` adds the experimental `bp_t_noise` module:
-  byte-compatible carrier encode/decode without new dependencies, plus a
-  role-aware verifier returning picr-core's `VerifiedBinding`. This is
-  codec support only; stock rust-libp2p still lacks the unknown-field and timing hooks
-  needed for end-to-end Noise BP-T carriage.
-- The Go binding records a `TransportAuditBindingAbsent` event when the
-  peer sent no offer, available through `Guard.TransportEvents`,
-  `Guard.DrainTransportEvents` and `Guard.DroppedTransportEvents`. The
-  session is still accepted or refused as before. It also rejects a local
-  offer that contains a suite its registry does not know.
+- **Pin files.** All four guards can keep their pins over a restart: `OpenGuard`
+  in Go, `Guard::open` in Rust, `openGuard` from `picr-libp2p-js/persist`, and
+  `Guard.open` in Python. The guard saves every change by itself, and handshakes do
+  not wait for that. A missing or damaged file is an error, and a file that
+  something else has changed is never overwritten. Every language can read the
+  files of the others. Static pins are not in the file, so a program sets them at
+  every start. `python -m picr.pin_file` creates, shows and checks a file, and
+  resets a peer while the node is stopped. Run as root, `create` warns that the
+  guard of a node of another user cannot open the file.
+  [Pin files](docs/design/pin-files.md) has the rules, and what is different on
+  Windows.
+- **Pins on disk without a guard.** Each core can create, load and save such a
+  file, for a whole store or for plain records. A save writes a new file, syncs it
+  and renames it. It can refuse to replace a file that another program has changed.
+  On macOS the sync also empties the cache of the drive. On Windows a save tries
+  again for about a second while another program, such as a virus scanner, has
+  one of its files open. It stops when the pin file has changed by then: with a
+  stamp it reports the change, without one the error of the rename. Without a
+  stamp, save the newest records again after such an error.
+- **Negotiation check (experimental, off by default).** An attacker can remove TLS
+  from the plaintext choice between TLS and Noise. The pin store notices that only
+  when it knows the peer. Two peers that both run the check send each other their
+  lists of security protocols inside the secured channel. If the lists call for
+  another protocol than the one that ran, both close the connection, also on first
+  contact. Peers without the check still connect, unless an option refuses them. A
+  new connection is ready up to two round trips later. It is `Security` in Go,
+  `security_config` in Rust, `checkedEncrypters` in JavaScript and
+  `install(…, negotiation_check=True)` in Python. [The
+  profile](spec/bp-c-libp2p.md) has the details.
+- **Refusals in the log.** A guard writes a warning for a refused session, with the
+  peer, the protocol, the reason and what helps. A peer gets at most one line in 10
+  minutes, and at most 100 peers get one in that time. A peer below its static pin
+  always gets its line. With a policy that only logs, an accepted session below the
+  pin gets a line too. The logger can be changed in Go and JavaScript.
+- **Counters.** Rust, JavaScript and Python have the statistics that Go had. They
+  count sessions, findings, results of the negotiation check, and new peers that
+  got no pin because the store was full.
+- **More connections are judged.** Before, no floor and no static pin applied to
+  these:
+  - Go: `NewGater` judges every connection that no wrapped transport has judged,
+    such as WebRTC.
+  - JavaScript: `guardedGater` judges QUIC, WebTransport and WebRTC, and every
+    connection of an encrypter that is not wrapped.
+  - Python: the guard judges every connection of the host. A transport of your own
+    can report its sessions with `after_unobservable_handshake`.
+  - Rust: `self_securing_transport` wraps a transport that authenticates its peer
+    but cannot report the suite, such as WebRTC.
+- **The TLS group in Python.** With Python 3.15 and OpenSSL 3.2 or newer, the guard
+  learns which group a TLS session ran, so a hybrid one makes a pin. An older
+  Python cannot report it. py-libp2p's default security list puts Noise first, so
+  two hosts with that list never use TLS over TCP. The example puts TLS first.
+- **Newer libp2p releases.** The Rust guard accepts libp2p 0.57.1 and every later
+  0.57 release, and the JavaScript guard later releases of its `@libp2p` packages
+  with the same major version. Before, both asked for one exact version. [The
+  guide](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the versions that
+  the tests ran with in each language.
+- **Withdrawing a suite.** `without` (`Without` in Go) gives a registry that no
+  longer knows a suite. [The adoption guide](docs/ADOPTION.md#withdrawing-a-suite)
+  has the steps.
+- **Finding a refusal** in the errors that libp2p wraps around it: in Rust
+  `RefusedError::find` and `NegotiationError::find`, in Python the class method
+  `find` of `RefusedError`, `NegotiationError` and `OfferVerificationError`, and in
+  Go `errors.As`. js-libp2p keeps only the text of the error, so the words
+  `picr pin store refused session` will not change.
+- **The Noise profile:** Rust has its codec as the module `bp_t_noise`. The Go
+  guard reports a peer without an offer as `TransportAuditBindingAbsent`, and it
+  rejects a local offer with a suite that its registry does not know.
+- **Installing from GitHub** without a checkout: `go get`, a Cargo git dependency,
+  `pip`, and `npm` with two files of the release.
+- The Python guard ships its type annotations. Every public item of the Rust and
+  Python packages has a description.
 
-### Experimental negotiation check
+### Fixed
 
-- **Changed wire, before its first release.** After a verified check the
-  muxer negotiation continues the same multistream-select negotiation, as
-  it already did when the peer does not run the check. Neither peer sends
-  a second header (spec sections 3 and 6.3, transcript T1). The bytes that
-  a dialer sends after the exchange then no longer depend on the answer.
-  No release had the check, so the id stays `/picr/negotiation/0.1.0`. A
-  build from before this change expects a second header after a verified
-  check. When both run the check, it cannot connect to a newer build that
-  listens in Go, Rust or Python; a JavaScript listener accepts both.
-  The verified cases of `tests/vectors/bp_c_libp2p.json` have `replay`
-  now, and `tools/test_negotiation_check.py` models the continued
-  negotiation. A Python dialer now loses no time with the check, also
-  towards Rust and JavaScript listeners, where it lost one round trip
-  (`tools/interop` cost table, measured again).
-- Added `spec/bp-c-libp2p.md`, a check of the choice between TLS and Noise.
-  An attacker can remove TLS from the plaintext multistream-select
-  negotiation, and the pin store notices that only after an earlier hybrid
-  session. Two peers that both run the check send each other their lists of
-  security protocols inside the secured channel. If the lists select another
-  protocol than the one that ran, both close the connection, also on first
-  contact.
-- All four libp2p guards have the check and leave it off by default: Go
-  `Security`, Rust `security_config` and `CheckedSecurity`, JavaScript
-  `checkedEncrypters`, and Python `install(..., negotiation_check=True)`.
-  Peers that do not run it still connect, and an option refuses them. The
-  guard statistics count verified, absent and refused checks.
-- `tests/vectors/bp_c_libp2p.json` holds shared cases for all four guards.
-  `tools/test_negotiation_check.py` runs them against a separate model of the
-  specification.
-- `tools/interop/run.sh` runs the check between every two implementations,
-  with and without an attacker. py-libp2p takes part in CI. `tools/mitm` has
-  the new case `first-contact-checked` and 70 cases in total.
-- `tools/interop/round_trips.py` measures the cost. A new connection is ready
-  up to two round trips later, depending on the two implementations.
-- Every accepted connection in `tools/interop` now has to bring a libp2p ping
-  back. A Rust dialer has its connection before the listener has answered the
-  muxer proposal, so `connected` alone did not show that both peers can use it.
+- **Python guard:** it holds one lock for every access to the pin store. Exporting
+  the pins could fail while another thread observed a new peer.
+- **Rust and Python guards:** a delayed thread can no longer record a pin with an
+  older time.
+- **Go gater:** it no longer judges a relayed connection a second time by the
+  address of the relay. A global floor refused such a connection. A QUIC connection
+  that does not show its inner connection is unobservable now. Before, it was
+  skipped. The constructors reject a protocol id that does not fit the transport.
+- **Python and JavaScript guards:** a peer ID in CID form is converted, and other
+  text is an error. Before, a static pin for a CID never applied. The JavaScript
+  guard needs `@libp2p/peer-id` for this.
+- **Python and JavaScript guards:** a refusal stays the reported error when closing
+  the connection fails too. Python waits at most one second for that.
+- **Wrapping twice** with one guard counts a handshake once, in all four guards.
+  Python rejects a second wrapper with another guard.
+- **Audit events** in Go and JavaScript are independent copies. A smaller queue in
+  Rust drops and counts the oldest events.
+- **Python guard:** it rejects flags that are not booleans and peer IDs that are not
+  strings. With `require_group_capture`, it also refuses a QUIC handshake that ran
+  before the capture was there.
+- **TypeScript and Python cores:** they copy policies, pins and offers when they
+  check them, so later changes by the caller have no effect.
+- **Copies of a pin store** in Go and Python share their expiry bound, so a full
+  store no longer skips the removal of expired pins.
+- The `libp2p` extra of the Python guard names the versions of py-libp2p and aioquic
+  that the tests run with. Before, it accepted any version.
 
-### Tests and documentation
+### Tests, tools and documentation
 
-- `tools/try_libp2p_version.py` runs the tests of one guard with other
-  versions of its libp2p packages, in a copy of the checkout. The tests
-  include the generated cases of the negotiation check, which the CI job
-  of each guard skips because another job runs them.
-  `docs/add-picr-to-a-node.md` has a table of the versions that passed:
-  every go-libp2p release from v0.51.0 to v0.55.0, libp2p 0.57.0 and 0.57.1
-  for Rust, five sets of js-libp2p from 3.3.12 to 3.6.1, and py-libp2p
-  0.8.3 with aioquic 1.9.1 to 1.10.0. `tools/check_docs.sh` now
-  compares the version table of the JavaScript guard with
-  `package-lock.json`, not with `package.json`.
-- `spec/requirements.md` lists every MUST, MUST NOT, SHOULD and SHOULD NOT
-  of draft-v0.2, the Noise profile and the negotiation check, with the
-  tests in each language that fail when the requirement is broken.
-  `tools/test_requirements.py` checks that every keyword is in the table
-  and that every test it names exists. New tests cover three requirements
-  that had none: the Go guard refuses an own offer with a suite that its
-  registry does not know, the Python guard logs the audit events before it
-  refuses, and the JavaScript replay of recorded sessions rejects an
-  unobservable session with a suite or a binding.
-- draft-v0.2 and the negotiation check say MUST NOT where an offer or a
-  protocol list with a repeated entry was already rejected. draft-v0.2 now
-  says that a bound session comes from the proof of `verify_binding`, and
-  that the store counts a session as unbound when its registry does not
-  know the suite of the proof.
-- `tools/formal/picr_negotiation.spthy` is a Tamarin model of the choice
-  between TLS and Noise under an active attacker, the negotiation check
-  with the muxer negotiation that continues after it, and the learned pin.
-  It proves that a host that has accepted TLS from a peer accepts no Noise
-  from that peer, bound or not. With the old exemption of bound sessions,
-  Tamarin finds the attack. CI does not run it.
-- Seeded checks compare offers, snapshots and every pin-store transition
-  across the four cores and against an independent model. New
-  coverage-guided fuzz targets cover the decoders. The shared snapshot
-  file now has 6 valid and 29 invalid cases.
-- `tools/interop/run.sh` starts every guard with the pin file of every other
-  guard. The guard has to refuse a weaker session with the peer that the other
-  one has pinned, learn another peer and keep the first pin. The helper
-  programs use the public functions for the file, so their text format
-  `picr-pins-v1` is gone.
-- A test of the Python or JavaScript libp2p guard that hangs ends the run
-  after 60 seconds, and so does a run that does not exit.
-- CI now type-checks `picr-js`, lints and type-checks both Python
-  packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
-  seconds on each pull request plus a longer weekly run, and repeats the
-  unit tests on macOS and Windows. The Python guard job runs on Python 3.15
-  with an OpenSSL new enough to name the negotiated TLS group.
-- The tests of all eight packages have passed as Windows programs under Wine
-  11, not yet on a real Windows. `docs/design/pin-files.md` says what is
-  different for a pin file there: the file has the rights of its folder, a
-  save fails while another program has the file open, and a folder cannot be
-  synced.
-- `tools/check_release_version.sh` compares a release version with every
-  package manifest, lock file, README, the Go module requirement and the
-  changelog. `release.yml` runs it on the pushed tag before it builds, and
-  CI runs it for the current version.
-- The scripts that check the numbers in the research notes 017 to 020 work
-  with typed sessions, and CI runs them.
-- `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
-  in each language. CI runs exactly those programs in each guard job, and
-  the documentation check verifies the page against them word for word.
-- A release can be installed straight from GitHub, without a checkout: with
-  `go get`, as a Cargo git dependency, with `pip`, and with `npm` from two
-  files of the release.
-- The README starts with a picture of the attack and shows for each language
-  what changes in an existing node. The documentation check compares these
-  changes with the example programs.
-- `docs/explainer.md` starts from the same attack and has the negotiation check
-  as one of three parts. `docs/ADOPTION.md` has the order of a rollout and how
-  to go back. How a host without a guard keeps its pins is now in
-  `docs/integration-guide.md`.
-- `docs/ADOPTION.md` and the guards say how to take a static pin back: set it to
-  level 0. The pin file does not have static pins, so a program sets them at every
-  start.
-- Every guard has a benchmark for its pin file: how long a save and an open take, and
-  how much memory a pin needs. `docs/design/pin-files.md` has the commands.
-- `docs/testing.md` starts with what is tested and what the tests cannot show.
-  The audit of 14 December 2026 is now research note 021.
-- `tools/check_docs.sh` also checks links whose text goes over several lines.
-  With `--examples` it runs every complete program in the guides and READMEs,
-  and CI does that now.
-- The READMEs of the cores and guards are shorter, and in each group they have
-  the same parts. How a guard works inside, what its tests cover and which
-  versions they use is in its new `INTERNALS.md`. The notes in
-  `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
-  they described as old. The pages of `tools/mitm` and `tools/interop` are shorter
-  too: how to run the checks, what has to happen in each case, and what that shows.
-- The classes, functions and options of the two JavaScript packages have comments,
-  so an editor shows what they do. `GuardStats` in Go and JavaScript says for each
-  counter what it counts.
-- The Python example sets a security list with TLS first. The default list of
-  py-libp2p starts with Noise, so two hosts with that list never use TLS over
-  TCP, and the guard had nothing to learn there.
-- `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
-  declarations and tests them in an empty project. Nothing is published.
-- CI runs the Python guard against real py-libp2p and aioquic, and runs
-  the tests of the repository tools.
-- Each port has a runnable integration example. The documentation now
-  separates measured from unobservable evidence and states the limits of
-  learned pins and of the experimental Noise offer.
-- Research notes 017 to 020 cover suite retirement, version rollback, pin
-  policy and Noise integration. They change no runtime behavior.
-- The specification decides four of its five open questions (§11) and says
-  what the check of a host's own offer reports. It warns ports without
-  unsigned 64-bit integers about large times. The profile of the negotiation
-  check now covers broken frames, proposals of another version and the time
-  limit. `docs/ADOPTION.md` says how to withdraw a suite.
+- `docs/add-picr-to-a-node.md` adds PICR to an existing node in each language. CI
+  runs its programs, and every complete program in the guides and READMEs.
+- `docs/ADOPTION.md` says what four real programs needed for a guard: Kubo, Helia,
+  and the file-sharing and chat examples of rust-libp2p and py-libp2p.
+- The README, the explainer, the adoption guide, the threat model, the testing page
+  and the pages of all packages are new or rewritten. The inner workings of a guard
+  are in its `INTERNALS.md`.
+- `spec/requirements.md` lists every MUST and SHOULD of the specification with the
+  tests that prove it in each language. CI checks that the list is complete.
+- `tools/interop` connects all four guards in both directions, with and without an
+  attacker, sends data over every accepted connection, and starts every guard with
+  the pin file of every other one. `tools/mitm` has 70 cases.
+- `tools/try_libp2p_version.py` runs the tests of a guard with other versions of
+  libp2p.
+- Programs planted small faults in all eight packages, one after the other, to see
+  which ones no test notices. [The testing page](docs/testing.md#planted-faults) has
+  the numbers and what was left.
+- `tools/formal` has a small Tamarin model of the negotiation check and the pin
+  rule. With the old exemption it finds the attack of the security fix.
+- Shared test cases cover pin files, peer IDs, the negotiation check and the Noise
+  profile. Seeded checks compare the four cores with each other and with an
+  independent model, and coverage-guided fuzz targets cover the decoders.
+- CI also runs the tests of each package on macOS and Windows, checks the types of
+  all packages, installs the packages into empty projects, and runs the fuzz
+  targets on every pull request and longer every week. A release does not build
+  when a file names another version.
+- The specification decides four of its five open questions and has a profile for
+  the negotiation check. Research notes 017 to 021 cover withdrawn suites, version
+  rollback, pin policy, Noise and an audit of the tests.
 
 ## 0.2.0-alpha
 
