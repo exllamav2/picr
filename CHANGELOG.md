@@ -60,6 +60,13 @@
   throws a `TypeError` for the plain objects of 0.2.0-alpha.
   [The design note](docs/design/typed-evidence.md#typescript) lists the old
   and the new calls.
+- **Breaking:** Go takes typed session evidence too. `Session` has no public
+  fields any more. `SessionBound` needs the `VerifiedBinding` that only
+  `VerifyBinding` and `VerifyBindingAs` return. `SessionUnbound` and
+  `SessionUnobservable` are for all other handshakes. `Observe` is for
+  authenticated peers, and `ObserveUnauthenticated` for the rest.
+  [The design note](docs/design/typed-evidence.md#go) lists the old and the
+  new calls.
 - `picr-js/persist` has `savePins` and `loadPins` for plain records.
   `savePins` does not block the event loop, and it can refuse to replace a
   file that another program changed. `PinStore.export` is about three

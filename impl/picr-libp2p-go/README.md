@@ -35,8 +35,7 @@ and before muxer setup or application data, the wrapper:
 2. maps the negotiated security protocol id to a PICR suite;
 3. for `/tls/1.0.0`, reads the negotiated TLS key exchange group from the
    secure connection;
-4. calls `PinStore.Observe` with `IdentityAuthenticated: true` and
-   `BindingVerified: false`;
+4. passes the suite as an unbound session to `PinStore.Observe`;
 5. puts the audit events on a bounded channel; and
 6. closes the secured connection and returns a `RefusedError` when the
    verdict is `VerdictRefuse`.
@@ -57,8 +56,7 @@ transport. The gater's `InterceptUpgraded` method:
 3. reads `ConnectionState().TLS.CurveID` of a direct QUIC or WebTransport
    connection, which `network.Conn.As` leads to;
 4. treats every other connection as unobservable;
-5. calls the same `PinStore.Observe` path with
-   `IdentityAuthenticated: true` and `BindingVerified: false`; and
+5. passes the session to `PinStore.Observe` of the same store; and
 6. returns false when the verdict is `VerdictRefuse`, after which go-libp2p
    closes the connection with `ConnGated`.
 
@@ -467,8 +465,8 @@ that can be patched around in this module.
 Current go-libp2p Noise does not carry a PICR offer in
 `NoiseHandshakePayload`, and neither TCP TLS nor QUIC TLS carries PICR
 offers. The negotiation check compares protocol ids, not offers. The default
-`NoiseConstructor`, `TLSConstructor` and the QUIC gater never run `Verify`,
-so they always report `BindingVerified` as false. The experimental BP-T Noise
+`NoiseConstructor`, `TLSConstructor` and the QUIC gater never run
+`VerifyBinding`, so all their sessions are unbound. The experimental BP-T Noise
 profile does run it (see
 [Experimental BP-T Noise profile](#experimental-bp-t-noise-profile)), but
 only between peers that both run it.
@@ -588,9 +586,9 @@ or an explicit `ActionLog` measurement policy.
 
 ### Do not wrap non-authenticating transports
 
-`IdentityAuthenticated` is hardcoded to true because Noise and TLS prove
-the libp2p peer identity before returning a secure connection. QUIC TLS
-also authenticates the libp2p identity before a QUIC connection becomes
+The guard always calls `Observe`, which is for authenticated peers. Noise and
+TLS prove the libp2p peer identity before returning a secure connection. QUIC
+TLS also authenticates the libp2p identity before a QUIC connection becomes
 capable. WebTransport performs its libp2p Noise identity upgrade before the
 connection reaches `InterceptUpgraded`. Never wrap plaintext, the insecure
 development transport, or any transport that does not authenticate the peer

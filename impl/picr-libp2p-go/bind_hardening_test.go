@@ -104,7 +104,7 @@ func TestBindUnknownSuiteIsNotBindingVerified(t *testing.T) {
 		if session.binding != bindingPresent {
 			t.Fatalf("%s binding %v; want bindingPresent", name, session.binding)
 		}
-		if session.bindingVerified() {
+		if session.proof != (picr.VerifiedBinding{}) {
 			t.Fatalf("%s session verified with an unknown suite; want unverified", name)
 		}
 	}
@@ -159,6 +159,16 @@ func TestBindObservesValidatedSuiteOnce(t *testing.T) {
 	}
 	if pin.Level != 0 || !pin.Binding {
 		t.Fatalf("pin is level %d binding %t; want level 0 binding true", pin.Level, pin.Binding)
+	}
+
+	// The same goes for a peer that sends no offer.
+	responder.opts = bindOptions{omitOffer: true}
+	requireHandshake(t, initiator, responder)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("mapper called %d times in two handshakes; want 2", got)
+	}
+	if got := initiatorGuard.Stats().SuiteUnknown; got != 0 {
+		t.Fatalf("%d sessions had no suite; want 0", got)
 	}
 }
 

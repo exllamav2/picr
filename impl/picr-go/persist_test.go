@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -53,10 +54,7 @@ func sameSnapshotPins(a, b map[string]Pin) bool {
 	}
 	for peer, left := range a {
 		right, ok := b[peer]
-		if !ok || left.Level != right.Level || left.Binding != right.Binding || left.LastRefreshed != right.LastRefreshed {
-			return false
-		}
-		if !sameSuiteID(left.LastSuite, right.LastSuite) {
+		if !ok || !reflect.DeepEqual(left, right) {
 			return false
 		}
 	}
@@ -576,7 +574,7 @@ func TestSerializedObserveAndSaveShareOneCapacitySlot(t *testing.T) {
 			<-start
 			// One host lock covers both peers, including the snapshot.
 			mu.Lock()
-			s := regressionSession(10, suitePointer(GroupMLKEM1024), true, false)
+			s := regressionSession(10, GroupMLKEM1024, false)
 			out := store.Observe(name, s, StandardRegistry())
 			if err := SavePinStore(path, store); err != nil {
 				t.Error(err)
@@ -646,7 +644,7 @@ func TestReloadEnforcesFuturePinUnderCurrentPolicy(t *testing.T) {
 		if store.RequiredPQLevel("peer-a", now) != 3 || !store.BindingExpected("peer-a", now) {
 			t.Fatalf("expected only the learned pin at %d after reload", now)
 		}
-		session := regressionSession(now, suitePointer(GroupX25519), true, false)
+		session := regressionSession(now, GroupX25519, false)
 		if out := store.Observe("peer-a", session, StandardRegistry()); out.Verdict != VerdictRefuse {
 			t.Fatalf("accepted downgrade at %d after reload: %+v", now, out)
 		}
@@ -665,7 +663,7 @@ func TestPinsSurviveAStartIn1970(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pins")
 	policy := snapshotTestPolicy(10)
 	verdict := func(store *PinStore[string], suite SuiteID, now Time) Verdict {
-		return store.Observe("peer-a", regressionSession(now, suitePointer(suite), true, false), StandardRegistry()).Verdict
+		return store.Observe("peer-a", regressionSession(now, suite, false), StandardRegistry()).Verdict
 	}
 	load := func(now Time) *PinStore[string] {
 		store, err := LoadPinStore(path, policy)
