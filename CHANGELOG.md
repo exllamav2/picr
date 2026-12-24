@@ -483,8 +483,8 @@ Gone without a new name:
   the same parts. How a guard works inside, what its tests cover and which
   versions they use is in its new `INTERNALS.md`. The notes in
   `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
-  they described as old. The page of `tools/mitm` is shorter too: how to run the
-  attack, what has to happen in each case, and what that shows.
+  they described as old. The pages of `tools/mitm` and `tools/interop` are shorter
+  too: how to run the checks, what has to happen in each case, and what that shows.
 - The classes, functions and options of the two JavaScript packages have comments,
   so an editor shows what they do. `GuardStats` in Go and JavaScript says for each
   counter what it counts.
