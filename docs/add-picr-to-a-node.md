@@ -187,9 +187,16 @@ npm install \
 ```
 
 The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
-itself, so your project needs them as its own dependencies. [Verifying a
-release](../README.md#verifying-a-release) says how to check the two files
-first.
+itself, so your project needs them as its own dependencies.
+
+To check the two files first, download them with their `.sha256` and
+`.sigstore.json` files, check them as [Verifying a
+release](../README.md#verifying-a-release) says, and install the files that
+you checked:
+
+```sh
+npm install ./picr-js-0.2.0-alpha.tgz ./picr-libp2p-js-0.2.0-alpha.tgz
+```
 
 In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:
