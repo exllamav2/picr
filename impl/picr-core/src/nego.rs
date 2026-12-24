@@ -53,7 +53,9 @@ impl VerifiedBinding {
     }
 }
 
+/// Why [`expected`] or [`verify_binding`] failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NegoError {
     InitiatorMalformed(OfferError),
     ResponderMalformed(OfferError),
@@ -141,6 +143,7 @@ impl std::error::Error for NegoError {}
 
 /// Which side of the handshake this host played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum Role {
     Initiator,
     Responder,

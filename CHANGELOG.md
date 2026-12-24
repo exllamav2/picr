@@ -128,6 +128,11 @@ Gone without a new name:
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
   form that reports `future_records`.
+- **Breaking:** the error types of both Rust crates are `#[non_exhaustive]`, so
+  a `match` on one of them needs a `_` arm. A later release can then add a
+  reason without breaking hosts. The same goes for `DialAdvice`, which only the
+  guard creates. `Verdict`, `Action`, `Finding`, `EventKind`, `SessionEvidence`
+  and `Role` stay as they are, because a host has to handle every case.
 - Records can be saved and loaded without a store: `SavePins` and `LoadPins`
   in Go. Load returns a stamp of the content, its length and checksum. A save
   with that stamp fails instead of overwriting a file that another program

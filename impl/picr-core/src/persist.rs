@@ -106,6 +106,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 /// Error returned when a pin store cannot be encoded as a loadable snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PinStoreEncodeError {
     /// A peer key exceeds [`MAX_KEY_BYTES`].
     KeyTooLong {
@@ -138,6 +139,7 @@ impl std::error::Error for PinStoreEncodeError {}
 
 /// Error returned when a pin-store snapshot cannot be loaded.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PinStoreLoadError {
     /// The snapshot path does not exist.
     NotFound {
@@ -226,6 +228,7 @@ impl std::error::Error for PinStoreLoadError {
 }
 
 /// Result metadata for a pin-store snapshot load.
+#[non_exhaustive]
 pub struct PinStoreLoadReport {
     /// The freshly constructed pin store.
     pub store: PinStore<String>,
@@ -511,6 +514,7 @@ fn close_snapshot(file: File) -> io::Result<()> {
 
 /// Error returned when records cannot be saved as a pin snapshot.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PinStoreSaveError {
     /// The snapshot at the path no longer has the content represented by the
     /// supplied stamp. Nothing was overwritten.

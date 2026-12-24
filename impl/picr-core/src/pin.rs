@@ -53,13 +53,18 @@ pub type Time = u64;
 
 pub const DAY: Time = 86_400;
 
+/// What the store does about a finding: only log it, or refuse the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum Action {
     Log,
     Refuse,
 }
 
+/// The decision about one session. On `Refuse` the host closes the connection
+/// before it sends or accepts application data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum Verdict {
     Accept,
     Refuse,
@@ -100,7 +105,9 @@ impl Default for PinPolicy {
     }
 }
 
+/// Why a [`PinStore`] cannot use a policy or a static pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConfigError {
     GlobalMinAboveMax(u8),
     StaticPinAboveMax(u8),
@@ -204,6 +211,7 @@ impl<K: Clone> AuthenticatedPeer<K> {
 
 /// What the transport and the binding check can prove about one session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum SessionEvidence {
     /// The offers were not bound and verified. `suite` is what the
     /// transport reported, or `None` when it cannot report one.
@@ -298,7 +306,10 @@ impl Session {
     }
 }
 
+/// What a session showed that the policy has an answer to. A new finding needs a
+/// new version of the specification, so a `match` may list them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum Finding {
     BelowGlobalFloor {
         floor: u8,
@@ -328,7 +339,10 @@ pub enum Finding {
     PostExpiryBindingLost,
 }
 
+/// What an [`AuditEvent`] reports. A new kind needs a new version of the
+/// specification, so a `match` may list them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum EventKind {
     Finding {
         finding: Finding,

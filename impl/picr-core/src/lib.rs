@@ -45,6 +45,9 @@
 //! )));
 //! ```
 
+// An error type that another release may extend is #[non_exhaustive].
+#![warn(clippy::exhaustive_enums)]
+
 pub mod nego;
 pub mod offer;
 pub mod persist;
