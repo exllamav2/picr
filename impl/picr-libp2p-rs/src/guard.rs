@@ -932,6 +932,33 @@ mod tests {
     }
 
     #[test]
+    fn only_a_suite_that_ran_is_measured() {
+        assert_eq!(SuiteReport::Ran(0x001d).measured(), Some(0x001d));
+        assert_eq!(SuiteReport::Missing.measured(), None);
+        assert_eq!(SuiteReport::Unobservable.measured(), None);
+    }
+
+    #[test]
+    fn a_log_line_for_each_peer_and_a_hundred_peers_in_ten_minutes() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let peer = PeerId::random();
+
+        let mut one_peer = LineLimit::new();
+        assert_eq!(one_peer.allow(peer, false, start), (0, true));
+        assert_eq!(one_peer.allow(peer, false, at(599)), (0, false));
+        assert_eq!(one_peer.allow(peer, false, at(600)), (1, true));
+
+        let mut many_peers = LineLimit::new();
+        for _ in 0..100 {
+            let other = PeerId::random();
+            assert_eq!(many_peers.allow(other, false, start), (0, true));
+        }
+        assert_eq!(many_peers.allow(peer, false, at(599)), (0, false));
+        assert_eq!(many_peers.allow(peer, false, at(600)), (1, true));
+    }
+
+    #[test]
     fn default_protocol_mapping() {
         assert_eq!(
             default_protocol_suite(NOISE),
@@ -2178,15 +2205,18 @@ mod tests {
             "a reset does not help: the policy refuses unknown suites"
         );
 
+        let weakened = Finding::SuiteWeakened {
+            pinned: 3,
+            actual: 0,
+        };
+        let (reason, advice) =
+            describe_refusal(&outcome(vec![event(finding(weakened, Action::Refuse))]));
+        assert_eq!(reason, "level 0 is below the learned pin 3");
+        assert_eq!(advice, "if the peer changed on purpose, call reset(peer)");
+
         let (reason, advice) = describe_refusal(&outcome(vec![
             event(finding(Finding::SuiteUnknown, Action::Log)),
-            event(finding(
-                Finding::SuiteWeakened {
-                    pinned: 3,
-                    actual: 0,
-                },
-                Action::Refuse,
-            )),
+            event(finding(weakened, Action::Refuse)),
         ]));
         assert_eq!(
             reason,
@@ -2196,6 +2226,25 @@ mod tests {
             advice,
             "add the suite to the registry if it is strong enough"
         );
+
+        // The advice about the floor stays.
+        let (reason, advice) = describe_refusal(&outcome(vec![
+            event(finding(Finding::SuiteUnknown, Action::Log)),
+            event(finding(
+                Finding::BelowGlobalFloor {
+                    floor: 1,
+                    actual: 0,
+                },
+                Action::Refuse,
+            )),
+            event(finding(weakened, Action::Refuse)),
+        ]));
+        assert_eq!(
+            reason,
+            "level 0 is below the global floor 1 (the suite is unknown); \
+             level 0 is below the learned pin 3 (the suite is unknown)"
+        );
+        assert_eq!(advice, "a reset does not help against the global floor");
 
         let (reason, advice) = describe_refusal(&outcome(vec![
             event(finding(

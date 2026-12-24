@@ -170,6 +170,21 @@ mod tests {
         assert_eq!(Either::<NoGroup, NoGroup>::Left(NoGroup).tls_group(), None);
     }
 
+    // Without the mark, a session of two protocols would be judged twice.
+    #[test]
+    fn either_keeps_the_mark_of_the_guard() {
+        let guard = crate::Guard::new(picr_core::PinPolicy::default()).expect("valid policy");
+        let id = guard.guard_id();
+        let left = Either::<_, NoGroup>::Left(GuardedStream::new(NoGroup, id));
+        let right = Either::<NoGroup, _>::Right(GuardedStream::new(NoGroup, id));
+        assert_eq!(left.observed_by(), Some(id));
+        assert_eq!(right.observed_by(), Some(id));
+        assert_eq!(
+            Either::<NoGroup, NoGroup>::Left(NoGroup).observed_by(),
+            None
+        );
+    }
+
     /// Counts how often it is closed.
     struct Closing(u32);
     impl AsyncWrite for Closing {

@@ -708,6 +708,26 @@ mod tests {
         );
     }
 
+    // Without the mark, a guard around the check would judge the session again.
+    #[test]
+    fn stream_has_the_mark_of_the_guard() {
+        struct Judged(Option<GuardId>);
+        impl StreamEvidence for Judged {
+            fn observed_by(&self) -> Option<GuardId> {
+                self.0
+            }
+        }
+        let guard = crate::Guard::new(picr_core::PinPolicy::default()).expect("valid policy");
+        let id = Some(guard.guard_id());
+        let mark = |inner, own| {
+            let exchange = Exchange::Absent { unread: Vec::new() };
+            CheckedStream::new(Judged(inner), exchange, own).observed_by()
+        };
+        assert_eq!(mark(None, id), id);
+        assert_eq!(mark(id, None), id);
+        assert_eq!(mark(None, None), None);
+    }
+
     #[test]
     fn own_list_must_be_valid() {
         let long = format!("/{}", "a".repeat(MAX_FRAME));
