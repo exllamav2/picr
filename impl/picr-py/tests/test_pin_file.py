@@ -4,6 +4,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -342,6 +343,100 @@ class ResetTest(unittest.TestCase):
             self.assertIn("changed while it was being reset", err)
             pins, _ = picr.load_pins(path, 10)
             self.assertEqual(set(pins), {OTHER})
+
+
+class RobustnessTest(unittest.TestCase):
+    """Guard the operator-found fixes so a later change cannot drop them."""
+
+    def test_load_bound_is_not_the_default_policy_capacity(self) -> None:
+        # If _CAPACITY were the default policy value again, this file
+        # would load as 'corrupt: count_over_capacity' for every command.
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "big")
+            pins = {
+                f"peer-{i:06d}": picr.Pin(
+                    level=1, binding=False, last_refreshed=T0
+                )
+                for i in range(100_001)
+            }
+            seed(path, pins)
+            code, out, _ = run("show", path)
+            self.assertEqual(code, 0)
+            self.assertIn("100001 pins", out)
+
+    @unittest.skipIf(
+        hasattr(os, "geteuid") and os.geteuid() == 0, "root reads anything"
+    )
+    def test_load_reports_permission_denied_not_a_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            os.chmod(path, 0o000)
+            code, _, err = run("show", path)
+            self.assertEqual(code, 1)
+            self.assertIn("Permission denied", err)
+            self.assertNotIn("Traceback", err)
+
+    @unittest.skipIf(
+        hasattr(os, "geteuid") and os.geteuid() == 0, "root writes anywhere"
+    )
+    def test_reset_reports_save_error_not_a_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            ro = os.path.join(directory, "ro")
+            os.mkdir(ro)
+            path = os.path.join(ro, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            os.chmod(ro, 0o500)
+            try:
+                code, _, err = run("reset", path, PEER)
+            finally:
+                os.chmod(ro, 0o700)
+            self.assertEqual(code, 1)
+            self.assertIn("Permission denied", err)
+            self.assertNotIn("Traceback", err)
+
+    def test_create_reports_a_missing_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "none", "pins")
+            code, _, err = run("create", path)
+            self.assertEqual(code, 1)
+            self.assertIn("No such file or directory", err)
+            self.assertNotIn("Traceback", err)
+
+    def test_show_closing_pipe_exits_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            read_fd, write_fd = os.pipe()
+            os.close(read_fd)
+            impl = Path(__file__).resolve().parents[1]
+            env = dict(os.environ, PYTHONPATH=str(impl))
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-m", "picr.pin_file", "show", path],
+                    stdout=write_fd,
+                    stderr=subprocess.PIPE,
+                    cwd=str(impl),
+                    env=env,
+                    timeout=30,
+                )
+            finally:
+                os.close(write_fd)
+            self.assertEqual(proc.returncode, 0)
+            self.assertNotIn("BrokenPipeError", proc.stderr.decode())
+            self.assertNotIn("Exception ignored", proc.stderr.decode())
+
+    def test_show_bare_number_when_date_overflows(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            huge = (1 << 64) - 1
+            seed(
+                path,
+                {PEER: picr.Pin(level=3, binding=False, last_refreshed=huge)},
+            )
+            code, out, _ = run("show", path)
+            self.assertEqual(code, 0)
+            self.assertIn(str(huge), out)
 
 
 if __name__ == "__main__":

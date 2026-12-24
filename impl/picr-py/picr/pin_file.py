@@ -266,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        code = main()
+        sys.stdout.flush()
+        sys.exit(code)
     except BrokenPipeError:
         # `show | head` closed the pipe; do not die with a traceback.
         devnull = os.open(os.devnull, os.O_WRONLY)
