@@ -88,7 +88,7 @@ from .quic import install_add_conn_hook as install_quic_add_conn_hook
 from .quic import is_reported, mark_reported
 from .tls_group import negotiated_tls_group
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 # Security transports that always prove the remote peer identity inside
 # the handshake. Noise XX verifies the handshake payload signature and
@@ -268,6 +268,8 @@ class GuardedUpgrader:
         return secure_conn
 
     async def upgrade_connection(self, conn: Any, peer_id: Any) -> Any:
+        """The muxer upgrade of the wrapped upgrader. The session was judged
+        in upgrade_security."""
         muxed_conn = await self._upgrader.upgrade_connection(conn, peer_id)
         if is_reported(conn, self.guard):
             # The add_conn hook judges every connection without this mark.
@@ -673,7 +675,8 @@ def install(
             negotiation_check=negotiation_check,
             require_negotiation_check=require_negotiation_check,
         )
-        network.upgrader = wrapped
+        # It forwards everything that a TransportUpgrader has.
+        setattr(network, "upgrader", wrapped)
     wrapped.quic_transports = install_quic_add_conn_hook(
         network,
         guard,

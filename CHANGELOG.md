@@ -219,6 +219,8 @@
   time. A peer below its static pin always gets its line.
   `GuardOptions.logger` of the JavaScript guard takes another target than
   the console.
+- The Python guard ships its type annotations (`py.typed`), as `picr` does.
+  Type checkers treated everything from `picr_libp2p` as untyped.
 
 ### Experimental BP-T Noise
 
