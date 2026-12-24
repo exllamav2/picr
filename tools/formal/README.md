@@ -26,9 +26,9 @@ tamarin-prover --derivcheck-timeout=0 --quit-on-warning --prove -D=OLDRULE picr_
 tamarin-prover --derivcheck-timeout=0 --quit-on-warning --prove -D=OLDWIRE picr_negotiation.spthy
 ```
 
-`OLDRULE` puts back the rule from before 24 December 2026: a bound session
-was exempt from `SuiteWeakened`. `OLDWIRE` puts back the second
-multistream-select header after a verified check. Without
+`OLDRULE` puts back a rule of v0.2.0-alpha: a bound session was exempt from
+`SuiteWeakened`. `OLDWIRE` puts back a second multistream-select header after a
+verified check, as in an early version of the check. Without
 `--derivcheck-timeout=0`, a busy machine can stop a well-formedness check
 early, and Tamarin then warns that the results might be wrong.
 
@@ -55,10 +55,10 @@ and no trace for an exists-trace lemma.
 | `no_second_header` | No multistream-select header crosses the channel after the exchange. | holds | holds | fails |
 | `dialer_bytes_do_not_depend_on_the_answer` | A dialer sends the same bytes after a verified and after an absent exchange. | holds | holds | fails |
 
-The two lemmas about the header follow almost directly from the rules of
-section 6.3. They record the change and show what `OLDWIRE` breaks. The
-lemmas about the pin are stronger: no setting of the check, the binding or
-the roles lets a host accept Noise after TLS from the same peer.
+The model is small, and several lemmas follow almost directly from its rules:
+those about the header, and with the current rules also `no_noise_after_tls`.
+Their value is the comparison. The same lemmas fail with the old rules, and
+Tamarin finds the attack by itself.
 
 With `OLDRULE`, Tamarin finds the attack in eight steps. Both peers run
 BP-T, and one of them does not run the check. A first session runs TLS and

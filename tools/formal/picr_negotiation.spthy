@@ -144,7 +144,7 @@ rule Store_noise_weakened:
     [ ]
 
 #ifdef OLDRULE
-/* Before 24 December 2026: a bound session was exempt from SuiteWeakened. */
+/* In v0.2.0-alpha a bound session was exempt from SuiteWeakened. */
 restriction Exempt:
   "All b #i. Weakened(b) @ #i ==> b = 'unbound'"
 
@@ -170,8 +170,8 @@ rule Connect:
 restriction Continues:
   "All r #i. Continues(r) @ #i ==> r = 'absent'"
 
-/* Before 24 December 2026: after a verified check both peers started a new
- * negotiation. */
+/* In an early version of the check, both peers started a new negotiation
+ * after a verified check. */
 rule New_negotiation:
     [ Local(sid, role, 'verified', frames) ]
   --[ After(sid, role, 'verified', frames) ]->
