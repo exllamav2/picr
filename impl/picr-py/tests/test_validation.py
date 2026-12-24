@@ -100,6 +100,45 @@ class PinPolicyValidationTests(unittest.TestCase):
             capacity=USIZE_MAX,
         ).validate()
 
+    def test_config_errors_say_what_is_wrong(self) -> None:
+        store = picr.PinStore(picr.PinPolicy())
+        big, bigger = 1 << 127, 1 << 128
+        u64, usize = f"u64 range 0 to {U64_MAX}", f"usize range 0 to {USIZE_MAX}"
+        for fields, text, attributes in (
+            (
+                {"max_age": 1.5},
+                f"max_age must be an integer in the {u64}, got float",
+                {"field": "max_age", "value": 1.5, "maximum": U64_MAX, "type_name": "u64"},
+            ),
+            (
+                {"global_min_pq_level": 256},
+                "global_min_pq_level must be in the u8 range 0 to 255, got 256",
+                {"field": "global_min_pq_level", "value": 256, "maximum": 255, "type_name": "u8"},
+            ),
+            ({"capacity": -1}, f"capacity must be in the {usize}, got -1", {}),
+            # A number with more than 128 bits is not written out.
+            ({"max_age": big}, f"max_age must be in the {u64}, got {big}", {}),
+            ({"max_age": bigger}, f"max_age must be in the {u64}, got a 129-bit integer", {}),
+            ({"global_min_pq_level": 6}, "global_min_pq_level 6 above 5", {"level": 6}),
+            ({"max_age": 0}, "max_age must be above zero", {}),
+            ({"capacity": 0}, "capacity must be above zero", {}),
+            (
+                {"on_weakened": "Log"},
+                "on_weakened must be an Action member, got str",
+                {"field": "on_weakened", "value": "Log"},
+            ),
+            (None, "static pin level 6 above 5", {"level": 6}),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(picr.ConfigError) as cm:
+                    if fields is None:
+                        store.set_static_pin("peer", 6)
+                    else:
+                        picr.PinPolicy(**fields).validate()
+                self.assertEqual(str(cm.exception), text)
+                for name, value in attributes.items():
+                    self.assertEqual(getattr(cm.exception, name), value)
+
     def test_semantic_config_errors_still_apply(self) -> None:
         for level in (picr.MAX_PQ_LEVEL + 1, U8_MAX):
             with self.subTest(level=level):
