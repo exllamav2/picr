@@ -49,9 +49,9 @@ earlier protocol selection.
    connection, also on first contact.
 
 Learned pins cannot protect first contact. For a minimum that must hold
-even on first contact or on a bound session, set a static pin for the
-authenticated peer or a global floor. The [draft](spec/draft-v0.2.md)
-describes the pin store in §7, including expiry, reset and audit events.
+even then, set a static pin for the authenticated peer or a global floor.
+The [draft](spec/draft-v0.2.md) describes the pin store in §7, including
+expiry, reset and audit events.
 
 ## Use it
 
