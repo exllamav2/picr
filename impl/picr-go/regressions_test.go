@@ -2,6 +2,7 @@ package picr
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"testing"
 )
@@ -248,6 +249,12 @@ func TestFullStoreIsNotSearchedBeforeAPinCanExpire(t *testing.T) {
 	}
 	if full("e", 112) {
 		t.Fatal("the store did not search its records at the next time")
+	}
+	// A pin that never expires has no next time.
+	forever := newRegressionStore(t, regressionPolicy(1, math.MaxUint64))
+	forever.Observe("a", regressionSession(1, regressionHybrid5, true), registry)
+	if *forever.noStaleBefore != math.MaxUint64 {
+		t.Fatalf("a pin that never expires has the next time %d", *forever.noStaleBefore)
 	}
 }
 
