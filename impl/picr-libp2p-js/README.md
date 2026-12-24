@@ -368,8 +368,10 @@ pin applies to them (spec section 7.6).
 
 js-libp2p takes one gater. Pass the gater of the application as the second
 argument. It is asked after the guard, and its other methods work as
-before. A connection that a wrapped encrypter has already judged is not
-judged again.
+before. Do not put your own `denyInboundEncryptedConnection` or
+`denyOutboundEncryptedConnection` over those of the result, because the
+guard judges in these two. A connection that a wrapped encrypter has
+already judged is not judged again.
 
 ### The wrapper sees only the outcome
 

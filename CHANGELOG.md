@@ -13,13 +13,21 @@
   file cap, a 1024-byte key cap, and canonical strictly sorted keys.
   Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
   and impossible records are rejected without producing a partially
-  restored store; future refresh timestamps are clamped and counted in
-  load reports. All four implementations consume the shared
-  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  restored store. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and future cases,
   and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- **Changed rule:** a pin with a refresh time ahead of the clock is kept as
+  stored. `restore` rejected such a record until now, so a host that started
+  before its clock was right lost the pin. File loads keep it too and count
+  such records in their report (`future_records`). The specification
+  (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** `restore` has no time argument any more, because the store
+  does not need the clock to accept a record. The same goes for
+  `restore_pin` of the Python guard. File loads take the time only in the
+  form that reports `future_records`.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
@@ -158,6 +166,14 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- CI now type-checks `picr-js`, lints and type-checks both Python
+  packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
+  seconds on each pull request plus a longer weekly run, and repeats the
+  unit tests on macOS. The Python guard job runs on Python 3.15 with an
+  OpenSSL new enough to name the negotiated TLS group.
+- `tools/check_release_version.sh` compares a release version with every
+  package manifest, lock file, README, the Go module requirement and the
+  changelog. `release.yml` runs it on the pushed tag before it builds.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs

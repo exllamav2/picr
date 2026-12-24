@@ -78,9 +78,13 @@ pub fn fuzz_input(input: &[u8]) {
     };
     let records = snapshot_records(&report.store);
     assert!(records.len() <= capacity, "decoded records exceed capacity");
-    assert!(
-        report.clamped_records <= records.len(),
-        "clamped count exceeds decoded records"
+    assert_eq!(
+        report.future_records,
+        records
+            .iter()
+            .filter(|(_, pin)| pin.last_refreshed > now)
+            .count(),
+        "wrong count of future records"
     );
     for (peer, pin) in &records {
         assert!(
@@ -92,7 +96,6 @@ pub fn fuzz_input(input: &[u8]) {
             pin.level > 0 || pin.binding,
             "decoded record without evidence"
         );
-        assert!(pin.last_refreshed <= now, "decoded future timestamp");
     }
 
     let roundtrip_path = path.with_file_name("roundtrip.bin");
@@ -101,15 +104,10 @@ pub fn fuzz_input(input: &[u8]) {
         .save_to_file(&roundtrip_path)
         .expect("loaded snapshot does not save");
     let encoded = fs::read(&roundtrip_path).expect("read saved snapshot");
-    if report.clamped_records == 0 {
-        assert_eq!(
-            encoded, snapshot,
-            "unclamped snapshot round trip changed bytes"
-        );
-    }
+    assert_eq!(encoded, snapshot, "snapshot round trip changed bytes");
     let reloaded = PinStore::load_from_file_with_report(&roundtrip_path, policy, now)
         .expect("saved snapshot does not reload");
-    assert_eq!(reloaded.clamped_records, 0, "saved snapshot clamps records");
+    assert_eq!(reloaded.future_records, report.future_records);
     assert_eq!(
         snapshot_records(&reloaded.store),
         records,

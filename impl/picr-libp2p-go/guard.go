@@ -316,8 +316,7 @@ func (g *Guard) ExportPins() map[peer.ID]picr.Pin {
 func (g *Guard) RestorePin(peerID peer.ID, pin picr.Pin) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	now := g.now()
-	return g.store.Restore(peerID, pin, now)
+	return g.store.Restore(peerID, pin)
 }
 
 // Events returns the bounded audit event channel. Events are in store

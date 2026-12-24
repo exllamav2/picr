@@ -94,7 +94,7 @@ class _IdentityWeakKeyDict:
     """Very small identity-keyed weak dictionary for observation memos."""
 
     def __init__(self) -> None:
-        self._data = {}
+        self._data: dict[_IdentityKey, Any] = {}
 
     def get(self, obj: Any) -> Any:
         try:
@@ -104,7 +104,7 @@ class _IdentityWeakKeyDict:
         return self._data.get(key)
 
     def set(self, obj: Any, value: Any) -> bool:
-        holder = {}
+        holder: dict[str, _IdentityKey] = {}
         data = self._data
 
         def expire(ref: Any, holder: dict = holder, data: dict = data) -> None:
@@ -324,14 +324,16 @@ _Facts = Tuple[str, Optional[str], bool, Optional[int]]
 def _connection_facts(connection: Any) -> _Facts:
     if is_webtransport_connection(connection):
         # py-libp2p sets this when the Noise handshake inside the session is
-        # complete, and passes only such a session to the swarm.
+        # complete, and passes only such a session to the swarm. Without it
+        # the connection is judged like one of an unknown transport.
         peer = getattr(connection, "_remote_peer_id", None)
-        return (
-            str(peer) if peer is not None else "unknown",
-            WEBTRANSPORT_PROTOCOL_ID,
-            peer is not None,
-            negotiated_group(connection),
-        )
+        if peer is not None:
+            return (
+                str(peer),
+                WEBTRANSPORT_PROTOCOL_ID,
+                True,
+                negotiated_group(connection),
+            )
     if not is_quic_connection(connection):
         # The swarm files the connection under this peer, so the static pin of
         # this peer has to hold. An unobservable session writes no learned
@@ -509,10 +511,14 @@ async def enforce_connection(
                             # A recorded group is judged the same way in both
                             # modes; only the strictness watermark changes.
                             cached.strict = True
-                        elif not cached.capture_at_handshake:
+                        elif (
+                            cached.protocol_id is None
+                            or not cached.capture_at_handshake
+                        ):
                             logger.warning(
-                                "refusing QUIC session with %s: group capture "
-                                "unavailable and require_group_capture is set",
+                                "refusing QUIC session with %s: it cannot "
+                                "report its TLS group and "
+                                "require_group_capture is set",
                                 peer_str,
                             )
                             corrected = guard._unobservable_refusal(
@@ -540,10 +546,14 @@ async def enforce_connection(
                     break
 
                 if sampled is not None:
-                    if require_group_capture and not capture_at_handshake:
+                    # Without a protocol ID the connection has no shape that
+                    # this adapter knows, so its group proves nothing.
+                    if require_group_capture and (
+                        protocol_id is None or not capture_at_handshake
+                    ):
                         logger.warning(
-                            "refusing QUIC session with %s: group capture "
-                            "unavailable and require_group_capture is set",
+                            "refusing QUIC session with %s: it cannot report "
+                            "its TLS group and require_group_capture is set",
                             peer_str,
                         )
                         fresh = guard._unobservable_refusal(

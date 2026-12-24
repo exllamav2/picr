@@ -145,7 +145,7 @@ test("MLKEM1024X448 raises the pin and SecP256r1MLKEM512 stays refused", () => {
 test("purge bound covers restored stale record", () => {
   const registry = regressionRegistry();
   const store = newRegressionStore(regressionPolicy(1, 10n));
-  assert.equal(store.restore("old", { level: 5, binding: true, lastRefreshed: 0n }, 20n), true);
+  assert.equal(store.restore("old", { level: 5, binding: true, lastRefreshed: 0n }), true);
 
   const out = store.observe("new", bound(20n, HYBRID5), registry);
   assert.equal(hasExpired(out.events, 5, true), true, `purge did not report expired record: ${kindNames(out.events)}`);
@@ -192,7 +192,7 @@ test("pin restore getter and exports copy state", () => {
   };
 
   const input: Pin = { ...original };
-  assert.equal(store.restore("peer", input, 0n), true);
+  assert.equal(store.restore("peer", input), true);
   corruptPin(input);
   assert.deepStrictEqual(store.pin("peer", 0n), original);
 
@@ -223,7 +223,7 @@ test("purge at large capacity does not throw and still pins the new peer", () =>
   const registry = regressionRegistry();
   const store = newRegressionStore(regressionPolicy(capacity, 10n));
   for (let i = 0; i < capacity; i += 1) {
-    assert.equal(store.restore(`old-${i}`, { level: 5, binding: true, lastRefreshed: 0n, lastSuite: null }, 0n), true);
+    assert.equal(store.restore(`old-${i}`, { level: 5, binding: true, lastRefreshed: 0n, lastSuite: null }), true);
   }
 
   let out: ReturnType<PinStore["observe"]> | undefined;
@@ -296,7 +296,7 @@ test("restore keeps the same pin it checked", () => {
   assert.equal(store.restore("peer", {
     get level() { return ++reads <= 3 ? 3 : 0; },
     binding: false, lastRefreshed: 1n,
-  }, 1n), true);
+  }), true);
   assert.equal(store.requiredPqLevel("peer", 1n), 3);
   assert.equal(reads, 1);
 });
@@ -329,7 +329,7 @@ test("pin exports use Unicode scalar order across the UTF-16 boundary", () => {
   const store = new PinStore(defaultPinPolicy());
   const peers = ["10", "2", "\ue000", "\u{10000}", "\u{10001}"];
   for (const peer of [...peers].reverse()) {
-    assert.ok(store.restore(peer, { level: 1, binding: false, lastRefreshed: 1n }, 1n));
+    assert.ok(store.restore(peer, { level: 1, binding: false, lastRefreshed: 1n }));
   }
   assert.deepEqual(store.export().map(([peer]) => peer), peers);
 });

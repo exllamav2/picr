@@ -66,8 +66,9 @@ unsorted, over-capacity, or impossible records are rejected with typed
 `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption
 errors expose the shared canonical lowercase `reason` strings such as
 `checksum_mismatch` and `unsorted`. A missing path raises the usual
-`FileNotFoundError`. Records refreshed in the future are clamped to `now`;
-use `load_pin_store_with_report` when the `clamped_records` count is needed.
+`FileNotFoundError`. A `last_refreshed` ahead of the clock is kept as stored;
+`load_pin_store_with_report` takes the time and counts such records in
+`future_records`.
 
 Run from `impl/picr-py` so Python can import the local source.
 
@@ -79,8 +80,8 @@ now = 1_700_000_000
 policy = picr.PinPolicy()
 try:
     report = picr.load_pin_store_with_report(path, policy, now)
-    if report.clamped_records:
-        print(f"clamped {report.clamped_records} future pin timestamps")
+    if report.future_records:
+        print(f"{report.future_records} pins are dated in the future, check the clock")
     store = report.store
 except FileNotFoundError:
     store = picr.PinStore(policy)

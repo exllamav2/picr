@@ -246,7 +246,6 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         ok: store.restore(
           asString(step.peer, `${context} peer`),
           makePin(step.pin, `${context} pin`),
-          asU64(step.time, `${context} time`),
         ),
       };
     } else if (op === "query") {
@@ -259,7 +258,6 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
     } else if (op === "check_pins") {
       actual = { pins: exportPinsJson(store) };
     } else if (op === "export_restore") {
-      const now = asU64(step.time, `${context} time`);
       const exported: { [key: string]: JsonValue } = Object.create(null);
       const migrated = new PinStore(makePolicy(pinCase.policy));
       for (const [peer, level] of Object.entries(staticPins)) {
@@ -272,7 +270,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         exported[peer] = pinToJson(pin);
         restore.push({
           peer,
-          ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`), now),
+          ok: migrated.restore(peer, makePin(exported[peer], `${context} exported ${peer}`)),
         });
       }
       const extraPins = asArray(step.extra_pins, `${context} extra_pins`);
@@ -281,7 +279,7 @@ function replayPinCase(value: JsonValue, registry: SuiteRegistry): number {
         const peer = asString(extra.peer, `${context} extra_pins[${extraIndex}].peer`);
         restore.push({
           peer,
-          ok: migrated.restore(peer, makePin(extra.pin, `${context} extra_pins[${extraIndex}].pin`), now),
+          ok: migrated.restore(peer, makePin(extra.pin, `${context} extra_pins[${extraIndex}].pin`)),
         });
       }
 
