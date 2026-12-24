@@ -24,7 +24,10 @@ or `secureOutbound` returns, and before js-libp2p makes or uses a muxer, it
 **`guardedGater`** judges QUIC, WebTransport and WebRTC, and every connection from an
 encrypter that is not wrapped. js-libp2p asks the gater about each connection, after the
 peer is authenticated and before the muxer is set up. A connection that a wrapped
-encrypter has already judged is not judged again.
+encrypter has already judged is not judged again: the guard marks the peer ID object of
+the handshake, and js-libp2p hands that object to the gater. An encrypter of your own may
+use one object for sessions that overlap, so the marks are counted. A session that the
+guard refuses gets no mark.
 
 The gater cannot name the key exchange. WebTransport has no API for the group. WebRTC
 has only the new field `RTCTransportStats.tlsGroup`; Firefox did not have it when note
@@ -160,7 +163,7 @@ does not exit after its last test, for example because a server is still open.
 | broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
 | an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
 | `test/gater.test.ts` | Two real js-libp2p nodes over loopback TCP. Floors, static pins and unknown-suite refusal on both sides, one judgement per connection, and the gater of the application | The transport. It skips the encrypters like a native one, and its connection is not encrypted |
-| `test/unwrapped.test.ts` | Real nodes that wrap TLS and forget Noise. A pinned peer that comes back over Noise is refused on both sides, and its pin does not change. Every pin and policy that can refuse a session without a guard | The plaintext encrypter, which takes the peer at its word like the real one |
+| `test/unwrapped.test.ts` | Real nodes that wrap TLS and forget Noise. A pinned peer that comes back over Noise is refused on both sides, and its pin does not change. Every pin and policy that can refuse a session without a guard. Sessions that share a peer ID object are each counted once | The plaintext encrypter, which takes the peer at its word like the real one, and an encrypter that hands out one peer ID object |
 | `test/relay.test.ts` | Two nodes that reach each other only through a circuit relay, a stock js-libp2p node with Noise. The guard judges the session with the relay and the one with the peer separately, and refuses the peer when it comes back through the relay with Noise only. Also two nodes over WebSocket | Nothing |
 | a restarted dialer refuses the downgrade with the pins of its file | A real TLS session, a stop of both nodes, and new nodes with a guard from the pin file. The Noise session is refused. After a reset it is accepted, also after the next start | Nothing |
 | `test/persist.test.ts` | Real files: restart, `SIGKILL`, a second guard on the same file, a start in 1970, links, damaged and missing files. With `tools/small_disk.sh` also a full disk | Handshakes, the waiting times and most write errors |

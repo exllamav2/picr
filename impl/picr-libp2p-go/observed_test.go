@@ -1,6 +1,8 @@
 package picrlibp2p
 
 import (
+	"context"
+	"net"
 	"runtime"
 	"testing"
 	"time"
@@ -8,6 +10,8 @@ import (
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/sec"
 )
 
@@ -114,5 +118,86 @@ func TestObservedMarksOfDeadSessionsAreRemoved(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d marks of dead sessions are left", left)
 		}
+	}
+}
+
+// cachingTransport stands for a transport of the application that hands out one
+// key object for all sessions with a peer.
+type cachingTransport struct {
+	sec.SecureTransport
+	session cachedSession
+}
+
+type cachedSession struct {
+	keySecureConn
+	peer peer.ID
+}
+
+func (s cachedSession) RemotePeer() peer.ID { return s.peer }
+
+func (cachingTransport) ID() protocol.ID { return "/caching/1.0.0" }
+
+func (t cachingTransport) SecureInbound(context.Context, net.Conn, peer.ID) (sec.SecureConn, error) {
+	return t.session, nil
+}
+
+type cachedConn struct {
+	fakeClaimConn
+	key crypto.PubKey
+}
+
+func (c *cachedConn) RemotePublicKey() crypto.PubKey { return c.key }
+
+// Two sessions that overlap and have one key object are both judged, so both
+// must get through. A connection that nothing has judged must not get through on
+// a mark that is left.
+func TestObservedMarksOfOneKeyObjectAreCounted(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(protocol.ID, sec.SecureConn) SuiteReport {
+		return SuiteRan(picr.GroupX25519MLKEM768)
+	}))
+	key := sessionKeys(t, crypto.Ed25519)()
+	peerID := randomPeerID(t)
+	transport, err := NewTransport(cachingTransport{session: cachedSession{keySecureConn{key: key}, peerID}}, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gater, err := NewGater(guard, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secure := func() {
+		t.Helper()
+		if _, err := transport.SecureInbound(context.Background(), nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upgrade := func() bool {
+		allow, _ := gater.InterceptUpgraded(&cachedConn{key: key, fakeClaimConn: fakeClaimConn{
+			claimed: peerID,
+			fakeUpgradedConn: fakeUpgradedConn{
+				remote: mustTestMultiaddr(t, "/ip4/127.0.0.1/tcp/4001"),
+				state:  network.ConnectionState{Security: transport.ID(), Transport: "tcp"},
+			},
+		}})
+		return allow
+	}
+
+	secure()
+	secure()
+	if !upgrade() || !upgrade() {
+		t.Fatal("a judged session was refused")
+	}
+	// The gater judges this one by the name of the protocol, which it does not
+	// know, against the pin of the two sessions above.
+	if upgrade() {
+		t.Fatal("a connection that nothing has judged passed the pin")
+	}
+	secure()
+	if !upgrade() {
+		t.Fatal("a judged session was refused after a connection without a mark")
+	}
+	want := GuardStats{Accepted: 3, Refused: 1, SuiteUnknown: 1, SuiteWeakened: 1}
+	if got := guard.Stats(); got != want {
+		t.Fatalf("stats %+v; want %+v", got, want)
 	}
 }
