@@ -425,6 +425,22 @@ test("a newer time in a pin is saved within an hour, or with the next change", a
   await until(() => !guard.pinFileStatus().unsaved, "the save with the new pin");
   assert.deepEqual(pinsIn(file).map(([, pin]) => pin.lastRefreshed), [now, now]);
   await guard.close();
+
+  // The same holds when a newer time is the first change after a start.
+  now += 5n;
+  const restarted = await open(file, { clock: () => now });
+  const writeFile = fsModule.writeFile;
+  let writes = 0;
+  const restore = mockFileMethod(t, "writeFile", (...args: Parameters<typeof writeFile>) => {
+    writes += 1;
+    writeFile(...args);
+  });
+  observe(restarted, "a", HYBRID);
+  tick(1_000);
+  await settle();
+  assert.equal(writes, 0, "writes after a second");
+  restore();
+  await restarted.close();
 });
 
 test("another suite in a pin and a restored pin are changes", async (t) => {
