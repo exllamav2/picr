@@ -187,9 +187,9 @@ test("a session without a guard is held against every pin and changes nothing", 
   }
 });
 
-// An encrypter of the application may hand out one peer ID object for two sessions
-// that overlap. The gater must let both through, and no connection that nothing
-// has judged.
+// An encrypter of the application may hand out one peer ID object for several
+// sessions that overlap. The gater must let each through once, and no connection
+// that nothing has judged.
 test("the sessions of one peer ID object are counted", async () => {
   let suite: SuiteId = GROUP.X25519_MLKEM768;
   const guard = new Guard(defaultPinPolicy(), {
@@ -211,6 +211,8 @@ test("the sessions of one peer ID object are counted", async () => {
 
   await secure();
   await secure();
+  await secure();
+  assert.equal(await upgrade(), false);
   assert.equal(await upgrade(), false);
   assert.equal(await upgrade(), false);
   // Nothing has judged this one. It is held against the pin of the sessions above.
@@ -221,5 +223,5 @@ test("the sessions of one peer ID object are counted", async () => {
   suite = GROUP.X25519;
   await assert.rejects(secure, RefusedError);
   await assert.rejects(upgrade, RefusedError);
-  assert.deepEqual(guard.stats(), guardStats({ accepted: 3, refused: 3, suiteUnknown: 2, suiteWeakened: 3 }));
+  assert.deepEqual(guard.stats(), guardStats({ accepted: 4, refused: 3, suiteUnknown: 2, suiteWeakened: 3 }));
 });

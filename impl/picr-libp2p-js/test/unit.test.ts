@@ -405,6 +405,50 @@ test("guard validates and retains a single read of each hook", () => {
   assert.equal(guard.pin(pid("peer"))?.lastRefreshed, 123n);
 });
 
+test("the default clock stamps a pin with the present time", () => {
+  const peer = fakePeer("default-clock");
+  const guard = new Guard(defaultPinPolicy());
+  const before = BigInt(Math.floor(Date.now() / 1000));
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  const stamp = guard.pin(peer)?.lastRefreshed;
+  const after = BigInt(Math.floor(Date.now() / 1000));
+  // A few seconds of room for a system clock that is being adjusted.
+  assert.ok(stamp != null && stamp >= before - 5n && stamp <= after + 5n, `stamp ${stamp}, time ${before}`);
+});
+
+test("the default clock does not go back with the system clock", (t) => {
+  let millis = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => millis);
+  const guard = new Guard(defaultPinPolicy());
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(fakePeer("before")));
+  millis = 1_000_000_000_000;
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(fakePeer("after")));
+  assert.equal(guard.pin(pid("after"))?.lastRefreshed, 2_000_000_000n);
+});
+
+test("the guard refuses options of the wrong kind", () => {
+  const policy = defaultPinPolicy();
+  const wrong: Array<[object, RegExp]> = [
+    [{ registry: {} }, /registry must be a SuiteRegistry/],
+    [{ suiteMapper: "tls" }, /suiteMapper must be a function/],
+    [{ clock: 1_000n }, /clock must be a function/],
+  ];
+  for (const [options, message] of wrong) {
+    assert.throws(() => new Guard(policy, options as never), { name: "TypeError", message });
+  }
+  for (const auditCapacity of [0, -1, 1.5, Number.NaN]) {
+    assert.throws(() => new Guard(policy, { auditCapacity }), { name: "RangeError", message: /audit capacity/ });
+  }
+});
+
+test("the wrappers refuse what is not an encrypter, a factory or a guard", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const inner = { protocol: "/noise" } as never;
+  assert.throws(() => wrapConnectionEncrypter(null as never, guard), /inner connection encrypter must be an object/);
+  assert.throws(() => wrapConnectionEncrypter(inner, {} as never), /guard must be a Guard/);
+  assert.throws(() => wrapConnectionEncrypterFactory(inner, guard), /innerFactory must be a function/);
+});
+
 test("queued findings are independent of the returned outcome", () => {
   const guard = new Guard(defaultPinPolicy());
   guard.setStaticPin(pid("peer"), 2);
