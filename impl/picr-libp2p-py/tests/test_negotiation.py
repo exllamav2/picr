@@ -170,6 +170,8 @@ class VectorTest(unittest.TestCase):
             return
         self.assertEqual(run(exchange), result == "verified")
         self.assertEqual((conn.sent, conn.received), (sent, after))
+        # The muxer negotiation follows every exchange that does not refuse.
+        self.assertIsNotNone(muxer)
         if muxer:
             # The local muxer negotiation does not notice the exchange.
             local_write = bytes.fromhex(muxer["local_write"])

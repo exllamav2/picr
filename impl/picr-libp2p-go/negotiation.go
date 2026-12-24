@@ -263,9 +263,10 @@ func eofIsUnexpected(err error) error {
 type negotiationResult struct {
 	// verified is false when the peer does not run the check.
 	verified bool
-	// unread is what the local muxer negotiation still has to see. It is
-	// empty after a verified exchange, where the peers start a new
-	// negotiation.
+	// unread is what the local muxer negotiation still has to see: the
+	// peer's header, and on a listener whose peer does not run the check
+	// also that peer's first proposal. The muxer negotiation continues the
+	// one that the exchange started.
 	unread []byte
 }
 
@@ -313,7 +314,10 @@ func dialNegotiation(conn io.ReadWriter, own []protocol.ID, ownFrame []byte, ran
 		if err != nil {
 			return negotiationResult{}, &NegotiationError{Kind: NegotiationMalformed, Detail: err.Error()}
 		}
-		return checkNegotiation(own, remote, ran)
+		if err := checkNegotiation(own, remote, ran); err != nil {
+			return negotiationResult{}, err
+		}
+		return negotiationResult{verified: true, unread: header}, nil
 	default:
 		return negotiationResult{}, unexpectedFrame("the peer answered with neither its own list nor na")
 	}
@@ -346,7 +350,10 @@ func listenNegotiation(conn io.ReadWriter, own []protocol.ID, ownFrame []byte, r
 			if _, err := conn.Write(ownFrame); err != nil {
 				return negotiationResult{}, err
 			}
-			return checkNegotiation(remote, own, ran)
+			if err := checkNegotiation(remote, own, ran); err != nil {
+				return negotiationResult{}, err
+			}
+			return negotiationResult{verified: true, unread: header}, nil
 		}
 		if !strings.HasPrefix(line, negotiationFamily) {
 			return negotiationResult{unread: append(header, raw...)}, nil
@@ -358,25 +365,25 @@ func listenNegotiation(conn io.ReadWriter, own []protocol.ID, ownFrame []byte, r
 	}
 }
 
-func checkNegotiation(dialer, listener []protocol.ID, ran protocol.ID) (negotiationResult, error) {
+func checkNegotiation(dialer, listener []protocol.ID, ran protocol.ID) error {
 	expected, ok := expectedProtocol(dialer, listener)
 	if !ok {
-		return negotiationResult{}, &NegotiationError{Kind: NegotiationNoCommonProtocol, Ran: ran}
+		return &NegotiationError{Kind: NegotiationNoCommonProtocol, Ran: ran}
 	}
 	if expected != ran {
-		return negotiationResult{}, &NegotiationError{Kind: NegotiationMismatch, Ran: ran, Expected: expected}
+		return &NegotiationError{Kind: NegotiationMismatch, Ran: ran, Expected: expected}
 	}
-	return negotiationResult{verified: true}, nil
+	return nil
 }
 
 // errNegotiationReplay means that the local muxer negotiation did not start
 // with the multistream-select header.
 var errNegotiationReplay = errors.New("picr negotiation check: the local muxer negotiation did not start with a multistream-select header")
 
-// replayConn hides a finished exchange from the local muxer negotiation when
-// the peer does not run the check. The header was already sent, so the one
-// that the local side writes is dropped. The bytes that the exchange read are
-// returned first.
+// replayConn hides a finished exchange from the local muxer negotiation,
+// which continues the negotiation that the exchange started. The header was
+// already sent, so the one that the local side writes is dropped. The bytes
+// that the exchange read for the muxer negotiation are returned first.
 type replayConn struct {
 	sec.SecureConn
 

@@ -89,6 +89,10 @@ func FuzzNegotiationExchange(f *testing.F) {
 			}
 			return
 		}
+		// After a verified exchange the muxer negotiation gets only the header.
+		if !bytes.Equal(result.unread, header) {
+			t.Fatalf("verified, but the muxer negotiation gets %x", result.unread)
+		}
 		// The accepted message is the last thing that was read.
 		message := read[bytes.LastIndex(read, []byte(negotiationPrefix)):]
 		remote, err := decodeNegotiation(string(message), role.peer())

@@ -253,11 +253,11 @@ PY
   depends on OpenSSL; version 3.5 prefers X25519MLKEM768. The check says
   that TLS ran as intended, not which group it used. Python reports the
   group [from version 3.15 on](#the-group-of-a-tls-connection).
-- **The exchange takes one round trip.** Towards a Python or Go listener it
-  costs no extra time. py-libp2p waits for the listener's multistream-select
-  header before it proposes a muxer, and these listeners send that header
-  together with their answer. [`tools/interop`](../../tools/interop/README.md#cost)
-  has measurements.
+- **The exchange takes one round trip, but a Python dialer loses no time.**
+  py-libp2p waits for the listener's multistream-select header before it
+  proposes a muxer. With the check, the muxer negotiation continues with the
+  header that the exchange read, so the exchange takes the place of that wait.
+  [`tools/interop`](../../tools/interop/README.md#cost) has measurements.
 - A peer that does not answer ends the exchange after the time that py-libp2p
   gives the muxer negotiation, 30 seconds by default. A listener stops
   earlier, because py-libp2p gives the whole inbound upgrade 10 seconds.

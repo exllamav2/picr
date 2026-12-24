@@ -838,6 +838,40 @@ func TestNegotiationCheckClearsItsDeadline(t *testing.T) {
 	}
 }
 
+// TestNegotiationCheckContinuesTheNegotiation covers spec section 6.3 after a
+// verified exchange. The muxer negotiation continues the one that the exchange
+// started: the header that the local side writes does not reach the peer, and
+// the local side reads the peer's header first.
+func TestNegotiationCheckContinuesTheNegotiation(t *testing.T) {
+	check, err := newNegotiationCheck(securityConfig{protocols: []SecurityProtocol{{ID: noise.ID, Constructor: NoiseConstructor(newTestGuard(t, picr.DefaultPinPolicy()))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := appendNegotiationFrame(nil, multistreamHeader)
+	proposal := appendNegotiationFrame(nil, yamux.ID+"\n")
+	received := slices.Concat(header, check.frames[negotiationDialer], proposal)
+	channel := newScriptedChannel(received, len(received), negotiationListener)
+	conn, verified, err := check.run(context.Background(), &recordingConn{scriptedSecureConn: scriptedSecureConn{ReadWriter: channel}}, negotiationListener, noise.ID)
+	if err != nil || !verified {
+		t.Fatalf("got %t, %v; want verified", verified, err)
+	}
+	exchanged := len(channel.written())
+	// The local muxer negotiation of the listener accepts the proposal.
+	if _, err := conn.Write(slices.Concat(header, proposal)); err != nil {
+		t.Fatal(err)
+	}
+	if sent := channel.written()[exchanged:]; !bytes.Equal(sent, proposal) {
+		t.Fatalf("the peer got %x; want only the answer %x", sent, proposal)
+	}
+	read := make([]byte, len(header)+len(proposal))
+	if _, err := io.ReadFull(conn, read); err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Concat(header, proposal); !bytes.Equal(read, want) {
+		t.Fatalf("the local side read %x; want %x", read, want)
+	}
+}
+
 // TestNegotiationCheckNeedsLateMuxer covers a transport that selects a muxer
 // inside its handshake although the check asked for none.
 func TestNegotiationCheckNeedsLateMuxer(t *testing.T) {

@@ -188,10 +188,7 @@ func (n *negotiationCheck) run(ctx context.Context, sconn sec.SecureConn, role n
 		}
 		return nil, false, fmt.Errorf("picr negotiation check with %s: %w", sconn.RemotePeer(), err)
 	}
-	if result.verified {
-		return sconn, true, nil
-	}
-	return newReplayConn(sconn, result.unread), false, nil
+	return newReplayConn(sconn, result.unread), result.verified, nil
 }
 
 func (n *negotiationCheck) exchange(ctx context.Context, sconn sec.SecureConn, role negotiationRole, ran protocol.ID) (negotiationResult, error) {

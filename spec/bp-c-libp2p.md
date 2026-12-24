@@ -95,8 +95,11 @@ handshake.
 
 The dialer sends nothing else before step 4 is complete.
 
-When both peers ran the check, the muxer is negotiated next on the same
-channel, as a new multistream-select negotiation with its own headers.
+After the exchange, the muxer negotiation continues the same
+multistream-select negotiation, whatever the result. Neither peer sends a
+second header. §6.3 says how a stack hides the exchange from its own muxer
+negotiation. Because both results continue alike, the bytes that a dialer
+sends after step 4 do not depend on the answer.
 
 The exchange takes one round trip, because the dialer waits for the answer
 before it proposes a muxer. A listener waits only for data that the dialer
@@ -183,15 +186,18 @@ the check. A listener MAY select it. It then skips the exchange, and the
 result is absent. The handshake authenticates the offer, so an attacker
 cannot add one.
 
-### 6.3 Peers that do not run the check
+### 6.3 The muxer negotiation after the exchange
 
-The rest of the stack must not notice that the exchange took place.
+The rest of the stack must not notice that the exchange took place,
+whether the peer ran the check or not.
 
 - The dialer has sent `header` and read `header`. It drops the `header`
   that the local muxer negotiation sends, and returns the one it read.
-- The listener has sent `header` and read `header` and one proposal. It
-  drops the `header` that the local muxer negotiation sends, and returns
-  the frames of the header and of that proposal.
+- The listener has sent `header` and read `header`. It drops the `header`
+  that the local muxer negotiation sends, and returns the frame of the
+  header it read. If the peer does not run the check, the listener has
+  also read that peer's first muxer proposal, and returns its frame after
+  the header.
 
 The returned frames are the bytes as they arrived, length included.
 Proposals of another version that the listener answered with `na` are not
@@ -289,10 +295,14 @@ dialer    13 "/multistream/1.0.0" 0a
           31 "/picr/negotiation/0.1.0:dialer:/tls/1.0.0,/noise" 0a
 listener  13 "/multistream/1.0.0" 0a
           33 "/picr/negotiation/0.1.0:listener:/tls/1.0.0,/noise" 0a
+dialer    0d "/yamux/1.0.0" 0a
+listener  0d "/yamux/1.0.0" 0a
 ```
 
-If TLS secured the channel, both peers accept. If Noise secured it, both
-peers see the mismatch and close: `expected` is `/tls/1.0.0`.
+If TLS secured the channel, both peers accept, and the muxer negotiation
+continues without a second header. If Noise secured it, both peers see
+the mismatch and close after the first four lines: `expected` is
+`/tls/1.0.0`.
 
 ### T2: the listener does not run the check
 

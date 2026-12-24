@@ -497,7 +497,7 @@ impl PicrHandle {
     pub(crate) fn record_negotiation(&self, result: &Result<Exchange, ExchangeError>) {
         let mut shared = lock(&self.shared);
         let counter = match result {
-            Ok(Exchange::Verified) => &mut shared.stats.negotiation_verified,
+            Ok(Exchange::Verified { .. }) => &mut shared.stats.negotiation_verified,
             Ok(Exchange::Absent { .. }) => &mut shared.stats.negotiation_absent,
             Err(ExchangeError::Refused(_)) => &mut shared.stats.negotiation_refused,
             Err(ExchangeError::Connection(_)) => return,
