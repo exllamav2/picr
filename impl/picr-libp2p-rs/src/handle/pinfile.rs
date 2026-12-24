@@ -699,6 +699,15 @@ mod tests {
     struct NoEvidence;
     impl StreamEvidence for NoEvidence {}
 
+    #[cfg(target_os = "linux")]
+    fn pin_file_workers() -> usize {
+        fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("comm")).ok())
+            .filter(|name| name.trim_end() == "picr-pin-file")
+            .count()
+    }
+
     fn fast_delays(handle: &PicrHandle) {
         let mut shared = lock(&handle.shared);
         let file = shared.pin_file.as_mut().expect("pin file state");
@@ -874,6 +883,174 @@ mod tests {
     }
 
     #[test]
+    fn later_changes_do_not_postpone_and_a_slow_save_pauses_the_next() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let guard_clock = clock.clone();
+        let guard = PicrHandle::open_with_clock(&path, PinPolicy::default(), move || {
+            guard_clock.load(Ordering::Relaxed)
+        })
+        .expect("open pin file");
+        {
+            let mut shared = lock(&guard.shared);
+            shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
+                save: Duration::from_millis(10),
+                refresh: Duration::from_millis(300),
+                retry: Duration::from_millis(10),
+                slow: Duration::from_millis(100),
+            };
+        }
+        let peer = PeerId::random();
+        learn(&guard, peer);
+        guard.flush().unwrap();
+        {
+            let mut shared = lock(&guard.shared);
+            shared.pin_file.as_mut().unwrap().took = Duration::from_millis(20);
+        }
+        let due = |guard: &PicrHandle| {
+            guard
+                .pin_file_writer
+                .as_ref()
+                .unwrap()
+                .control
+                .lock()
+                .unwrap()
+                .due
+        };
+
+        clock.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(
+            guard.observe(&peer, HYBRID_NOISE, &NoEvidence).verdict,
+            Verdict::Accept
+        );
+        let first_due = due(&guard).expect("time-only change is planned");
+        clock.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(
+            guard.observe(&peer, HYBRID_NOISE, &NoEvidence).verdict,
+            Verdict::Accept
+        );
+        assert_eq!(due(&guard), Some(first_due), "the plan moved back");
+
+        learn(&guard, PeerId::random());
+        let urgent_due = due(&guard).expect("urgent change is planned");
+        assert!(urgent_due < first_due);
+        let pause = urgent_due.duration_since(Instant::now());
+        assert!(
+            pause >= Duration::from_millis(80) && pause <= Duration::from_millis(130),
+            "the slow-save pause was {pause:?}, not about 100 ms"
+        );
+    }
+
+    #[test]
+    fn close_ends_automatic_saves_but_flush_still_works() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = open_fast(&path);
+        let before = PeerId::random();
+        let after_close = PeerId::random();
+        learn(&guard, before);
+        guard.close().unwrap();
+
+        learn(&guard, after_close);
+        thread::sleep(Duration::from_millis(60));
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert!(pins.contains_key(&before.to_base58()));
+        assert!(!pins.contains_key(&after_close.to_base58()));
+        guard.flush().unwrap();
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert!(pins.contains_key(&after_close.to_base58()));
+    }
+
+    #[test]
+    fn a_restored_pin_is_saved() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = open_fast(&path);
+        let peer = PeerId::random();
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: 1,
+            last_suite: None,
+        };
+        assert!(guard.restore_pin(peer, pin));
+        wait_saved(&guard);
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert_eq!(pins.get(&peer.to_base58()), Some(&pin));
+    }
+
+    #[test]
+    fn status_counts_kinds_and_reports_the_last_save() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: 0,
+            last_suite: None,
+        };
+        let old = PeerId::random();
+        let future = PeerId::random();
+        let mut pins = BTreeMap::new();
+        pins.insert(old.to_base58(), pin);
+        pins.insert(
+            future.to_base58(),
+            Pin {
+                last_refreshed: u64::MAX,
+                ..pin
+            },
+        );
+        save_pins(&path, &pins, None).unwrap();
+        let policy = PinPolicy {
+            capacity: 7,
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let guard = PicrHandle::open_with_clock(&path, policy, || 1_000).expect("open pin file");
+        let status = guard.pin_file_status();
+        assert_eq!(status.pins, 2);
+        assert_eq!(status.capacity, 7);
+        assert_eq!(status.expired, 1);
+        assert_eq!(status.future, 1);
+        assert!(status.last_saved.is_none());
+
+        learn(&guard, PeerId::random());
+        guard.flush().unwrap();
+        assert!(guard.pin_file_status().last_saved.is_some());
+    }
+
+    #[test]
+    fn open_logs_pins_that_are_ahead_of_the_clock() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        let peer = PeerId::random();
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: u64::MAX,
+            last_suite: None,
+        };
+        save_pins(&path, &BTreeMap::from([(peer.to_base58(), pin)]), None).unwrap();
+        let (subscriber, lines) = capture();
+        {
+            let _default = tracing::subscriber::set_default(subscriber);
+            let _guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        }
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("message=picr: stored pins are ahead of the clock"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("pins=1"), "{}", lines[0]);
+    }
+
+    #[test]
     fn missing_damaged_existing_and_dead_link_fail_without_replacing() {
         let dir = TestDir::new();
         let missing = dir.path().join("missing.bin");
@@ -1043,11 +1220,7 @@ mod tests {
 
         #[cfg(target_os = "linux")]
         {
-            let workers = fs::read_dir("/proc/self/task")
-                .unwrap()
-                .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("comm")).ok())
-                .filter(|name| name.trim_end() == "picr-pin-file")
-                .count();
+            let workers = pin_file_workers();
             assert_eq!(workers, 1, "replanning started {workers} workers");
         }
     }
@@ -1072,12 +1245,7 @@ mod tests {
             learn(&guard, PeerId::random());
         }
         for _ in 0..1000 {
-            let workers = fs::read_dir("/proc/self/task")
-                .unwrap()
-                .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("comm")).ok())
-                .filter(|name| name.trim_end() == "picr-pin-file")
-                .count();
-            if workers == 0 {
+            if pin_file_workers() == 0 {
                 return;
             }
             thread::sleep(Duration::from_millis(2));
@@ -1112,6 +1280,48 @@ stderr:
         assert!(pins.is_empty(), "a waiting change was saved after the drop");
     }
 
+    #[test]
+    fn closed_handle_child() {
+        let Some(path) = std::env::var_os("PICR_CLOSE_CHILD") else {
+            return;
+        };
+        let guard = open_fast(Path::new(&path));
+        learn(&guard, PeerId::random());
+        guard.close().unwrap();
+        for _ in 0..1000 {
+            if pin_file_workers() == 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("close did not end the pin file worker");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn close_ends_the_worker() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("handle::pinfile::tests::closed_handle_child")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("PICR_CLOSE_CHILD", &path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "close child failed
+stdout:
+{}
+stderr:
+{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn replanning_does_not_start_more_workers() {
@@ -1134,6 +1344,64 @@ stderr:
 {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_file_after_another_failure_gets_one_line() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        {
+            let mut shared = lock(&guard.shared);
+            shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
+                save: Duration::from_secs(3600),
+                refresh: Duration::from_secs(3600),
+                retry: Duration::from_secs(3600),
+                slow: Duration::from_secs(3600),
+            };
+        }
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        learn(&guard, PeerId::random());
+        assert!(guard.flush().is_err());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let external = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: 1,
+            last_suite: None,
+        };
+        save_pins(
+            &path,
+            &BTreeMap::from([(PeerId::random().to_base58(), external)]),
+            None,
+        )
+        .unwrap();
+
+        let (subscriber, lines) = capture();
+        {
+            let _default = tracing::subscriber::set_default(subscriber);
+            assert!(matches!(
+                guard.flush(),
+                Err(PinStoreSaveError::Changed { .. })
+            ));
+            assert!(matches!(
+                guard.flush(),
+                Err(PinStoreSaveError::Changed { .. })
+            ));
+        }
+        let lines = lines.lock().unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("message=picr: saving the pins failed"))
+                .count(),
+            1,
+            "{lines:?}"
         );
     }
 
@@ -1249,10 +1517,12 @@ stderr:
         create_pin_file(&path).unwrap();
         let guard = open_fast(&path);
         let peer = PeerId::random();
+        let during_failure = PeerId::random();
 
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
         learn(&guard, peer);
         assert!(guard.flush().is_err());
+        learn(&guard, during_failure);
         let failed = guard.pin_file_status();
         assert!(failed.failed_saves >= 1);
         let error = failed.last_error.as_deref().expect("save error");
@@ -1267,6 +1537,7 @@ stderr:
         assert!(saved.last_error.is_none());
         let (pins, _) = load_pins(&path, 100).unwrap();
         assert!(pins.contains_key(&peer.to_base58()));
+        assert!(pins.contains_key(&during_failure.to_base58()));
     }
 
     #[test]

@@ -93,7 +93,7 @@
 - **Breaking:** the Rust guard trait `SessionEvidence` is now
   `StreamEvidence`, distinct from `picr_core::SessionEvidence`.
 - picr-libp2p-rs streams carry a guard observation mark through
-  `SessionEvidence::observed_by`. Nested `PicrSecurity`/`CheckedSecurity`
+  `StreamEvidence::observed_by`. Nested `PicrSecurity`/`CheckedSecurity`
   layers using the same handle count a real TLS session once. The crate also
   has `self_securing_transport` for authenticated self-securing transports,
   plus permanent WebSocket, relay, simultaneous-role, concurrent-dial and
