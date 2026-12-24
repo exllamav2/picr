@@ -1,0 +1,71 @@
+name: fuzz
+
+# Weekly long fuzz run over every target in the repository. The short
+# per-pull-request runs live in the fuzz job of ci.yml.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Go core fuzz targets
+        run: |
+          cd impl/picr-go
+          go test -run='^$' -fuzz=FuzzDecodeOffer -fuzztime=600s
+          go test -run='^$' -fuzz=FuzzDecodePinSnapshot -fuzztime=600s
+      - name: Go guard fuzz targets
+        run: |
+          cd impl/picr-libp2p-go
+          go test -run='^$' -fuzz=FuzzDecodeOfferCarrier -fuzztime=600s
+          go test -run='^$' -fuzz=FuzzDecodeNegotiation -fuzztime=600s
+          go test -run='^$' -fuzz=FuzzNegotiationExchange -fuzztime=600s
+      - name: Rust fuzz targets
+        run: |
+          tools/fuzz_rust.sh offer -max_total_time=600
+          tools/fuzz_rust.sh pin_snapshot -max_total_time=600
+          tools/fuzz_rust.sh bp_t_noise -max_total_time=600
+        env:
+          PICR_FUZZ_RUN_ROOT: fuzz/run
+      - name: Python coverage fuzz targets
+        run: |
+          python fuzz/python/coverage_fuzz.py offer --seconds 600 --run-root fuzz/run
+          python fuzz/python/coverage_fuzz.py pin_snapshot --seconds 600 --run-root fuzz/run
+      - name: JavaScript coverage fuzz targets
+        run: |
+          node fuzz/node/coverage_fuzz.ts offer --seconds 600 --run-root fuzz/run
+          node fuzz/node/coverage_fuzz.ts pin_snapshot --seconds 600 --run-root fuzz/run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: picr-fuzz-weekly-artifacts
+          path: |
+            fuzz/run/artifacts/
+            impl/picr-go/testdata/
+            impl/picr-libp2p-go/testdata/
+          if-no-files-found: ignore

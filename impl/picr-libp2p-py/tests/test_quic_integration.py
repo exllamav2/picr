@@ -18,7 +18,7 @@ from picr_libp2p import DowngradeGuard
 
 try:
     import libp2p  # noqa: F401
-    from aioquic import tls
+    from aioquic import tls  # noqa: F401
 
     HAS_QUIC = True
 except ImportError:
