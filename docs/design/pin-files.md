@@ -1,7 +1,7 @@
 # Pin files
 
 Date: 2026-12-24  
-Status: the rules for the four libp2p guards. Go implements them.
+Status: the rules for the four libp2p guards. All four implement them.
 
 A guard learns how strong the sessions with a peer are. Without a file it
 forgets this when the process ends, and the next weak session looks like a

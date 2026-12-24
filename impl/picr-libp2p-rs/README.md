@@ -46,7 +46,10 @@ The shared `PicrHandle` exposes:
 - `drain_events()` for the audit trail, and `dropped_events()` for the
   number of events lost to overflow;
 - `stats()` for a `GuardStats` copy of session and finding counters; and
-- `export_pins()` and `restore_pin()` so a host can persist pins.
+- `create_pin_file`, `PicrHandle::open`, `flush`, `close` and
+  `pin_file_status` for learned pins that survive restart. The lower-level
+  `export_pins()` and `restore_pin()` remain available to hosts with their
+  own storage.
 
 The default protocol mapping is:
 
@@ -151,6 +154,59 @@ if advice.required_pq_level > 0 {
 rust-libp2p 0.57.1 has no offer on the wire in which to place
 `required_pq_level`. The query is still useful for local policy, address
 selection and future offer support.
+
+### Keeping pins across restarts
+
+Without a pin file the learned floor is process-local. Create the file once,
+in the same provisioning step that creates the node identity:
+
+```rust
+picr_libp2p::create_pin_file(&path)?;
+```
+
+At every start, open it before the node listens or dials and use the returned
+handle in the security transports:
+
+```rust
+let handle = PicrHandle::open(&path, policy)?;
+// … build the swarm …
+handle.close()?;
+```
+
+Do not call `create_pin_file` at every start: it fails when anything exists,
+including a dangling link, and never replaces a file. A missing, damaged or
+foreign-format file makes `open` fail. Do not continue with an empty guard in
+that case; every peer would become a first contact. Restore the backup or
+create a new file deliberately.
+
+The guard saves a new or stronger pin, an expiry, a reset and a restored pin
+within about a second, and batches changes that only refresh a pin for at
+most an hour. `flush()` saves now. `close()` saves now and ends automatic
+saves; the handle still judges sessions afterwards. Saving copies the records
+under the guard lock but writes, syncs and renames outside that lock, so disk
+latency does not hold up handshakes. `pin_file_status()` reports the path,
+counts, unsaved state, save failures and future/expired pins.
+
+`flush()` and `close()` themselves wait for the filesystem. Do not call them
+directly in a Tokio task that must stay responsive: use
+`tokio::task::spawn_blocking` with a cloned handle, or close the handle after
+the swarm has stopped. The default SIGTERM action ends a Rust process
+immediately, without running destructors or `close()`; a service that wants a
+final save has to handle SIGTERM itself and shut down outside the signal
+handler.
+
+The file is the shared PICRPINS v1 format, so Go, Rust, JavaScript and Python
+can read the same records. Static pins, counters and audit events are
+configuration or observability data and are not persisted. The complete rules
+are in [docs/design/pin-files.md](../../docs/design/pin-files.md), including
+the sticky error after another program changes the file.
+
+A refused session or negotiation check also writes one `tracing` warning with
+the peer, protocol, reason, advice and number of suppressed refusals, at most
+one line per peer in 10 minutes and for at most 100 peers in that time; peers
+below their static pin do not count towards the peer limit. Pin-file save
+failures are errors. The bounded audit queue and `GuardStats` still carry
+every refusal independently of the log throttle.
 
 ### Experimental negotiation check
 
@@ -366,9 +422,10 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
 
 ### Other limits
 
-- Pins are process-local unless the host persists values returned by
-  `export_pins()` and later calls `restore_pin()`. Audit events are also
-  held in memory until `drain_events()` is called. The queue holds at most
+- Pins are process-local unless the host uses `PicrHandle::open` or persists
+  values returned by `export_pins()` and later calls `restore_pin()`. Audit
+  events are also held in memory until `drain_events()` is called. The queue
+  holds at most
   `DEFAULT_AUDIT_CAPACITY` (1024) events unless the host sets another bound
   with `PicrHandle::with_audit_capacity`. When it is full the oldest event
   is dropped, and `dropped_events()` counts every loss since the handle was
@@ -376,12 +433,12 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
   can detect the loss. Drain at least as often as your session rate
   requires. `PicrHandle::stats()` is independent of that queue: its
   `GuardStats` copy counts accepted and refused sessions plus each finding
-  kind and `transport_unobserved`, is never dropped with audit events, and
-  never changes verdicts. Finding fields count events, so one session can
-  increase several fields. The copy is taken under the guard lock, so all
+  kind, `transport_unobserved` and `store_full`, is never dropped with
+  audit events, and never changes verdicts. Finding fields count events, so
+  one session can increase several fields. The copy is taken under the guard
+  lock, so all
   fields describe the same observed sessions. Stats are aggregate
-  observability, not a replacement for the detailed audit trail. This crate
-  does not choose a serialization format or storage medium.
+  observability, not a replacement for the detailed audit trail.
 - The default clock clamps backward movement within this process, but no
   in-process clock can prove monotonic time across restarts. A host that
   persists pins must provide a clock meeting spec section 7.6.
@@ -416,6 +473,8 @@ Test coverage:
 | `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
+| `handle::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
+| `handle::tests::*refusal_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception | Log lines are captured in process |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |

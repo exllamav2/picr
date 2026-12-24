@@ -16,7 +16,7 @@ use libp2p::PeerId;
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use picr_core::SuiteId;
 
-use crate::{GuardId, SessionEvidence};
+use crate::{GuardId, StreamEvidence};
 
 /// Starts the message of every version.
 const FAMILY: &str = "/picr/negotiation/";
@@ -60,6 +60,25 @@ pub struct NegotiationError {
     /// The protocol that secured the connection.
     pub ran: String,
     pub kind: NegotiationErrorKind,
+}
+
+impl NegotiationError {
+    pub(crate) fn reason(&self) -> String {
+        let ran = &self.ran;
+        match &self.kind {
+            NegotiationErrorKind::Mismatch { expected } => {
+                format!("both peers support {expected}, but the connection was secured with {ran}")
+            }
+            NegotiationErrorKind::NoCommonProtocol => {
+                format!(
+                    "the peers list no common security protocol, but the connection was secured with {ran}"
+                )
+            }
+            NegotiationErrorKind::Malformed { detail } => format!("malformed message: {detail}"),
+            NegotiationErrorKind::Unexpected { detail } => format!("unexpected answer: {detail}"),
+            NegotiationErrorKind::Absent => "the peer does not run the check".to_owned(),
+        }
+    }
 }
 
 impl fmt::Display for NegotiationError {
@@ -409,9 +428,9 @@ impl<S> CheckedStream<S> {
     }
 }
 
-impl<S> SessionEvidence for CheckedStream<S>
+impl<S> StreamEvidence for CheckedStream<S>
 where
-    S: SessionEvidence,
+    S: StreamEvidence,
 {
     fn tls_group(&self) -> Option<SuiteId> {
         self.inner.tls_group()
@@ -749,7 +768,7 @@ mod tests {
     #[test]
     fn stream_keeps_the_tls_group_readable() {
         struct Tls;
-        impl SessionEvidence for Tls {
+        impl StreamEvidence for Tls {
             fn tls_group(&self) -> Option<SuiteId> {
                 Some(0x11ec)
             }

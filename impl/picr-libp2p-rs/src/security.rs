@@ -16,7 +16,7 @@ use picr_core::Verdict;
 
 use crate::negotiation::{Exchange, ExchangeError, NegotiationCheck, Role};
 use crate::{
-    CheckedStream, NegotiationError, NegotiationErrorKind, PicrError, PicrHandle, SessionEvidence,
+    CheckedStream, NegotiationError, NegotiationErrorKind, PicrError, PicrHandle, StreamEvidence,
 };
 
 /// Two security upgrades that are offered together. The first one is
@@ -258,7 +258,7 @@ async fn finish<D, E>(
     handle: PicrHandle,
 ) -> Result<(PeerId, CheckedStream<D>), CheckedSecurityError<E>>
 where
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin,
 {
     let result = match check.exchange(&mut stream, role, &ran).await {
         Ok(Exchange::Absent { .. }) if required => {
@@ -268,16 +268,21 @@ where
     };
     handle.record_negotiation(&result);
     let exchange = result.map_err(|error| match error {
-        ExchangeError::Refused(kind) => CheckedSecurityError::Negotiation(NegotiationError {
-            peer,
-            ran: ran.clone(),
-            kind,
-        }),
+        ExchangeError::Refused(kind) => {
+            let error = NegotiationError {
+                peer,
+                ran: ran.clone(),
+                kind,
+            };
+            handle.log_refused_negotiation(&error);
+            CheckedSecurityError::Negotiation(error)
+        }
         ExchangeError::Connection(error) => CheckedSecurityError::Connection { peer, error },
     })?;
     if stream.observed_by() != Some(handle.guard_id()) {
         let outcome = handle.observe(&peer, &ran, &stream);
         if outcome.verdict == Verdict::Refuse {
+            handle.log_refused_session(peer, &ran, &outcome);
             return Err(CheckedSecurityError::Security(PicrError::Refused {
                 peer,
                 protocol: ran,
@@ -297,7 +302,7 @@ where
     U: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, CheckedStream<D>);
@@ -332,7 +337,7 @@ where
     U: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, CheckedStream<D>);

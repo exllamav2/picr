@@ -135,6 +135,12 @@
   exported the pins. A missing or damaged file is an error, a file that
   another program changed is never overwritten, and saving does not hold up
   handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Rust guard can keep its learned pins in the same file format.
+  `create_pin_file` makes the file once, `PicrHandle::open` loads it at every
+  start, and the handle saves changes by itself without holding up handshakes.
+  It has the sticky changed-file error, `flush`, `close` and
+  `pin_file_status`, and writes the contract's refusal and pin-file lines to
+  `tracing`.
 - The Go guard writes one warning when it refuses a session or a negotiation
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in
@@ -147,17 +153,21 @@
   `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
   suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
   `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
-  `SuiteReport` instead of an `Option`, a mapper can answer
-  `ProtocolSuite::Unobservable`, and `observe_unknown_suite` is now called
-  `observe_unobservable`. Before, the QUIC mapper of a Go host could not say
-  that the suite is missing, and no mapper could name a private transport that
-  cannot report one.
+  `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
+  that ran, a mapper can answer `ProtocolSuite::Unobservable`, and
+  `observe_unknown_suite` is now called `observe_unobservable`. Before, the
+  QUIC mapper of a Go host could not say that the suite is missing, and no
+  mapper could name a private transport that cannot report one.
 - **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
   session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
   the same handle counts a session once. Before, it counted each time.
+- **Breaking:** the Rust guard trait `SessionEvidence` is now
+  `StreamEvidence`, distinct from `picr_core::SessionEvidence`.
 - Rust has `self_securing_transport` for transports that authenticate the peer
   in their own handshake and cannot report the suite. `quic_transport` uses it.
+  The crate also has permanent WebSocket, relay, simultaneous-role,
+  concurrent-dial and cancelled-dial regression tests.
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
