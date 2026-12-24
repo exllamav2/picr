@@ -144,7 +144,20 @@ func loadPinFile(path string, guard *Guard) (*pinFile, error) {
 // is the peer ID in base58 and nothing else.
 func peerOfRecord(key string) (peer.ID, bool) {
 	peerID, err := peer.Decode(key)
-	return peerID, err == nil && peerID.String() == key
+	return peerID, err == nil && peerID.String() == key && isPeerID(peerID)
+}
+
+// isPeerID reports whether a multihash that peer.Decode has read is one of a public
+// key: the whole key if it has at most 42 bytes, or else its SHA-256 hash.
+// peer.Decode does not check that.
+func isPeerID(id peer.ID) bool {
+	switch id[0] {
+	case 0x00:
+		return len(id) > 2 && len(id) <= 2+42
+	case 0x12:
+		return len(id) == 2+32
+	}
+	return false
 }
 
 // Flush saves all changes now and returns the error if that fails. Without a
