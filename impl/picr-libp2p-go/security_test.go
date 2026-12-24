@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -589,6 +590,9 @@ func TestSecurityRejectsConfigurations(t *testing.T) {
 	otherProtocol := func(_ protocol.ID, key crypto.PrivKey, muxers []tptu.StreamMuxer) (sec.SecureTransport, error) {
 		return noiseEntry.Constructor(noise.ID, key, muxers)
 	}
+	noTransport := func(protocol.ID, crypto.PrivKey, []tptu.StreamMuxer) (sec.SecureTransport, error) {
+		return (*Transport)(nil), nil
+	}
 	for _, test := range []struct {
 		name    string
 		options []libp2p.Option
@@ -604,6 +608,8 @@ func TestSecurityRejectsConfigurations(t *testing.T) {
 		{"wrong constructor", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: libp2ptls.ID, Constructor: noiseEntry.Constructor}))}, "cannot implement known protocol"},
 		{"other protocol", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: libp2ptls.ID, Constructor: otherProtocol}))}, "returns a transport for /noise"},
 		{"other guard", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: noise.ID, Constructor: NoiseConstructor(newTestGuard(t, picr.DefaultPinPolicy()))}))}, "wrapped by this guard"},
+		{"no transport", []libp2p.Option{Security(guard, WithSecurityProtocols(SecurityProtocol{ID: noise.ID, Constructor: noTransport}))}, "wrapped by this guard"},
+		{"a host without security", []libp2p.Option{libp2p.NoSecurity, Security(guard)}, "insecure libp2p configuration"},
 		{"another protocol before", []libp2p.Option{libp2p.Security(noise.ID, noise.New), Security(guard, WithSecurityProtocols(tlsEntry))}, "must be the only security option"},
 		{"another protocol after", []libp2p.Option{Security(guard, WithSecurityProtocols(tlsEntry)), libp2p.Security(noise.ID, noise.New)}, "must be the only security option"},
 		{"installed twice", []libp2p.Option{Security(guard), Security(guard)}, "must be the only security option"},
@@ -793,29 +799,61 @@ func TestNegotiationCheckWithoutBuffers(t *testing.T) {
 	requireNegotiationStats(t, guard, 0, 1, 0)
 }
 
-// TestNegotiationReportsFailedWrite has a channel that cannot send, although a
-// complete and matching answer is there to read.
+// failingWriter fails in one of its writes and takes the others.
+type failingWriter struct {
+	works int
+	err   error
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.works--
+	if w.works == -1 {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+// TestNegotiationReportsFailedWrite has a channel in which one write fails,
+// although a complete and matching answer is there to read.
 func TestNegotiationReportsFailedWrite(t *testing.T) {
 	own := []protocol.ID{noise.ID}
 	failure := errors.New("the channel is closed for writing")
-	for _, role := range []negotiationRole{negotiationDialer, negotiationListener} {
-		frame, err := encodeNegotiation(role, own)
+	header := appendNegotiationFrame(nil, multistreamHeader)
+	otherVersion := appendNegotiationFrame(nil, negotiationFamily+"9.0.0:/noise\n")
+	for _, test := range []struct {
+		name  string
+		role  negotiationRole
+		first []byte
+		works int
+	}{
+		{"the message of the dialer", negotiationDialer, nil, 0},
+		{"the header of the listener", negotiationListener, nil, 0},
+		{"the answer of the listener", negotiationListener, nil, 1},
+		{"na to another version", negotiationListener, otherVersion, 1},
+	} {
+		frame, err := encodeNegotiation(test.role, own)
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer, err := encodeNegotiation(role.peer(), own)
+		answer, err := encodeNegotiation(test.role.peer(), own)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, writer := io.Pipe()
-		_ = reader.CloseWithError(failure)
 		channel := struct {
 			io.Reader
 			io.Writer
-		}{bytes.NewReader(append(appendNegotiationFrame(nil, multistreamHeader), answer...)), writer}
-		if result, err := exchangeNegotiation(channel, role, own, frame, noise.ID); !errors.Is(err, failure) {
-			t.Errorf("%s: got %+v, %v; want the error of the write", role, result, err)
+		}{bytes.NewReader(slices.Concat(header, test.first, answer)), &failingWriter{test.works, failure}}
+		if result, err := exchangeNegotiation(channel, test.role, own, frame, noise.ID); !errors.Is(err, failure) {
+			t.Errorf("%s: got %+v, %v; want the error of the write", test.name, result, err)
 		}
+	}
+}
+
+// A peer that never ends the length of a frame must not keep the reader busy.
+func TestNegotiationFrameLengthEndsAfterTwoBytes(t *testing.T) {
+	received := bytes.NewReader(bytes.Repeat([]byte{0x80}, 100))
+	if _, _, err := readNegotiationFrame(received); err == nil || received.Len() != 98 {
+		t.Fatalf("got %v with %d bytes left; want an error with 98 left", err, received.Len())
 	}
 }
 
@@ -922,6 +960,13 @@ func TestReplayConnRefusesOtherFirstBytes(t *testing.T) {
 	}
 	if sent := channel.written(); len(sent) != 0 {
 		t.Fatalf("the channel got %x", sent)
+	}
+}
+
+func TestReplayConnReturnsEveryUnreadByte(t *testing.T) {
+	conn := newReplayConn(&scriptedSecureConn{ReadWriter: bytes.NewBufferString("def")}, []byte("abc"))
+	if got, err := io.ReadAll(iotest.OneByteReader(conn)); string(got) != "abcdef" || err != nil {
+		t.Fatalf("got %q, %v; want abcdef", got, err)
 	}
 }
 
