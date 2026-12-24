@@ -115,7 +115,7 @@ Gone without a new name:
   when it sees the changed file — writes through the real path of a
   link, passes the stamp through `save_pins` so a concurrent write is
   not overwritten, and keeps the owner and mode of the file when run as
-  root.
+  root. `create` warns when it runs as root.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count
