@@ -15,6 +15,7 @@ in memory and stops saving when it sees the changed file
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 import time
@@ -271,8 +272,11 @@ if __name__ == "__main__":
         code: int = main()
         sys.stdout.flush()
         sys.exit(code)
-    except BrokenPipeError:
-        # `show | head` closed the pipe; do not die with a traceback.
+    except OSError as error:
+        # `show | head` closed the pipe; do not die with a traceback. Windows
+        # calls this an invalid argument.
+        if error.errno not in (errno.EPIPE, errno.EINVAL):
+            raise
         devnull: int = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         sys.exit(0)
