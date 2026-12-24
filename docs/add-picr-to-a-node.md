@@ -202,6 +202,16 @@ In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:
 pass it `encrypters: [noise()]`.
 
+Helia builds libp2p from its own defaults, and they put Noise before TLS.
+Give the guard in the `libp2p` options of `createHelia`. Helia replaces each
+key that you set there, so set `connectionEncrypters`, with TLS first, and
+`connectionGater: guardedGater(guard)`. Do not add `config: 'merge'`: it puts
+your encrypters behind Helia's own `noise()` and `tls()`, which have no guard.
+Helia 7.2.2 was [tried this way](ADOPTION.md#tried-with-real-programs). To use
+none of Helia's defaults, take `createHeliaLight` from `helia/light` and
+`withLibp2pLight` from `@helia/libp2p/light`, which gives your options to libp2p
+as they are.
+
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
 ```ts
 import { tcp } from "@libp2p/tcp";

@@ -315,8 +315,10 @@ def _fsync(fd: int) -> None:
 
         try:
             fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-        except OSError:
-            pass  # Not every file system can do this.
+        except OSError as error:
+            # Not every file system can do this. But a drive can also fail.
+            if error.errno == errno.EIO:
+                raise
 
 
 def _fsync_directory(directory: str) -> None:
@@ -362,24 +364,38 @@ def _check_unchanged(target: str, last: PinSnapshotStamp) -> None:
         raise PinSnapshotChangedError(target)
 
 
+def _file_version(path: str) -> Optional[Tuple[int, int]]:
+    """Tells the versions of a file apart by their size and time. Unlike the
+    stamp, this needs no right to read the file."""
+    try:
+        metadata = os.stat(path)
+    except OSError:
+        return None
+    return metadata.st_size, metadata.st_mtime_ns
+
+
 def _rename(temp: str, target: str, check: Callable[[], None]) -> None:
     """Replace target with temp, unless check raises.
 
     Windows refuses that while another program has one of the two files open,
     and a virus scanner may open every new file for a moment. So there this
-    tries again for about a second. It checks before every try, because target
-    can change in the meantime.
+    tries again for about a second. It stops when target has changed by then,
+    because another save can have put newer pins there.
     """
+    before = _file_version(target)
     pause = 0.01
     while True:
-        check()
         try:
+            check()
             os.replace(temp, target)
             return
         except OSError:
             if os.name != "nt" or pause > 1:
                 raise
-        time.sleep(pause)
+            time.sleep(pause)
+            if _file_version(target) != before:
+                check()
+                raise
         pause *= 2
 
 
@@ -389,7 +405,10 @@ def _write_atomic(
     """Replace target with data, unless check raises. check runs before
     anything is written, and again right before the rename, because writing
     and syncing can take a while."""
-    check()
+    try:
+        check()
+    except OSError:
+        pass  # The second check decides about this. It can be gone by then.
     directory = os.path.dirname(target) or "."
     base = os.path.basename(target)
     if not base:

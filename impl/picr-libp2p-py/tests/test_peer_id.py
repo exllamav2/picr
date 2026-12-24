@@ -1,4 +1,7 @@
-"""The one text form of a peer ID, against tests/vectors/peer_ids.json."""
+"""The guard uses one text form of a peer ID, see tests/vectors/peer_ids.json.
+
+The tests of picr-py try canonical_peer_id with every case of that file.
+"""
 
 import json
 import sys
@@ -11,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
-import picr
+import picr.peer_id
 from picr_libp2p import Guard, canonical_peer_id
 
 VECTORS = json.loads(
@@ -23,24 +26,8 @@ T0 = 1_000_000
 
 
 class PeerIdTest(unittest.TestCase):
-    def test_vector_peers(self) -> None:
-        for peer in VECTORS["peers"]:
-            with self.subTest(peer["keyType"]):
-                name = peer["peerId"]
-                self.assertEqual(canonical_peer_id(name), name)
-                for cid in peer["cids"]:
-                    self.assertEqual(canonical_peer_id(cid), name)
-
-    def test_vector_invalid_texts(self) -> None:
-        for case in VECTORS["invalid"]:
-            with self.subTest(case["why"]):
-                with self.assertRaises(ValueError):
-                    canonical_peer_id(case["text"])
-
-    def test_a_value_that_is_not_text_is_a_type_error(self) -> None:
-        for value in (None, 7, VECTORS["peers"][0]["peerId"].encode()):
-            with self.assertRaises(TypeError):
-                canonical_peer_id(value)
+    def test_the_function_is_the_one_of_the_core(self) -> None:
+        self.assertIs(canonical_peer_id, picr.peer_id.canonical_peer_id)
 
     def test_py_libp2p_writes_the_same_text(self) -> None:
         try:

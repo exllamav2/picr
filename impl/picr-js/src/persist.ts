@@ -464,29 +464,47 @@ function discardTempFile(file: number | null, temp: string): void {
 }
 
 /**
+ * Tells the versions of a file apart by their size and time. Unlike the stamp,
+ * this needs no right to read the file.
+ */
+function fileVersion(target: string): string | undefined {
+  try {
+    const { size, mtimeNs } = fs.statSync(target, { bigint: true });
+    return `${size} ${mtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Replaces `target` with `temp`. Yields the milliseconds to wait before the
  * next try: Windows refuses the rename while another program has one of the two
  * files open, and a virus scanner may open every new file for a moment. So
- * there this tries again for about a second.
+ * there this tries again for about a second. It stops when `target` has changed
+ * by then, because another save can have put newer pins there.
  */
 function* renameSteps(
   temp: string,
   target: string,
   last: PinSnapshotStamp | undefined,
 ): Generator<number, void> {
+  const before = fileVersion(target);
   for (let pause = 10; ; pause *= 2) {
-    // Synchronous, so that nothing else in this process runs in between. Before
-    // every try, because the file can change in the meantime.
-    requireUnchanged(target, last);
     try {
+      // Synchronous, so that nothing else in this process runs in between.
+      requireUnchanged(target, last);
       fs.renameSync(temp, target);
       return;
     } catch (error) {
-      if (process.platform !== "win32" || pause > 1000) {
+      if (process.platform !== "win32" || error instanceof PinSnapshotError || pause > 1000) {
+        throw error;
+      }
+      yield pause;
+      if (fileVersion(target) !== before) {
+        requireUnchanged(target, last);
         throw error;
       }
     }
-    yield pause;
   }
 }
 
@@ -518,7 +536,14 @@ async function writeAtomicAsync(
 ): Promise<void> {
   requireFileName(target);
   // Checked twice: here to save the work, and below because of the time between.
-  requireUnchanged(target, last);
+  try {
+    requireUnchanged(target, last);
+  } catch (error) {
+    // The second check decides about any other error, which can be gone by then.
+    if (error instanceof PinSnapshotError) {
+      throw error;
+    }
+  }
   const { file, temp } = createTempFile(target);
   let openFile: number | null = file;
   try {
@@ -621,7 +646,9 @@ function readCappedRegularFile(target: string): Buffer {
  * over the target. The replacement path is always a regular file with
  * mode 0600, replacing any prior mode or symlink. A failure before or
  * during the rename removes the temporary file and leaves any prior
- * snapshot untouched.
+ * snapshot untouched. On Windows the call blocks for about a second at most
+ * while another program has one of the two files open. `savePins` does not
+ * block then.
  *
  * `PinStore` itself is not synchronized. If the store can be mutated
  * concurrently, the caller must hold the same lock it uses for every other

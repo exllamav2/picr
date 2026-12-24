@@ -738,6 +738,25 @@ func TestPinsSurviveAStartIn1970(t *testing.T) {
 	}
 }
 
+// Without one of these errors, the host would go on with no store or crash.
+func TestPinStoreFunctionsReportTheirErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	if err := SavePinStore(path, nil); err == nil {
+		t.Error("saved a nil store")
+	}
+	if _, err := LoadPinStoreWithReport(path, snapshotTestPolicy(10), 0); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: got %v, want fs.ErrNotExist", err)
+	}
+	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
+		t.Fatal(err)
+	}
+	policy := snapshotTestPolicy(10)
+	policy.OnWeakened = Action(9)
+	if store, err := LoadPinStore(path, policy); store != nil || !errors.Is(err, ErrInvalidAction) {
+		t.Errorf("a wrong policy: got %v and %v, want ErrInvalidAction", store, err)
+	}
+}
+
 func TestInvalidStoreAndPeerPreserveSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pins")
 	policy := snapshotTestPolicy(10)

@@ -129,3 +129,55 @@ func TestNoFileStaysOpen(t *testing.T) {
 		t.Fatalf("%d files are open, %d before", after, before)
 	}
 }
+
+func TestPinFileIsPrivateUnderAnyUmask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	private := func() {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("mode %o, want 600", mode)
+		}
+	}
+	// The umask takes the rights of the owner too.
+	defer syscall.Umask(syscall.Umask(0o777))
+	if err := CreatePinFile(path); err != nil {
+		t.Fatal(err)
+	}
+	private()
+	if _, err := SavePins(path, nil, PinSnapshotStamp{}); err != nil {
+		t.Fatal(err)
+	}
+	private()
+}
+
+func TestSavePinsReportsMissingRights(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root has every right")
+	}
+	dir := filepath.Join(t.TempDir(), "closed")
+	path := filepath.Join(dir, "pins")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := SavePins(path, nil, PinSnapshotStamp{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nobody may read the file, and then nobody may enter the directory.
+	for _, name := range []string{path, dir} {
+		if err := os.Chmod(name, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SavePins(path, nil, stamp); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("%s: got %v, want os.ErrPermission", name, err)
+		}
+	}
+	// Otherwise the test cannot remove its files.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -159,7 +159,8 @@ Gone without a new name:
   close error. Rust and Go stop on a failed file type check before opening
   a path that could block.
 - On Windows a save tries again for about a second while another program, such
-  as a virus scanner, has one of its two files open.
+  as a virus scanner, has one of its two files open. It stops when the pin file
+  has changed by then.
 - On macOS a save in Python empties the cache of the drive, like a save in the
   other three languages.
 - Snapshot loads report `count_over_remaining` for a record count the file
@@ -284,12 +285,19 @@ Gone without a new name:
   skipped, and a global floor or static pin did not apply to it. The stock
   Go constructors reject a protocol id that does not match the transport.
 - The Go gater judges every connection that no wrapped security transport has
-  judged. WebRTC connections, and TCP connections of a host that installs only
-  the gater, are unobservable, so global floors, static pins and
-  `OnUnknownSuite` apply. Before, they were not judged at all. A relayed
-  connection through a QUIC relay is observed once, with its own key exchange.
-  Before, the gater judged it a second time by the address of the relay, and a
-  global floor refused it.
+  judged. Before, it judged only QUIC and WebTransport. WebRTC, and TLS that
+  the host does not wrap, are unobservable, so global floors, static pins and
+  `OnUnknownSuite` apply. Noise that the host does not wrap counts as X25519,
+  by the name of the protocol. A session of any other protocol that the host
+  does not wrap, such as plaintext, counts as level 0 against every pin of the
+  peer that it claims, and it changes no pin. Its log line says to wrap every
+  protocol. go-libp2p does not show the protocol of a connection that the host
+  has dialed through a relay. When the guard wraps TLS, such a session without
+  a guard counts as level 0 too. Otherwise it is unobservable, so a host whose
+  guard wraps no TLS does not hold a dial through a relay against the learned
+  pin. A relayed connection through a QUIC relay is observed once, with its own
+  key exchange. Before, the gater judged it a second time by the address of
+  the relay, and a global floor refused it.
 - The Python guard now judges every connection of a host. WebTransport
   reports its TLS group like QUIC. WebRTC and any other transport that
   bypasses the upgrader is unobservable, so global floors, static pins and
@@ -308,10 +316,17 @@ Gone without a new name:
   `createPinFile` makes the file once. Before, a restart ended the learned
   protection unless the host saved the pins itself.
   [Pin files](docs/design/pin-files.md) has the rules.
-- JavaScript has `guardedGater`, a connection gater that judges WebRTC,
-  WebTransport and QUIC connections. js-libp2p runs no encrypter for them,
-  so before, no floor and no static pin applied to them. These sessions are
-  unobservable. A host has to install the gater.
+- JavaScript has `guardedGater`, a connection gater that judges every
+  connection that no wrapped encrypter has judged. js-libp2p runs no encrypter
+  for WebRTC, WebTransport and QUIC, so before, no floor and no static pin
+  applied to them. These sessions are unobservable. The gater knows them by
+  their names in the address. Every other connection that reaches it unjudged
+  comes from an encrypter that the host does not wrap, which can be plaintext.
+  It counts as level 0 against every pin of the peer that it claims, and it
+  changes no pin. js-libp2p does not say which encrypter ran, so TLS that the
+  host does not wrap counts as level 0 too, even when it was hybrid. WebRTC
+  through a relay needs wrapped encrypters for a peer with a pin, because its
+  signalling connection runs over the relay. A host has to install the gater.
 - In Go and JavaScript, queued audit events are independent copies, and
   wrapping a transport twice with one guard counts a handshake once. A
   repeated Python `install` with the same guard also counts it once, and

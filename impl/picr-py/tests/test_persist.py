@@ -890,17 +890,53 @@ class PinRecordTests(unittest.TestCase):
         stamp = picr.save_pins(path, records())
 
         def in_use(*_paths: str) -> None:
-            path.write_bytes(b"other")
+            path.write_bytes(path.read_bytes() + b"other")
             raise PermissionError(errno.EACCES, "in use")
 
-        with (
-            patch("os.replace", in_use),
-            patch("os.name", "nt"),
-            self.assertRaises(picr.PinSnapshotChangedError),
+        # Without a stamp too, because the other content can be newer.
+        for last, expected in (
+            (stamp, picr.PinSnapshotChangedError),
+            (None, PermissionError),
         ):
-            picr.save_pins(str(path), records(200), stamp)
-        self.assertEqual(path.read_bytes(), b"other")
+            before = path.read_bytes()
+            with (
+                self.subTest(last=last),
+                patch("os.replace", in_use),
+                patch("os.name", "nt"),
+                self.assertRaises(expected),
+            ):
+                picr.save_pins(str(path), records(200), last)
+            self.assertEqual(path.read_bytes(), before + b"other")
         require_no_temp_files(self, str(path.parent))
+
+    def test_a_save_waits_for_a_file_that_nobody_may_read(self) -> None:
+        # Another program can have it open like that on Windows. The stamp
+        # cannot be compared then.
+        path = str(self.path())
+        stamp = picr.save_pins(path, records())
+        open_file = os.open
+        for name, waits in (("posix", False), ("nt", True)):
+            in_use = [PermissionError(errno.EACCES, "in use") for _ in range(4)]
+
+            def open_or_fail(target: str, *args: int) -> int:
+                if target == path and in_use:
+                    raise in_use.pop()
+                return open_file(target, *args)
+
+            with (
+                self.subTest(name=name),
+                patch("os.open", open_or_fail),
+                patch("os.name", name),
+            ):
+                if waits:
+                    picr.save_pins(path, records(200), stamp)
+                else:
+                    with self.assertRaises(PermissionError):
+                        picr.save_pins(path, records(200), stamp)
+                    # The first check decides nothing here, and the second one all.
+                    self.assertEqual(len(in_use), 2)
+        self.assertEqual(picr.load_pins(path, 10)[0], records(200))
+        require_no_temp_files(self, os.path.dirname(path))
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
     def test_save_does_not_open_a_fifo(self) -> None:
@@ -967,6 +1003,18 @@ class PinRecordTests(unittest.TestCase):
                 picr.save_pins(path, records())
                 # The file, and then its directory.
                 self.assertEqual([call.args[1] for call in flush.call_args_list], [51, 51])
+        before = Path(path).read_bytes()
+        broken = OSError(errno.EIO, "the drive has failed")
+        with (
+            patch("sys.platform", "darwin"),
+            patch.object(fcntl, "F_FULLFSYNC", 51, create=True),
+            patch.object(fcntl, "fcntl", side_effect=broken),
+            self.assertRaises(OSError) as raised,
+        ):
+            picr.save_pins(path, records(200))
+        self.assertIs(raised.exception, broken)
+        self.assertEqual(Path(path).read_bytes(), before)
+        require_no_temp_files(self, os.path.dirname(path))
 
     @unittest.skipUnless(
         os.name == "posix" and os.path.isdir("/proc/self/fd"), "needs a list of open files"
