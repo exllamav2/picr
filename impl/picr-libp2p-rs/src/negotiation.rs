@@ -421,6 +421,7 @@ mod tests {
         chunk: usize,
         sent: Vec<u8>,
         flushed: usize,
+        closed: bool,
     }
 
     impl Recorded {
@@ -430,6 +431,7 @@ mod tests {
                 chunk,
                 sent: Vec::new(),
                 flushed: 0,
+                closed: false,
             }
         }
     }
@@ -463,7 +465,8 @@ mod tests {
             Poll::Ready(Ok(()))
         }
 
-        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.closed = true;
             self.poll_flush(cx)
         }
     }
@@ -691,6 +694,14 @@ mod tests {
         ready(stream.read_to_end(&mut read)).expect("read");
         assert_eq!(stream.inner.sent, [&b"to the peer"[..], HEADER].concat());
         assert_eq!(read, [HEADER, b"from the peer"].concat());
+    }
+
+    #[test]
+    fn stream_closes_the_channel() {
+        let exchange = Exchange::Absent { unread: Vec::new() };
+        let mut stream = CheckedStream::new(Recorded::new(Vec::new(), 4096), exchange, None);
+        ready(stream.close()).expect("close");
+        assert!(stream.inner.closed);
     }
 
     #[test]
