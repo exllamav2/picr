@@ -81,6 +81,13 @@ pub fn default_protocol_suite(protocol_id: &str) -> ProtocolSuite {
 /// The default number of audit events held before `drain_events()`.
 pub const DEFAULT_AUDIT_CAPACITY: usize = 1024;
 
+/// Identity of one pin-store handle. Clones of a `PicrHandle` share it;
+/// independently constructed handles never do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GuardId(u64);
+
+static NEXT_GUARD_ID: AtomicU64 = AtomicU64::new(1);
+
 type ProtocolMapper = dyn Fn(&str) -> ProtocolSuite + Send + Sync;
 type Clock = dyn Fn() -> Time + Send + Sync;
 
@@ -213,6 +220,7 @@ pub struct PicrHandle {
     protocol_mapper: Arc<ProtocolMapper>,
     clock: Arc<Clock>,
     observe_unguarded_transports: bool,
+    id: GuardId,
 }
 
 impl PicrHandle {
@@ -233,7 +241,14 @@ impl PicrHandle {
             protocol_mapper: Arc::new(default_protocol_suite),
             clock: system_clock(),
             observe_unguarded_transports: true,
+            id: GuardId(NEXT_GUARD_ID.fetch_add(1, Ordering::Relaxed)),
         })
+    }
+
+    /// The identity used in stream observation marks. Every clone of this
+    /// handle has the same identity because it shares the same pin store.
+    pub fn guard_id(&self) -> GuardId {
+        self.id
     }
 
     /// Bound the audit queue to `capacity` events, which defaults to

@@ -8,7 +8,7 @@ use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
 use libp2p::{PeerId, noise, tls};
 use picr_core::{EventKind, Outcome, Verdict};
 
-use crate::{PicrHandle, SessionEvidence};
+use crate::{GuardedStream, PicrHandle, SessionEvidence};
 
 /// Error returned by a PICR-wrapped security upgrade.
 #[derive(Debug)]
@@ -78,9 +78,10 @@ where
 /// verdict becomes an upgrade error, so neither the muxer nor any
 /// application protocol receives the connection.
 ///
-/// Wrap each upgrade once. The type system does not reveal whether
-/// `inner` is already a `PicrSecurity`, so a nested wrapper observes and
-/// counts the same handshake again.
+/// The returned stream carries a mark for `handle`. A nested wrapper using
+/// the same handle sees the mark through `SessionEvidence::observed_by` and
+/// does not count the same handshake again. Nesting different handles is not
+/// idempotent and remains an expert configuration.
 #[derive(Clone)]
 pub struct PicrSecurity<U> {
     inner: U,
@@ -113,6 +114,29 @@ where
     }
 }
 
+fn finish<D, E>(
+    peer: PeerId,
+    stream: D,
+    protocol: String,
+    handle: PicrHandle,
+) -> Result<(PeerId, GuardedStream<D>), PicrError<E>>
+where
+    D: SessionEvidence,
+{
+    let id = handle.guard_id();
+    if stream.observed_by() != Some(id) {
+        let outcome = handle.observe(&peer, &protocol, &stream);
+        if outcome.verdict == Verdict::Refuse {
+            return Err(PicrError::Refused {
+                peer,
+                protocol,
+                outcome,
+            });
+        }
+    }
+    Ok((peer, GuardedStream::new(stream, id)))
+}
+
 impl<C, U, D, E> InboundConnectionUpgrade<C> for PicrSecurity<U>
 where
     C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -122,7 +146,7 @@ where
     D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
-    type Output = (PeerId, D);
+    type Output = (PeerId, GuardedStream<D>);
     type Error = PicrError<E>;
     type Future = BoxFuture<'static, Result<Self::Output, Self::Error>>;
 
@@ -135,15 +159,7 @@ where
                 .upgrade_inbound(socket, info)
                 .await
                 .map_err(PicrError::Inner)?;
-            let outcome = handle.observe(&peer, &protocol, &stream);
-            match outcome.verdict {
-                Verdict::Accept => Ok((peer, stream)),
-                Verdict::Refuse => Err(PicrError::Refused {
-                    peer,
-                    protocol,
-                    outcome,
-                }),
-            }
+            finish(peer, stream, protocol, handle)
         }
         .boxed()
     }
@@ -158,7 +174,7 @@ where
     D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
-    type Output = (PeerId, D);
+    type Output = (PeerId, GuardedStream<D>);
     type Error = PicrError<E>;
     type Future = BoxFuture<'static, Result<Self::Output, Self::Error>>;
 
@@ -171,15 +187,7 @@ where
                 .upgrade_outbound(socket, info)
                 .await
                 .map_err(PicrError::Inner)?;
-            let outcome = handle.observe(&peer, &protocol, &stream);
-            match outcome.verdict {
-                Verdict::Accept => Ok((peer, stream)),
-                Verdict::Refuse => Err(PicrError::Refused {
-                    peer,
-                    protocol,
-                    outcome,
-                }),
-            }
+            finish(peer, stream, protocol, handle)
         }
         .boxed()
     }

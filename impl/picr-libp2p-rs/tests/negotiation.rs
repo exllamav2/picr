@@ -815,3 +815,32 @@ async fn hosts_report_the_reason() {
         });
     }
 }
+
+fn nested_checked(peer: &Peer) -> CheckedSecurity<PicrSecurity<PicrSecurity<tls::Config>>> {
+    let inner = PicrSecurity::new(
+        PicrSecurity::new(peer.tls(), peer.handle.clone()),
+        peer.handle.clone(),
+    );
+    CheckedSecurity::new(inner, peer.handle.clone()).expect("one valid TLS protocol")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_security_wrappers_count_real_tls_once() {
+    let dialer = Peer::new();
+    let listener = Peer::new();
+    let dialer_transport = transport!(nested_checked(&dialer));
+    let listener_transport = transport!(nested_checked(&listener));
+
+    let (outbound, inbound) = connect_directly(dialer_transport, listener_transport).await;
+    outbound.expect("outbound nested upgrade");
+    inbound.expect("inbound nested upgrade");
+
+    dialer.assert_stats(|stats| {
+        stats.accepted = 1;
+        stats.negotiation_verified = 1;
+    });
+    listener.assert_stats(|stats| {
+        stats.accepted = 1;
+        stats.negotiation_verified = 1;
+    });
+}

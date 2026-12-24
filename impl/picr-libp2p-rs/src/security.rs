@@ -275,15 +275,20 @@ where
         }),
         ExchangeError::Connection(error) => CheckedSecurityError::Connection { peer, error },
     })?;
-    let outcome = handle.observe(&peer, &ran, &stream);
-    match outcome.verdict {
-        Verdict::Accept => Ok((peer, CheckedStream::new(stream, exchange))),
-        Verdict::Refuse => Err(CheckedSecurityError::Security(PicrError::Refused {
-            peer,
-            protocol: ran,
-            outcome,
-        })),
+    if stream.observed_by() != Some(handle.guard_id()) {
+        let outcome = handle.observe(&peer, &ran, &stream);
+        if outcome.verdict == Verdict::Refuse {
+            return Err(CheckedSecurityError::Security(PicrError::Refused {
+                peer,
+                protocol: ran,
+                outcome,
+            }));
+        }
     }
+    Ok((
+        peer,
+        CheckedStream::new(stream, exchange, Some(handle.guard_id())),
+    ))
 }
 
 impl<C, U, D, E> InboundConnectionUpgrade<C> for CheckedSecurity<U>
