@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,6 +47,20 @@ const (
 	pinSnapshotMinRecord  = 8 + 1 + 1 + 8 + 1
 )
 
+// PinSnapshotStamp identifies the content of a snapshot by its length and its
+// checksum. The zero value belongs to no snapshot.
+type PinSnapshotStamp struct {
+	size     int64
+	checksum uint32
+}
+
+func stampPinSnapshot(data []byte) PinSnapshotStamp {
+	return PinSnapshotStamp{
+		size:     int64(len(data)),
+		checksum: binary.LittleEndian.Uint32(data[len(data)-pinSnapshotCRCLen:]),
+	}
+}
+
 func pinSnapshotCorrupt(path, reason string) error {
 	return &PinSnapshotCorruptError{Path: path, Reason: reason}
 }
@@ -58,6 +73,12 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 		}
 		if uint64(len(peer)) > MaxPinSnapshotKeyBytes {
 			return nil, pinSnapshotCorrupt(path, "key_too_long")
+		}
+		if pin.Level > MaxPQLevel {
+			return nil, pinSnapshotCorrupt(path, "level_above_maximum")
+		}
+		if pin.Level == 0 && !pin.Binding {
+			return nil, pinSnapshotCorrupt(path, "no_evidence")
 		}
 		size += int64(pinSnapshotMinRecord + len(peer))
 		if pin.LastSuite != nil {
@@ -291,7 +312,47 @@ func writeAndSyncSnapshot(file *os.File, data []byte) error {
 	return file.Sync()
 }
 
-func writePinSnapshotAtomic(path string, data []byte) error {
+// checkPinSnapshotStamp fails when path has another content than last. It reads
+// the length and the checksum, not the whole file. A missing file is no
+// conflict, and neither is any content when last is the zero stamp.
+func checkPinSnapshotStamp(path string, last PinSnapshotStamp) error {
+	if last == (PinSnapshotStamp{}) {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Do not open a FIFO, that can block.
+	if !info.Mode().IsRegular() || info.Size() != last.size {
+		return &PinSnapshotChangedError{Path: path}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	var checksum [pinSnapshotCRCLen]byte
+	_, err = file.ReadAt(checksum[:], last.size-pinSnapshotCRCLen)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if err == io.EOF || binary.LittleEndian.Uint32(checksum[:]) != last.checksum {
+		return &PinSnapshotChangedError{Path: path}
+	}
+	return nil
+}
+
+// writePinSnapshotAtomic replaces path with data unless check fails. It checks
+// before it writes anything, and again right before the rename, because
+// writing and syncing can take a while.
+func writePinSnapshotAtomic(path string, data []byte, check func() error) error {
+	if err := check(); err != nil {
+		return err
+	}
 	// Split leaves symlink/.. intact so the OS resolves the same parent
 	// for temporary creation, rename and directory sync.
 	dir, base := filepath.Split(path)
@@ -319,6 +380,9 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 		return err
 	}
 	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
 		return err
 	}
 	if err := os.Rename(temp, path); err != nil {
@@ -390,11 +454,32 @@ func SavePinStore(path string, store *PinStore[string]) error {
 	if store.pins == nil {
 		return errors.New("cannot save an uninitialized pin store: use NewPinStore")
 	}
-	data, err := marshalPinSnapshot(path, store.pins)
+	_, err := SavePins(path, store.pins, PinSnapshotStamp{})
+	return err
+}
+
+// SavePins writes pins to path in the same way as SavePinStore, for hosts and
+// tools that have the records but no store. It refuses a record that Restore
+// would refuse.
+//
+// last protects the work of other programs. Pass the stamp of the content that
+// pins are based on, as LoadPins or the last SavePins returned it. If path has
+// another content by now, SavePins fails with a PinSnapshotChangedError and
+// writes nothing. A missing file is written again. The zero stamp replaces
+// whatever is there.
+//
+// SavePins returns the stamp of the new content. With an error it returns last,
+// so the result can always be assigned to the variable that last came from.
+func SavePins(path string, pins map[string]Pin, last PinSnapshotStamp) (PinSnapshotStamp, error) {
+	data, err := marshalPinSnapshot(path, pins)
 	if err != nil {
-		return err
+		return last, err
 	}
-	return writePinSnapshotAtomic(path, data)
+	check := func() error { return checkPinSnapshotStamp(path, last) }
+	if err := writePinSnapshotAtomic(path, data, check); err != nil {
+		return last, err
+	}
+	return stampPinSnapshot(data), nil
 }
 
 // PinStoreLoadReport is the result metadata for a pin snapshot load.
@@ -415,18 +500,11 @@ type PinStoreLoadReport struct {
 // the underlying filesystem error and matches errors.Is(err,
 // fs.ErrNotExist). Static pins are configuration and are not restored.
 func LoadPinStore(path string, policy PinPolicy) (*PinStore[string], error) {
-	if err := policy.Validate(); err != nil {
-		return nil, err
-	}
-	input, err := readPinSnapshotFile(path, os.Stat)
-	if err != nil {
-		return nil, err
-	}
-	pins, err := decodePinSnapshot(path, input, policy.Capacity)
-	if err != nil {
-		return nil, err
-	}
 	store, err := NewPinStore[string](policy)
+	if err != nil {
+		return nil, err
+	}
+	pins, _, err := LoadPins(path, policy.Capacity)
 	if err != nil {
 		return nil, err
 	}
@@ -436,6 +514,24 @@ func LoadPinStore(path string, policy PinPolicy) (*PinStore[string], error) {
 		}
 	}
 	return store, nil
+}
+
+// LoadPins reads the records of the snapshot at path with the same checks as
+// LoadPinStore. More than capacity records are an error. The stamp is for
+// SavePins.
+func LoadPins(path string, capacity int) (map[string]Pin, PinSnapshotStamp, error) {
+	if capacity <= 0 {
+		return nil, PinSnapshotStamp{}, &ZeroCapacityError{}
+	}
+	input, err := readPinSnapshotFile(path, os.Stat)
+	if err != nil {
+		return nil, PinSnapshotStamp{}, err
+	}
+	pins, err := decodePinSnapshot(path, input, capacity)
+	if err != nil {
+		return nil, PinSnapshotStamp{}, err
+	}
+	return pins, stampPinSnapshot(input), nil
 }
 
 // LoadPinStoreWithReport loads a snapshot like LoadPinStore and counts the

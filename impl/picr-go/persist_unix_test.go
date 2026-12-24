@@ -32,6 +32,30 @@ func TestPinSnapshotFIFORejectedWithoutBlocking(t *testing.T) {
 	}
 }
 
+func TestSavePinsDoesNotOpenAFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	stamp, err := SavePins(path, nil, PinSnapshotStamp{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(path), syscall.Mkfifo(path, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := SavePins(path, nil, stamp)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrPinSnapshotChanged) {
+			t.Fatalf("got %v, want ErrPinSnapshotChanged", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the save waits for a writer of the FIFO")
+	}
+}
+
 func TestSnapshotWritePropagatesDiskFull(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires the Linux no-space device")

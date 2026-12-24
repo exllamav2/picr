@@ -105,23 +105,16 @@ fi
 
 cat >app.ts <<'TS'
 import { strict as assert } from "node:assert";
-import { GROUP, PinStore, Verdict, defaultPinPolicy, standardRegistry } from "picr-js";
-import type { Session } from "picr-js";
+import { GROUP, PinStore, Session, Verdict, defaultPinPolicy, standardRegistry } from "picr-js";
 import { loadPinStore, savePinStore } from "picr-js/persist";
 import { Guard } from "picr-libp2p-js";
 
-const session = (time: bigint, suite: number): Session => ({
-  time,
-  identityAuthenticated: true,
-  suite,
-  bindingVerified: false,
-});
 const registry = standardRegistry();
 const store = new PinStore(defaultPinPolicy());
-assert.equal(store.observe("peer", session(100n, GROUP.X25519_MLKEM768), registry).verdict, Verdict.Accept);
+assert.equal(store.observe("peer", Session.unbound(100n, GROUP.X25519_MLKEM768), registry).verdict, Verdict.Accept);
 savePinStore("pins.bin", store);
 const loaded = loadPinStore("pins.bin", defaultPinPolicy());
-assert.equal(loaded.observe("peer", session(102n, GROUP.X25519), registry).verdict, Verdict.Refuse);
+assert.equal(loaded.observe("peer", Session.unbound(102n, GROUP.X25519), registry).verdict, Verdict.Refuse);
 assert.equal(new Guard(defaultPinPolicy()).stats().refused, 0);
 console.log("installed packages refuse a downgrade after a restart");
 TS

@@ -48,6 +48,12 @@ malformed, wrong-version, over-capacity, or impossible records are rejected
 with typed snapshot errors. A `LastRefreshed` ahead of the clock is kept as
 stored; `LoadPinStoreWithReport` takes the time and counts such records.
 
+`LoadPins` and `SavePins` do the same with plain records, for tools and for
+hosts without a `PinStore[string]`. `LoadPins` also returns a stamp of the
+content. `SavePins` takes it and fails with `ErrPinSnapshotChanged` instead of
+overwriting a file that another program has changed since. The libp2p guard
+uses both for its [pin file](../../docs/design/pin-files.md).
+
 Use this fragment inside a function returning `error`, importing `errors`,
 `io/fs` and `github.com/exllamav2/picr/impl/picr-go` as `picr`.
 For libp2p use `id.String()` as the snapshot key. Raw `peer.ID` bytes

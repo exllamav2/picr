@@ -33,8 +33,8 @@ Noise or TLS encrypter. After the inner `secureInbound` or
    Node runtime and the emitted `@libp2p/tls` object make it reachable, and
    reports the session as unobservable only when the runtime cannot report
    a group at all (see below);
-5. calls `PinStore.observe` with `identityAuthenticated: true` and
-   `bindingVerified: false`;
+5. calls `PinStore.observe` with a session that claims no verified
+   binding;
 6. puts the audit events in a bounded queue shared through the `Guard`;
    and
 7. aborts the secured message stream and throws `PicrRefusedError` when
@@ -44,12 +44,12 @@ WebRTC, WebTransport and QUIC secure themselves and use no encrypter.
 `guardedGater` puts their connections in front of the same guard, see
 [below](#transports-that-secure-themselves).
 
-`identityAuthenticated` is hardcoded to true only because stock Noise and
-TLS authenticate the libp2p peer identity before returning. Never wrap
-plaintext, an insecure development encrypter, or any encrypter that does
-not authenticate the peer identity. Doing so would let an impostor write
-into another peer's pin and poison the store. The wrapper cannot detect
-that misuse.
+The wrapper uses `observe`, the method for authenticated peers, because
+stock Noise and TLS authenticate the libp2p peer identity before
+returning. Never wrap plaintext, an insecure development encrypter, or
+any encrypter that does not authenticate the peer identity. Doing so
+would let an impostor write into another peer's pin and poison the store.
+The wrapper cannot detect that misuse.
 
 The default protocol mapping is:
 
@@ -334,7 +334,7 @@ Current js-libp2p Noise does not carry a PICR offer in
 compares protocol ids, not offers. Noise
 does expose authenticated `remoteExtensions` after the handshake, but
 there is no PICR offer field and no verification result. The wrapper
-therefore always reports `bindingVerified: false`.
+therefore never reports a verified binding.
 
 Consequences:
 

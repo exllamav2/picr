@@ -44,6 +44,11 @@
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
   form that reports `future_records`.
+- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
+  in Go. Load returns a stamp of the content, its length and checksum. A save
+  with that stamp fails instead of overwriting a file that another program
+  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
+  that no store could have.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
@@ -57,11 +62,32 @@
   they validate, so later changes by the caller cannot alter them.
   TypeScript also decodes a `Uint8Array` from another realm, exports pins
   in UTF-8 key order and rejects ill-formed snapshot paths.
+- **Breaking:** TypeScript takes typed session evidence, like Rust.
+  `Session` is now a class. `Session.bound` needs the `VerifiedBinding`
+  that only `verifyBinding` and `verifyBindingAs` return, so a host cannot
+  claim a check that did not run. `Session.unbound` and
+  `Session.unobservable` are for all other handshakes. `observe` is for
+  authenticated peers, and `observeUnauthenticated` for the rest. The store
+  throws a `TypeError` for the plain objects of 0.2.0-alpha.
+  [The design note](docs/design/typed-evidence.md#typescript) lists the old
+  and the new calls.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 
 ### libp2p guard prototypes
 
+- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
+  file once, `OpenGuard` loads it at every start, and the guard saves every
+  change by itself. Until now a restart lost all protection unless the host
+  exported the pins. A missing or damaged file is an error, a file that
+  another program changed is never overwritten, and saving does not hold up
+  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Go guard writes one warning when it refuses a session or a negotiation
+  check, with the peer, the reason and what helps, at most one line per peer in
+  10 minutes. Before, a refusal was only visible as a failed connection and in
+  the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- `GuardStats` in Go counts sessions of new peers that got no pin because the
+  store was full (`StoreFull`).
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of

@@ -8,7 +8,7 @@ import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { crc32 } from "node:zlib";
 
-import { GROUP, PinStore, defaultPinPolicy, standardRegistry, Verdict } from "../src/index.ts";
+import { GROUP, PinStore, Session, defaultPinPolicy, standardRegistry, Verdict } from "../src/index.ts";
 import type { Pin, PinPolicy } from "../src/index.ts";
 import {
   MAX_KEY_BYTES,
@@ -603,9 +603,7 @@ test("event loop callers share one capacity slot across observe and save", async
   const results = await Promise.all(["left", "right"].map(async (peer) => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     // No await between observing and saving this shared store.
-    const out = store.observe(peer, {
-      time: 10n, suite: GROUP.MLKEM1024, identityAuthenticated: true, bindingVerified: false,
-    }, reg);
+    const out = store.observe(peer, Session.unbound(10n, GROUP.MLKEM1024), reg);
     assert.equal(out.verdict, Verdict.Accept);
     savePinStore(file, store);
     return out.events;
@@ -677,9 +675,7 @@ test("reload enforces future pin under current policy", (t) => {
   for (const time of [50n, 109n]) {
     assert.equal(store.requiredPqLevel("peer-a", time), 3);
     assert.equal(store.bindingExpected("peer-a", time), true);
-    const out = store.observe("peer-a", {
-      time, suite: GROUP.X25519, identityAuthenticated: true, bindingVerified: false,
-    }, standardRegistry());
+    const out = store.observe("peer-a", Session.unbound(time, GROUP.X25519), standardRegistry());
     assert.equal(out.verdict, Verdict.Refuse);
     assert.deepEqual(store.pin("peer-a", time), before);
   }
@@ -705,9 +701,8 @@ test("pins survive a start in 1970", (t) => {
   const right = 1_798_100_000n;
   const target = path.join(tempDir(t), "pins");
   const policy = snapshotPolicy(10);
-  const verdict = (store: PinStore, suite: number, time: bigint) => store.observe("peer-a", {
-    time, suite, identityAuthenticated: true, bindingVerified: false,
-  }, standardRegistry()).verdict;
+  const verdict = (store: PinStore, suite: number, time: bigint) =>
+    store.observe("peer-a", Session.unbound(time, suite), standardRegistry()).verdict;
 
   const first = new PinStore(policy);
   assert.equal(verdict(first, GROUP.X25519_MLKEM768, right), Verdict.Accept);
