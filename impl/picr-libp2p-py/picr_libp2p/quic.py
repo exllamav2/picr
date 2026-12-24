@@ -51,7 +51,7 @@ from picr._validation import require_bool, require_u64
 from ._cleanup import close_best_effort
 from .guard import DowngradeGuard
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 QUIC_V1_PROTOCOL_ID = "/quic-v1"
 QUIC_DRAFT29_PROTOCOL_ID = "/quic"
@@ -265,9 +265,10 @@ def _install_aioquic_group_capture() -> bool:
                     _remember_group(context, group)
             return result
 
-        tls.Context.handle_message = handle_message_with_capture
-        tls.KeyExchange.complete = complete_with_capture
-        tls.KeyExchange.respond = classmethod(respond_with_capture)
+        # setattr, because these are methods of another package.
+        setattr(tls.Context, "handle_message", handle_message_with_capture)
+        setattr(tls.KeyExchange, "complete", complete_with_capture)
+        setattr(tls.KeyExchange, "respond", classmethod(respond_with_capture))
         _capture_installed = True
         logger.debug("installed aioquic negotiated group capture")
         return True
@@ -307,13 +308,6 @@ def verified_remote_peer_id(connection: Any) -> Any:
         return getter()
     except Exception:
         return None
-
-
-def remote_peer_id(connection: Any) -> Any:
-    peer = verified_remote_peer_id(connection)
-    if peer is not None:
-        return peer
-    return getattr(connection, "peer_id", None)
 
 
 # Peer, protocol id, whether the peer is authenticated, and TLS group. The
@@ -410,10 +404,6 @@ def _report(
         tls_group=group,
         group_capture=group_capture,
     )
-
-
-async def close_connection(connection: Any) -> None:
-    await close_best_effort(connection)
 
 
 def _copy_outcome(outcome: Outcome[str]) -> Outcome[str]:
@@ -604,14 +594,14 @@ async def enforce_connection(
             sampled = guard._clock()
             require_u64("time", sampled)
     except BaseException:
-        await close_connection(connection)
+        await close_best_effort(connection)
         raise
 
     if log_observation:
         for event in outcome.events:
             logger.info("picr audit %s", event)
     if outcome.verdict is Verdict.Refuse:
-        await close_connection(connection)
+        await close_best_effort(connection)
         raise refused_error(peer_str, outcome)
     return outcome
 

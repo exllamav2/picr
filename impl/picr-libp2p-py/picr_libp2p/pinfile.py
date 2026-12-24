@@ -23,7 +23,7 @@ from .refusal import log_field
 if TYPE_CHECKING:
     from .guard import DowngradeGuard
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 PINS_AHEAD = "picr: stored pins are ahead of the clock"
 SAVE_FAILED = "picr: saving the pins failed"
@@ -116,7 +116,7 @@ class PinFile:
         self, guard: DowngradeGuard, path: str, stamp: picr.PinSnapshotStamp
     ) -> None:
         self.path = path
-        self.delays = _Delays()
+        self.delays: _Delays = _Delays()
         self._guard = guard
         # Held for a whole save, so that only one runs at a time. It is always
         # taken before the lock of the guard.
@@ -351,6 +351,8 @@ class PinFile:
             )
 
     def close(self) -> None:
+        """Save what is not saved yet and start no save from now on. Raises
+        when the save fails."""
         with self._guard._lock:
             self._stopped = True
         self.save(automatic=False)

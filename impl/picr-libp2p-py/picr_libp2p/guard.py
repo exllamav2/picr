@@ -210,7 +210,7 @@ class DowngradeGuard:
             )
         if clock is not None and not callable(clock):
             raise TypeError(f"clock must be callable, got {type(clock).__name__}")
-        self.registry = (
+        self.registry: SuiteRegistry = (
             SuiteRegistry.standard() if registry is None else registry
         )
         self.store: PinStore[str] = PinStore(

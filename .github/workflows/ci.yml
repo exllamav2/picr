@@ -170,6 +170,12 @@ jobs:
         shell: bash
       # docs/add-picr-to-a-node.md shows this file word for word.
       - run: PYTHONPATH="$PWD:$PWD/../picr-py" python examples/add_picr.py
+      # python-lint checks the types without libp2p, where everything from it
+      # is Any. Here the calls into it are checked too.
+      - run: python -m pip install mypy==2.5.0
+      - run: python -m mypy picr_libp2p examples/add_picr.py --ignore-missing-imports
+        env:
+          MYPYPATH: ../picr-py
 
   go:
     runs-on: ubuntu-latest
