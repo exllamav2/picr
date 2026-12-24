@@ -354,7 +354,9 @@ file. That takes three calls:
 
 - Create the file in the step that creates the identity key of the node. For
   a node that already has its key, do it once by hand:
-  `python -m picr.pin_file create FILE`, as the user of the node.
+  `python -m picr.pin_file create FILE`, as the user of the node. The tool
+  comes with the Python package `picr`; a command of your own program can
+  call the create function of your language instead.
 - Open takes the place of the constructor (`NewGuard`, `Guard::new`,
   `new Guard`, `Guard()`). The rest of the program stays as it is. In
   JavaScript both functions come from `picr-libp2p-js/persist`.
