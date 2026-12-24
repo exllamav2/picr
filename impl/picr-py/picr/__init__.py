@@ -44,6 +44,7 @@ from .offer import (
     UnsupportedVersion,
 )
 from .persist import (
+    create_pin_file,
     MAX_KEY_BYTES,
     MAX_SNAPSHOT_BYTES,
     PIN_SNAPSHOT_VERSION,
@@ -119,6 +120,7 @@ __all__ = [
     "persist",
     "pin",
     "suite",
+    "create_pin_file",
     "expected",
     "verify",
     "verify_as",

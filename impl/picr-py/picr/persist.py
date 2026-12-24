@@ -391,6 +391,30 @@ def _write_atomic(
     _fsync_directory(directory)
 
 
+def create_pin_file(path: Pathish) -> None:
+    """Create an empty pin file for a guard to open.
+
+    Call it once, in the step that creates the identity key of the node,
+    and not at every start: a node whose file got lost must not go on as
+    if it had never met a peer. It fails when the path exists, also as a
+    link that leads nowhere, and never replaces anything. When it fails
+    half way, it removes what it made. The file has mode 0600.
+    """
+    target = _path_string(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    os.close(os.open(target, flags, 0o600))
+    try:
+        # The path is ours now. save_pins() replaces the file as a whole
+        # and syncs the directory.
+        save_pins(target, {})
+    except BaseException:
+        try:
+            os.unlink(target)
+        except OSError:
+            pass
+        raise
+
+
 def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
     """Atomically save all learned records in ``store`` to ``path``.
 

@@ -1,9 +1,10 @@
 """The one text form of a peer ID.
 
-The guards key pins by the base58 text of a peer ID, as peer.ID.String()
-of go-libp2p and str(ID) of py-libp2p write it. A peer ID can also be
-written as a CIDv1. canonical_peer_id() turns that form into base58 and
-rejects every other text, so that no pin hides under a second spelling.
+Pins and pin-file records are keyed by the base58 text of a peer ID, as
+peer.ID.String() of go-libp2p and str(ID) of py-libp2p write it. A peer
+ID can also be written as a CIDv1. canonical_peer_id() turns that form
+into base58 and rejects every other text, so that no pin hides under a
+second spelling.
 
 tests/vectors/peer_ids.json is the shared list of cases.
 """
