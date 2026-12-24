@@ -52,7 +52,7 @@ export class GlobalMinAboveMaxError extends ConfigError {
   readonly level: number;
 
   constructor(level: number) {
-    super(`global_min_pq_level ${level} above ${MAX_PQ_LEVEL}`);
+    super(`globalMinPqLevel ${level} above ${MAX_PQ_LEVEL}`);
     this.level = level;
   }
 }
@@ -68,7 +68,7 @@ export class StaticPinAboveMaxError extends ConfigError {
 
 export class ZeroMaxAgeError extends ConfigError {
   constructor() {
-    super("max_age must be above zero");
+    super("maxAge must be above zero");
   }
 }
 

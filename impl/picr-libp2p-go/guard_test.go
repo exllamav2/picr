@@ -397,9 +397,9 @@ func TestResetQueuesAuditEvent(t *testing.T) {
 
 func TestGuardRejectsUnsetAction(t *testing.T) {
 	unset := map[string]func(*picr.PinPolicy){
-		"on_weakened":      func(p *picr.PinPolicy) { p.OnWeakened = picr.ActionUnset },
-		"on_binding_lost":  func(p *picr.PinPolicy) { p.OnBindingLost = picr.ActionUnset },
-		"on_unknown_suite": func(p *picr.PinPolicy) { p.OnUnknownSuite = picr.ActionUnset },
+		"OnWeakened":     func(p *picr.PinPolicy) { p.OnWeakened = picr.ActionUnset },
+		"OnBindingLost":  func(p *picr.PinPolicy) { p.OnBindingLost = picr.ActionUnset },
+		"OnUnknownSuite": func(p *picr.PinPolicy) { p.OnUnknownSuite = picr.ActionUnset },
 	}
 	for name, mutate := range unset {
 		policy := picr.DefaultPinPolicy()
