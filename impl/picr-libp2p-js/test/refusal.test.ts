@@ -8,7 +8,7 @@ import type { TestContext } from "node:test";
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 import type { MessageStream } from "@libp2p/interface";
 import { Action, Verdict, defaultPinPolicy } from "picr-js";
-import type { PinPolicy } from "picr-js";
+import type { AuditEvent, PinPolicy } from "picr-js";
 
 import { Guard, NegotiationError, PicrRefusedError, wrapConnectionEncrypter } from "../src/index.ts";
 import { refuseNegotiation } from "../src/guard.ts";
@@ -83,6 +83,37 @@ test("the line names peer, protocol, reason and advice", () => {
     advice: "if the peer changed on purpose, call reset(peer)",
     left_out: 0,
   }]);
+});
+
+test("the error has the text of all four languages", () => {
+  const weakened = { finding: { kind: "SuiteWeakened", pinned: 3, actual: 0 }, action: Action.Refuse };
+  const cases = [
+    [[weakened], "level 0 is below the learned pin 3 [SuiteWeakened]"],
+    // A finding that the policy only logs did not refuse the session.
+    [
+      [
+        { finding: { kind: "SuiteUnknown" }, action: Action.Log },
+        { finding: { kind: "BelowGlobalFloor", floor: 1, actual: 0 }, action: Action.Refuse },
+        weakened,
+        { finding: { kind: "BindingLost" }, action: Action.Log },
+      ],
+      "level 0 is below the global floor 1 (the suite is unknown); "
+        + "level 0 is below the learned pin 3 (the suite is unknown) [BelowGlobalFloor, SuiteWeakened]",
+    ],
+    [[{ finding: { kind: "SuiteUnknown" }, action: Action.Refuse }], "the suite is unknown [SuiteUnknown]"],
+  ] as const;
+  for (const [findings, reason] of cases) {
+    const events = findings.map((finding): AuditEvent => ({
+      peer: pid("peer"),
+      time: 1_000n,
+      suite: null,
+      bindingVerified: false,
+      kind: { kind: "Finding", ...finding },
+    }));
+    const peer = { toString: () => pid("peer") } as PeerId;
+    const error = new PicrRefusedError(peer, NOISE, { verdict: Verdict.Refuse, events });
+    assert.equal(error.message, `picr pin store refused session with ${pid("peer")} negotiated as /noise: ${reason}`);
+  }
 });
 
 test("an accepted session writes nothing", () => {

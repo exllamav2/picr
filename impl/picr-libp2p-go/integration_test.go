@@ -245,16 +245,22 @@ func TestRealTLSHybridPinMakesLaterPlainNoiseRefuse(t *testing.T) {
 	if !errors.Is(err, ErrRefused) {
 		t.Fatalf("dial error does not unwrap to ErrRefused: %v", err)
 	}
-	if !strings.Contains(err.Error(), "picr pin store refused session") {
-		t.Fatalf("dial error does not name the PICR refusal: %v", err)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Peer != noiseListener.ID() || refused.Protocol != plainNoiseProtocol {
+		t.Fatalf("dial error has no RefusedError for the listener: %v", err)
+	}
+	want := "picr pin store refused session with " + noiseListener.ID().String() +
+		" negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]"
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("dial error %q does not contain %q", err, want)
 	}
 
 	events := dialerGuard.DrainEvents()
-	want := func(event picr.FindingEvent) bool {
+	weakened := func(event picr.FindingEvent) bool {
 		finding, ok := event.Finding.(picr.SuiteWeakened)
 		return ok && finding.Pinned == 3 && finding.Actual == 0 && event.Action == picr.ActionRefuse
 	}
-	if !hasFinding(events, noiseListener.ID(), want) {
+	if !hasFinding(events, noiseListener.ID(), weakened) {
 		t.Fatalf("audit events lack refused SuiteWeakened finding: %#v", events)
 	}
 	requirePinLevel(t, dialerGuard, noiseListener.ID(), 3)

@@ -292,7 +292,10 @@ test("the learned floor still refuses a peer that has no TLS any more", async (t
   // negotiation, but it is below the pin.
   const second = await makePeer(t, { privateKey, encrypters: checkedWith(noise()) });
   const failure = await assertFails(dialer, second, peerMultiaddrs(second.node));
-  assert.match(failure.message, /picr pin store refused session .* SuiteWeakened/);
+  assert.ok(failure.message.endsWith(
+    `picr pin store refused session with ${second.node.peerId} negotiated as /noise: `
+      + "level 0 is below the learned pin 3 [SuiteWeakened]",
+  ), failure.message);
   await assertStats(dialer, { accepted: 1, refused: 1, suiteWeakened: 1, negotiationVerified: 2 });
   assert.equal(dialer.guard.pin(second.node.peerId)?.level, 3);
 });

@@ -416,6 +416,13 @@ class QuicObservationTest(unittest.TestCase):
             "TLS group",
             record.getMessage(),
         )
+        # Without a finding, the error has the reason of the host.
+        self.assertEqual(
+            str(refused.exception),
+            f"picr pin store refused session with {pid('peer-quic')} "
+            "negotiated as quic-v1: require_group_capture is set and the "
+            "connection cannot report its TLS group",
+        )
         self.assertTrue(conn.closed)
         self.assertEqual(refused.exception.outcome.verdict, picr.Verdict.Refuse)
         self.assertIn(

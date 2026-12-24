@@ -87,8 +87,7 @@ def make_host(key_pair, mode):
 def record_sessions(upgrader):
     """Returns a list that receives the remote peer, the security protocol and
     the refusal, if any, of every connection that the upgrader has secured.
-    py-libp2p does not report the error of an inbound connection. A refusal of
-    the pin store does not name the protocol."""
+    py-libp2p does not report the error of an inbound connection."""
     sessions = []
     upgrade_security = upgrader.upgrade_security
 
@@ -99,7 +98,7 @@ def record_sessions(upgrader):
             sessions.append((error.peer_id, error.ran, error))
             raise
         except RefusedError as error:
-            sessions.append((error.peer_id, None, error))
+            sessions.append((error.peer_id, error.protocol, error))
             raise
         peer = str(secured.get_remote_peer())
         sessions.append((peer, secured.negotiated_security_protocol, None))

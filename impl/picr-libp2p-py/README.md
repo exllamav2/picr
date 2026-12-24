@@ -115,7 +115,18 @@ async def serve(host, listen_addrs):
 ## Refused connections
 
 - **The error.** py-libp2p tries a failed dial again and in the end raises
-  `SwarmDialAllFailedError`. The `RefusedError` of the guard is in its chain of causes.
+  `SwarmDialAllFailedError`. `find` gets the error of the guard out of it, with `peer_id`,
+  `protocol` and `outcome`:
+
+  ```python
+  except SwarmDialAllFailedError as error:
+      refused = RefusedError.find(error)
+      if refused is not None:
+          # picr pin store refused session with 12D3KooW… negotiated as /noise:
+          # level 0 is below the learned pin 3 [SuiteWeakened]
+          print(refused)
+  ```
+
   py-libp2p does not tell the application about inbound failures.
 - **The log.** The guard writes one warning to the logger `picr_libp2p.refusal`, `picr:
   refused session`, with the fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A

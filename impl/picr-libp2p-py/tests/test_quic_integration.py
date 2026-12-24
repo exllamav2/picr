@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, create_pin_file
+from picr_libp2p import DowngradeGuard, RefusedError, create_pin_file
 
 try:
     import libp2p  # noqa: F401
@@ -319,8 +319,14 @@ class QuicIntegrationTest(unittest.TestCase):
 
                 await dialer.disconnect(listener.get_id())
                 dialer_guard.set_static_pin(str(listener.get_id()), 5)
-                with self.assertRaises(SwarmDialAllFailedError):
+                with self.assertRaises(SwarmDialAllFailedError) as failed:
                     await dialer.connect(target)
+        self.assertEqual(
+            str(RefusedError.find(failed.exception)),
+            f"picr pin store refused session with {listener.get_id()} "
+            "negotiated as webtransport: level 3 is below the static pin 5 "
+            "[BelowStaticPin]",
+        )
         self.assertEqual(dialer_guard.stats().below_static_pin, 1)
         self.assertEqual(
             dialer.get_network().get_connections(listener.get_id()), []
@@ -339,7 +345,7 @@ class QuicIntegrationTest(unittest.TestCase):
         from libp2p.crypto.ed25519 import create_new_key_pair
         from libp2p.peer.id import ID
         from libp2p.transport.webrtc.connection import WebRTCConnection
-        from picr_libp2p.adapter import RefusedError, install
+        from picr_libp2p.adapter import install
 
         def inbound():
             peer = ID.from_pubkey(create_new_key_pair().public_key)
@@ -357,8 +363,9 @@ class QuicIntegrationTest(unittest.TestCase):
                 self.assertEqual(
                     len(network.get_connections(accepted.peer_id)), 1
                 )
-                with self.assertRaises(RefusedError):
+                with self.assertRaises(RefusedError) as raised:
                     await network.add_conn(refused, direction="inbound")
+                self.assertEqual(raised.exception.protocol, "webrtc")
                 self.assertTrue(refused.is_closed)
                 self.assertEqual(network.get_connections(refused.peer_id), [])
         self.assertEqual(guard.stats().accepted, 1)

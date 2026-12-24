@@ -619,9 +619,6 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 		if refused, ok := asRefusal(err); ok {
 			outcome.refused = true
 			outcome.security = observedSecurity(refused.security)
-		} else if strings.Contains(outcome.errText, "picr pin store refused session") {
-			outcome.refused = true
-			outcome.security = protocolFromRefusalText(outcome.errText)
 		}
 		return outcome, nil
 	}
@@ -649,24 +646,6 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 		waitForPeerClose(ctx, info.ID, disconnected, 2*time.Second)
 	}
 	return outcome, nil
-}
-
-func protocolFromRefusalText(text string) *protocol.ID {
-	marker := "negotiated as "
-	start := strings.Index(text, marker)
-	if start < 0 {
-		return nil
-	}
-	tail := text[start+len(marker):]
-	end := strings.IndexAny(tail, ":) \t\r\n")
-	if end < 0 {
-		end = len(tail)
-	}
-	value := protocol.ID(strings.TrimSpace(tail[:end]))
-	if value == "" {
-		return nil
-	}
-	return &value
 }
 
 func observedSecurity(security protocol.ID) *protocol.ID {

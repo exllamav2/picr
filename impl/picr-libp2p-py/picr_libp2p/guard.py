@@ -47,10 +47,12 @@ from .negotiation import NegotiationError
 from picr.peer_id import canonical_peer_id
 from .pinfile import PinFile, PinFileStatus
 from .refusal import (
+    CAPTURE_REASON,
     REFUSED_NEGOTIATION,
     RefusalLog,
     describe_refusal,
     negotiation_advice,
+    protocol_name,
 )
 
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
@@ -80,9 +82,6 @@ DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
         "/webtransport": None,
     }
 )
-# The entries for transports that secure themselves. The line about a refusal
-# names the transport, without the slash.
-_TRANSPORT_KEYS = frozenset({"/quic-v1", "/quic", "/webtransport"})
 
 
 def _session_peer_id(peer_id: object, authenticated: bool) -> str:
@@ -535,7 +534,7 @@ class DowngradeGuard:
             self._record_stats(outcome)
         if file is not None:
             file.start(timer)
-        self._log_refusal(peer_id, protocol_id or "native", outcome, superseded)
+        self._log_refusal(peer_id, protocol_id, outcome, superseded)
         return outcome
 
     def _observe_session(
@@ -592,8 +591,7 @@ class DowngradeGuard:
             peer_id,
             authenticated,
             now,
-            refused_because="require_group_capture is set and the connection "
-            "cannot report its TLS group",
+            refused_because=CAPTURE_REASON,
             superseded=superseded,
             protocol_id=protocol_id,
         )
@@ -621,14 +619,14 @@ class DowngradeGuard:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
         self._log_refusal(
-            peer_id, protocol_id or "native", outcome, superseded, refused_because
+            peer_id, protocol_id, outcome, superseded, refused_because
         )
         return outcome
 
     def _log_refusal(
         self,
         peer_id: str,
-        protocol: str,
+        protocol_id: Optional[str],
         outcome: Outcome[str],
         superseded: Optional[Outcome[str]],
         host_reason: Optional[str] = None,
@@ -642,9 +640,9 @@ class DowngradeGuard:
         if superseded is not None and superseded.verdict is picr.Verdict.Refuse:
             return
         reason, advice = describe_refusal(outcome, host_reason)
-        if protocol in _TRANSPORT_KEYS:
-            protocol = protocol[1:]
-        self._refusals.write(peer_id, protocol, reason, advice)
+        self._refusals.write(
+            peer_id, protocol_name(protocol_id), reason, advice
+        )
 
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""

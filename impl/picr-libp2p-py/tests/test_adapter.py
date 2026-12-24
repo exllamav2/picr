@@ -240,6 +240,7 @@ class AdapterTest(unittest.TestCase):
             run(wrapped.upgrade_security(object(), True, pid("peer-ref")))
         self.assertTrue(conn.closed)
         self.assertEqual(ctx.exception.peer_id, pid("peer-ref"))
+        self.assertEqual(ctx.exception.protocol, NOISE)
 
     def test_missing_remote_peer_rejected_and_closed(self) -> None:
         conn = FakeSecureConn(HYBRID, None)

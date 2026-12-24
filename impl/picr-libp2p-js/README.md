@@ -100,10 +100,16 @@ await guard.close();
 ## Refused connections
 
 - **The error.** For a connection with an encrypter, `node.dial` throws the
-  `EncryptionFailedError` of js-libp2p. It keeps only the text of the refusal, such
-  as `picr pin store refused session … SuiteWeakened`. For QUIC, WebTransport and
-  WebRTC it throws the `PicrRefusedError` itself, with `peer`, `protocol` and
-  `outcome`.
+  `EncryptionFailedError` of js-libp2p. It keeps only the text of the refusal. The
+  first words of the text do not change, so a program can look for
+  `error.message.startsWith("picr pin store refused session")`:
+
+  ```text
+  picr pin store refused session with 12D3KooW… negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]
+  ```
+
+  For QUIC, WebTransport and WebRTC `node.dial` throws the `PicrRefusedError`
+  itself, with `peer`, `protocol` and `outcome`.
 - **The log.** The guard writes one warning to the console, or to the `logger` of its
   options, an object with `warn(message, fields)` and `error(message, fields)`. The
   fields are `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at

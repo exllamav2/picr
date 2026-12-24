@@ -74,6 +74,7 @@ from picr import Offer, Outcome, Role, Verdict
 from picr._validation import require_bool
 
 from ._cleanup import close_best_effort
+from ._errors import FindableError
 from .guard import DowngradeGuard
 from .negotiation import (
     NegotiationError,
@@ -86,6 +87,7 @@ from .negotiation import (
 from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
 from .quic import is_reported, mark_reported
+from .refusal import protocol_name, refusal_text
 from .tls_group import negotiated_tls_group
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -120,28 +122,29 @@ AUTHENTICATING_PROTOCOLS = frozenset(
 LIBP2P_TLS_EXTENSION_OID = "1.3.6.1.4.1.53594.1.1"
 
 
-class RefusedError(Exception):
+class RefusedError(FindableError):
     """The pin store refused this session; the connection was closed.
 
     Raised where py-libp2p would otherwise hand a downgraded secure
-    connection to the muxer upgrade and on to the application.
+    connection to the muxer upgrade and on to the application. protocol is
+    the security protocol of the session. A transport that secures itself
+    has its own name there, such as quic-v1.
     """
 
-    def __init__(self, peer_id: str, outcome: Outcome[str]) -> None:
-        findings = [
-            e.kind.finding
-            for e in outcome.events
-            if isinstance(e.kind, picr.FindingEvent)
-        ]
+    def __init__(
+        self, peer_id: str, protocol: str, outcome: Outcome[str]
+    ) -> None:
+        # The guards of all four languages use this text.
         super().__init__(
-            f"downgrade guard refused session with {peer_id}: "
-            f"{[type(f).__name__ for f in findings]}"
+            f"picr pin store refused session with {peer_id} negotiated as "
+            f"{protocol}: {refusal_text(outcome)}"
         )
         self.peer_id = peer_id
+        self.protocol = protocol
         self.outcome = outcome
 
 
-class OfferVerificationError(Exception):
+class OfferVerificationError(FindableError):
     """picr.verify_as() rejected the carried offers.
 
     The transport negotiated something other than what the two
@@ -424,7 +427,7 @@ class GuardedUpgrader:
         for event in outcome.events:
             logger.info("picr audit %s", event)
         if outcome.verdict is Verdict.Refuse:
-            raise RefusedError(peer_str, outcome)
+            raise RefusedError(peer_str, protocol_name(protocol_id), outcome)
         return outcome
 
     def _identity_authenticated(

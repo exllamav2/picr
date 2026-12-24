@@ -1,78 +1,10 @@
-use std::error::Error;
-use std::fmt;
-
 use libp2p::core::UpgradeInfo;
 use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
 use libp2p::{PeerId, noise, tls};
-use picr_core::{EventKind, Outcome, Verdict};
 
-use crate::{GuardedStream, PicrHandle, StreamEvidence};
-
-/// Error returned by a PICR-wrapped security upgrade.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum PicrError<E> {
-    /// The wrapped Noise or TLS upgrade failed.
-    Inner(E),
-    /// The pin store refused the authenticated session. The secured
-    /// stream is dropped with this error, before muxer negotiation.
-    Refused {
-        /// The authenticated remote peer.
-        peer: PeerId,
-        /// The security protocol of the session.
-        protocol: String,
-        /// The findings and events of the session.
-        outcome: Outcome<PeerId>,
-    },
-}
-
-impl<E: fmt::Display> fmt::Display for PicrError<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            PicrError::Inner(error) => write!(f, "security upgrade failed: {error}"),
-            PicrError::Refused {
-                peer,
-                protocol,
-                outcome,
-            } => {
-                write!(
-                    f,
-                    "PICR pin store refused session with {peer} negotiated as {protocol}"
-                )?;
-                let mut first = true;
-                for event in &outcome.events {
-                    if let EventKind::Finding { finding, action } = event.kind {
-                        if first {
-                            write!(f, ": ")?;
-                            first = false;
-                        } else {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{finding:?} ({action:?})")?;
-                    }
-                }
-                if first {
-                    write!(f, ": policy refusal")?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-impl<E> Error for PicrError<E>
-where
-    E: Error + 'static,
-{
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            PicrError::Inner(error) => Some(error),
-            PicrError::Refused { .. } => None,
-        }
-    }
-}
+use crate::{GuardError, GuardedStream, PicrHandle, StreamEvidence};
 
 /// Security upgrade wrapper inserted at the transport authenticate step.
 ///
@@ -127,21 +59,16 @@ fn finish<D, E>(
     stream: D,
     protocol: String,
     handle: PicrHandle,
-) -> Result<(PeerId, GuardedStream<D>), PicrError<E>>
+) -> Result<(PeerId, GuardedStream<D>), GuardError<E>>
 where
     D: StreamEvidence,
 {
     let id = handle.guard_id();
     if stream.observed_by() != Some(id) {
         let outcome = handle.observe(&peer, &protocol, &stream);
-        if outcome.verdict == Verdict::Refuse {
-            handle.log_refused_session(peer, &protocol, &outcome);
-            return Err(PicrError::Refused {
-                peer,
-                protocol,
-                outcome,
-            });
-        }
+        handle
+            .check_verdict(peer, protocol, outcome)
+            .map_err(GuardError::Refused)?;
     }
     Ok((peer, GuardedStream::new(stream, id)))
 }
@@ -156,7 +83,7 @@ where
     E: Send + 'static,
 {
     type Output = (PeerId, GuardedStream<D>);
-    type Error = PicrError<E>;
+    type Error = GuardError<E>;
     type Future = BoxFuture<'static, Result<Self::Output, Self::Error>>;
 
     fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
@@ -167,7 +94,7 @@ where
             let (peer, stream) = inner
                 .upgrade_inbound(socket, info)
                 .await
-                .map_err(PicrError::Inner)?;
+                .map_err(GuardError::Inner)?;
             finish(peer, stream, protocol, handle)
         }
         .boxed()
@@ -184,7 +111,7 @@ where
     E: Send + 'static,
 {
     type Output = (PeerId, GuardedStream<D>);
-    type Error = PicrError<E>;
+    type Error = GuardError<E>;
     type Future = BoxFuture<'static, Result<Self::Output, Self::Error>>;
 
     fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
@@ -195,7 +122,7 @@ where
             let (peer, stream) = inner
                 .upgrade_outbound(socket, info)
                 .await
-                .map_err(PicrError::Inner)?;
+                .map_err(GuardError::Inner)?;
             finish(peer, stream, protocol, handle)
         }
         .boxed()
@@ -216,43 +143,4 @@ pub fn tls_config(
     handle: PicrHandle,
 ) -> Result<PicrSecurity<tls::Config>, tls::certificate::GenError> {
     Ok(PicrSecurity::new(tls::Config::new(identity)?, handle))
-}
-
-#[cfg(test)]
-mod tests {
-    use picr_core::{Action, AuditEvent, EventKind, Finding};
-
-    use super::*;
-
-    #[test]
-    fn refusal_error_names_findings() {
-        let peer = PeerId::random();
-        let outcome = Outcome {
-            verdict: Verdict::Refuse,
-            events: vec![AuditEvent {
-                peer,
-                time: 10,
-                suite: Some(0x001d),
-                binding_verified: false,
-                kind: EventKind::Finding {
-                    finding: Finding::SuiteWeakened {
-                        pinned: 3,
-                        actual: 0,
-                    },
-                    action: Action::Refuse,
-                },
-            }],
-        };
-        let error = PicrError::<std::io::Error>::Refused {
-            peer,
-            protocol: "/noise".to_owned(),
-            outcome,
-        };
-
-        let text = error.to_string();
-        assert!(text.contains("PICR pin store refused session"));
-        assert!(text.contains("/noise"));
-        assert!(text.contains("SuiteWeakened"));
-        assert!(text.contains("Refuse"));
-    }
 }

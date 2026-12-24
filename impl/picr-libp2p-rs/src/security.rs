@@ -12,11 +12,10 @@ use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade}
 use libp2p::futures::future::{self, BoxFuture};
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
 use libp2p::{PeerId, identity, noise, tls};
-use picr_core::Verdict;
 
 use crate::negotiation::{Exchange, ExchangeError, NegotiationCheck, Role};
 use crate::{
-    CheckedStream, NegotiationError, NegotiationErrorKind, PicrError, PicrHandle, StreamEvidence,
+    CheckedStream, GuardError, NegotiationError, NegotiationErrorKind, PicrHandle, StreamEvidence,
 };
 
 /// Two security upgrades that are offered together. The first one is
@@ -127,7 +126,7 @@ where
 #[non_exhaustive]
 pub enum CheckedSecurityError<E> {
     /// The handshake failed, or the pin store refused the session.
-    Security(PicrError<E>),
+    Security(GuardError<E>),
     /// The negotiation check refused the connection.
     Negotiation(NegotiationError),
     /// The connection ended or failed during the negotiation check.
@@ -139,11 +138,13 @@ pub enum CheckedSecurityError<E> {
     },
 }
 
-impl<E: fmt::Display> fmt::Display for CheckedSecurityError<E> {
+impl<E> fmt::Display for CheckedSecurityError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CheckedSecurityError::Security(error) => error.fmt(f),
-            CheckedSecurityError::Negotiation(error) => error.fmt(f),
+            CheckedSecurityError::Negotiation(_) => {
+                f.write_str("the negotiation check refused the connection")
+            }
             CheckedSecurityError::Connection { peer, error } => {
                 write!(f, "picr negotiation check with {peer}: {error}")
             }
@@ -157,7 +158,8 @@ where
 {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            CheckedSecurityError::Security(error) => Some(error),
+            // It has the text of this error, so its own source comes next.
+            CheckedSecurityError::Security(error) => error.source(),
             CheckedSecurityError::Negotiation(error) => Some(error),
             CheckedSecurityError::Connection { error, .. } => Some(error),
         }
@@ -253,7 +255,7 @@ where
 /// Decide on a session that the inner upgrade has authenticated. The
 /// negotiation check comes first, so a session that was steered to another
 /// protocol never reaches the pin store.
-// The error is as large as `PicrError`, and a connection returns it once.
+// The error is as large as `GuardError`, and a connection returns it once.
 #[allow(clippy::result_large_err)]
 async fn finish<D, E>(
     (peer, mut stream): (PeerId, D),
@@ -287,14 +289,9 @@ where
     })?;
     if stream.observed_by() != Some(handle.guard_id()) {
         let outcome = handle.observe(&peer, &ran, &stream);
-        if outcome.verdict == Verdict::Refuse {
-            handle.log_refused_session(peer, &ran, &outcome);
-            return Err(CheckedSecurityError::Security(PicrError::Refused {
-                peer,
-                protocol: ran,
-                outcome,
-            }));
-        }
+        handle
+            .check_verdict(peer, ran, outcome)
+            .map_err(|refused| CheckedSecurityError::Security(GuardError::Refused(refused)))?;
     }
     Ok((
         peer,
@@ -322,7 +319,7 @@ where
                 .inner
                 .upgrade_inbound(socket, info)
                 .await
-                .map_err(|error| CheckedSecurityError::Security(PicrError::Inner(error)))?;
+                .map_err(|error| CheckedSecurityError::Security(GuardError::Inner(error)))?;
             finish(
                 session,
                 ran,
@@ -357,7 +354,7 @@ where
                 .inner
                 .upgrade_outbound(socket, info)
                 .await
-                .map_err(|error| CheckedSecurityError::Security(PicrError::Inner(error)))?;
+                .map_err(|error| CheckedSecurityError::Security(GuardError::Inner(error)))?;
             finish(
                 session,
                 ran,

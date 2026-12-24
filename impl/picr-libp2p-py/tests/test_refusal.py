@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard
+from picr_libp2p import DowngradeGuard, OfferVerificationError, RefusedError
 from picr_libp2p.negotiation import (
     NegotiationError,
     NegotiationErrorKind,
@@ -28,6 +28,92 @@ HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
 T0 = 1_000_000
 LOGGER = "picr_libp2p.refusal"
+
+
+def refused(*findings) -> RefusedError:
+    """The error for a session with these findings and actions."""
+    events = [
+        picr.AuditEvent(pid("peer"), T0, None, False, picr.FindingEvent(*each))
+        for each in findings
+    ]
+    outcome = picr.Outcome(picr.Verdict.Refuse, events)
+    return RefusedError(pid("peer"), NOISE, outcome)
+
+
+class RefusedErrorTest(unittest.TestCase):
+    def test_the_text_is_the_one_of_all_four_languages(self) -> None:
+        refuse, log = picr.Action.Refuse, picr.Action.Log
+        weakened = picr.SuiteWeakened(pinned=3, actual=0)
+        for findings, reason in (
+            (
+                [(weakened, refuse)],
+                "level 0 is below the learned pin 3 [SuiteWeakened]",
+            ),
+            # A finding that the policy only logs did not refuse the session.
+            (
+                [
+                    (picr.SuiteUnknown(), log),
+                    (picr.BelowGlobalFloor(floor=1, actual=0), refuse),
+                    (weakened, refuse),
+                    (picr.BindingLost(), log),
+                ],
+                "level 0 is below the global floor 1 (the suite is unknown); "
+                "level 0 is below the learned pin 3 (the suite is unknown) "
+                "[BelowGlobalFloor, SuiteWeakened]",
+            ),
+            (
+                [(picr.SuiteUnknown(), refuse)],
+                "the suite is unknown [SuiteUnknown]",
+            ),
+        ):
+            self.assertEqual(
+                str(refused(*findings)),
+                f"picr pin store refused session with {pid('peer')} "
+                f"negotiated as /noise: {reason}",
+            )
+
+    def test_find_follows_the_chain_of_a_traceback(self) -> None:
+        error = refused((picr.SuiteUnknown(), picr.Action.Refuse))
+        other = ValueError("no refusal")
+
+        def raised(cause=None, context=None, hidden=False) -> Exception:
+            try:
+                try:
+                    raise context or other
+                except Exception:
+                    if cause is not None or hidden:
+                        raise RuntimeError from cause
+                    raise RuntimeError
+            except RuntimeError as wrapped:
+                return wrapped
+
+        second = refused((picr.BindingLost(), picr.Action.Refuse))
+        collected = RuntimeError("one error for each address")
+        collected.errors = [other, raised(cause=error), second]
+        cycle = RuntimeError()
+        cycle.__cause__ = cycle
+        for found in (
+            error,
+            raised(cause=error),
+            raised(context=error),
+            raised(cause=raised(context=error)),
+            ExceptionGroup("group", [other, raised(cause=error), second]),
+            raised(cause=collected),
+        ):
+            self.assertIs(RefusedError.find(found), error)
+            self.assertIsNone(NegotiationError.find(found))
+            self.assertIsNone(OfferVerificationError.find(found))
+        for missing in (
+            None,
+            other,
+            cycle,
+            ExceptionGroup("group", [other]),
+            # A traceback does not show the refusal here. It belongs to
+            # something that the program has already handled.
+            raised(context=error, hidden=True),
+            raised(cause=other, context=error),
+        ):
+            self.assertIsNone(RefusedError.find(missing))
 
 
 class RefusalLineTest(unittest.TestCase):

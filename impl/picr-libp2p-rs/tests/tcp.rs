@@ -1,11 +1,13 @@
+use std::error::Error;
 use std::time::Duration;
 
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, tcp, yamux};
 use picr_core::{Action, EventKind, Finding, PinPolicy, group};
 use picr_libp2p::{
-    GuardStats, PicrHandle, ProtocolSuite, default_protocol_suite, noise_config, tls_config,
+    GuardStats, PicrHandle, ProtocolSuite, RefusedError, default_protocol_suite, noise_config,
+    tls_config,
 };
 
 /// `GuardStats` is non-exhaustive, so tests set fields on a default value.
@@ -127,14 +129,17 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm) {
     .expect("connection was not established");
 }
 
-async fn outgoing_error_while_driving(listener: &mut TestSwarm, dialer: &mut TestSwarm) -> String {
+async fn outgoing_error_while_driving(
+    listener: &mut TestSwarm,
+    dialer: &mut TestSwarm,
+) -> DialError {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             tokio::select! {
                 _event = listener.select_next_some() => {}
                 event = dialer.select_next_some() => {
                     match event {
-                        SwarmEvent::OutgoingConnectionError { error, .. } => return format!("{error} {error:?}"),
+                        SwarmEvent::OutgoingConnectionError { error, .. } => return error,
                         SwarmEvent::ConnectionEstablished { .. } => panic!("dialer registered a downgraded connection"),
                         _ => {}
                     }
@@ -144,6 +149,18 @@ async fn outgoing_error_while_driving(listener: &mut TestSwarm, dialer: &mut Tes
     })
     .await
     .expect("dial did not fail")
+}
+
+fn assert_refused(error: &(dyn Error + 'static), peer: PeerId) {
+    let refused = RefusedError::find(error).unwrap_or_else(|| panic!("no refusal: {error:?}"));
+    assert_eq!((refused.peer, &*refused.protocol), (peer, "/noise"));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "picr pin store refused session with {peer} negotiated as /noise: \
+             level 0 is below the learned pin 3 [SuiteWeakened]"
+        )
+    );
 }
 
 fn assert_weakened_refusal(handle: &PicrHandle, peer: &PeerId) {
@@ -254,10 +271,7 @@ async fn noise_pin_lifecycle_with_simulated_suite_mapping() {
     dialer.dial(address).expect("dial listener");
     let error = outgoing_error_while_driving(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
-    );
+    assert_refused(&error, listener_peer);
     assert_eq!(
         dialer_handle_low
             .pin(&listener_peer)
@@ -337,10 +351,7 @@ async fn real_tls_hybrid_pin_makes_later_plain_noise_refuse() {
     dialer.dial(address).expect("dial listener");
     let error = outgoing_error_while_driving(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
-    );
+    assert_refused(&error, listener_peer);
     assert_eq!(
         dialer_handle
             .pin(&listener_peer)
@@ -384,12 +395,12 @@ async fn listener_refuses_noise_before_registering_a_tls_pinned_dialer() {
     dialer
         .dial(listen_addr(&mut listener).await)
         .expect("dial listener");
-    tokio::time::timeout(TIMEOUT, async {
+    let error = tokio::time::timeout(TIMEOUT, async {
         loop {
             tokio::select! {
                 _ = dialer.select_next_some() => {}
                 event = listener.select_next_some() => match event {
-                    SwarmEvent::IncomingConnectionError { .. } => break,
+                    SwarmEvent::IncomingConnectionError { error, .. } => break error,
                     SwarmEvent::ConnectionEstablished { .. } => panic!("listener registered a downgraded connection"),
                     _ => {}
                 },
@@ -398,6 +409,7 @@ async fn listener_refuses_noise_before_registering_a_tls_pinned_dialer() {
     })
     .await
     .expect("listener did not reject the connection");
+    assert_refused(&error, dialer_peer);
     assert!(!listener.is_connected(&dialer_peer));
     assert_weakened_refusal(&handle, &dialer_peer);
     assert_eq!(handle.pin(&dialer_peer), Some(pin));

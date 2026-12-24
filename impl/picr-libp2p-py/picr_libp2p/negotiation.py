@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Sequence, Tuple
 
+from ._errors import FindableError
+
 # Starts the message of every version.
 _FAMILY = b"/picr/negotiation/"
 # Starts the message of the version implemented here.
@@ -84,7 +86,7 @@ class NegotiationSession:
     ran: str
 
 
-class NegotiationError(Exception):
+class NegotiationError(FindableError):
     """The negotiation check refused a connection.
 
     The connection is closed before muxer setup or application data, and

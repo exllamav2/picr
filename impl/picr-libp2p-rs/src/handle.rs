@@ -6,11 +6,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use libp2p::PeerId;
 use picr_core::{
     AuditEvent, AuthenticatedPeer, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId,
-    SuiteRegistry, Time, group,
+    SuiteRegistry, Time, Verdict, group,
 };
 
-use crate::StreamEvidence;
 use crate::negotiation::{Exchange, ExchangeError, NegotiationError, NegotiationErrorKind};
+use crate::{RefusedError, StreamEvidence};
 
 mod pinfile;
 
@@ -584,7 +584,27 @@ impl PicrHandle {
         outcome
     }
 
-    pub(crate) fn log_refused_session(
+    /// Write the log line of a refused session and return the error for it.
+    // The error is large, and a connection returns it once.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn check_verdict(
+        &self,
+        peer: PeerId,
+        protocol: String,
+        outcome: picr_core::Outcome<PeerId>,
+    ) -> Result<(), RefusedError> {
+        if outcome.verdict == Verdict::Accept {
+            return Ok(());
+        }
+        self.log_refused_session(peer, &protocol, &outcome);
+        Err(RefusedError {
+            peer,
+            protocol,
+            outcome,
+        })
+    }
+
+    fn log_refused_session(
         &self,
         peer: PeerId,
         protocol: &str,
@@ -661,7 +681,7 @@ impl PicrHandle {
 // Describe a session that the pin store refused. Findings that the policy
 // only logs are no reason. They can explain one: an unknown suite has level 0,
 // whatever it is. The texts are the same in the guards of all four languages.
-fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String, &'static str) {
+pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String, &'static str) {
     use picr_core::{Action, EventKind, Finding};
 
     const NOTE_UNOBSERVED: &str = " (the transport cannot report its key exchange)";

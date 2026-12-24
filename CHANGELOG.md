@@ -57,6 +57,7 @@ finding or event does.
 | `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
 | `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `PicrHandle::observe_unobservable()` |
 | `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
+| `picr-libp2p` (Rust) | `PicrError` | `GuardError` |
 
 Gone without a new name:
 
@@ -64,6 +65,8 @@ Gone without a new name:
   pins by itself when it needs the space.
 - The input checks that `picr-js` exported, such as `requireU8`,
   `saturatingSubU64` and `U64_MAX`. They are for its own files.
+- The alias `QuicTransportError` of `picr-libp2p` (Rust). `quic_transport`
+  returns a `GuardError` like the security upgrades.
 
 ### Core implementations
 
@@ -200,6 +203,18 @@ Gone without a new name:
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- **Breaking:** a refused session gives the same error in all four languages.
+  It has the peer, the protocol and the outcome, and its text is `picr pin
+  store refused session with <peer> negotiated as <protocol>: level 0 is below
+  the learned pin 3 [SuiteWeakened]`. A finding that the policy only logs is no
+  longer in the text. In Rust, `RefusedError` is a type of its own and not only
+  a variant of the error of the upgrade. In Python, it has the new field
+  `protocol`.
+- A host can get the refusal out of the errors that its libp2p puts around it.
+  Rust has `RefusedError::find` and `NegotiationError::find`. Python has
+  `find` as a class method of `RefusedError`, `NegotiationError` and
+  `OfferVerificationError`. In Go, `errors.As` does it. js-libp2p keeps only
+  the text, so the words `picr pin store refused session` will not change.
 - `GuardStats` in Go counts sessions of new peers that got no pin because the
   store was full (`StoreFull`).
 - **Breaking:** a suite mapper of the Go or the Rust guard gives one of three

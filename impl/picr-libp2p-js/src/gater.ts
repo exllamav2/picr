@@ -10,7 +10,7 @@ const NATIVE_ENCRYPTION = "native";
 /** The transports that secure themselves, as their multiaddr names them. */
 const NATIVE_TRANSPORTS = ["webrtc-direct", "webrtc", "webtransport", "quic-v1", "quic"];
 
-/** The name of the transport in the log line of a refusal. */
+/** The name of the transport in a refusal. */
 function transportName(connection: MultiaddrConnection): string {
   const names = connection?.remoteAddr?.getComponents().map(({ name }) => name) ?? [];
   return names.reverse().find((name) => NATIVE_TRANSPORTS.includes(name)) ?? NATIVE_ENCRYPTION;
@@ -43,9 +43,10 @@ export function guardedGater(guard: Guard, gater: ConnectionGater = {}): Connect
     if (takeObserved(guard, peer)) {
       return;
     }
-    const outcome = guard.observeUnobservableConnection(peer, transportName(connection));
+    const protocol = transportName(connection);
+    const outcome = guard.observeUnobservableConnection(peer, protocol);
     if (outcome.verdict === Verdict.Refuse) {
-      throw new PicrRefusedError(peer, NATIVE_ENCRYPTION, outcome);
+      throw new PicrRefusedError(peer, protocol, outcome);
     }
   };
   const judged: ConnectionGater = {

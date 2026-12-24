@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, tcp, yamux};
 use picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
-use picr_libp2p::{PicrHandle, noise_config, quic_transport, tls_config};
+use picr_libp2p::{PicrHandle, RefusedError, noise_config, quic_transport, tls_config};
 
 type TestSwarm = Swarm<dummy::Behaviour>;
 
@@ -108,14 +108,17 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm, quic: bool) {
     .expect("connection was not established");
 }
 
-async fn outgoing_error_while_driving(listener: &mut TestSwarm, dialer: &mut TestSwarm) -> String {
+async fn outgoing_error_while_driving(
+    listener: &mut TestSwarm,
+    dialer: &mut TestSwarm,
+) -> DialError {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             tokio::select! {
                 _event = listener.select_next_some() => {}
                 event = dialer.select_next_some() => {
                     if let SwarmEvent::OutgoingConnectionError { error, .. } = event {
-                        return format!("{error} {error:?}");
+                        return error;
                     }
                 }
             }
@@ -257,9 +260,10 @@ async fn tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin() {
     dialer.dial(address).expect("dial listener");
     let error = outgoing_error_while_driving(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
+    let refused = RefusedError::find(&error).unwrap_or_else(|| panic!("no refusal: {error:?}"));
+    assert_eq!(
+        (refused.peer, &*refused.protocol),
+        (listener_peer, "/noise")
     );
     assert_level_three_pin(&dialer_handle, &listener_peer);
     assert_suite_weakened(

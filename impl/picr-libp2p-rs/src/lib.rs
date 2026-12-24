@@ -21,6 +21,7 @@
 #![warn(clippy::exhaustive_enums)]
 
 pub mod bp_t_noise;
+mod error;
 mod evidence;
 mod handle;
 mod negotiation;
@@ -32,6 +33,7 @@ mod upgrade;
 
 pub use picr_core;
 
+pub use error::{GuardError, RefusedError};
 pub use evidence::{GuardedStream, StreamEvidence};
 pub use handle::{
     DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, PinFileCreateError,
@@ -39,11 +41,11 @@ pub use handle::{
     default_protocol_suite,
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
-pub use quic::{QuicOutput, QuicTransportError, quic_transport};
-pub use transport::{SelfSecuringTransportError, self_securing_transport};
+pub use quic::{QuicOutput, quic_transport};
+pub use transport::self_securing_transport;
 
 pub use security::{
     CheckedSecurity, CheckedSecurityError, ProtocolListError, SecurityConfigError, SecurityPair,
     security_config,
 };
-pub use upgrade::{PicrError, PicrSecurity, noise_config, tls_config};
+pub use upgrade::{PicrSecurity, noise_config, tls_config};
