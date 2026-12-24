@@ -13,6 +13,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl" / "picr-py"))
+
+import picr
+
 SUITE_X25519MLKEM768 = 0x11EC
 SUITE_X25519 = 0x001D
 # The exit code of a helper whose guard refused the session.
@@ -476,22 +480,21 @@ def assert_tls_success(pair: PairResult) -> None:
     )
 
 
+def read_pins(path: Path) -> dict[str, picr.Pin]:
+    """The records of a pin file. A damaged or missing file is a failure."""
+    try:
+        return picr.load_pins(path, 100)[0]
+    except (OSError, picr.PinSnapshotError) as error:
+        raise CheckFailure(f"pin file {path}: {error}") from error
+
+
 def assert_pin_file(path: Path, peer: str, label: str) -> None:
-    require(path.exists(), f"scenario {label} pin file {path} does not exist")
-    lines = path.read_text().splitlines()
+    pin = read_pins(path).get(peer)
+    require(pin is not None, f"scenario {label} pin file has no record for {peer}")
     require(
-        bool(lines) and lines[0] == "picr-pins-v1",
-        f"scenario {label} pin file has a bad header",
+        pin.level == 3,
+        f"scenario {label} persisted pin level is {pin.level}, want 3",
     )
-    for line in lines[1:]:
-        fields = line.split()
-        if len(fields) == 4 and fields[0] == peer:
-            require(
-                fields[1] == "3",
-                f"scenario {label} persisted pin level is {fields[1]}, want 3",
-            )
-            return
-    raise CheckFailure(f"scenario {label} pin file has no record for {peer}")
 
 
 def assert_downgrade_refusal(pair: PairResult, first: PairResult, pins_file: Path) -> None:

@@ -373,6 +373,11 @@ Gone without a new name:
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- `tools/interop/run.sh` starts every guard with the pin file of every other
+  guard. The guard has to refuse a weaker session with the peer that the other
+  one has pinned, learn another peer and keep the first pin. The helper
+  programs use the public functions for the file, so their text format
+  `picr-pins-v1` is gone.
 - A test of the Python or JavaScript libp2p guard that hangs ends the run
   after 60 seconds, and so does a run that does not exit.
 - CI now type-checks `picr-js`, lints and type-checks both Python

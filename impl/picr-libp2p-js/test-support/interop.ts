@@ -22,7 +22,7 @@ import { multiaddr } from "@multiformats/multiaddr";
 import type { Multiaddr } from "@multiformats/multiaddr";
 import { createLibp2p } from "libp2p";
 import { Action, defaultPinPolicy } from "picr-js";
-import type { AuditEvent, Pin, SuiteId } from "picr-js";
+import type { AuditEvent, SuiteId } from "picr-js";
 
 import {
   Guard,
@@ -34,8 +34,7 @@ import {
   guardedTls,
 } from "../src/index.ts";
 import type { SuiteMapper } from "../src/index.ts";
-
-const PINS_HEADER = "picr-pins-v1";
+import { createPinFile, openGuard } from "../src/persist.ts";
 
 interface Config {
   role: "listener" | "dialer";
@@ -183,59 +182,6 @@ async function loadOrCreateKey(path: string): Promise<PrivateKey> {
   return key;
 }
 
-function restorePins(path: string | undefined, guard: Guard): void {
-  if (path === undefined || !existsSync(path)) {
-    return;
-  }
-  const lines = readFileSync(path, "utf8").split(/\r?\n/);
-  let sawHeader = false;
-  for (const [index, raw] of lines.entries()) {
-    const line = raw.trim();
-    if (line === "") {
-      continue;
-    }
-    if (!sawHeader) {
-      if (line !== PINS_HEADER) {
-        fail(`pins ${path} has unsupported header ${JSON.stringify(line)}`);
-      }
-      sawHeader = true;
-      continue;
-    }
-    const fields = line.split(/\s+/);
-    if (fields.length !== 4) {
-      fail(`pins ${path} line ${index + 1} has ${fields.length} fields, want 4`);
-    }
-    const level = parseLevel(fields[1]);
-    if (fields[2] !== "0" && fields[2] !== "1") {
-      fail(`pins ${path} line ${index + 1} binding must be 0 or 1`);
-    }
-    if (!/^[0-9]+$/.test(fields[3])) {
-      fail(`pins ${path} line ${index + 1} time must be an unsigned integer`);
-    }
-    const pin: Pin = {
-      level,
-      binding: fields[2] === "1",
-      lastRefreshed: BigInt(fields[3]),
-    };
-    if (!guard.restorePin(fields[0], pin)) {
-      fail(`pins ${path} line ${index + 1} was refused by the pin store`);
-    }
-  }
-  if (!sawHeader) {
-    fail(`pins ${path} is empty`);
-  }
-}
-
-function exportPins(path: string | undefined, guard: Guard): void {
-  if (path === undefined) {
-    return;
-  }
-  const rows = guard.exportPins()
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([peer, pin]) => `${peer} ${pin.level} ${pin.binding ? 1 : 0} ${pin.lastRefreshed.toString()}`);
-  writeFileAtomic(path, `${PINS_HEADER}\n${rows.join("\n")}${rows.length === 0 ? "" : "\n"}`);
-}
-
 function printLine(record: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(record)}\n`);
 }
@@ -250,16 +196,6 @@ function printError(error: unknown): void {
     implementation: "js",
     error: errorMessage(error),
   });
-}
-
-function exportPinsOrReport(path: string | undefined, guard: Guard): boolean {
-  try {
-    exportPins(path, guard);
-    return true;
-  } catch (error) {
-    printError(error);
-    return false;
-  }
 }
 
 function printReady(node: Libp2p, config: Config): void {
@@ -529,10 +465,20 @@ function printOutcome(
   });
 }
 
-function makeGuard(config: Config, suiteMapper: SuiteMapper): Guard {
+/**
+ * The guard, with the pin file if there is one. A missing file is created, so
+ * that a check needs no extra step for the first start.
+ */
+async function makeGuard(config: Config, suiteMapper: SuiteMapper): Promise<Guard> {
   const policy = defaultPinPolicy();
   policy.onWeakened = config.onWeakened === "refuse" ? Action.Refuse : Action.Log;
-  return new Guard(policy, { suiteMapper });
+  if (config.pinsFile === undefined) {
+    return new Guard(policy, { suiteMapper });
+  }
+  if (!existsSync(config.pinsFile)) {
+    await createPinFile(config.pinsFile);
+  }
+  return openGuard(config.pinsFile, policy, { suiteMapper });
 }
 
 function makeEncrypters(guard: Guard, config: Config, recorder: ObservationRecorder) {
@@ -603,7 +549,7 @@ async function runListener(
       connected: true,
       refused: false,
     }, observations);
-    return exportPinsOrReport(config.pinsFile, guard) ? 0 : 1;
+    return 0;
   }
 
   const observation = latestObservation(observations);
@@ -617,7 +563,7 @@ async function runListener(
     refused: true,
     error: observation.refusal,
   }, observations);
-  return exportPinsOrReport(config.pinsFile, guard) ? 2 : 1;
+  return 2;
 }
 
 async function runDialer(
@@ -666,10 +612,6 @@ async function runDialer(
   }
 
   printOutcome(node, guard, config, outcome, observations);
-  const exported = exportPinsOrReport(config.pinsFile, guard);
-  if (!exported) {
-    return 1;
-  }
   return outcome.refused ? 2 : 0;
 }
 
@@ -677,17 +619,19 @@ async function main(): Promise<number> {
   const config = parseConfig();
   const key = await loadOrCreateKey(config.keyFile);
   const recorder = makeObservationRecorder();
-  const guard = makeGuard(config, recorder.suiteMapper);
-  restorePins(config.pinsFile, guard);
+  const guard = await makeGuard(config, recorder.suiteMapper);
   const node = await makeNode(key, guard, config, recorder);
+  let code: number;
   try {
     printReady(node, config);
-    return config.role === "listener"
+    code = config.role === "listener"
       ? await runListener(node, guard, config, recorder.entries)
       : await runDialer(node, guard, config, recorder.entries);
   } finally {
     await stopNode(node);
   }
+  await guard.close();
+  return code;
 }
 
 main().then((code) => {

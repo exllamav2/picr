@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -14,8 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -276,11 +273,8 @@ func run() error {
 	} else {
 		policy.OnWeakened = picr.ActionRefuse
 	}
-	guard, err := picrlibp2p.NewGuard(policy)
+	guard, err := newGuard(cfg.pinsFile, policy)
 	if err != nil {
-		return fmt.Errorf("new guard: %w", err)
-	}
-	if err := restorePins(cfg.pinsFile, guard); err != nil {
 		return err
 	}
 	if cfg.staticPinLevel != 0 {
@@ -346,6 +340,10 @@ func run() error {
 	if err := printOutcome(h, guard, cfg, outcome, recorder); err != nil {
 		return err
 	}
+	_ = h.Close()
+	if err := guard.Close(); err != nil {
+		return fmt.Errorf("close guard: %w", err)
+	}
 	if outcome.refused {
 		return errPicrRefused
 	}
@@ -364,7 +362,7 @@ func parseFlagArgs(args []string) (config, error) {
 	flags.StringVar(&cfg.role, "role", "", "listener or dialer")
 	flags.StringVar(&cfg.mode, "mode", "tls", "tls, noise, or auto")
 	flags.StringVar(&cfg.keyFile, "key-file", "", "private key file")
-	flags.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
+	flags.StringVar(&cfg.pinsFile, "pins-file", "", "pin file of the guard, created if it is missing")
 	flags.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
 	flags.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
 	flags.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
@@ -467,96 +465,24 @@ func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
 	return nil
 }
 
-func restorePins(path string, guard *picrlibp2p.Guard) error {
+// newGuard opens the guard with the pin file at path. It creates the file if
+// there is none, so that a check needs no extra step for the first start.
+func newGuard(path string, policy picr.PinPolicy) (*picrlibp2p.Guard, error) {
 	if path == "" {
-		return nil
+		guard, err := picrlibp2p.NewGuard(policy)
+		if err != nil {
+			return nil, fmt.Errorf("new guard: %w", err)
+		}
+		return guard, nil
 	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if err := picrlibp2p.CreatePinFile(path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("create pin file: %w", err)
 	}
+	guard, err := picrlibp2p.OpenGuard(path, policy)
 	if err != nil {
-		return fmt.Errorf("read pins %s: %w", path, err)
+		return nil, fmt.Errorf("open guard: %w", err)
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	lineNumber := 0
-	sawHeader := false
-	for scanner.Scan() {
-		lineNumber++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		if !sawHeader {
-			if line != "picr-pins-v1" {
-				return fmt.Errorf("pins %s has unsupported header %q", path, line)
-			}
-			sawHeader = true
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 4 {
-			return fmt.Errorf("pins %s line %d has %d fields, want 4", path, lineNumber, len(fields))
-		}
-		peerID, err := peer.Decode(fields[0])
-		if err != nil {
-			return fmt.Errorf("pins %s line %d peer: %w", path, lineNumber, err)
-		}
-		level, err := strconv.ParseUint(fields[1], 10, 8)
-		if err != nil {
-			return fmt.Errorf("pins %s line %d level: %w", path, lineNumber, err)
-		}
-		var binding bool
-		switch fields[2] {
-		case "0":
-		case "1":
-			binding = true
-		default:
-			return fmt.Errorf("pins %s line %d binding must be 0 or 1", path, lineNumber)
-		}
-		lastRefreshed, err := strconv.ParseUint(fields[3], 10, 64)
-		if err != nil {
-			return fmt.Errorf("pins %s line %d time: %w", path, lineNumber, err)
-		}
-		pin := picr.Pin{Level: uint8(level), Binding: binding, LastRefreshed: lastRefreshed}
-		if !guard.RestorePin(peerID, pin) {
-			return fmt.Errorf("pins %s line %d was refused by the pin store", path, lineNumber)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("scan pins %s: %w", path, err)
-	}
-	if !sawHeader {
-		return fmt.Errorf("pins %s has no picr-pins-v1 header", path)
-	}
-	return nil
-}
-
-func exportPins(path string, guard *picrlibp2p.Guard) error {
-	if path == "" {
-		return nil
-	}
-	pins := guard.ExportPins()
-	peers := make([]peer.ID, 0, len(pins))
-	for peerID := range pins {
-		peers = append(peers, peerID)
-	}
-	sort.Slice(peers, func(i, j int) bool { return peers[i] < peers[j] })
-
-	var text strings.Builder
-	text.WriteString("picr-pins-v1\n")
-	for _, peerID := range peers {
-		pin := pins[peerID]
-		binding := 0
-		if pin.Binding {
-			binding = 1
-		}
-		fmt.Fprintf(&text, "%s %d %d %d\n", peerID, pin.Level, binding, pin.LastRefreshed)
-	}
-	if err := writeFileAtomic(path, []byte(text.String()), 0o600); err != nil {
-		return fmt.Errorf("write pins %s: %w", path, err)
-	}
-	return nil
+	return guard, nil
 }
 
 func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, cfg config, recorder *sessionRecorder) (host.Host, error) {
@@ -805,7 +731,7 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 	if err := json.NewEncoder(os.Stdout).Encode(line); err != nil {
 		return fmt.Errorf("print summary: %w", err)
 	}
-	return exportPins(cfg.pinsFile, guard)
+	return nil
 }
 
 func makeAuditLine(event picr.AuditEvent[peer.ID]) auditLine {

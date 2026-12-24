@@ -11,7 +11,6 @@ import (
 	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
-	guard "github.com/exllamav2/picr/impl/picr-libp2p-go"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -25,50 +24,6 @@ func TestMain(m *testing.M) {
 		return
 	}
 	os.Exit(m.Run())
-}
-
-func TestInteropPinsRequireHeader(t *testing.T) {
-	key, err := loadOrCreateKey("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	peerID, err := peer.IDFromPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string]string{
-		"empty":              "",
-		"blank only":         "\n",
-		"blank before a row": "\n" + peerID.String() + " 3 0 1\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			g, err := guard.NewGuard(picr.DefaultPinPolicy())
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(t.TempDir(), "pins")
-			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := restorePins(path, g); err == nil {
-				t.Fatalf("accepted file with no header, bytes=%d, records=%d", len(body), len(g.ExportPins()))
-			}
-		})
-	}
-
-	t.Run("valid empty history", func(t *testing.T) {
-		g, err := guard.NewGuard(picr.DefaultPinPolicy())
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), "pins")
-		if err := os.WriteFile(path, []byte("picr-pins-v1\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := restorePins(path, g); err != nil {
-			t.Fatalf("valid empty pin history rejected: %v", err)
-		}
-	})
 }
 
 func TestInteropAtomicWriteUsesPrivateUniqueTemp(t *testing.T) {
