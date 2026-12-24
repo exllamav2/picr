@@ -117,13 +117,13 @@ func ReportOnlyPolicy() PinPolicy {
 // Validate checks the policy configuration.
 func (p PinPolicy) Validate() error {
 	if !validAction(p.OnWeakened) {
-		return &InvalidActionError{Field: "on_weakened", Action: p.OnWeakened}
+		return &InvalidActionError{Field: "OnWeakened", Action: p.OnWeakened}
 	}
 	if !validAction(p.OnBindingLost) {
-		return &InvalidActionError{Field: "on_binding_lost", Action: p.OnBindingLost}
+		return &InvalidActionError{Field: "OnBindingLost", Action: p.OnBindingLost}
 	}
 	if !validAction(p.OnUnknownSuite) {
-		return &InvalidActionError{Field: "on_unknown_suite", Action: p.OnUnknownSuite}
+		return &InvalidActionError{Field: "OnUnknownSuite", Action: p.OnUnknownSuite}
 	}
 	if p.GlobalMinPQLevel > MaxPQLevel {
 		return &GlobalMinAboveMaxError{Level: p.GlobalMinPQLevel}

@@ -181,6 +181,29 @@ test("pin policy validates actions, integer domains, and semantic bounds", () =>
   });
 });
 
+test("configuration errors name the field as in TypeScript", () => {
+  const change = (fields: object) => () => validatePinPolicy({ ...validPolicy(), ...fields });
+  for (const [run, expected] of [
+    [change({ globalMinPqLevel: 6 }), { name: "GlobalMinAboveMaxError", message: "globalMinPqLevel 6 above 5", level: 6 }],
+    [change({ maxAge: 0n }), { name: "ZeroMaxAgeError", message: "maxAge must be above zero" }],
+    [change({ capacity: 0 }), { name: "ZeroCapacityError", message: "capacity must be above zero" }],
+    [change({ onWeakened: "bad" }), {
+      name: "InvalidActionError",
+      message: "onWeakened must be Action.Log or Action.Refuse",
+      field: "onWeakened",
+      action: "bad",
+    }],
+    [() => new PinStore(validPolicy()).setStaticPin("peer", 6), {
+      name: "StaticPinAboveMaxError",
+      message: "static pin level 6 above 5",
+      level: 6,
+    }],
+  ] as const) {
+    assert.throws(run, expected);
+  }
+  change({ globalMinPqLevel: 5 })();
+});
+
 test("pin store copies policy and validates static pins", () => {
   const policy = validPolicy();
   const store = new PinStore(policy);

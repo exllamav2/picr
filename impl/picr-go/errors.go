@@ -233,7 +233,7 @@ type GlobalMinAboveMaxError struct {
 }
 
 func (e *GlobalMinAboveMaxError) Error() string {
-	return fmt.Sprintf("global_min_pq_level %d above %d", e.Level, MaxPQLevel)
+	return fmt.Sprintf("GlobalMinPQLevel %d above %d", e.Level, MaxPQLevel)
 }
 
 func (e *GlobalMinAboveMaxError) Is(target error) bool {
@@ -256,7 +256,7 @@ func (e *StaticPinAboveMaxError) Is(target error) bool {
 // ZeroMaxAgeError reports a zero max age.
 type ZeroMaxAgeError struct{}
 
-func (e *ZeroMaxAgeError) Error() string { return "max_age must be above zero" }
+func (e *ZeroMaxAgeError) Error() string { return "MaxAge must be above zero" }
 func (e *ZeroMaxAgeError) Is(target error) bool {
 	return target == ErrZeroMaxAge
 }
@@ -264,7 +264,7 @@ func (e *ZeroMaxAgeError) Is(target error) bool {
 // ZeroCapacityError reports a zero or negative capacity.
 type ZeroCapacityError struct{}
 
-func (e *ZeroCapacityError) Error() string { return "capacity must be above zero" }
+func (e *ZeroCapacityError) Error() string { return "Capacity must be above zero" }
 func (e *ZeroCapacityError) Is(target error) bool {
 	return target == ErrZeroCapacity
 }
