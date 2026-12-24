@@ -33,6 +33,15 @@
   they validate, so later changes by the caller cannot alter them.
   TypeScript also decodes a `Uint8Array` from another realm, exports pins
   in UTF-8 key order and rejects ill-formed snapshot paths.
+- **Breaking:** TypeScript takes typed session evidence, like Rust.
+  `Session` is now a class. `Session.bound` needs the `VerifiedBinding`
+  that only `verifyBinding` and `verifyBindingAs` return, so a host cannot
+  claim a check that did not run. `Session.unbound` and
+  `Session.unobservable` are for all other handshakes. `observe` is for
+  authenticated peers, and `observeUnauthenticated` for the rest. The store
+  throws a `TypeError` for the plain objects of 0.2.0-alpha.
+  [The design note](docs/design/typed-evidence.md#typescript) lists the old
+  and the new calls.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 

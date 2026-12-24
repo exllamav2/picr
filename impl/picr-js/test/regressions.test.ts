@@ -9,6 +9,7 @@ import {
   PinStore,
   ResponderMalformedError,
   Role,
+  Session,
   SuiteRegistry,
   Verdict,
   classicalSuiteInfo,
@@ -24,8 +25,9 @@ import {
   pqOnlySuiteInfo,
   verify,
   verifyAs,
+  verifyBinding,
 } from "../src/index.ts";
-import type { AuditEvent, Pin, PinPolicy, Session } from "../src/index.ts";
+import type { AuditEvent, Pin, PinPolicy } from "../src/index.ts";
 
 const CLASSICAL = 0x001d;
 const HYBRID1 = 0x0201;
@@ -45,13 +47,9 @@ function regressionRegistry(): SuiteRegistry {
   ]);
 }
 
-function session(time: bigint, suite: number | null, authenticated: boolean, binding: boolean): Session {
-  return {
-    time,
-    identityAuthenticated: authenticated,
-    suite,
-    bindingVerified: binding,
-  };
+function bound(time: bigint, suite: number): Session {
+  const offer = newOffer(0, [suite]);
+  return Session.bound(time, verifyBinding(offer, offer, suite, regressionRegistry()));
 }
 
 function regressionPolicy(capacity: number, maxAge: bigint): PinPolicy {
@@ -91,10 +89,10 @@ test("default pinned weakening refuses and Log is the explicit opt-out", () => {
   const registry = regressionRegistry();
 
   const strict = new PinStore(defaultPinPolicy());
-  strict.observe("peer", session(0n, HYBRID3, true, false), registry);
+  strict.observe("peer", Session.unbound(0n, HYBRID3), registry);
   const before = strict.pin("peer", 0n);
   assert.notEqual(before, null);
-  const refused = strict.observe("peer", session(1n, CLASSICAL, true, false), registry);
+  const refused = strict.observe("peer", Session.unbound(1n, CLASSICAL), registry);
   assert.equal(refused.verdict, Verdict.Refuse);
   assert.deepStrictEqual(findingActions(refused.events), [
     {
@@ -105,8 +103,8 @@ test("default pinned weakening refuses and Log is the explicit opt-out", () => {
   assert.deepStrictEqual(strict.pin("peer", 1n), before);
 
   const logging = new PinStore({ ...defaultPinPolicy(), onWeakened: Action.Log });
-  logging.observe("peer", session(0n, HYBRID3, true, false), registry);
-  const accepted = logging.observe("peer", session(1n, CLASSICAL, true, false), registry);
+  logging.observe("peer", Session.unbound(0n, HYBRID3), registry);
+  const accepted = logging.observe("peer", Session.unbound(1n, CLASSICAL), registry);
   assert.equal(accepted.verdict, Verdict.Accept);
   assert.deepStrictEqual(findingActions(accepted.events), [
     {
@@ -121,9 +119,9 @@ test("MLKEM1024X448 raises the pin and SecP256r1MLKEM512 stays refused", () => {
   const registry = standardRegistry();
   const store = new PinStore(defaultPinPolicy());
 
-  store.observe("peer", session(0n, HYBRID3, true, false), registry);
+  store.observe("peer", Session.unbound(0n, HYBRID3), registry);
   assert.equal(store.pin("peer", 0n)?.level, 3);
-  const raised = store.observe("peer", session(1n, GROUP.MLKEM1024_X448, true, false), registry);
+  const raised = store.observe("peer", Session.unbound(1n, GROUP.MLKEM1024_X448), registry);
   assert.equal(raised.verdict, Verdict.Accept);
   assert.deepStrictEqual(
     raised.events.map((event) => event.kind),
@@ -134,7 +132,7 @@ test("MLKEM1024X448 raises the pin and SecP256r1MLKEM512 stays refused", () => {
   );
   assert.equal(store.pin("peer", 1n)?.level, 5);
 
-  const refused = store.observe("peer", session(2n, GROUP.SECP256R1_MLKEM512, true, false), registry);
+  const refused = store.observe("peer", Session.unbound(2n, GROUP.SECP256R1_MLKEM512), registry);
   assert.equal(refused.verdict, Verdict.Refuse);
   assert.deepStrictEqual(findingActions(refused.events), [
     {
@@ -149,7 +147,7 @@ test("purge bound covers restored stale record", () => {
   const store = newRegressionStore(regressionPolicy(1, 10n));
   assert.equal(store.restore("old", { level: 5, binding: true, lastRefreshed: 0n }, 20n), true);
 
-  const out = store.observe("new", session(20n, HYBRID5, true, true), registry);
+  const out = store.observe("new", bound(20n, HYBRID5), registry);
   assert.equal(hasExpired(out.events, 5, true), true, `purge did not report expired record: ${kindNames(out.events)}`);
   assert.equal(kindNames(out.events).includes("StoreFull"), false, `new peer was not pinned: ${kindNames(out.events)}`);
   assert.notEqual(store.pin("new", 20n), null);
@@ -158,21 +156,21 @@ test("purge bound covers restored stale record", () => {
 test("purge bound is recomputed after purge", () => {
   const registry = regressionRegistry();
   const store = newRegressionStore(regressionPolicy(2, 100n));
-  store.observe("a", session(0n, HYBRID5, true, true), registry);
-  store.observe("b", session(50n, HYBRID5, true, true), registry);
+  store.observe("a", bound(0n, HYBRID5), registry);
+  store.observe("b", bound(50n, HYBRID5), registry);
 
-  const early = store.observe("x", session(99n, HYBRID5, true, true), registry);
+  const early = store.observe("x", bound(99n, HYBRID5), registry);
   assert.deepStrictEqual(kindNames(early.events), ["StoreFull"]);
 
-  const first = store.observe("c", session(100n, HYBRID5, true, true), registry);
+  const first = store.observe("c", bound(100n, HYBRID5), registry);
   assert.equal(store.pin("a", 100n), null);
   assert.notEqual(store.pin("c", 100n), null);
   assert.equal(kindNames(first.events).includes("StoreFull"), false);
 
-  const mid = store.observe("y", session(149n, HYBRID5, true, true), registry);
+  const mid = store.observe("y", bound(149n, HYBRID5), registry);
   assert.deepStrictEqual(kindNames(mid.events), ["StoreFull"]);
 
-  const second = store.observe("d", session(150n, HYBRID5, true, true), registry);
+  const second = store.observe("d", bound(150n, HYBRID5), registry);
   assert.equal(kindNames(second.events).includes("StoreFull"), false);
   assert.notEqual(store.pin("d", 150n), null);
 });
@@ -230,7 +228,7 @@ test("purge at large capacity does not throw and still pins the new peer", () =>
 
   let out: ReturnType<PinStore["observe"]> | undefined;
   assert.doesNotThrow(() => {
-    out = store.observe("new", session(20n, HYBRID5, true, true), registry);
+    out = store.observe("new", bound(20n, HYBRID5), registry);
   }, "observe() threw while purging a large number of expired peers");
   assert.ok(out !== undefined);
   const names = kindNames(out.events);
@@ -272,42 +270,14 @@ test("verifyAs keeps both sides on the same expected suite", () => {
 test("unobservable session reads and writes no learned record", () => {
   const registry = regressionRegistry();
   const store = new PinStore(defaultPinPolicy());
-  store.observe("peer", session(0n, HYBRID3, true, false), registry);
+  store.observe("peer", Session.unbound(0n, HYBRID3), registry);
   assert.equal(store.pin("peer", 1n)?.level, 3);
 
-  const unobserved: Session = {
-    time: 1n,
-    identityAuthenticated: true,
-    suite: null,
-    bindingVerified: false,
-    unobservable: true,
-  };
-  const outcome = store.observe("peer", unobserved, registry);
+  const outcome = store.observe("peer", Session.unobservable(1n), registry);
   assert.equal(outcome.verdict, Verdict.Accept);
   assert.deepStrictEqual(outcome.events.map((event) => event.kind.kind), ["Finding", "TransportUnobserved"]);
   assert.equal(store.pin("peer", 1n)?.level, 3);
   assert.equal(store.pin("peer", 1n)?.lastSuite, HYBRID3);
-});
-
-test("unobservable session cannot claim a suite or binding", () => {
-  const registry = regressionRegistry();
-  const store = new PinStore(defaultPinPolicy());
-  const withSuite: Session = {
-    time: 0n,
-    identityAuthenticated: true,
-    suite: HYBRID3,
-    bindingVerified: false,
-    unobservable: true,
-  };
-  assert.ok(thrown(() => store.observe("peer", withSuite, registry)) instanceof TypeError);
-  const withBinding: Session = {
-    time: 0n,
-    identityAuthenticated: true,
-    suite: null,
-    bindingVerified: true,
-    unobservable: true,
-  };
-  assert.ok(thrown(() => store.observe("peer", withBinding, registry)) instanceof TypeError);
 });
 
 test("a non-enumerable policy field still refuses learned weakening", () => {
@@ -315,8 +285,8 @@ test("a non-enumerable policy field still refuses learned weakening", () => {
   Object.defineProperty(policy, "onWeakened", { enumerable: false });
   const store = new PinStore(policy);
   const reg = standardRegistry();
-  store.observe("peer", session(1n, HYBRID3, true, false), reg);
-  assert.equal(store.observe("peer", session(2n, CLASSICAL, true, false), reg).verdict, Verdict.Refuse);
+  store.observe("peer", Session.unbound(1n, HYBRID3), reg);
+  assert.equal(store.observe("peer", Session.unbound(2n, CLASSICAL), reg).verdict, Verdict.Refuse);
   assert.deepEqual(store.policy(), defaultPinPolicy());
 });
 

@@ -7,4 +7,5 @@ export {
   OfferMinPqLevelOutOfRangeError, newOffer, validateOffer, encodeOffer, decodeOffer,
 } from "./offer.ts";
 export * from "./nego.ts";
+export * from "./session.ts";
 export * from "./pin.ts";

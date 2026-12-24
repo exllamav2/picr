@@ -48,7 +48,7 @@ The first six rows run in Rust `json_vectors`, Go and TypeScript
 | Lookup · `suite` | `pq_level`, `check_own_offer` | `PQLevel`, `CheckOwnOffer` | `pqLevel`, `checkOwnOffer` | `pq_level`, `check_own_offer` |
 | Codec · `offer` | `Offer` · `validate`, `encode`, `decode` | `Offer.Validate`, `Offer.Encode`, `DecodeOffer` | `validateOffer`, `checkedOffer`, `encodeOffer`, `decodeOffer` | `Offer` · `validate`, `_validated_copy`, `encode`, `decode` |
 | Select · `nego` | `expected` | `Expected` | `expected` | `expected` |
-| Verify · `nego` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` | `Verify`, `VerifyAs` | `verify`, `verifyAs` | `verify`, `verify_as` |
+| Verify · `nego` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` | `Verify`, `VerifyAs` | `verify`, `verifyAs`, `verifyBinding`, `verifyBindingAs` | `verify`, `verify_as` |
 
 | Draft rule | Operation | Shared cases or native row below |
 | --- | --- | --- |
@@ -85,14 +85,15 @@ A trailing `*` denotes a family of tests.
 
 These operations are in `pin`. Types in this table are scoped to the
 port's own module. Rust uses `AuthenticatedPeer` and `VerifiedBinding`
-to separate identity and offer evidence. The other ports take these
-assertions from the host's session fields.
+to separate identity and offer evidence. TypeScript uses
+`VerifiedBinding` and one observe method for each case of identity. Go
+and Python take these assertions from the host's session fields.
 
 | Operation | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
 | Policy | `PinPolicy::default`, `PinPolicy::validate`, `PinStore::new` | `DefaultPinPolicy`, `PinPolicy.Validate`, `NewPinStore` | `defaultPinPolicy`, `checkedPolicy`, `PinStore` | `PinPolicy.validate`, `PinStore` |
 | Static | `set_static_pin`, `clear_static_pin` | `SetStaticPin`, `ClearStaticPin` | `setStaticPin`, `clearStaticPin` | `set_static_pin`, `clear_static_pin` |
-| Observe | `observe`, `observe_unauthenticated`, `observe_inner` | `Observe` | `observe` | `observe` |
+| Observe | `observe`, `observe_unauthenticated`, `observe_inner` | `Observe` | `observe`, `observeUnauthenticated`, `#observe` | `observe` |
 | Learn | `learn` | `learn` | `#learn` | `_learn` |
 | Expiry | `is_stale`, `stale_at` | `isStale`, `staleAt` | `isStale`, `staleAt` | `_is_stale`, `_stale_at` |
 | Purge | `purge` | `purge` | `#purge` | `_purge` |
@@ -113,7 +114,7 @@ an inconsistent unobservable session or discarding its claims.
 | --- | --- | --- | --- | --- |
 | Policy defaults | `pin_policy_defaults_match_spec_reference_table` | `TestPinPolicyReferenceDefaults` | `policy defaults match the entire reference table` | `test_pin_policy_reference_defaults` |
 | Policy and Static errors | `pin_policy_validation_reports_each_config_error`, `set_static_pin_rejects_level_above_max` | `TestPinPolicyConfigErrorsCarryPayloads`, `TestTypedErrorsWorkWithErrorsIsAndAs` | `pin policy validates actions, integer domains, and semantic bounds`, `pin store copies policy and validates static pins` | `test_pin_policy_validation_reports_each_config_error`, `test_set_static_pin_rejects_level_above_max` |
-| Unobservable with claims | `Session::unobservable` excludes those arguments. `json_pin_unobservable_marker_rejects_suite` and `json_pin_unobservable_marker_rejects_binding` test the input adapter | `TestUnobservableDiscardsInconsistentClaims` | `unobservable session cannot claim a suite or binding` | `test_unobservable_session_rejects_suite_or_binding_claim`, `test_observe_does_not_use_a_mutated_unobservable_claim` |
+| Unobservable with claims | `Session::unobservable` excludes those arguments. `json_pin_unobservable_marker_rejects_suite` and `json_pin_unobservable_marker_rejects_binding` test the input adapter | `TestUnobservableDiscardsInconsistentClaims` | `Session.unobservable` excludes those arguments. `the store refuses everything that is not a session` tests the old plain objects | `test_unobservable_session_rejects_suite_or_binding_claim`, `test_observe_does_not_use_a_mutated_unobservable_claim` |
 | Expiry bound after restore and purge | `purge_bound_covers_restored_stale_record`, `purge_bound_is_recomputed_after_a_purge` | `TestPurgeBoundCoversRestoredStaleRecord`, `TestPurgeBoundIsRecomputedAfterPurge` | `purge bound covers restored stale record`, `purge bound is recomputed after purge` | `test_purge_bound_covers_restored_stale_record`, `test_purge_bound_is_recomputed_after_a_purge` |
 | §7.5 · pin values exchanged with callers do not alias the learned record | `pin_restore_getter_and_iter_do_not_alias_store_state` | `TestPinLastSuiteAlias` | `pin restore getter and exports copy state` | `test_frozen_pin_dicts_do_not_alias_store_state` |
 

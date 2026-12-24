@@ -1,5 +1,6 @@
 import {
   PinStore,
+  Session,
   SuiteRegistry,
   Verdict,
   standardRegistry,
@@ -9,7 +10,6 @@ import type {
   Outcome,
   Pin,
   PinPolicy,
-  Session,
   SuiteId,
   Time,
 } from "picr-js";
@@ -235,15 +235,8 @@ export class Guard {
   }
 
   #observe(peer: PeerKey, mapped: SuiteId | null | UnobservableSuite): Outcome {
-    const unobservable = mapped === UNOBSERVABLE;
-    const suite: SuiteId | null = mapped === UNOBSERVABLE ? null : mapped;
-    const session: Session = {
-      time: this.#clock(),
-      identityAuthenticated: true,
-      suite,
-      bindingVerified: false,
-      unobservable,
-    };
+    const now = this.#clock();
+    const session = mapped === UNOBSERVABLE ? Session.unobservable(now) : Session.unbound(now, mapped);
     const outcome = this.#store.observe(peerKey(peer), session, this.#registry);
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);

@@ -60,21 +60,32 @@ authenticated hybrid TLS session. TLS does not carry PICR offers.
 import {
   GROUP,
   PinStore,
+  Session,
   defaultPinPolicy,
   standardRegistry,
 } from "picr-js";
 
 const registry = standardRegistry();
 const store = new PinStore(defaultPinPolicy());
-const outcome = store.observe("12D3KooWPeer", {
-  time: 1_700_000_000n,
-  identityAuthenticated: true,
-  suite: GROUP.X25519_MLKEM768,
-  bindingVerified: false,
-}, registry);
+const session = Session.unbound(1_700_000_000n, GROUP.X25519_MLKEM768);
+const outcome = store.observe("12D3KooWPeer", session, registry);
 console.log(outcome.events);
 if (outcome.verdict === "Refuse") throw new Error("close the connection");
 ```
+
+## Sessions
+
+Choose the kind of session that matches the handshake:
+
+| Session | Use it when |
+|---|---|
+| `Session.bound(time, binding)` | `verifyBinding` or `verifyBindingAs` passed on this connection. Pass its result as `binding`. |
+| `Session.unbound(time, suite)` | The handshake ran without that check. Use `null` when the transport can report a suite but did not do so this time. |
+| `Session.unobservable(time)` | This transport can never say which suite ran. |
+
+Call `observe` only when the transport authenticated the peer. In all other
+cases call `observeUnauthenticated`. It applies the global floor and
+`onUnknownSuite`, and it reads and writes no pins.
 
 ## File-backed persistence
 

@@ -27,7 +27,10 @@ import {
   bytesToHex,
   compareJsonValues,
   hexToBytes,
+  observeRecorded,
   parseSuiteHex,
+  recordedExpectation,
+  recordedSession,
 } from "../src/json_replay.ts";
 import type { JsonValue } from "../src/json_replay.ts";
 import {
@@ -44,7 +47,6 @@ import {
   pinsToJson,
   policyFromJson,
   registryFromJson,
-  sessionFromJson,
   suiteList,
 } from "./vector_helpers.ts";
 
@@ -253,12 +255,9 @@ test("pin store vectors", async (t) => {
           const context = `${name} step ${stepIndex} (${op})`;
           const expect = asObject(step.expect, `${context} expect`);
           if (op === "observe") {
-            const outcome = store.observe(
-              asString(step.peer, `${context}.peer`),
-              sessionFromJson(step.session),
-              registry,
-            );
-            assertJsonMatches(expect, {
+            const recorded = recordedSession(step.session, registry);
+            const outcome = observeRecorded(store, asString(step.peer, `${context}.peer`), recorded, registry);
+            assertJsonMatches(recordedExpectation(expect, recorded), {
               verdict: outcome.verdict,
               events: eventsToJson(outcome.events),
             }, context);
