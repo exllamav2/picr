@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@libp2p/crypto": "5.2.1",
-    "@libp2p/tcp": "11.0.35",
+    "@libp2p/tcp": "11.0.36",
     "@libp2p/yamux": "8.0.14",
     "@multiformats/multiaddr": "13.0.3",
     "libp2p": "3.5.6",
