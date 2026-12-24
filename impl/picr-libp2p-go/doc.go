@@ -15,8 +15,8 @@
 // again because they do not expose a quic-go connection through Conn.As.
 //
 // Current go-libp2p Noise, TLS, QUIC, and WebTransport transports do not
-// carry PICR offers, so every observation has BindingVerified set to false.
-// The per-handshake PICR check is not emulated here.
+// carry PICR offers, so their sessions have no verified binding. The
+// per-handshake PICR check is not emulated here.
 //
 // Security installs both transports with the experimental negotiation check of
 // spec/bp-c-libp2p.md. Two peers that run it compare their security protocols

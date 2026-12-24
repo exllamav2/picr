@@ -39,6 +39,17 @@
   before its clock was right lost the pin. File loads keep it too and count
   such records in their report (`future_records`). The specification
   (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** Python takes typed session evidence, like the other ports.
+  `Session.bound` needs the `VerifiedBinding` that only `verify_binding` and
+  `verify_binding_as` return, so a host cannot claim by mistake that a check
+  ran. `Session.unbound` and `Session.unobservable` are for all other
+  handshakes. `observe` is for authenticated peers, and
+  `observe_unauthenticated` for the rest. The old `Session(...)` call and
+  plain objects raise `TypeError`. In the guard, `after_handshake` takes the
+  proof or `None` instead of a boolean, `check_offers` returns it, and a
+  transport reports `picr_binding` instead of `picr_binding_verified`.
+  [The README](impl/picr-py/README.md#sessions) lists the old and the new
+  calls.
 - **Breaking:** `restore` has no time argument any more, because the store
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
@@ -70,6 +81,22 @@
   throws a `TypeError` for the plain objects of 0.2.0-alpha.
   [The design note](docs/design/typed-evidence.md#typescript) lists the old
   and the new calls.
+- **Breaking:** Go takes typed session evidence too. `Session` has no public
+  fields any more. `SessionBound` needs the `VerifiedBinding` that only
+  `VerifyBinding` and `VerifyBindingAs` return. `SessionUnbound` and
+  `SessionUnobservable` are for all other handshakes. `Observe` is for
+  authenticated peers, and `ObserveUnauthenticated` for the rest.
+  [The design note](docs/design/typed-evidence.md#go) lists the old and the
+  new calls.
+- A registry can leave out suites that a host withdraws: `without` in Rust,
+  TypeScript and Python, and `Without` in Go. A suite that the registry does
+  not have is an error (`UnknownSuite`, a new variant of the Rust
+  `RegistryError`). [The adoption
+  guide](docs/ADOPTION.md#withdrawing-a-suite) has the steps.
+- `picr-js/persist` has `savePins` and `loadPins` for plain records.
+  `savePins` does not block the event loop, and it can refuse to replace a
+  file that another program changed. `PinStore.export` is about three
+  times as fast.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 
@@ -87,6 +114,23 @@
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
 - `GuardStats` in Go counts sessions of new peers that got no pin because the
   store was full (`StoreFull`).
+- **Breaking:** a suite mapper of the Go or the Rust guard gives one of three
+  answers: the suite that ran, no suite this time, or a transport that can
+  never tell. In Go, `SuiteMapper`, `QUICSuiteMapper`, `DefaultSuiteMapper`,
+  `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
+  suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
+  `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
+  `SuiteReport` instead of an `Option`, a mapper can answer
+  `ProtocolSuite::Unobservable`, and `observe_unknown_suite` is now called
+  `observe_unobservable`. Before, the QUIC mapper of a Go host could not say
+  that the suite is missing, and no mapper could name a private transport that
+  cannot report one.
+- **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
+  around the stream of the inner upgrade. It says which guard has judged the
+  session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
+  the same handle counts a session once. Before, it counted each time.
+- Rust has `self_securing_transport` for transports that authenticate the peer
+  in their own handshake and cannot report the suite. `quic_transport` uses it.
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
@@ -134,6 +178,11 @@
   negotiated group of `/tls/1.0.0`. A hybrid TLS session then teaches the
   learned floor, and a classical one is refused below it. Older versions
   cannot report the group, and these sessions stay unobservable.
+- The JavaScript guard can keep its pins in a file. `openGuard` from
+  `picr-libp2p-js/persist` loads them and saves every change, and
+  `createPinFile` makes the file once. Before, a restart ended the learned
+  protection unless the host saved the pins itself.
+  [Pin files](docs/design/pin-files.md) has the rules.
 - JavaScript has `guardedGater`, a connection gater that judges WebRTC,
   WebTransport and QUIC connections. js-libp2p runs no encrypter for them,
   so before, no floor and no static pin applied to them. These sessions are
@@ -244,6 +293,11 @@
   learned pins and of the experimental Noise offer.
 - Research notes 017 to 020 cover suite retirement, version rollback, pin
   policy and Noise integration. They change no runtime behavior.
+- The specification decides four of its five open questions (§11) and says
+  what the check of a host's own offer reports. It warns ports without
+  unsigned 64-bit integers about large times. The profile of the negotiation
+  check now covers broken frames, proposals of another version and the time
+  limit. `docs/ADOPTION.md` says how to withdraw a suite.
 
 ## 0.2.0-alpha
 

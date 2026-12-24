@@ -23,7 +23,7 @@ pub struct SuiteInfo {
     pub pq_level: u8,
     /// Whether the suite also has a classical key exchange component
     /// (hybrid). Recorded for audit; floors do not depend on it (spec v0.2
-    /// §3 explains why, and lists it as an open question).
+    /// §11 Q1 explains why).
     pub hybrid: bool,
 }
 
@@ -99,6 +99,19 @@ impl SuiteRegistry {
             None => Ok(()),
         }
     }
+
+    /// This table without the given suites, for a host that withdraws
+    /// them. Take them out of the offer as well:
+    /// [`SuiteRegistry::check_own_offer`] rejects them from then on. A
+    /// suite that this registry does not have is an error, because a
+    /// wrong id would leave the suite in use.
+    pub fn without(&self, suites: &[SuiteId]) -> Result<Self, RegistryError> {
+        self.check_own_offer(suites)
+            .map_err(RegistryError::UnknownSuite)?;
+        let mut rest = self.clone();
+        rest.suites.retain(|(s, _)| !suites.contains(s));
+        Ok(rest)
+    }
 }
 
 /// Codepoints from the IANA TLS Supported Groups registry. PICR v0.2
@@ -132,8 +145,9 @@ pub mod group {
 }
 
 /// Version of [`SuiteRegistry::standard`]. Bumped whenever an entry is
-/// added. Entries are never changed or removed; reclassifying a suite
-/// after cryptanalysis is open question Q4 in the spec.
+/// added. Entries are never changed or removed. A host withdraws a suite
+/// in its own configuration ([`SuiteRegistry::without`]), not here (spec
+/// v0.2 §11 Q4).
 pub const STANDARD_REGISTRY_VERSION: u16 = 2;
 
 impl SuiteRegistry {
@@ -175,6 +189,9 @@ impl SuiteRegistry {
 pub enum RegistryError {
     DuplicateSuite(SuiteId),
     LevelAboveMax(SuiteId, u8),
+    /// Returned by [`SuiteRegistry::without`] for the first suite that
+    /// the registry does not have.
+    UnknownSuite(SuiteId),
 }
 
 impl std::fmt::Display for RegistryError {
@@ -184,6 +201,7 @@ impl std::fmt::Display for RegistryError {
             RegistryError::LevelAboveMax(s, l) => {
                 write!(f, "suite {s:#06x} has pq_level {l} > {MAX_PQ_LEVEL}")
             }
+            RegistryError::UnknownSuite(s) => write!(f, "suite {s:#06x} is not in registry"),
         }
     }
 }

@@ -166,37 +166,21 @@ func (t *Transport) finish(ctx context.Context, sconn sec.SecureConn, role negot
 	return upgraded, nil
 }
 
-// bindingReporter is implemented by BP-T sessions (bind.go). It reports
-// whether the picr_offer exchange was verified. Other sessions do not
-// implement it, so they are observed as unbound.
+// bindingReporter is implemented by BP-T sessions (bind_transport.go). Other
+// sessions do not implement it, so they are observed as unbound.
 type bindingReporter interface {
-	bindingVerified() bool
-}
-
-type validatedSuiteReporter interface {
+	// verifiedBinding is the proof that the picr_offer exchange was verified. It
+	// is the zero value without one.
+	verifiedBinding() picr.VerifiedBinding
+	// validatedSuite is the suite that ran. The boolean is false when only the
+	// guard's mapper can tell.
 	validatedSuite() (picr.SuiteID, bool)
-}
-
-type bindingAbsentReporter interface {
 	bindingOfferAbsent() bool
 }
 
 func (t *Transport) observe(sconn sec.SecureConn) error {
 	peerID := sconn.RemotePeer()
-	verified := false
-	if reporter, ok := sconn.(bindingReporter); ok {
-		verified = reporter.bindingVerified()
-	}
-	var outcome picr.Outcome[peer.ID]
-	if reporter, ok := sconn.(validatedSuiteReporter); ok {
-		if suite, known := reporter.validatedSuite(); known {
-			outcome = t.guard.observeBindingSuite(sconn, t.inner.ID(), verified, suite, known)
-		} else {
-			outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
-		}
-	} else {
-		outcome = t.guard.observeBinding(sconn, t.inner.ID(), verified)
-	}
+	outcome := t.guard.observe(sconn, t.inner.ID())
 	if outcome.Verdict != picr.VerdictRefuse {
 		t.guard.markObserved(sconn)
 		return nil

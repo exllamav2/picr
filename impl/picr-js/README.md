@@ -7,13 +7,13 @@ The package has no runtime dependencies. It uses erasable TypeScript syntax only
 The package has two entry points:
 
 - `picr-js` is the core: offers, negotiation, suites, and the in-memory pin store. The main entry imports no Node modules; `test/entry_points.test.ts` checks this.
-- `picr-js/persist` adds the file-backed snapshot helpers. It needs Node, because it imports `node:crypto`, `node:fs`, `node:path`, and `node:zlib` and uses the `Buffer` and `process` globals.
+- `picr-js/persist` adds the file-backed snapshot helpers. It needs Node, because it imports Node modules such as `node:fs` and uses the `Buffer` and `process` globals.
 
 For strict TypeScript checks of code that imports `picr-js/persist`,
 include `@types/node` in the consuming project's development dependencies
 and enable the `node` types. The main entry type-checks without them.
 The examples here ran on Node 26.13.1 and passed strict checking with
-TypeScript 7.0.2 and `@types/node` 26.6.12.
+TypeScript 7.1.2 and `@types/node` 26.6.12.
 
 Run the tests:
 
@@ -128,5 +128,23 @@ try {
 // lock used for every other store operation:
 savePinStore(path, store);
 ```
+
+A process that must not wait for the disk uses `savePins`. It saves the
+records of `store.export()`, writes the same bytes as `savePinStore` and lets
+other work run meanwhile. `loadPins` reads the records without a store. Both
+return a stamp of the file content. Pass the last stamp to the next save, and
+a file that another program changed is not replaced:
+
+```ts
+import { loadPins, savePins } from "picr-js/persist";
+
+let { pins, stamp } = loadPins(path, defaultPinPolicy().capacity);
+// Restore the pins, observe sessions, and later:
+stamp = await savePins(path, store.export(), stamp);
+```
+
+The call then fails with `PinSnapshotChangedError`. `createPinFile` writes an
+empty snapshot and fails if the file exists. The js-libp2p guard uses these
+three for its [pin file](../../docs/design/pin-files.md).
 
 Static pins are operator configuration rather than learned evidence and are deliberately not stored in the snapshot. `PinStore` remains unsynchronized. Restoring trusts the storage, so keep the snapshot in host-protected state and use a clock that does not move backwards.

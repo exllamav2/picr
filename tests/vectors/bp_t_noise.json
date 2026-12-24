@@ -615,7 +615,7 @@
     {
       "name": "malformed_overlong_picr_offer_tag",
       "payload_hex": "220ccae100080002030211ec001d",
-      "comment": "field 100 tag uses a redundant final zero varint byte",
+      "comment": "field 1561 tag uses a redundant final zero varint byte",
       "expect": {
         "outcome": "malformed",
         "carrier_error": {

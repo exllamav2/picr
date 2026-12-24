@@ -1,12 +1,11 @@
 use std::convert::Infallible;
-use std::future::Future;
 
 use libp2p::core::ConnectedPoint;
 use libp2p::core::Transport;
 use libp2p::multiaddr::Protocol;
 use libp2p::{PeerId, quic as libp2p_quic};
-use picr_core::Verdict;
 
+use crate::transport::self_securing_transport_with_protocol;
 use crate::{PicrError, PicrHandle};
 
 /// The authenticated peer and multiplexed QUIC connection produced by the
@@ -38,27 +37,18 @@ pub fn quic_transport(
 ) -> impl Transport<
     Output = QuicOutput,
     Error = QuicTransportError,
-    Dial = impl Future<Output = Result<QuicOutput, QuicTransportError>> + Send + 'static,
-    ListenerUpgrade = impl Future<Output = Result<QuicOutput, QuicTransportError>> + Send + 'static,
+    Dial = impl std::future::Future<Output = Result<QuicOutput, QuicTransportError>> + Send + 'static,
+    ListenerUpgrade = impl std::future::Future<Output = Result<QuicOutput, QuicTransportError>>
+                      + Send
+                      + 'static,
 > + Send
 + Unpin
 + 'static {
-    libp2p_quic::tokio::Transport::new(config).and_then(move |(peer, connection), endpoint| {
-        let protocol = quic_protocol_id(&endpoint).to_owned();
-        async move {
-            if handle.observe_unguarded_transports() {
-                let outcome = handle.observe_unknown_suite(&peer);
-                if outcome.verdict == Verdict::Refuse {
-                    return Err(PicrError::<Infallible>::Refused {
-                        peer,
-                        protocol,
-                        outcome,
-                    });
-                }
-            }
-            Ok((peer, connection))
-        }
-    })
+    self_securing_transport_with_protocol(
+        libp2p_quic::tokio::Transport::new(config),
+        handle,
+        quic_protocol_id,
+    )
 }
 
 fn quic_protocol_id(endpoint: &ConnectedPoint) -> &'static str {

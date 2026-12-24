@@ -1,9 +1,8 @@
 # Typed session evidence
 
-Status: implemented in the Rust and TypeScript cores; implementation
-design note, not normative spec language. Python and Go still expose
-the legacy portable session shape described by spec draft v0.2. This
-note uses the Rust names. [TypeScript](#typescript) lists the
+Status: implemented in all four cores; implementation design note, not
+normative spec language. This note uses the Rust names.
+[TypeScript](#typescript), [Go](#go) and [Python](#python) list the
 differences there. The migration recipe for Rust is in
 `../../impl/picr-core/MIGRATION.md`.
 
@@ -108,9 +107,56 @@ There is no `AuthenticatedPeer` in TypeScript. A host that must choose
 between two methods has to answer the same question, and a peer ID stays
 a string.
 
+## Go
+
+`Session` and `VerifiedBinding` are structs with private fields. The
+compiler finds every place that still sets the old fields:
+
+| Before | Now |
+|---|---|
+| `VerifyAs(...)`, then `BindingVerified: true` | `binding, err := VerifyBindingAs(...)`, then `SessionBound(now, binding)` |
+| `BindingVerified: false` | `SessionUnbound(now, suite)` |
+| `Unobservable: true` | `SessionUnobservable(now)` |
+| `Observe` with `IdentityAuthenticated: true` | `Observe` |
+| `Observe` with `IdentityAuthenticated: false` | `ObserveUnauthenticated` |
+| `session.Suite == nil` | `_, ok := session.Suite()` |
+
+Go code can always write `VerifiedBinding{}`. That value is no proof.
+`SessionBound` makes an unbound session without a suite from it, which is
+level 0. So a host that ignores a failed check gains nothing: a peer with
+a learned level is refused.
+
+There is no `AuthenticatedPeer` in Go either, for the same reason as in
+TypeScript.
+
+## Python
+
+Python has no private constructors. `Session(...)` raises `TypeError`,
+and the store takes only an object whose type is exactly `Session`, made
+by `Session.bound`, `Session.unbound` or `Session.unobservable`. `bound`
+takes only a `VerifiedBinding`, which `verify_binding` and
+`verify_binding_as` return:
+
+| Before | Now |
+|---|---|
+| `verify_as(...)`, then `binding_verified=True` | `Session.bound(time, verify_binding_as(...))` |
+| `binding_verified=False` | `Session.unbound(time, suite)` |
+| `unobservable=True` | `Session.unobservable(time)` |
+| `observe` with `identity_authenticated=True` | `observe` |
+| `observe` with `identity_authenticated=False` | `observe_unauthenticated` |
+
+This stops mistakes, not a host that wants to lie: `object.__new__` and
+`object.__setattr__` still build a proof. There is no `AuthenticatedPeer`,
+for the same reason as in TypeScript.
+
+In the libp2p guard, `check_offers` returns the proof and
+`after_handshake` takes it or `None`. A proof for another suite than the
+transport reports raises `ValueError`. A transport that ran the check
+itself hands the proof to the adapter as `picr_binding`.
+
 ## Port and vector status
 
 All four ports run the shared `"unobservable": true` cases in
 [the pin vectors](../../tests/vectors/pin.json) and differential traces.
-Python and Go use boolean fields. Rust and TypeScript use separate
-session constructors. These API choices do not change the wire format.
+All four use separate session constructors. These API choices do not change
+the wire format.

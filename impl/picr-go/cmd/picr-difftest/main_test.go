@@ -19,40 +19,55 @@ func decodeSessionInput(t *testing.T, raw string) sessionInput {
 	return input
 }
 
-func TestMakeSessionPassesUnobservableThrough(t *testing.T) {
-	input := decodeSessionInput(t, `{"time":7,"identity_authenticated":true,"suite":null,"binding_verified":false,"unobservable":true}`)
-	session, err := makeSession(input)
+func TestMakeSession(t *testing.T) {
+	registry := picr.StandardRegistry()
+	suite := func(id picr.SuiteID) *picr.SuiteID { return &id }
+	offer := picr.NewOffer(0, []picr.SuiteID{0x0202})
+	binding, err := picr.VerifyBinding(offer, offer, 0x0202, registry)
 	if err != nil {
-		t.Fatalf("makeSession: %v", err)
+		t.Fatal(err)
 	}
-	if !session.Unobservable {
-		t.Fatal("Unobservable = false, want true")
-	}
-	if session.Suite != nil || session.BindingVerified {
-		t.Fatalf("unobservable session carried suite %v binding %v", session.Suite, session.BindingVerified)
-	}
-}
-
-func TestMakeSessionAbsentUnobservableIsObservable(t *testing.T) {
-	input := decodeSessionInput(t, `{"time":7,"identity_authenticated":true,"suite":"0x0202","binding_verified":false}`)
-	session, err := makeSession(input)
-	if err != nil {
-		t.Fatalf("makeSession: %v", err)
-	}
-	if session.Unobservable {
-		t.Fatal("absent unobservable key produced Unobservable = true")
-	}
-}
-
-func TestMakeSessionRejectsUnobservableWithClaim(t *testing.T) {
-	for _, raw := range []string{
-		`{"time":7,"identity_authenticated":true,"suite":"0x0202","binding_verified":false,"unobservable":true}`,
-		`{"time":7,"identity_authenticated":true,"suite":null,"binding_verified":true,"unobservable":true}`,
+	for raw, want := range map[string]picr.Session{
+		`{"time":7,"suite":"0x0202","binding_verified":true}`:                   picr.SessionBound(7, binding),
+		`{"time":7,"suite":"0x0202","binding_verified":false}`:                  picr.SessionUnbound(7, suite(0x0202)),
+		`{"time":7,"suite":"0xfe00","binding_verified":false}`:                  picr.SessionUnbound(7, suite(0xfe00)),
+		`{"time":7,"suite":null,"binding_verified":false}`:                      picr.SessionUnbound(7, nil),
+		`{"time":7,"suite":null,"binding_verified":false,"unobservable":false}`: picr.SessionUnbound(7, nil),
+		`{"time":7,"suite":null,"binding_verified":false,"unobservable":true}`:  picr.SessionUnobservable(7),
 	} {
-		input := decodeSessionInput(t, raw)
-		if _, err := makeSession(input); err == nil {
-			t.Fatalf("makeSession accepted an unobservable session with a claim: %s", raw)
+		if got, err := makeSession(decodeSessionInput(t, raw), registry); err != nil || got != want {
+			t.Errorf("%s: got %+v, %v, want %+v", raw, got, err, want)
 		}
+	}
+}
+
+func TestMakeSessionRejectsClaimsThatNoSessionCanMake(t *testing.T) {
+	for _, raw := range []string{
+		`{"time":7,"suite":"0x0202","binding_verified":false,"unobservable":true}`,
+		`{"time":7,"suite":null,"binding_verified":true,"unobservable":true}`,
+		`{"time":7,"suite":null,"binding_verified":true}`,
+		`{"time":7,"suite":"0xfe00","binding_verified":true}`,
+	} {
+		if got, err := makeSession(decodeSessionInput(t, raw), picr.StandardRegistry()); err == nil {
+			t.Errorf("%s: got %+v, want an error", raw, got)
+		}
+	}
+}
+
+func TestObserveUsesTheIdentityFlag(t *testing.T) {
+	registry := picr.StandardRegistry()
+	for authenticated, pins := range map[string]int{"true": 1, "false": 0} {
+		store, err := picr.NewPinStore[string](picr.DefaultPinPolicy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := decodeSessionInput(t, `{"time":7,"identity_authenticated":`+authenticated+`,"suite":"0x0202","binding_verified":true}`)
+		if _, err := observe(store, "peer", input, registry); err != nil || store.Len() != pins {
+			t.Errorf("identity_authenticated %s: %d pins, %v, want %d", authenticated, store.Len(), err, pins)
+		}
+	}
+	if _, err := observe(nil, "peer", decodeSessionInput(t, `{"time":7,"suite":null,"binding_verified":false}`), registry); err == nil {
+		t.Error("observe accepted a session without identity_authenticated")
 	}
 }
 

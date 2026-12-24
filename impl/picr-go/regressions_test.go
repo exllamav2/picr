@@ -2,6 +2,7 @@ package picr
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -34,13 +35,25 @@ func suitePointer(suite SuiteID) *SuiteID {
 	return &suite
 }
 
-func regressionSession(time Time, suite *SuiteID, authenticated bool, binding bool) Session {
-	return Session{
-		Time:                  time,
-		IdentityAuthenticated: authenticated,
-		Suite:                 suite,
-		BindingVerified:       binding,
+// proof returns the proof that two peers with only this suite have verified it.
+func proof(suite SuiteID) VerifiedBinding {
+	registry, err := NewSuiteRegistry([]SuiteEntry{{ID: suite, Info: ClassicalSuiteInfo()}})
+	if err != nil {
+		panic(err)
 	}
+	offer := NewOffer(0, []SuiteID{suite})
+	binding, err := VerifyBinding(offer, offer, suite, registry)
+	if err != nil {
+		panic(err)
+	}
+	return binding
+}
+
+func regressionSession(time Time, suite SuiteID, binding bool) Session {
+	if binding {
+		return SessionBound(time, proof(suite))
+	}
+	return SessionUnbound(time, &suite)
 }
 
 func regressionPolicy(capacity int, maxAge Time) PinPolicy {
@@ -92,12 +105,12 @@ func TestDefaultPinnedWeakeningRefusesAndLogIsExplicitOptOut(t *testing.T) {
 	registry := regressionRegistry(t)
 
 	strict := newRegressionStore(t, DefaultPinPolicy())
-	strict.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	strict.Observe("peer", regressionSession(0, regressionHybrid3, false), registry)
 	before, ok := strict.Pin("peer", 0)
 	if !ok {
 		t.Fatal("hybrid session did not create a pin")
 	}
-	refused := strict.Observe("peer", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	refused := strict.Observe("peer", regressionSession(1, regressionClassical, false), registry)
 	if refused.Verdict != VerdictRefuse {
 		t.Fatalf("default weakened verdict = %v, want Refuse", refused.Verdict)
 	}
@@ -118,8 +131,8 @@ func TestDefaultPinnedWeakeningRefusesAndLogIsExplicitOptOut(t *testing.T) {
 	logPolicy := DefaultPinPolicy()
 	logPolicy.OnWeakened = ActionLog
 	logging := newRegressionStore(t, logPolicy)
-	logging.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
-	accepted := logging.Observe("peer", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	logging.Observe("peer", regressionSession(0, regressionHybrid3, false), registry)
+	accepted := logging.Observe("peer", regressionSession(1, regressionClassical, false), registry)
 	if accepted.Verdict != VerdictAccept {
 		t.Fatalf("log opt-out weakened verdict = %v, want Accept", accepted.Verdict)
 	}
@@ -132,12 +145,12 @@ func TestMLKEM1024X448RaisesPinAndMLKEM512StaysRefused(t *testing.T) {
 	registry := StandardRegistry()
 	store := newRegressionStore(t, DefaultPinPolicy())
 
-	store.Observe("peer", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	store.Observe("peer", regressionSession(0, regressionHybrid3, false), registry)
 	if pin, ok := store.Pin("peer", 0); !ok || pin.Level != 3 {
 		t.Fatalf("X25519MLKEM768 did not pin level 3: %#v ok %v", pin, ok)
 	}
 
-	raised := store.Observe("peer", regressionSession(1, suitePointer(GroupMLKEM1024X448), true, false), registry)
+	raised := store.Observe("peer", regressionSession(1, GroupMLKEM1024X448, false), registry)
 	if raised.Verdict != VerdictAccept {
 		t.Fatalf("MLKEM1024X448 verdict = %v, want Accept", raised.Verdict)
 	}
@@ -148,7 +161,7 @@ func TestMLKEM1024X448RaisesPinAndMLKEM512StaysRefused(t *testing.T) {
 		t.Fatalf("pin after MLKEM1024X448 = %#v ok %v, want level 5", pin, ok)
 	}
 
-	refused := store.Observe("peer", regressionSession(2, suitePointer(GroupSECP256R1MLKEM512), true, false), registry)
+	refused := store.Observe("peer", regressionSession(2, GroupSECP256R1MLKEM512, false), registry)
 	if refused.Verdict != VerdictRefuse {
 		t.Fatalf("SecP256r1MLKEM512 after level 5 verdict = %v, want Refuse", refused.Verdict)
 	}
@@ -165,7 +178,7 @@ func TestPurgeBoundCoversRestoredStaleRecord(t *testing.T) {
 		t.Fatal("restore rejected the old record")
 	}
 
-	out := store.Observe("new", regressionSession(20, suitePointer(regressionHybrid5), true, true), registry)
+	out := store.Observe("new", regressionSession(20, regressionHybrid5, true), registry)
 	if !hasEventKind(out.Events, Expired{Level: 5, Binding: true}) {
 		t.Fatalf("purge did not report expired old record: %#v", eventKinds(out.Events))
 	}
@@ -180,15 +193,15 @@ func TestPurgeBoundCoversRestoredStaleRecord(t *testing.T) {
 func TestPurgeBoundIsRecomputedAfterPurge(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(2, 100))
-	store.Observe("a", regressionSession(0, suitePointer(regressionHybrid5), true, true), registry)
-	store.Observe("b", regressionSession(50, suitePointer(regressionHybrid5), true, true), registry)
+	store.Observe("a", regressionSession(0, regressionHybrid5, true), registry)
+	store.Observe("b", regressionSession(50, regressionHybrid5, true), registry)
 
-	early := store.Observe("x", regressionSession(99, suitePointer(regressionHybrid5), true, true), registry)
+	early := store.Observe("x", regressionSession(99, regressionHybrid5, true), registry)
 	if !equalEventKinds(eventKinds(early.Events), StoreFull{}) {
 		t.Fatalf("at time 99 events = %#v, want only StoreFull", eventKinds(early.Events))
 	}
 
-	first := store.Observe("c", regressionSession(100, suitePointer(regressionHybrid5), true, true), registry)
+	first := store.Observe("c", regressionSession(100, regressionHybrid5, true), registry)
 	if _, ok := store.Pin("a", 100); ok {
 		t.Fatal("pin a is still live at time 100")
 	}
@@ -199,12 +212,12 @@ func TestPurgeBoundIsRecomputedAfterPurge(t *testing.T) {
 		t.Fatalf("insert at time 100 unexpectedly hit StoreFull: %#v", eventKinds(first.Events))
 	}
 
-	mid := store.Observe("y", regressionSession(149, suitePointer(regressionHybrid5), true, true), registry)
+	mid := store.Observe("y", regressionSession(149, regressionHybrid5, true), registry)
 	if !equalEventKinds(eventKinds(mid.Events), StoreFull{}) {
 		t.Fatalf("at time 149 events = %#v, want only StoreFull", eventKinds(mid.Events))
 	}
 
-	second := store.Observe("d", regressionSession(150, suitePointer(regressionHybrid5), true, true), registry)
+	second := store.Observe("d", regressionSession(150, regressionHybrid5, true), registry)
 	if hasEventKind(second.Events, StoreFull{}) {
 		t.Fatalf("insert at time 150 unexpectedly hit StoreFull: %#v", eventKinds(second.Events))
 	}
@@ -249,9 +262,9 @@ func TestClearStaticPinRemovesOnlyThatPeersRefusal(t *testing.T) {
 	if err := store.SetStaticPin("other", 5); err != nil {
 		t.Fatalf("set static pin: %v", err)
 	}
-	store.Observe("learned", regressionSession(0, suitePointer(regressionHybrid3), true, false), registry)
+	store.Observe("learned", regressionSession(0, regressionHybrid3, false), registry)
 
-	refused := store.Observe("pinned", regressionSession(0, suitePointer(regressionClassical), true, false), registry)
+	refused := store.Observe("pinned", regressionSession(0, regressionClassical, false), registry)
 	if refused.Verdict != VerdictRefuse {
 		t.Fatalf("session below static pin verdict = %v, want Refuse", refused.Verdict)
 	}
@@ -260,7 +273,7 @@ func TestClearStaticPinRemovesOnlyThatPeersRefusal(t *testing.T) {
 	}
 
 	store.ClearStaticPin("pinned")
-	accepted := store.Observe("pinned", regressionSession(1, suitePointer(regressionClassical), true, false), registry)
+	accepted := store.Observe("pinned", regressionSession(1, regressionClassical, false), registry)
 	if accepted.Verdict != VerdictAccept {
 		t.Fatalf("after clear verdict = %v, want Accept", accepted.Verdict)
 	}
@@ -268,7 +281,7 @@ func TestClearStaticPinRemovesOnlyThatPeersRefusal(t *testing.T) {
 		t.Fatalf("required level after clear = %d, want 0", got)
 	}
 
-	stillRefused := store.Observe("other", regressionSession(1, suitePointer(regressionHybrid3), true, false), registry)
+	stillRefused := store.Observe("other", regressionSession(1, regressionHybrid3, false), registry)
 	if stillRefused.Verdict != VerdictRefuse {
 		t.Fatalf("other peer's static pin lost: verdict = %v, want Refuse", stillRefused.Verdict)
 	}
@@ -285,7 +298,7 @@ func TestClearStaticPinRemovesOnlyThatPeersRefusal(t *testing.T) {
 	// Clearing a peer with no static pin is a no-op.
 	store.ClearStaticPin("absent")
 	store.ClearStaticPin("pinned")
-	again := store.Observe("other", regressionSession(2, suitePointer(regressionHybrid3), true, false), registry)
+	again := store.Observe("other", regressionSession(2, regressionHybrid3, false), registry)
 	if again.Verdict != VerdictRefuse {
 		t.Fatalf("other peer's static pin lost after no-op clears: verdict = %v, want Refuse", again.Verdict)
 	}
@@ -351,6 +364,47 @@ func TestStandardRegistryExtensionRules(t *testing.T) {
 	}
 }
 
+func TestWithoutTakesOutTheGivenSuitesAndNothingElse(t *testing.T) {
+	withdrawn := []SuiteID{GroupX25519MLKEM768, GroupPrivateUseStart}
+	all, err := StandardRegistryWith([]SuiteEntry{{ID: GroupPrivateUseStart, Info: HybridSuiteInfo(1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, err := all.Without(withdrawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := 0; id <= 0xffff; id++ {
+		suite := SuiteID(id)
+		want, known := all.Get(suite)
+		if slices.Contains(withdrawn, suite) {
+			if !known {
+				t.Fatalf("the first table lost %#06x", suite)
+			}
+			want, known = SuiteInfo{}, false
+		}
+		if got, ok := rest.Get(suite); got != want || ok != known {
+			t.Fatalf("%#06x: got (%+v, %t), want (%+v, %t)", suite, got, ok, want, known)
+		}
+	}
+
+	// A wrong id must not pass in silence, also not next to a right one.
+	var unknown *UnknownSuiteError
+	if got, err := all.Without([]SuiteID{GroupPrivateUseStart, 0x9999, 0x7777}); got != nil ||
+		!errors.As(err, &unknown) || unknown.Suite != 0x9999 {
+		t.Fatalf("wrong id: %v, %v", got, err)
+	}
+	if got, err := rest.Without(withdrawn[1:]); got != nil ||
+		!errors.As(err, &unknown) || unknown.Suite != GroupPrivateUseStart {
+		t.Fatalf("second withdrawal: %v, %v", got, err)
+	}
+
+	var none *SuiteRegistry
+	if got, err := none.Without(nil); err != nil || got == nil {
+		t.Fatalf("nil registry: %v, %v", got, err)
+	}
+}
+
 func TestPinPolicyReferenceDefaults(t *testing.T) {
 	want := PinPolicy{GlobalMinPQLevel: 0, OnWeakened: ActionRefuse, OnBindingLost: ActionLog,
 		OnUnknownSuite: ActionLog, MaxAge: 180 * 86400, Capacity: 100000}
@@ -359,7 +413,7 @@ func TestPinPolicyReferenceDefaults(t *testing.T) {
 	}
 }
 
-func TestUnobservableDiscardsInconsistentClaims(t *testing.T) {
+func TestUnobservableSessionHasNoClaims(t *testing.T) {
 	store, err := NewPinStore[string](DefaultPinPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -367,9 +421,7 @@ func TestUnobservableDiscardsInconsistentClaims(t *testing.T) {
 	if err := store.SetStaticPin("p", 1); err != nil {
 		t.Fatal(err)
 	}
-	s := regressionSession(17, suitePointer(regressionHybrid3), true, true)
-	s.Unobservable = true
-	out := store.Observe("p", s, StandardRegistry())
+	out := store.Observe("p", SessionUnobservable(17), StandardRegistry())
 	want := []EventKind{
 		FindingEvent{Finding: SuiteUnknown{}, Action: ActionLog},
 		FindingEvent{Finding: BelowStaticPin{Pinned: 1, Actual: 0}, Action: ActionRefuse},
@@ -394,7 +446,7 @@ func TestStoreValueCopySharesPurgeBound(t *testing.T) {
 	if !alias.Restore("old", Pin{Level: 3, LastRefreshed: 1}) {
 		t.Fatal("restore")
 	}
-	session := regressionSession(2, suitePointer(GroupX25519MLKEM768), true, false)
+	session := regressionSession(2, GroupX25519MLKEM768, false)
 	out := store.Observe("new", session, StandardRegistry())
 	if _, ok := alias.Pin("new", 2); !ok || store.Len() != 1 {
 		t.Fatalf("stale peer blocked insertion: events=%+v pins=%+v", out.Events, store.Pins())

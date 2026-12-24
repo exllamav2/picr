@@ -65,7 +65,7 @@ class GuardPeerIdTest(unittest.TestCase):
                     guard = DowngradeGuard(clock=lambda: T0)
                     guard.set_static_pin(cid, 3)
                     outcome = guard.after_handshake(
-                        peer["peerId"], NOISE, True, False
+                        peer["peerId"], NOISE, True, None
                     )
                     self.assertIs(outcome.verdict, picr.Verdict.Refuse)
 
@@ -73,7 +73,7 @@ class GuardPeerIdTest(unittest.TestCase):
         peer = VECTORS["peers"][0]
         name, cid = peer["peerId"], peer["cids"][0]
         guard = DowngradeGuard(clock=lambda: T0)
-        guard.after_handshake(cid, HYBRID, True, False)
+        guard.after_handshake(cid, HYBRID, True, None)
         self.assertEqual([key for key, _ in guard.export_pins()], [name])
         self.assertEqual(guard.pin(cid).level, 3)
         self.assertEqual(guard.before_dial(cid).required_pq_level, 3)
@@ -95,7 +95,7 @@ class GuardPeerIdTest(unittest.TestCase):
             lambda text: guard.reset(text),
             lambda text: guard.before_dial(text),
             lambda text: guard.restore_pin(text, pin),
-            lambda text: guard.after_handshake(text, NOISE, True, False),
+            lambda text: guard.after_handshake(text, NOISE, True, None),
             lambda text: guard.after_unobservable_handshake(text, True),
         )
         for call in calls:

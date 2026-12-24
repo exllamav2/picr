@@ -22,24 +22,24 @@ type tlsConnectionState interface {
 }
 
 // TLSGroupSuite reads the negotiated TLS key exchange group as an IANA
-// u16 codepoint, which PICR uses directly as a suite id. The boolean is
-// false only when the connection does not expose TLS state, so the runtime
-// cannot report a group. A reported CurveID of 0 means no key exchange
-// group ran (for example PSK-only resumption). It is returned as suite 0,
-// which the registry does not know, so it is level 0 and not unobservable.
-func TLSGroupSuite(conn sec.SecureConn) (picr.SuiteID, bool) {
+// u16 codepoint, which PICR uses directly as a suite id. The report is
+// unobservable only when the connection does not expose TLS state, so the
+// runtime cannot report a group. A reported CurveID of 0 means no key
+// exchange group ran (for example PSK-only resumption). It is reported as
+// measured suite 0, which the registry does not know, so it is level 0 and
+// not unobservable.
+func TLSGroupSuite(conn sec.SecureConn) SuiteReport {
 	stateConn, ok := conn.(tlsConnectionState)
 	if !ok {
-		return 0, false
+		return SuiteUnobservable()
 	}
 	return tlsStateSuite(stateConn.ConnectionState())
 }
 
 // tlsStateSuite maps a reported TLS state to its suite. Every reported state
-// is known, so the boolean is always true. CurveID 0 is suite 0, the same
-// level-0 result on TCP and QUIC.
-func tlsStateSuite(state tls.ConnectionState) (picr.SuiteID, bool) {
-	return picr.SuiteID(state.CurveID), true
+// is a measurement, including CurveID 0.
+func tlsStateSuite(state tls.ConnectionState) SuiteReport {
+	return SuiteRan(picr.SuiteID(state.CurveID))
 }
 
 // quicConn reaches the underlying quic-go connection on QUIC and
@@ -61,13 +61,13 @@ func quicConn(conn network.Conn) (*quic.Conn, bool) {
 
 // QUICGroupSuite reads the negotiated TLS key exchange group from a QUIC or
 // WebTransport connection as an IANA u16 codepoint, which PICR uses directly
-// as a suite id. The boolean is false only when the connection does not
-// expose a quic-go connection. A reported CurveID of 0 is suite 0, as in
-// TLSGroupSuite, not unobservable.
-func QUICGroupSuite(conn network.Conn) (picr.SuiteID, bool) {
+// as a suite id. The report is unobservable only when the connection does not
+// expose a quic-go connection. A reported CurveID of 0 is measured suite 0,
+// as in TLSGroupSuite, not unobservable.
+func QUICGroupSuite(conn network.Conn) SuiteReport {
 	qconn, ok := quicConn(conn)
 	if !ok {
-		return 0, false
+		return SuiteUnobservable()
 	}
 	return tlsStateSuite(qconn.ConnectionState().TLS)
 }
@@ -75,7 +75,7 @@ func QUICGroupSuite(conn network.Conn) (picr.SuiteID, bool) {
 // DefaultQUICSuiteMapper is the default QUIC-family mapping. QUIC uses TLS
 // 1.3 for its authenticated handshake, so the negotiated group is already the
 // PICR suite codepoint.
-func DefaultQUICSuiteMapper(conn network.Conn) (picr.SuiteID, bool) {
+func DefaultQUICSuiteMapper(conn network.Conn) SuiteReport {
 	return QUICGroupSuite(conn)
 }
 
@@ -97,15 +97,6 @@ var defaultSecurityProtocolMappings = map[protocol.ID]securityProtocolMapping{
 	libp2ptls.ID:                {kind: securityProtocolTLSNegotiatedGroup},
 }
 
-// groupUnobservable reports whether a failed default mapping for protocolID
-// means the transport cannot tell which group ran, so the session is
-// Unobservable. It is false for protocols this mapping does not know, which
-// remain unknown suites.
-func groupUnobservable(protocolID protocol.ID) bool {
-	mapping, ok := defaultSecurityProtocolMappings[protocolID]
-	return ok && mapping.kind == securityProtocolTLSNegotiatedGroup
-}
-
 // handshakeSuite is the suite that a fixed-mapping protocol id runs, read from
 // the table DefaultSuiteMapper uses. It needs no connection and runs no user
 // code, so the BP-T handler can verify before message 3 (R3). It is unknown for
@@ -123,20 +114,20 @@ func handshakeSuite(protocolID protocol.ID) (picr.SuiteID, bool) {
 // DefaultSuiteMapper is the default go-libp2p security protocol mapping.
 // Plain /noise is classical X25519. Only /noise-mlkem768-hfs/0.1.0, the
 // hybrid Noise id named by the spec draft, denotes X25519 plus ML-KEM-768;
-// the unsettled 0.2.0 and 0.3.0 draft ids are unknown. /tls/1.0.0 is
+// the unsettled 0.2.0 and 0.3.0 draft ids are unknown suites. /tls/1.0.0 is
 // resolved from the negotiated TLS group on each connection. Anything else
-// is unknown and produces SuiteUnknown in the pin store.
-func DefaultSuiteMapper(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
+// is SuiteMissing and produces SuiteUnknown in the pin store.
+func DefaultSuiteMapper(protocolID protocol.ID, conn sec.SecureConn) SuiteReport {
 	mapping, ok := defaultSecurityProtocolMappings[protocolID]
 	if !ok {
-		return 0, false
+		return SuiteMissing()
 	}
 	switch mapping.kind {
 	case securityProtocolFixed:
-		return mapping.suite, true
+		return SuiteRan(mapping.suite)
 	case securityProtocolTLSNegotiatedGroup:
 		return TLSGroupSuite(conn)
 	default:
-		return 0, false
+		return SuiteMissing()
 	}
 }

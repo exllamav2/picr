@@ -38,8 +38,9 @@ from picr import (
     Session,
     SuiteId,
     SuiteRegistry,
+    VerifiedBinding,
     group,
-    verify_as,
+    verify_binding_as,
 )
 
 from .negotiation import NegotiationError
@@ -380,8 +381,8 @@ class DowngradeGuard:
         remote_offer: Offer,
         protocol_id: str,
         tls_group: Optional[int] = None,
-    ) -> SuiteId:
-        """Run picr.verify_as over the two authenticated offers.
+    ) -> VerifiedBinding:
+        """Run picr.verify_binding_as over the two authenticated offers.
 
         The per-handshake half of PICR (spec section 5): both peers
         recompute what the negotiation should have produced and compare
@@ -392,8 +393,8 @@ class DowngradeGuard:
         group selection is not initiator-ordered). A caller whose
         transport lacks a profile must record the session unbound rather
         than run this predicate; a caller facing a mismatch or malformed
-        offer must abort before application data. Returns the verified
-        suite.
+        offer must abort before application data. Returns the proof to
+        pass to after_handshake(); its suite is the verified one.
         """
         if not isinstance(role, Role):
             raise picr.NegoError(
@@ -411,14 +412,16 @@ class DowngradeGuard:
             raise picr.NegoError(
                 f"no suite for protocol {protocol_id!r}, verify cannot run"
             )
-        return verify_as(role, local_offer, remote_offer, actual, self.registry)
+        return verify_binding_as(
+            role, local_offer, remote_offer, actual, self.registry
+        )
 
     def after_handshake(
         self,
         peer_id: str,
         protocol_id: Optional[str],
         authenticated: bool,
-        binding_verified: bool,
+        binding: Optional[VerifiedBinding],
         now: Optional[int] = None,
         tls_group: Optional[int] = None,
         group_capture: bool = False,
@@ -428,11 +431,14 @@ class DowngradeGuard:
 
         Every argument is a host security assertion, not a transport
         claim (spec section 7.6): authenticated comes from the
-        transport's verification of the peer identity, and
-        binding_verified from the result of verify(), never from the
-        mere presence of an offer. On py-libp2p main there is no offer
-        carriage, so binding_verified is always False there; it becomes
-        meaningful once a transport exposes it.
+        transport's verification of the peer identity. binding is what
+        check_offers() or picr.verify_binding_as() returned for this
+        handshake, and None when no check passed; the mere presence of an
+        offer proves nothing. The True or False of version 0.2 raises
+        TypeError. A proof for another suite than the transport reports
+        raises ValueError, because one of the two statements is wrong. On
+        py-libp2p main there is no offer carriage, so binding is always
+        None there.
 
         group_capture is True when the host asserts a working per-session
         group capture and wants a missing group to fail closed (the QUIC
@@ -452,7 +458,7 @@ class DowngradeGuard:
             peer_id,
             protocol_id,
             authenticated,
-            binding_verified,
+            binding,
             now=now,
             tls_group=tls_group,
             group_capture=group_capture,
@@ -464,7 +470,7 @@ class DowngradeGuard:
         peer_id: str,
         protocol_id: Optional[str],
         authenticated: bool,
-        binding_verified: bool,
+        binding: Optional[VerifiedBinding],
         now: Optional[int] = None,
         tls_group: Optional[int] = None,
         group_capture: bool = False,
@@ -474,7 +480,11 @@ class DowngradeGuard:
     ) -> Outcome[str]:
         require_bool("authenticated", authenticated)
         peer_id = _session_peer_id(peer_id, authenticated)
-        require_bool("binding_verified", binding_verified)
+        if binding is not None and type(binding) is not VerifiedBinding:
+            raise TypeError(
+                "binding must be a picr.VerifiedBinding or None, got "
+                f"{type(binding).__name__}"
+            )
         require_bool("group_capture", group_capture)
         require_bool("group_reported", group_reported)
         sampled = self._clock() if now is None else now
@@ -497,21 +507,26 @@ class DowngradeGuard:
             if protocol_id is not None and not unobservable
             else None
         )
+        if binding is not None and suite is not None and suite != binding.suite:
+            reported = f"0x{suite:04x}" if isinstance(suite, int) else repr(suite)
+            raise ValueError(
+                f"binding was verified for suite 0x{binding.suite:04x}, "
+                f"the transport reports {reported}"
+            )
         file = self._file
         timer = None
         with self._lock:
             t = self._apply_time("time", sampled)
-            session = Session(
-                time=t,
-                identity_authenticated=authenticated,
-                suite=suite,
-                # A claimed binding without a suite is a host bug, treated as
-                # unbound (as PinStore.observe does). Session rejects it.
-                binding_verified=binding_verified and not unobservable,
-                unobservable=unobservable,
-            )
+            if unobservable:
+                session = Session.unobservable(t)
+            elif binding is not None and suite is not None:
+                session = Session.bound(t, binding)
+            else:
+                # A proof says nothing about a session whose transport
+                # names no suite, so that one is unbound too.
+                session = Session.unbound(t, suite)
             before = None if file is None else self.store.pin(peer_id, t)
-            outcome = self.store.observe(peer_id, session, self.registry)
+            outcome = self._observe_session(peer_id, session, authenticated)
             if file is not None:
                 timer = file.note_session_locked(peer_id, before, outcome, t)
             if superseded is not None:
@@ -521,6 +536,16 @@ class DowngradeGuard:
             file.start(timer)
         self._log_refusal(peer_id, protocol_id or "native", outcome, superseded)
         return outcome
+
+    def _observe_session(
+        self, peer_id: str, session: Session, authenticated: bool
+    ) -> Outcome[str]:
+        """Judge one session in the store. The caller holds the lock."""
+        if authenticated:
+            return self.store.observe(peer_id, session, self.registry)
+        return self.store.observe_unauthenticated(
+            peer_id, session, self.registry
+        )
 
     def after_unobservable_handshake(
         self,
@@ -587,14 +612,8 @@ class DowngradeGuard:
         sampled = self._clock() if now is None else now
         with self._lock:
             t = self._apply_time("time", sampled)
-            session = Session(
-                time=t,
-                identity_authenticated=authenticated,
-                suite=None,
-                binding_verified=False,
-                unobservable=True,
-            )
-            outcome = self.store.observe(peer_id, session, self.registry)
+            session = Session.unobservable(t)
+            outcome = self._observe_session(peer_id, session, authenticated)
             if refused_because is not None:
                 outcome.verdict = picr.Verdict.Refuse
             if superseded is not None:

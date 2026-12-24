@@ -70,8 +70,8 @@ func (e *RegistryLevelAboveMaxError) Is(target error) bool {
 	return target == ErrRegistryLevelAboveMax
 }
 
-// UnknownSuiteError is returned by CheckOwnOffer for the first offered
-// suite the local registry does not know.
+// UnknownSuiteError is returned by CheckOwnOffer and Without for the
+// first given suite the local registry does not know.
 type UnknownSuiteError struct {
 	Suite SuiteID
 }

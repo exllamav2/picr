@@ -22,17 +22,64 @@ import (
 // before new events are dropped.
 const DefaultAuditCapacity = 1024
 
-// SuiteMapper resolves the suite that actually ran on one secured
-// connection. The boolean is false when the protocol or connection cannot
-// report a suite. A custom mapper must report what actually ran. Reporting
-// a stronger suite is pin store poisoning.
-type SuiteMapper func(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool)
+type suiteReportKind uint8
 
-// QUICSuiteMapper resolves the suite that actually ran on one upgraded
-// QUIC-family connection. The boolean is false when the connection cannot
-// report a suite. A custom mapper must report what actually ran. Reporting
-// a stronger suite is pin store poisoning.
-type QUICSuiteMapper func(conn network.Conn) (picr.SuiteID, bool)
+const (
+	suiteReportMissing suiteReportKind = iota
+	suiteReportMeasured
+	suiteReportUnobservable
+)
+
+// SuiteReport is the three-answer result of a suite mapper: the suite was
+// measured, the transport measured no usable suite, or the transport can
+// never tell. The zero value is SuiteMissing, the strict answer.
+type SuiteReport struct {
+	kind  suiteReportKind
+	suite picr.SuiteID
+}
+
+// SuiteRan reports the suite measured for this session. The suite may be 0
+// or otherwise absent from the registry; that is still evidence and can
+// refuse a session against a learned pin.
+func SuiteRan(suite picr.SuiteID) SuiteReport {
+	return SuiteReport{kind: suiteReportMeasured, suite: suite}
+}
+
+// SuiteMissing reports that no usable suite was measured for a transport
+// that can in principle report one. It is level 0 evidence, not
+// unobservability. This is the zero value of SuiteReport.
+func SuiteMissing() SuiteReport {
+	return SuiteReport{kind: suiteReportMissing}
+}
+
+// SuiteUnobservable reports that this transport can never tell which suite
+// ran. The session checks floors and static pins but neither reads nor
+// writes the learned record.
+func SuiteUnobservable() SuiteReport {
+	return SuiteReport{kind: suiteReportUnobservable}
+}
+
+// Measured returns the suite and whether one was measured.
+func (r SuiteReport) Measured() (picr.SuiteID, bool) {
+	return r.suite, r.kind == suiteReportMeasured
+}
+
+// Unobservable reports whether the transport can never tell.
+func (r SuiteReport) Unobservable() bool {
+	return r.kind == suiteReportUnobservable
+}
+
+// SuiteMapper resolves the suite evidence of one secured connection. A
+// custom mapper must report what actually ran. Reporting a stronger suite is
+// pin store poisoning; reporting SuiteUnobservable for a measurable transport
+// disables learned-pin enforcement for it.
+type SuiteMapper func(protocolID protocol.ID, conn sec.SecureConn) SuiteReport
+
+// QUICSuiteMapper resolves the suite evidence of one upgraded QUIC-family
+// connection. A custom mapper must report what actually ran. Reporting a
+// stronger suite is pin store poisoning; reporting SuiteUnobservable for a
+// measurable transport disables learned-pin enforcement for it.
+type QUICSuiteMapper func(conn network.Conn) SuiteReport
 
 // DialAdvice is what a dialer should know before connecting to a peer.
 type DialAdvice struct {
@@ -518,38 +565,51 @@ func (s *GuardStats) record(outcome picr.Outcome[peer.ID]) {
 	}
 }
 
-func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
-	return g.observeBinding(conn, protocolID, false)
+// sessionAt is what a host knows about a session. The guard adds the time while
+// it holds its lock, so that sessions reach the store in the order of their
+// times.
+type sessionAt func(now picr.Time) picr.Session
+
+func boundSession(binding picr.VerifiedBinding) sessionAt {
+	return func(now picr.Time) picr.Session { return picr.SessionBound(now, binding) }
 }
 
-// observeBinding is observe for a session whose binding result the caller
-// has decided. bindingVerified must be true only when the offers were
-// verified with picr.Verify (bind.go). The plain transports pass false.
-func (g *Guard) observeBinding(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool) picr.Outcome[peer.ID] {
-	suite, known := g.mapper(protocolID, conn)
-	return g.observeBindingSuite(conn, protocolID, bindingVerified, suite, known)
-}
-
-func (g *Guard) observeBindingSuite(conn sec.SecureConn, protocolID protocol.ID, bindingVerified bool, suite picr.SuiteID, known bool) picr.Outcome[peer.ID] {
-	unobservable := !known && groupUnobservable(protocolID)
-	absent := false
-	if reporter, ok := conn.(bindingAbsentReporter); ok {
-		absent = reporter.bindingOfferAbsent()
+// session is a sessionAt for the answer of a mapper.
+func (r SuiteReport) session(now picr.Time) picr.Session {
+	if r.Unobservable() {
+		return picr.SessionUnobservable(now)
 	}
-	return g.observeSession(conn.RemotePeer(), protocolID, suitePointer(suite, known), unobservable, bindingVerified, absent)
+	return picr.SessionUnbound(now, suitePointer(r.Measured()))
+}
+
+// observe judges a connection that a wrapped security transport has secured.
+func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcome[peer.ID] {
+	var session sessionAt
+	bindingAbsent := false
+	if reporter, ok := conn.(bindingReporter); ok {
+		if binding := reporter.verifiedBinding(); binding != (picr.VerifiedBinding{}) {
+			return g.observeSession(conn.RemotePeer(), protocolID, boundSession(binding), false)
+		}
+		if suite, known := reporter.validatedSuite(); known {
+			session = SuiteRan(suite).session
+		}
+		bindingAbsent = reporter.bindingOfferAbsent()
+	}
+	if session == nil {
+		session = g.mapper(protocolID, conn).session
+	}
+	return g.observeSession(conn.RemotePeer(), protocolID, session, bindingAbsent)
 }
 
 // observeUpgraded judges a connection that no wrapped security transport has
 // judged. A direct QUIC or WebTransport connection reports its TLS group. No
 // other connection shows its key exchange here.
 func (g *Guard) observeUpgraded(conn network.Conn) picr.Outcome[peer.ID] {
+	var session sessionAt = picr.SessionUnobservable
 	if directQUICFamilyConn(conn) {
-		suite, known := g.quicMapper(conn)
-		// QUIC-family connections always negotiate a TLS group, so a mapper that
-		// reports none cannot tell which group ran.
-		return g.observeSession(conn.RemotePeer(), protocolName(conn), suitePointer(suite, known), !known, false, false)
+		session = g.quicMapper(conn).session
 	}
-	return g.observeSession(conn.RemotePeer(), protocolName(conn), nil, true, false, false)
+	return g.observeSession(conn.RemotePeer(), protocolName(conn), session, false)
 }
 
 // protocolName is the security protocol of a connection for the log. QUIC,
@@ -566,8 +626,8 @@ func protocolName(conn network.Conn) protocol.ID {
 	}
 }
 
-func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
-	outcome := g.judgeSession(peerID, protocolID, suite, unobservable, bindingVerified, bindingAbsent)
+func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, at sessionAt, bindingAbsent bool) picr.Outcome[peer.ID] {
+	outcome := g.judgeSession(peerID, protocolID, at, bindingAbsent)
 	if outcome.Verdict == picr.VerdictRefuse {
 		reason, advice := describeRefusal(outcome.Events)
 		g.logRefusal(refusedSession, peerID, protocolID, reason, advice)
@@ -575,28 +635,22 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *pi
 	return outcome
 }
 
-func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {
+func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, at sessionAt, bindingAbsent bool) picr.Outcome[peer.ID] {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	session := picr.Session{
-		Time:                  g.now(),
-		IdentityAuthenticated: true,
-		Suite:                 suite,
-		Unobservable:          unobservable,
-		// Only the BP-T Noise profile sets this, after picr.Verify passes.
-		// The other transports carry no PICR offer, so they pass false.
-		BindingVerified: bindingVerified,
-	}
-	before, _ := g.store.Pin(peerID, session.Time)
+	now := g.now()
+	session := at(now)
+	before, _ := g.store.Pin(peerID, now)
+	// All these transports authenticate the peer. Transport asks for that.
 	outcome := g.store.Observe(peerID, session, g.registry)
-	g.noteOutcomeLocked(peerID, before, outcome, session.Time)
+	g.noteOutcomeLocked(peerID, before, outcome, now)
 	if bindingAbsent {
 		g.enqueueTransportAuditLocked(TransportAuditEvent{
 			Peer:            peerID,
 			Protocol:        protocolID,
-			Time:            session.Time,
-			Suite:           cloneSuiteID(session.Suite),
-			BindingVerified: session.BindingVerified,
+			Time:            now,
+			Suite:           suitePointer(session.Suite()),
+			BindingVerified: session.BindingVerified(),
 			Kind:            TransportAuditBindingAbsent,
 		})
 	}

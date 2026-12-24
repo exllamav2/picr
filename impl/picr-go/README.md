@@ -24,6 +24,23 @@ containing float or complex fields, or interface types that could hold
 such a value, so those remain the caller's responsibility. A
 string-like key such as `peer.ID` is recommended.
 
+## Sessions
+
+A `Session` says what the host knows about one handshake. It has three
+constructors:
+
+- `SessionBound(now, binding)` after a successful `VerifyBindingAs`, which
+  returns the `VerifiedBinding`. Nothing else makes one.
+- `SessionUnbound(now, suite)` without that check. `suite` is nil when the
+  transport did not report one this time.
+- `SessionUnobservable(now)` when the transport can never report a suite.
+
+Pass the session to `Observe` when the transport authenticated the peer, and
+to `ObserveUnauthenticated` when it did not.
+[The design note](../../docs/design/typed-evidence.md#go) lists the old and
+the new calls. [The integration guide](../../docs/integration-guide.md) has a
+complete example.
+
 ## File-backed persistence
 
 Use one writer per path in a private, stable directory. Loads follow
