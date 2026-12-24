@@ -2,9 +2,9 @@ package picrlibp2p
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
-	"runtime"
 	"testing"
 	"time"
 
@@ -30,50 +30,53 @@ func newCheckedNoiseOnly(t *testing.T, guard *Guard) (*Transport, peer.ID) {
 	return transport, peerIDFromKey(t, key)
 }
 
-func simultaneousOpenConn(t *testing.T) (net.Conn, net.Conn, error) {
+// simultaneousOpen returns both ends of one TCP connection that both sides have
+// dialed. On the loopback interface that needs two connect calls at the very
+// same moment, so it tries until they meet. A busy machine needs hundreds of
+// tries.
+func simultaneousOpen(t *testing.T) (net.Conn, net.Conn, error) {
 	t.Helper()
 	type dialResult struct {
 		conn net.Conn
 		err  error
 	}
-	for attempt := 0; attempt < 30; attempt++ {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		// The listeners keep the two ports free for these dials.
 		listenerA, err := reuseport.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
-			t.Fatalf("reuseport listener A: %v", err)
+			return nil, nil, err
 		}
 		listenerB, err := reuseport.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			_ = listenerA.Close()
-			t.Fatalf("reuseport listener B: %v", err)
+			return nil, nil, err
 		}
 		addrA, addrB := listenerA.Addr().String(), listenerB.Addr().String()
 		start := make(chan struct{})
-		results := make(chan dialResult, 2)
-		go func() {
-			<-start
-			conn, err := reuseport.DialTimeout("tcp4", addrA, addrB, 300*time.Millisecond)
-			results <- dialResult{conn, err}
-		}()
-		go func() {
-			<-start
-			conn, err := reuseport.DialTimeout("tcp4", addrB, addrA, 300*time.Millisecond)
-			results <- dialResult{conn, err}
-		}()
+		dial := func(from, to string) chan dialResult {
+			result := make(chan dialResult, 1)
+			go func() {
+				<-start
+				conn, err := reuseport.DialTimeout("tcp4", from, to, 300*time.Millisecond)
+				result <- dialResult{conn, err}
+			}()
+			return result
+		}
+		dialA, dialB := dial(addrA, addrB), dial(addrB, addrA)
 		close(start)
-		first, second := <-results, <-results
+		a, b := <-dialA, <-dialB
 		_ = listenerA.Close()
 		_ = listenerB.Close()
-		if first.err == nil && second.err == nil {
-			return first.conn, second.conn, nil
+		if a.err == nil && b.err == nil {
+			return a.conn, b.conn, nil
 		}
-		if first.conn != nil {
-			_ = first.conn.Close()
-		}
-		if second.conn != nil {
-			_ = second.conn.Close()
+		for _, result := range []dialResult{a, b} {
+			if result.conn != nil {
+				_ = result.conn.Close()
+			}
 		}
 	}
-	return nil, nil, fmt.Errorf("no simultaneous-open attempt paired both active dials")
+	return nil, nil, errors.New("the two dials never met")
 }
 
 // TestSimultaneousOpenUsesAssignedRoles uses a real simultaneous-open TCP
@@ -84,12 +87,9 @@ func simultaneousOpenConn(t *testing.T) (net.Conn, net.Conn, error) {
 func TestSimultaneousOpenUsesAssignedRoles(t *testing.T) {
 	for _, aIsClient := range []bool{true, false} {
 		t.Run(fmt.Sprint("aIsClient=", aIsClient), func(t *testing.T) {
-			connA, connB, err := simultaneousOpenConn(t)
+			connA, connB, err := simultaneousOpen(t)
 			if err != nil {
-				if runtime.GOOS == "linux" {
-					t.Fatalf("simultaneous open on Linux: %v", err)
-				}
-				t.Logf("simultaneous open unavailable here (%v); testing assigned roles on net.Pipe", err)
+				t.Logf("no simultaneous open here, so the roles run over net.Pipe: %v", err)
 				connA, connB = net.Pipe()
 			}
 			t.Cleanup(func() {

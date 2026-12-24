@@ -146,14 +146,14 @@ Nothing is published to crates.io, npm, or PyPI.
 | `impl/picr-js` | TypeScript port of the core (no dependencies, Node 26 runs it directly), checked against the same vectors and the Rust differential traces. |
 | `impl/picr-libp2p-rs` | Prototype rust-libp2p security upgrade wrapper that keeps the learned floor per `PeerId` (no per handshake binding yet; that needs libp2p-noise changes). |
 | `impl/picr-libp2p-go` | Prototype go-libp2p `SecureTransport` wrapper on top of `picr-go`: a real TLS X25519MLKEM768 session pins the peer, and a later unbound classical Noise session is refused by default while the pin is live. |
-| `impl/picr-libp2p-js` | Experimental js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. |
+| `impl/picr-libp2p-js` | Experimental js-libp2p `ConnectionEncrypter` wrapper on top of `picr-js`: a real TLS X25519MLKEM768 dial pins the peer, and a later classical Noise session to it is refused before the muxer. Node 26 reports the TLS group on the client side only. Run `npm ci --ignore-scripts` there before `node --test`. |
 | `impl/picr-libp2p-py` | Wraps the py-libp2p security upgrader and observes QUIC through a separate swarm hook. |
 | `tests/vectors/` | Shared JSON vectors for the cores, guard mappers, experimental Noise codecs and the negotiation check. |
 | `tools/interop/` | Exercises all six directions between Go, Rust and JavaScript, including Noise downgrades after hybrid TLS. Node 26 listeners cannot measure the TLS group. Also runs the negotiation check between all four integrations. |
 | `tools/mitm/` | Loopback active-MITM proof: a multistream-select strip forces end-to-end Noise fallback after a hybrid TLS pin, explicitly contrasting log-only acceptance with default refusal; also contains the TLS-tamper negative proof, TOFU controls, and first contact under attack with and without the negotiation check. |
 | `docs/research/` | Notes behind the design. Start with 007 (why one handshake can't be enough), 008 (the state machine), 009 (prior art: HSTS, HPKP, TACK), 010 (libp2p), 011 (the v0.2 redesign), then 012, 014, 015 and 016 for the libp2p stacks. |
 | `docs/testing.md` | Verification layers and the adversarial, guard-hardening, fuzzing, and mutation-testing invariants they preserve. |
-| `docs/release-checklist.md` | Checklist for the 0.2.0-alpha source release. |
+| `docs/release-checklist.md` | Checklist for the next source release. |
 
 ## Verifying a release
 

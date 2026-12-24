@@ -62,10 +62,7 @@ fn fill(st: &mut PinStore<Key>, n: usize, live: bool) {
         last_suite: Some(0x11ec),
     };
     for i in 0..n {
-        assert!(
-            st.restore(key(i), pin, NOW),
-            "benchmark restore failed at {i}"
-        );
+        assert!(st.restore(key(i), pin), "benchmark restore failed at {i}");
     }
     assert_eq!(st.len(), n, "unexpected benchmark occupancy");
 }

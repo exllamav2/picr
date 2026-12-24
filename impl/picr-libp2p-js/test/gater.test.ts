@@ -261,6 +261,53 @@ test("the application keeps its own gater", async () => {
   assert.equal(asked.length, 4);
 });
 
+test("a gater that is built from the guarded one keeps the guard", async () => {
+  const peer = await peerId();
+  const denyDialMultiaddr = (): boolean => false;
+  for (const build of [
+    (gater: ConnectionGater) => ({ ...gater, denyDialMultiaddr }),
+    (gater: ConnectionGater) => Object.assign({ denyDialMultiaddr }, gater),
+  ]) {
+    const guard = new Guard(defaultPinPolicy());
+    guard.setStaticPin(peer, 1);
+    const gater = build(guardedGater(guard, { denyDialPeer: () => true }));
+    assert.equal(await gater.denyDialPeer?.(peer), true);
+    await assert.rejects(
+      async () => gater.denyInboundEncryptedConnection?.(peer, CONNECTION),
+      PicrRefusedError,
+    );
+    await assert.rejects(
+      async () => gater.denyOutboundEncryptedConnection?.(peer, CONNECTION),
+      PicrRefusedError,
+    );
+    assert.equal(guard.stats().belowStaticPin, 2);
+  }
+});
+
+test("the gater of the application can be frozen and can inherit methods", async () => {
+  class Base implements ConnectionGater {
+    denyDialPeer(): boolean {
+      return false;
+    }
+
+    denyOutboundConnection(): boolean {
+      return true;
+    }
+  }
+  class Derived extends Base {
+    override denyDialPeer(): boolean {
+      return !super.denyDialPeer();
+    }
+  }
+  const peer = await peerId();
+  for (const own of [new Derived(), { denyDialPeer: () => true, denyOutboundConnection: () => true }]) {
+    const gater = guardedGater(new Guard(defaultPinPolicy()), Object.freeze(own));
+    assert.equal(await gater.denyDialPeer?.(peer), true);
+    assert.equal(await gater.denyOutboundConnection?.(peer, CONNECTION), true);
+    assert.equal(await gater.denyInboundEncryptedConnection?.(peer, CONNECTION), false);
+  }
+});
+
 test("a gater without the two methods denies nothing", async () => {
   const gater = guardedGater(new Guard(defaultPinPolicy()));
   const peer = await peerId();

@@ -217,7 +217,9 @@ Each step is one operation, named by its `op` field (`observe`, `reset`,
 - `reset` has `peer`, `time`, and `expect.events`.
 - `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
   `level`, `binding`, `last_refreshed`, and optionally `last_suite`
-  (a suite id string, absent meaning none).
+  (a suite id string, absent meaning none). `time` is the host's clock
+  at this step. The store does not use it: a `last_refreshed` after
+  `time` is accepted and kept.
 - `query` has `peer`, `time`, and `expect` with `required_pq_level`
   and `binding_expected`.
 - `check_pins` has `time` and `expect.pins`, the exact set of stored
@@ -312,9 +314,9 @@ checksum before parsing. Each record needs at least 19 bytes, so a
 count above `floor((size − 24) / 19)` cannot fit. Check that bound
 before the configured capacity. Reject incomplete records, invalid
 flags, invalid levels, a level of zero without a binding, duplicate
-or unordered keys and trailing bytes. File loads clamp future times
-to `now` and report the count. The checksum cannot detect malicious
-replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+or unordered keys and trailing bytes. File loads keep refresh times
+after `now` as stored and report their count. The checksum cannot detect
+malicious replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
 
 **Vectors.** `positive` cases contain exact complete
 snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
@@ -325,9 +327,10 @@ in `error`. The optional `capacity` selects a smaller store for a negative
 case. Check that the minimum record bytes fit after the header before
 reporting a capacity error. Structural negative cases carry a correct CRC so they exercise
 validation beyond the checksum; the two bit-flip cases deliberately retain
-the original CRC and must fail as `checksum_mismatch`. `clamp` is a valid
-snapshot containing future timestamps, with the exact post-clamp records
-and expected `clamped_records` count.
+the original CRC and must fail as `checksum_mismatch`. `future` is a valid
+snapshot with refresh times after its `now`. Its `records` are the stored
+ones, unchanged, and `future_records` is the expected count. Runners also
+save the loaded store again and compare the exact bytes.
 
 Snapshot `now` and `last_refreshed` values are decimal strings because the
 format covers the full unsigned 64-bit range. Record `last_suite` is either

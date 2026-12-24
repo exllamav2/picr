@@ -748,14 +748,16 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
     }
 
     /// Load a persisted record. Refuses a record `observe` could never
-    /// have produced (level above the maximum, neither level nor binding,
-    /// refreshed in the future relative to `now`) or one that would exceed
-    /// capacity. Beyond that, restoring trusts the storage it reads from:
-    /// anyone who can write it can lower pins.
-    pub fn restore(&mut self, peer: K, pin: Pin, now: Time) -> bool {
-        let impossible = pin.level > MAX_PQ_LEVEL
-            || (pin.level == 0 && !pin.binding)
-            || pin.last_refreshed > now;
+    /// have produced (level above the maximum, neither level nor binding)
+    /// or one that would exceed capacity. Beyond that, restoring trusts the
+    /// storage it reads from: anyone who can write it can lower pins.
+    ///
+    /// `last_refreshed` is kept as stored, also when it is ahead of the
+    /// host's clock. A host can start before its clock is right, and it must
+    /// not lose its pins then. Such a pin lasts until the clock has passed
+    /// that time by `max_age`. `reset` removes it earlier.
+    pub fn restore(&mut self, peer: K, pin: Pin) -> bool {
+        let impossible = pin.level > MAX_PQ_LEVEL || (pin.level == 0 && !pin.binding);
         if impossible {
             return false;
         }

@@ -19,7 +19,8 @@ const NATIVE_ENCRYPTION = "native";
  * up the muxer.
  *
  * js-libp2p takes one gater. Pass the gater of the application as `gater`. It
- * is asked after the guard, and all its other methods work as before.
+ * is asked after the guard, and all its other methods work as before. Methods
+ * that it gets later are not seen.
  */
 export function guardedGater(guard: Guard, gater: ConnectionGater = {}): ConnectionGater {
   if (!(guard instanceof Guard)) {
@@ -49,15 +50,23 @@ export function guardedGater(guard: Guard, gater: ConnectionGater = {}): Connect
     },
   };
 
-  // A proxy and not a copy, so that methods which this version of js-libp2p
-  // does not have yet reach the gater of the application too.
-  return new Proxy(gater, {
-    get(target, name) {
-      if (Object.hasOwn(judged, name)) {
-        return Reflect.get(judged, name);
+  // Own methods and not a proxy or a class, so that an object such as
+  // { ...guardedGater(guard), denyDialMultiaddr } keeps the judged ones.
+  return Object.assign(forwarded(gater), judged);
+}
+
+/** One function for each method of `gater`, called on `gater` itself. */
+function forwarded(gater: ConnectionGater): ConnectionGater {
+  const methods: Record<string, unknown> = {};
+  let object: object | null = gater;
+  while (object !== null && object !== Object.prototype) {
+    for (const name of Object.getOwnPropertyNames(object)) {
+      if (name !== "constructor" && typeof Reflect.get(gater, name) === "function") {
+        methods[name] ??= (...args: unknown[]): unknown =>
+          Reflect.apply(Reflect.get(gater, name), gater, args);
       }
-      const value: unknown = Reflect.get(target, name, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
+    }
+    object = Object.getPrototypeOf(object);
+  }
+  return methods;
 }

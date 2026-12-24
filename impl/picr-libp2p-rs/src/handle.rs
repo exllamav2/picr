@@ -411,10 +411,7 @@ impl PicrHandle {
     /// Restore one persisted pin. Restoration trusts the storage it
     /// reads from, as in spec section 7.5.
     pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
-        let sampled = self.now();
-        let mut shared = lock(&self.shared);
-        let now = shared.apply_time(sampled);
-        shared.store.restore(peer, pin, now)
+        lock(&self.shared).store.restore(peer, pin)
     }
 
     /// Resolve the suite evidence for a protocol id and its secured stream.

@@ -504,7 +504,7 @@ class PinStore(Generic[K]):
         s = Session(s.time, s.identity_authenticated, s.suite,
                     s.binding_verified, s.unobservable)
         now = s.time
-        out = Outcome(verdict=Verdict.Accept, events=[])
+        out: Outcome[K] = Outcome(verdict=Verdict.Accept, events=[])
         known = reg.pq_level(s.suite) if s.suite is not None else None
         level = known if known is not None else 0
         # verify() only succeeds on a suite the registry knows, so a
@@ -732,12 +732,17 @@ class PinStore(Generic[K]):
         """All records, for persistence."""
         return ((peer, replace(pin)) for peer, pin in self._pins.items())
 
-    def restore(self, peer: K, pin: Pin, now: Time) -> bool:
+    def restore(self, peer: K, pin: Pin) -> bool:
         """Load a persisted record. Refuses a record observe() could
         never have produced (level above the maximum, neither level nor
-        binding, refreshed in the future relative to `now`) or one that
-        would exceed capacity. Beyond that, restoring trusts the storage
-        it reads from: anyone who can write it can lower pins."""
+        binding) or one that would exceed capacity. Beyond that, restoring
+        trusts the storage it reads from: anyone who can write it can lower
+        pins.
+
+        `last_refreshed` is kept as stored, also when it is ahead of the
+        host's clock. A host can start before its clock is right, and it
+        must not lose its pins then. Such a pin lasts until the clock has
+        passed that time by `max_age`. reset() removes it earlier."""
         if not isinstance(pin, Pin):
             raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
         # Frozen dataclasses can still share a mutable __dict__.
@@ -747,11 +752,8 @@ class PinStore(Generic[K]):
         require_u64("pin.last_refreshed", pin.last_refreshed)
         if pin.last_suite is not None:
             require_u16("pin.last_suite", pin.last_suite)
-        require_u64("now", now)
-        impossible = (
-            pin.level > MAX_PQ_LEVEL
-            or (pin.level == 0 and not pin.binding)
-            or pin.last_refreshed > now
+        impossible = pin.level > MAX_PQ_LEVEL or (
+            pin.level == 0 and not pin.binding
         )
         if impossible:
             return False

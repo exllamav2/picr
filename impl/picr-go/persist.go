@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,6 +47,20 @@ const (
 	pinSnapshotMinRecord  = 8 + 1 + 1 + 8 + 1
 )
 
+// PinSnapshotStamp identifies the content of a snapshot by its length and its
+// checksum. The zero value belongs to no snapshot.
+type PinSnapshotStamp struct {
+	size     int64
+	checksum uint32
+}
+
+func stampPinSnapshot(data []byte) PinSnapshotStamp {
+	return PinSnapshotStamp{
+		size:     int64(len(data)),
+		checksum: binary.LittleEndian.Uint32(data[len(data)-pinSnapshotCRCLen:]),
+	}
+}
+
 func pinSnapshotCorrupt(path, reason string) error {
 	return &PinSnapshotCorruptError{Path: path, Reason: reason}
 }
@@ -58,6 +73,12 @@ func marshalPinSnapshot(path string, pins map[string]Pin) ([]byte, error) {
 		}
 		if uint64(len(peer)) > MaxPinSnapshotKeyBytes {
 			return nil, pinSnapshotCorrupt(path, "key_too_long")
+		}
+		if pin.Level > MaxPQLevel {
+			return nil, pinSnapshotCorrupt(path, "level_above_maximum")
+		}
+		if pin.Level == 0 && !pin.Binding {
+			return nil, pinSnapshotCorrupt(path, "no_evidence")
 		}
 		size += int64(pinSnapshotMinRecord + len(peer))
 		if pin.LastSuite != nil {
@@ -153,72 +174,71 @@ func snapshotTruncated(path string) error {
 	return pinSnapshotCorrupt(path, "truncated")
 }
 
-func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (map[string]Pin, int, error) {
+func decodePinSnapshotBody(path string, input []byte, capacity int) (map[string]Pin, error) {
 	reader := &pinSnapshotReader{input: input}
 	magic, ok := reader.take(len(pinSnapshotMagic))
 	if !ok {
-		return nil, 0, snapshotTruncated(path)
+		return nil, snapshotTruncated(path)
 	}
 	if string(magic) != pinSnapshotMagic {
-		return nil, 0, pinSnapshotCorrupt(path, "bad_magic")
+		return nil, pinSnapshotCorrupt(path, "bad_magic")
 	}
 	version, ok := reader.uint32()
 	if !ok {
-		return nil, 0, snapshotTruncated(path)
+		return nil, snapshotTruncated(path)
 	}
 	if version != PinSnapshotVersion {
-		return nil, 0, &PinSnapshotUnsupportedVersionError{Path: path, Version: version}
+		return nil, &PinSnapshotUnsupportedVersionError{Path: path, Version: version}
 	}
 	count, ok := reader.uint64()
 	if !ok {
-		return nil, 0, snapshotTruncated(path)
+		return nil, snapshotTruncated(path)
 	}
 	// Every record carries at least its key length, level, binding,
 	// timestamp, and suite tag. This bound keeps a corrupt count from
 	// sizing a large allocation before the input itself is checked.
 	if count > uint64(reader.remaining()/pinSnapshotMinRecord) {
-		return nil, 0, pinSnapshotCorrupt(path, "count_over_remaining")
+		return nil, pinSnapshotCorrupt(path, "count_over_remaining")
 	}
 	if count > uint64(capacity) {
-		return nil, 0, pinSnapshotCorrupt(path, "count_over_capacity")
+		return nil, pinSnapshotCorrupt(path, "count_over_capacity")
 	}
 
 	pins := make(map[string]Pin, int(count))
 	var previousKey []byte
 	hasPreviousKey := false
-	clampedRecords := 0
 	for index := uint64(0); index < count; index++ {
 		keyLength, ok := reader.uint64()
 		if !ok {
-			return nil, 0, snapshotTruncated(path)
+			return nil, snapshotTruncated(path)
 		}
 		if keyLength > MaxPinSnapshotKeyBytes {
-			return nil, 0, pinSnapshotCorrupt(path, "key_too_long")
+			return nil, pinSnapshotCorrupt(path, "key_too_long")
 		}
 		if keyLength > uint64(reader.remaining()) {
-			return nil, 0, pinSnapshotCorrupt(path, "truncated")
+			return nil, pinSnapshotCorrupt(path, "truncated")
 		}
 		keyBytes, ok := reader.take(int(keyLength))
 		if !ok {
-			return nil, 0, pinSnapshotCorrupt(path, "truncated")
+			return nil, pinSnapshotCorrupt(path, "truncated")
 		}
 		if hasPreviousKey && bytes.Compare(keyBytes, previousKey) <= 0 {
-			return nil, 0, pinSnapshotCorrupt(path, "unsorted")
+			return nil, pinSnapshotCorrupt(path, "unsorted")
 		}
 		previousKey = keyBytes
 		hasPreviousKey = true
 		if !utf8.Valid(keyBytes) {
-			return nil, 0, pinSnapshotCorrupt(path, "invalid_utf8")
+			return nil, pinSnapshotCorrupt(path, "invalid_utf8")
 		}
 		peer := string(keyBytes)
 
 		level, ok := reader.uint8()
 		if !ok {
-			return nil, 0, snapshotTruncated(path)
+			return nil, snapshotTruncated(path)
 		}
 		bindingByte, ok := reader.uint8()
 		if !ok {
-			return nil, 0, snapshotTruncated(path)
+			return nil, snapshotTruncated(path)
 		}
 		var binding bool
 		switch bindingByte {
@@ -227,15 +247,15 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 		case 1:
 			binding = true
 		default:
-			return nil, 0, pinSnapshotCorrupt(path, "binding_not_boolean")
+			return nil, pinSnapshotCorrupt(path, "binding_not_boolean")
 		}
 		lastRefreshed, ok := reader.uint64()
 		if !ok {
-			return nil, 0, snapshotTruncated(path)
+			return nil, snapshotTruncated(path)
 		}
 		suiteTag, ok := reader.uint8()
 		if !ok {
-			return nil, 0, snapshotTruncated(path)
+			return nil, snapshotTruncated(path)
 		}
 		var lastSuite *SuiteID
 		switch suiteTag {
@@ -243,22 +263,18 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 		case pinSnapshotTagSuite:
 			suite, ok := reader.uint16()
 			if !ok {
-				return nil, 0, snapshotTruncated(path)
+				return nil, snapshotTruncated(path)
 			}
 			lastSuite = cloneSuiteID(&suite)
 		default:
-			return nil, 0, pinSnapshotCorrupt(path, "invalid_suite_tag")
+			return nil, pinSnapshotCorrupt(path, "invalid_suite_tag")
 		}
 
 		if level > MaxPQLevel {
-			return nil, 0, pinSnapshotCorrupt(path, "level_above_maximum")
+			return nil, pinSnapshotCorrupt(path, "level_above_maximum")
 		}
 		if level == 0 && !binding {
-			return nil, 0, pinSnapshotCorrupt(path, "no_evidence")
-		}
-		if lastRefreshed > now {
-			lastRefreshed = now
-			clampedRecords++
+			return nil, pinSnapshotCorrupt(path, "no_evidence")
 		}
 		pins[peer] = Pin{
 			Level:         level,
@@ -268,21 +284,21 @@ func decodePinSnapshotBody(path string, input []byte, now Time, capacity int) (m
 		}
 	}
 	if reader.remaining() != 0 {
-		return nil, 0, pinSnapshotCorrupt(path, "trailing_bytes")
+		return nil, pinSnapshotCorrupt(path, "trailing_bytes")
 	}
-	return pins, clampedRecords, nil
+	return pins, nil
 }
 
-func decodePinSnapshot(path string, input []byte, now Time, capacity int) (map[string]Pin, int, error) {
+func decodePinSnapshot(path string, input []byte, capacity int) (map[string]Pin, error) {
 	if len(input) < pinSnapshotHeaderLen+pinSnapshotCRCLen {
-		return nil, 0, snapshotTruncated(path)
+		return nil, snapshotTruncated(path)
 	}
 	bodyLen := len(input) - pinSnapshotCRCLen
 	wantCRC := binary.LittleEndian.Uint32(input[bodyLen:])
 	if crc32.ChecksumIEEE(input[:bodyLen]) != wantCRC {
-		return nil, 0, pinSnapshotCorrupt(path, "checksum_mismatch")
+		return nil, pinSnapshotCorrupt(path, "checksum_mismatch")
 	}
-	return decodePinSnapshotBody(path, input[:bodyLen], now, capacity)
+	return decodePinSnapshotBody(path, input[:bodyLen], capacity)
 }
 
 func writeAndSyncSnapshot(file *os.File, data []byte) error {
@@ -296,7 +312,47 @@ func writeAndSyncSnapshot(file *os.File, data []byte) error {
 	return file.Sync()
 }
 
-func writePinSnapshotAtomic(path string, data []byte) error {
+// checkPinSnapshotStamp fails when path has another content than last. It reads
+// the length and the checksum, not the whole file. A missing file is no
+// conflict, and neither is any content when last is the zero stamp.
+func checkPinSnapshotStamp(path string, last PinSnapshotStamp) error {
+	if last == (PinSnapshotStamp{}) {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Do not open a FIFO, that can block.
+	if !info.Mode().IsRegular() || info.Size() != last.size {
+		return &PinSnapshotChangedError{Path: path}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	var checksum [pinSnapshotCRCLen]byte
+	_, err = file.ReadAt(checksum[:], last.size-pinSnapshotCRCLen)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if err == io.EOF || binary.LittleEndian.Uint32(checksum[:]) != last.checksum {
+		return &PinSnapshotChangedError{Path: path}
+	}
+	return nil
+}
+
+// writePinSnapshotAtomic replaces path with data unless check fails. It checks
+// before it writes anything, and again right before the rename, because
+// writing and syncing can take a while.
+func writePinSnapshotAtomic(path string, data []byte, check func() error) error {
+	if err := check(); err != nil {
+		return err
+	}
 	// Split leaves symlink/.. intact so the OS resolves the same parent
 	// for temporary creation, rename and directory sync.
 	dir, base := filepath.Split(path)
@@ -324,6 +380,9 @@ func writePinSnapshotAtomic(path string, data []byte) error {
 		return err
 	}
 	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
 		return err
 	}
 	if err := os.Rename(temp, path); err != nil {
@@ -395,61 +454,98 @@ func SavePinStore(path string, store *PinStore[string]) error {
 	if store.pins == nil {
 		return errors.New("cannot save an uninitialized pin store: use NewPinStore")
 	}
-	data, err := marshalPinSnapshot(path, store.pins)
+	_, err := SavePins(path, store.pins, PinSnapshotStamp{})
+	return err
+}
+
+// SavePins writes pins to path in the same way as SavePinStore, for hosts and
+// tools that have the records but no store. It refuses a record that Restore
+// would refuse.
+//
+// last protects the work of other programs. Pass the stamp of the content that
+// pins are based on, as LoadPins or the last SavePins returned it. If path has
+// another content by now, SavePins fails with a PinSnapshotChangedError and
+// writes nothing. A missing file is written again. The zero stamp replaces
+// whatever is there.
+//
+// SavePins returns the stamp of the new content. With an error it returns last,
+// so the result can always be assigned to the variable that last came from.
+func SavePins(path string, pins map[string]Pin, last PinSnapshotStamp) (PinSnapshotStamp, error) {
+	data, err := marshalPinSnapshot(path, pins)
 	if err != nil {
-		return err
+		return last, err
 	}
-	return writePinSnapshotAtomic(path, data)
+	check := func() error { return checkPinSnapshotStamp(path, last) }
+	if err := writePinSnapshotAtomic(path, data, check); err != nil {
+		return last, err
+	}
+	return stampPinSnapshot(data), nil
 }
 
 // PinStoreLoadReport is the result metadata for a pin snapshot load.
 type PinStoreLoadReport struct {
 	Store *PinStore[string]
-	// ClampedRecords counts records whose future LastRefreshed timestamps
-	// were clamped to the caller-supplied now value.
-	ClampedRecords int
+	// FutureRecords counts records with a LastRefreshed after the supplied
+	// now. They are kept as stored. A count above zero means that this clock
+	// or the clock of the host that wrote the file was wrong.
+	FutureRecords int
 }
 
 // LoadPinStore loads a learned-pin snapshot from path into a fresh store.
-// It is the convenience form of LoadPinStoreWithReport that discards load
-// metadata.
-func LoadPinStore(path string, policy PinPolicy, now Time) (*PinStore[string], error) {
-	report, err := LoadPinStoreWithReport(path, policy, now)
-	if err != nil {
-		return nil, err
-	}
-	return report.Store, nil
-}
-
-// LoadPinStoreWithReport loads a learned-pin snapshot from path into a
-// fresh store and returns validation metadata. The checksum is verified
-// before the complete file is parsed and validated, so corrupt, truncated,
-// malformed, wrong-version, over-capacity, unsorted, or impossible records
-// reject the load without producing a partially restored store. Records
-// with LastRefreshed after now are clamped to now and counted in the
-// report. A missing file is reported by the underlying filesystem error
-// and matches errors.Is(err, fs.ErrNotExist). Static pins are configuration
-// and are not restored.
-func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreLoadReport, error) {
-	if err := policy.Validate(); err != nil {
-		return nil, err
-	}
-	input, err := readPinSnapshotFile(path, os.Stat)
-	if err != nil {
-		return nil, err
-	}
-	pins, clampedRecords, err := decodePinSnapshot(path, input, now, policy.Capacity)
-	if err != nil {
-		return nil, err
-	}
+// The checksum is verified before the complete file is parsed and
+// validated, so corrupt, truncated, malformed, wrong-version,
+// over-capacity, unsorted, or impossible records reject the load without
+// producing a partially restored store. Every timestamp is kept as stored,
+// also when it is ahead of the host's clock. A missing file is reported by
+// the underlying filesystem error and matches errors.Is(err,
+// fs.ErrNotExist). Static pins are configuration and are not restored.
+func LoadPinStore(path string, policy PinPolicy) (*PinStore[string], error) {
 	store, err := NewPinStore[string](policy)
 	if err != nil {
 		return nil, err
 	}
+	pins, _, err := LoadPins(path, policy.Capacity)
+	if err != nil {
+		return nil, err
+	}
 	for peer, pin := range pins {
-		if !store.Restore(peer, pin, now) {
+		if !store.Restore(peer, pin) {
 			return nil, pinSnapshotCorrupt(path, "validated_rejected")
 		}
 	}
-	return &PinStoreLoadReport{Store: store, ClampedRecords: clampedRecords}, nil
+	return store, nil
+}
+
+// LoadPins reads the records of the snapshot at path with the same checks as
+// LoadPinStore. More than capacity records are an error. The stamp is for
+// SavePins.
+func LoadPins(path string, capacity int) (map[string]Pin, PinSnapshotStamp, error) {
+	if capacity <= 0 {
+		return nil, PinSnapshotStamp{}, &ZeroCapacityError{}
+	}
+	input, err := readPinSnapshotFile(path, os.Stat)
+	if err != nil {
+		return nil, PinSnapshotStamp{}, err
+	}
+	pins, err := decodePinSnapshot(path, input, capacity)
+	if err != nil {
+		return nil, PinSnapshotStamp{}, err
+	}
+	return pins, stampPinSnapshot(input), nil
+}
+
+// LoadPinStoreWithReport loads a snapshot like LoadPinStore and counts the
+// records dated after now, see PinStoreLoadReport.
+func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreLoadReport, error) {
+	store, err := LoadPinStore(path, policy)
+	if err != nil {
+		return nil, err
+	}
+	report := &PinStoreLoadReport{Store: store}
+	for _, pin := range store.pins {
+		if pin.LastRefreshed > now {
+			report.FutureRecords++
+		}
+	}
+	return report, nil
 }

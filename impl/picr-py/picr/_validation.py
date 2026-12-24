@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from typing import TypeGuard
 
 U8_MAX = 0xFF
 U16_MAX = 0xFFFF
@@ -10,7 +11,7 @@ U64_MAX = 0xFFFF_FFFF_FFFF_FFFF
 USIZE_MAX = (1 << (8 * struct.calcsize("P"))) - 1
 
 
-def is_int(value: object) -> bool:
+def is_int(value: object) -> TypeGuard[int]:
     """Whether value is an integer, with bool excluded as in Rust."""
     return isinstance(value, int) and not isinstance(value, bool)
 
