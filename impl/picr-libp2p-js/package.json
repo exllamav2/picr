@@ -25,8 +25,11 @@
     "picr-js": "file:../picr-js"
   },
   "devDependencies": {
+    "@libp2p/circuit-relay-v2": "4.2.22",
     "@libp2p/crypto": "5.2.1",
+    "@libp2p/identify": "4.1.23",
     "@libp2p/tcp": "11.0.36",
+    "@libp2p/websockets": "10.1.31",
     "@libp2p/yamux": "8.0.14",
     "@multiformats/multiaddr": "13.0.3",
     "@types/node": "26.6.12",

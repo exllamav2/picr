@@ -243,9 +243,9 @@ const node = await createLibp2p({
   between two peers with the check takes one more round trip for that, and a
   dialer takes another one for the check.
   [`tools/interop`](../../tools/interop/README.md#cost) has measurements.
-- It covers transports that use the connection encrypters. The tests run it
-  over TCP. WebTransport and WebRTC do not choose their security protocol this
-  way.
+- It covers transports that use the connection encrypters: TCP, WebSocket and
+  connections through a relay. WebTransport and WebRTC do not choose their
+  security protocol this way.
 
 ## TLS suite reporting on Node 26
 
@@ -497,6 +497,7 @@ here. Test coverage:
 | broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
 | an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
 | `test/gater.test.ts` | Two real js-libp2p nodes over loopback TCP. Floors, static pins and unknown-suite refusal on both sides, one judgement per connection, and the gater of the application | The transport. It skips the encrypters like a native one, and its connection is not encrypted |
+| `test/relay.test.ts` | Two nodes that reach each other only through a circuit relay, a stock js-libp2p node with Noise. The guard judges the session with the relay and the one with the peer separately, and refuses the peer when it comes back through the relay with Noise only. Also two nodes over WebSocket | Nothing |
 | a restarted dialer refuses the downgrade with the pins of its file | A real TLS session, a stop of both nodes, and new nodes with a guard from the pin file. The Noise session is refused. After a reset it is accepted, also after the next start | Nothing |
 | `test/persist.test.ts` | Real files: restart, `SIGKILL`, a second guard on the same file, a start in 1970, links, damaged and missing files. With `tools/small_disk.sh` also a full disk | Handshakes, the waiting times and most write errors |
 | protocol mapping, TLS name mapping, unknown-suite policy and expiry edges, bounded audit queue, typed refusal error | Guard and wrapper control flow | Fake secured connections and fake encrypters, no network. The hybrid Noise id in the typed refusal test is only a mapping input; no hybrid Noise cryptography runs |
@@ -534,6 +535,9 @@ Research note 015 read js-libp2p `main` at commit
 | `@libp2p/tcp` | 11.0.36 |
 | `@libp2p/yamux` | 8.0.14 |
 | `@libp2p/crypto` | 5.2.1 |
+| `@libp2p/circuit-relay-v2` | 4.2.22 |
+| `@libp2p/identify` | 4.1.23 |
+| `@libp2p/websockets` | 10.1.31 |
 | `@multiformats/multiaddr` | 13.0.3 |
 | `@types/node` | 26.6.12 |
 | `typescript` | 7.1.2 |
@@ -541,7 +545,8 @@ Research note 015 read js-libp2p `main` at commit
 
 In `package.json`, `@libp2p/interface`, `@libp2p/noise`, `@libp2p/peer-id`,
 `@libp2p/tls`, `@libp2p/utils` and `picr-js` are runtime dependencies.
-`libp2p`, `@libp2p/tcp`, `@libp2p/yamux`, `@libp2p/crypto` and
+`libp2p`, `@libp2p/tcp`, `@libp2p/yamux`, `@libp2p/crypto`,
+`@libp2p/circuit-relay-v2`, `@libp2p/identify`, `@libp2p/websockets` and
 `@multiformats/multiaddr` support the integration tests. The development
 dependencies `typescript` and `@types/node` are for the CI type check.
 
