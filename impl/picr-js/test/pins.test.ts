@@ -44,6 +44,12 @@ function records(count: number): Array<[string, Pin]> {
   return store.export();
 }
 
+/** How many files this process has open, or null where the system has no list. */
+function openFiles(): number | null {
+  const list = "/proc/self/fd";
+  return process.platform !== "win32" && fs.existsSync(list) ? fs.readdirSync(list).length : null;
+}
+
 type Replaceable = "writeFile" | "fsync" | "fsyncSync" | "renameSync";
 
 function replaceMethod(t: TestContext, method: Replaceable, replacement: Function): void {
@@ -217,12 +223,22 @@ for (const [method, code] of [["writeFile", "ENOSPC"], ["fsync", "EIO"]] as cons
     const stamp = await savePins(file, [["a", PIN]]);
     const failure = Object.assign(new Error(code), { code });
     replaceMethod(t, method, (...args: unknown[]) => (args.at(-1) as (error: Error) => void)(failure));
+    const before = openFiles();
     await assert.rejects(savePins(file, [["b", PIN]], stamp), (error) => error === failure);
     await assert.rejects(createPinFile(path.join(dir, "new")), (error) => error === failure);
+    assert.equal(openFiles(), before);
     assert.deepEqual(loadPins(file, CAPACITY).pins, [["a", PIN]]);
     assert.deepEqual(fs.readdirSync(dir), ["pins"]);
   });
 }
+
+test("a save that cannot start says why", async (t) => {
+  const file = path.join(tempDir(t), "gone", "pins");
+  const missing = { code: "ENOENT" };
+  await assert.rejects(savePins(file, []), missing);
+  await assert.rejects(createPinFile(file), missing);
+  assert.throws(() => savePinStore(file, new PinStore(defaultPinPolicy())), missing);
+});
 
 test("the file and then its directory reach the disk", async (t) => {
   // Without this, a power loss can leave an empty file or the old one.
@@ -312,14 +328,13 @@ test("a file that changes while a save waits is not replaced", async (t) => {
 });
 
 test("no file stays open", async (t) => {
-  const list = "/proc/self/fd";
-  if (process.platform === "win32" || !fs.existsSync(list)) {
+  const before = openFiles();
+  if (before === null) {
     t.skip("needs a list of open files");
     return;
   }
   const dir = tempDir(t);
   const file = path.join(dir, "pins");
-  const before = fs.readdirSync(list).length;
   for (let round = 0; round < 3; round++) {
     await createPinFile(path.join(dir, `new-${round}`));
     const stamp = await savePins(file, [["a", PIN]]);
@@ -328,7 +343,7 @@ test("no file stays open", async (t) => {
     savePinStore(file, new PinStore(defaultPinPolicy()));
     loadPins(file, CAPACITY);
   }
-  assert.equal(fs.readdirSync(list).length, before);
+  assert.equal(openFiles(), before);
 });
 
 test("a pin file is private under any umask", { skip: process.platform === "win32" }, async (t) => {
