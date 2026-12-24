@@ -22,14 +22,17 @@
 
 use crate::suite::{MAX_PQ_LEVEL, SuiteId};
 
+/// The PICR version that this crate writes and accepts.
 pub const PICR_VERSION: u16 = 2;
 
 /// Upper bound on suites in one offer. Real deployments offer a handful;
 /// the bound keeps decoding cheap and the length prefix unambiguous.
 pub const MAX_SUITES: usize = 64;
 
+/// What one peer offers for a handshake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
+    /// [`PICR_VERSION`] in every valid offer.
     pub picr_version: u16,
     /// This peer will not accept a suite below this PQ level (0 to 5).
     pub min_pq_level: u8,
@@ -41,16 +44,25 @@ pub struct Offer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OfferError {
+    /// The input ends before the offer does.
     Truncated,
+    /// Bytes follow the last suite.
     TrailingBytes,
+    /// The offer has this version instead of [`PICR_VERSION`].
     UnsupportedVersion(u16),
+    /// The offer lists no suite.
     NoSuites,
+    /// The offer lists this many suites, more than [`MAX_SUITES`].
     TooManySuites(usize),
+    /// The offer lists this suite twice.
     DuplicateSuite(SuiteId),
+    /// The minimum PQ level is this one, above [`MAX_PQ_LEVEL`].
     MinPqLevelOutOfRange(u8),
 }
 
 impl Offer {
+    /// An offer of the current version. [`Offer::validate`] and
+    /// [`Offer::encode`] check it, this function does not.
     pub fn new(min_pq_level: u8, suites: Vec<SuiteId>) -> Self {
         Offer {
             picr_version: PICR_VERSION,

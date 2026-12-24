@@ -32,6 +32,7 @@ pub struct SecurityPair<A, B> {
 }
 
 impl<A, B> SecurityPair<A, B> {
+    /// Offer `first` and `second`, in this order.
     pub fn new(first: A, second: B) -> Self {
         Self { first, second }
     }
@@ -130,7 +131,12 @@ pub enum CheckedSecurityError<E> {
     /// The negotiation check refused the connection.
     Negotiation(NegotiationError),
     /// The connection ended or failed during the negotiation check.
-    Connection { peer: PeerId, error: io::Error },
+    Connection {
+        /// The authenticated remote peer.
+        peer: PeerId,
+        /// Why the connection ended.
+        error: io::Error,
+    },
 }
 
 impl<E: fmt::Display> fmt::Display for CheckedSecurityError<E> {
@@ -370,8 +376,11 @@ where
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SecurityConfigError {
+    /// TLS cannot make its certificate.
     Tls(tls::certificate::GenError),
+    /// Noise cannot use the identity key.
     Noise(noise::Error),
+    /// The negotiation check cannot use the protocol list.
     Protocols(ProtocolListError),
 }
 

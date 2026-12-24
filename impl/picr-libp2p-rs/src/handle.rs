@@ -201,20 +201,35 @@ pub struct DialAdvice {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GuardStats {
+    /// Sessions that the pin store accepted.
     pub accepted: u64,
+    /// Sessions that the pin store refused.
     pub refused: u64,
+    /// Sessions below the global floor of the policy.
     pub below_global_floor: u64,
+    /// Sessions below the static pin of the peer.
     pub below_static_pin: u64,
+    /// Sessions below the learned level of the peer.
     pub suite_weakened: u64,
+    /// Sessions with a suite that the registry does not know, or with none.
     pub suite_unknown: u64,
+    /// Unbound sessions of peers that have bound their offers before.
     pub binding_lost: u64,
+    /// Sessions below the level of an expired pin.
     pub post_expiry_below_prior: u64,
+    /// Unbound sessions of peers that had bound their offers before the pin
+    /// expired.
     pub post_expiry_binding_lost: u64,
+    /// Sessions whose transport cannot report the suite.
     pub transport_unobserved: u64,
     /// Sessions that would have pinned a new peer when the store was full.
     pub store_full: u64,
+    /// Negotiation checks that passed.
     pub negotiation_verified: u64,
+    /// Connections that went on although the peer does not run the
+    /// negotiation check.
     pub negotiation_absent: u64,
+    /// Negotiation checks that refused the connection.
     pub negotiation_refused: u64,
 }
 

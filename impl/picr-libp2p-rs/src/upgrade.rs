@@ -19,8 +19,11 @@ pub enum PicrError<E> {
     /// The pin store refused the authenticated session. The secured
     /// stream is dropped with this error, before muxer negotiation.
     Refused {
+        /// The authenticated remote peer.
         peer: PeerId,
+        /// The security protocol of the session.
         protocol: String,
+        /// The findings and events of the session.
         outcome: Outcome<PeerId>,
     },
 }
@@ -90,14 +93,17 @@ pub struct PicrSecurity<U> {
 }
 
 impl<U> PicrSecurity<U> {
+    /// Wrap `inner`, so that `handle` judges every session that it secures.
     pub fn new(inner: U, handle: PicrHandle) -> Self {
         Self { inner, handle }
     }
 
+    /// The wrapped security upgrade.
     pub fn inner(&self) -> &U {
         &self.inner
     }
 
+    /// The handle that judges the sessions.
     pub fn handle(&self) -> &PicrHandle {
         &self.handle
     }

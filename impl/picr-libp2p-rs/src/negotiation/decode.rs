@@ -21,14 +21,23 @@ pub(crate) const NA: &[u8] = b"\x03na\n";
 pub enum NegotiationErrorKind {
     /// Both peers support `expected`, but another protocol secured the
     /// connection. Someone changed the plaintext negotiation.
-    Mismatch { expected: String },
+    Mismatch {
+        /// The protocol that follows from the two lists.
+        expected: String,
+    },
     /// The two lists share no protocol, although one of them secured the
     /// connection.
     NoCommonProtocol,
     /// The peer sent an invalid message.
-    Malformed { detail: String },
+    Malformed {
+        /// What is wrong with it.
+        detail: String,
+    },
     /// The peer sent something that is not part of the exchange.
-    Unexpected { detail: &'static str },
+    Unexpected {
+        /// What the peer sent.
+        detail: &'static str,
+    },
     /// The peer does not run the check, and this host requires it.
     Absent,
 }
