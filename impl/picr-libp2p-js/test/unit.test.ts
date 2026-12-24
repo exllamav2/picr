@@ -771,6 +771,19 @@ test("guard stats count post-expiry binding lost", () => {
   );
 });
 
+test("guard stats count sessions that a full store could not pin", () => {
+  const guard = new Guard({ ...defaultPinPolicy(), capacity: 1 }, {
+    clock: () => 1_000n,
+    suiteMapper: () => GROUP.X25519_MLKEM768,
+  });
+  for (const name of ["first", "second"]) {
+    const outcome = guard.observeSecuredConnection("/noise", fakeSecured(fakePeer(name)));
+    assert.equal(outcome.verdict, Verdict.Accept);
+  }
+  assert.equal(guard.pin(pid("second")), null);
+  assert.deepStrictEqual(guard.stats(), guardStats({ accepted: 2, storeFull: 1 }));
+});
+
 test("guard stats count repeated refusals across expiry despite audit loss", () => {
   let now = 1_000n;
   const policy = { ...defaultPinPolicy(), globalMinPqLevel: 1, maxAge: 10n };

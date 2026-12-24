@@ -690,6 +690,18 @@ class GuardTest(unittest.TestCase):
             ),
         )
 
+    def test_stats_count_a_full_store(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(capacity=1))
+        guard.after_handshake(pid("first"), HYBRID, True, False, now=T0)
+
+        out = guard.after_handshake(
+            pid("second"), HYBRID, True, False, now=T0
+        )
+
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertIsNone(guard.pin(pid("second"), now=T0))
+        self.assertEqual(guard.stats(), GuardStats(accepted=2, store_full=1))
+
     def test_stats_count_unobservable_transport_session(self) -> None:
         guard = self.make_guard()
 

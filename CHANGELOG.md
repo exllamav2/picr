@@ -101,6 +101,8 @@
   peer ID. They convert a CID and reject other text. Before, a static pin
   written as a CID never applied. The shared vector is
   `tests/vectors/peer_ids.json`.
+- The Python and JavaScript guards count the sessions whose new peer got no
+  pin because the store was full (`store_full`, `storeFull`).
 
 ### Experimental BP-T Noise
 

@@ -302,7 +302,8 @@ guarantee.
 
 `guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
 `refused` session counts, one counter per finding kind,
-`transportUnobserved`, and the results of the negotiation check
+`transportUnobserved`, `storeFull` (sessions whose new peer got no pin
+because the store was full) and the results of the negotiation check
 (`negotiationVerified`, `negotiationAbsent` and `negotiationRefused`).
 Mutating the copy does not mutate the guard. Finding
 counters count finding events, so one session can increase several fields.

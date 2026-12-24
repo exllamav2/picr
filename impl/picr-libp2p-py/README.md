@@ -438,8 +438,9 @@ queued: each `after_handshake` outcome and each `reset` return value
 carries them, and the installed adapter only logs them at INFO, so a
 host that needs a durable audit trail must record them itself.
 `guard.stats()` returns a frozen `GuardStats` snapshot with `accepted` and
-`refused` session counts, one counter per finding kind, and
-`transport_unobserved`, and the results of the negotiation check
+`refused` session counts, one counter per finding kind,
+`transport_unobserved`, `store_full` (sessions whose new peer got no pin
+because the store was full) and the results of the negotiation check
 (`negotiation_verified`, `negotiation_absent` and `negotiation_refused`).
 Finding counters count finding events, so one
 session can increase several fields. Stats never change verdicts and are

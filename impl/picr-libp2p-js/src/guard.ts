@@ -33,7 +33,8 @@ export interface DialAdvice {
  * finding events, so one session can increase several fields.
  * `transportUnobserved` counts sessions whose transport could not report a
  * suite, whether they were accepted or refused; such a session never touches
- * the learned record. Stats are not audit events and are never dropped;
+ * the learned record. `storeFull` counts sessions whose new peer got no pin
+ * because the store was full. Stats are not audit events and are never dropped;
  * counting never changes a verdict.
  *
  * The `negotiation` fields count the results of the negotiation check of
@@ -52,6 +53,7 @@ export interface GuardStats {
   postExpiryBelowPrior: number;
   postExpiryBindingLost: number;
   transportUnobserved: number;
+  storeFull: number;
   negotiationVerified: number;
   negotiationAbsent: number;
   negotiationRefused: number;
@@ -69,6 +71,7 @@ function zeroGuardStats(): GuardStats {
     postExpiryBelowPrior: 0,
     postExpiryBindingLost: 0,
     transportUnobserved: 0,
+    storeFull: 0,
     negotiationVerified: 0,
     negotiationAbsent: 0,
     negotiationRefused: 0,
@@ -303,6 +306,8 @@ export class Guard {
         }
       } else if (event.kind.kind === "TransportUnobserved") {
         this.#stats.transportUnobserved += 1;
+      } else if (event.kind.kind === "StoreFull") {
+        this.#stats.storeFull += 1;
       }
     }
   }

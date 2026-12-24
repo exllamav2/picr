@@ -115,8 +115,9 @@ class GuardStats:
     events, so one session can increase several fields. transport_unobserved
     counts authenticated sessions whose transport could not report a suite,
     whether they were accepted or refused; such a session never touches the
-    learned record. Stats are not audit events and are never dropped;
-    counting never changes a verdict.
+    learned record. store_full counts sessions whose new peer got no pin
+    because the store was full. Stats are not audit events and are never
+    dropped; counting never changes a verdict.
 
     The negotiation fields count the results of the experimental
     negotiation check of spec/bp-c-libp2p.md. A refused connection never
@@ -133,6 +134,7 @@ class GuardStats:
     post_expiry_below_prior: int = 0
     post_expiry_binding_lost: int = 0
     transport_unobserved: int = 0
+    store_full: int = 0
     negotiation_verified: int = 0
     negotiation_absent: int = 0
     negotiation_refused: int = 0
@@ -501,6 +503,8 @@ class DowngradeGuard:
                 increments["transport_unobserved"] = (
                     increments.get("transport_unobserved", 0) + 1
                 )
+            elif isinstance(event.kind, picr.StoreFull):
+                increments["store_full"] = increments.get("store_full", 0) + 1
         return increments
 
     def _apply_stats_increments(
