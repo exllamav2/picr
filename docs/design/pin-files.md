@@ -121,6 +121,22 @@ saves, Go 1.27.4, 24 December 2026):
 | 10,000 | 730 kB | 1.2 ms | 27 ms |
 | 100,000 | 7.3 MB | 18 ms | 250 ms |
 
+Every guard has a benchmark. It times a save and an open with 1,000 and 100,000 pins,
+and measures how much memory a pin takes. Run it in the folder of the guard. The file
+is in the temporary folder of the system, so `TMPDIR` chooses the disk.
+
+| Guard | Benchmark |
+| --- | --- |
+| Go | `go test -run '^$' -bench PinFile` |
+| Rust | `cargo run --release --example bench` |
+| JavaScript | `node --expose-gc test-support/bench.ts` |
+| Python | `python3 tests/bench.py` |
+
+With many pins an open takes longer than a save, because it checks that every key is
+a peer ID in base58. It runs once, before the node listens. A pin takes 110 to 130
+bytes of memory in Go, Rust and JavaScript, and about 290 in Python. So a full store of
+100,000 pins takes 11 to 29 MB.
+
 ### When a save fails
 
 - The node keeps running, and the pins in memory still protect it.

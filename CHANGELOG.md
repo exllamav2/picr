@@ -474,6 +474,8 @@ Gone without a new name:
 - `docs/ADOPTION.md` and the guards say how to take a static pin back: set it to
   level 0. The pin file does not have static pins, so a program sets them at every
   start.
+- Every guard has a benchmark for its pin file: how long a save and an open take, and
+  how much memory a pin needs. `docs/design/pin-files.md` has the commands.
 - `docs/testing.md` starts with what is tested and what the tests cannot show.
   The audit of 14 December 2026 is now research note 021.
 - `tools/check_docs.sh` also checks links whose text goes over several lines.

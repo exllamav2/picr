@@ -17,6 +17,7 @@ For maintainers of `picr-libp2p-py`. The [README](README.md) is for users. The g
 | `picr_libp2p/pinfile.py` | The pin file behind `Guard.open()` |
 | `picr_libp2p/refusal.py` | The log lines of a refusal and of an accepted weaker session |
 | `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md) |
+| `tests/bench.py` | Benchmark of the [pin file](../../docs/design/pin-files.md#locks) |
 
 A transport adapter of your own calls `after_handshake()` once for each finished handshake, or
 `after_unobservable_handshake()` when the transport cannot report its suite, and closes the

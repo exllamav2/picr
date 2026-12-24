@@ -3,13 +3,18 @@ package picrlibp2p
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
+	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
@@ -100,4 +105,55 @@ func newBenchHost(b *testing.B, options func(*testing.B, *Guard) []libp2p.Option
 	}
 	b.Cleanup(func() { _ = h.Close() })
 	return h
+}
+
+// BenchmarkPinFile times a guard with a pin file, and measures the memory of its
+// pins. The file is in TMPDIR, and a save waits for that disk. Run with:
+//
+//	go test -run '^$' -bench PinFile
+func BenchmarkPinFile(b *testing.B) {
+	suite := picr.GroupX25519MLKEM768
+	pin := picr.Pin{Level: 3, LastRefreshed: picr.Time(time.Now().Unix()), LastSuite: &suite}
+	// The peer ID of an Ed25519 key.
+	id := func(i int) peer.ID { return peer.ID(fmt.Sprintf("\x00\x24\x08\x01\x12\x20%032d", i)) }
+	for _, pins := range []int{1_000, 100_000} {
+		path := filepath.Join(b.TempDir(), "guard.pins")
+		if err := CreatePinFile(path); err != nil {
+			b.Fatal(err)
+		}
+		open := func(b *testing.B) *Guard {
+			guard, err := OpenGuard(path, picr.DefaultPinPolicy())
+			if err != nil {
+				b.Fatal(err)
+			}
+			return guard
+		}
+		guard := open(b)
+		for i := range pins {
+			if !guard.RestorePin(id(i), pin) {
+				b.Fatal("the pin was refused")
+			}
+		}
+		b.Run(fmt.Sprintf("save/%d", pins), func(b *testing.B) {
+			for b.Loop() {
+				guard.RestorePin(id(0), pin) // Something to save.
+				if err := guard.Flush(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("open/%d", pins), func(b *testing.B) {
+			for b.Loop() {
+				open(b)
+			}
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			again := open(b)
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			b.ReportMetric(float64(after.HeapAlloc-before.HeapAlloc)/float64(pins), "B/pin")
+			runtime.KeepAlive(again)
+		})
+	}
 }
