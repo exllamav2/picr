@@ -16,7 +16,8 @@ import (
 // in all four languages.
 
 // slowSaveShare keeps saving at about 1 % of the time: the next save waits this
-// many times as long as the last one took.
+// many times as long as the last one took, but at most delays.slow. A crash in
+// that time loses the change.
 const slowSaveShare = 100
 
 // pinFileDelays says how long a change waits for its save.
@@ -36,7 +37,7 @@ var defaultPinFileDelays = pinFileDelays{
 	save:    time.Second,
 	refresh: time.Hour,
 	retry:   10 * time.Second,
-	slow:    time.Minute,
+	slow:    10 * time.Second,
 }
 
 // pinFile keeps the learned pins of one guard in a file.
@@ -81,9 +82,8 @@ func CreatePinFile(path string) error {
 
 // OpenGuard is NewGuard with the learned pins of the file at path. The guard
 // saves every later change to that file by itself: a new or stronger pin and a
-// reset after about a second (up to a minute after a slow save), a pin that only
-// got newer within an hour. Call
-// Close when the node stops.
+// reset after about a second (up to ten seconds after a slow save), a pin that
+// only got newer within an hour. Call Close when the node stops.
 //
 // Open the guard before the host listens or dials. Do not go on with an empty
 // guard when OpenGuard fails: every peer would then be a first contact. The

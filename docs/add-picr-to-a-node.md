@@ -356,7 +356,7 @@ file. That takes three calls:
 - Open fails when the file is missing or damaged. Then stop the start. A node
   that goes on with an empty guard, or that creates the file at every start,
   gives up its protection when somebody deletes the file.
-- The guard saves a new pin after a second, or up to a minute later when
+- The guard saves a new pin after a second, or up to ten seconds later when
   saving is slow, and writes in the background. Close saves what is left.
 
 The file is the same in all four languages. `python -m picr.pin_file` lists,

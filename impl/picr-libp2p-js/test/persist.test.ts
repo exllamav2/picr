@@ -462,7 +462,7 @@ test("removing an expired pin is a change, reporting it is none", async (t) => {
   assert.deepEqual(pinsIn(file), []);
 });
 
-test("a slow save makes the next one wait, for one minute at most", async (t) => {
+test("a slow save makes the next one wait, for ten seconds at most", async (t) => {
   const file = await newPinFile(t);
   const tick = stopTime(t);
   const { fsync } = fs;
@@ -480,17 +480,17 @@ test("a slow save makes the next one wait, for one minute at most", async (t) =>
   tick(2_999);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true, "100 times 30 ms are not over");
-  pause = 310;
+  pause = 60;
   tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save after a slow save");
 
   pause = 0;
   observe(guard, "c", HYBRID);
-  tick(59_999);
+  tick(9_999);
   await settle();
-  assert.equal(guard.pinFileStatus().unsaved, true, "before the limit of one minute");
+  assert.equal(guard.pinFileStatus().unsaved, true, "before the limit of ten seconds");
   tick(1);
-  await until(() => !guard.pinFileStatus().unsaved, "the save after one minute");
+  await until(() => !guard.pinFileStatus().unsaved, "the save after ten seconds");
   await guard.close();
 });
 
@@ -593,12 +593,12 @@ test("a change during a save waits after it as long as that save says", async (t
   observe(guard, "b", HYBRID);
   now += 5n;
   observe(guard, "a", HYBRID);
-  tick(400);
+  tick(40);
   goOn();
   await until(() => guard.pinFileStatus().lastSaved !== null, "the end of the save");
-  tick(39_999);
+  tick(3_999);
   await settle();
-  assert.equal(guard.pinFileStatus().unsaved, true, "100 times 400 ms are not over");
+  assert.equal(guard.pinFileStatus().unsaved, true, "100 times 40 ms are not over");
   assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("a")]);
   tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save of the change");

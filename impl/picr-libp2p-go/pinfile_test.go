@@ -725,9 +725,9 @@ func TestPinFilePauses(t *testing.T) {
 	}{
 		{"fast save", 5 * time.Millisecond, nil, time.Second},
 		{"slow save", 50 * time.Millisecond, nil, 5 * time.Second},
-		{"very slow save", 5 * time.Second, nil, time.Minute},
+		{"very slow save", 5 * time.Second, nil, 10 * time.Second},
 		{"failed save", 5 * time.Millisecond, errors.New("no"), 10 * time.Second},
-		{"slow failed save", 300 * time.Millisecond, errors.New("no"), 30 * time.Second},
+		{"slow failed save", 5 * time.Second, errors.New("no"), 10 * time.Second},
 	} {
 		guard := openTestGuard(t, newPinFile(t))
 		guard.file.took, guard.file.lastError = test.took, test.failed
