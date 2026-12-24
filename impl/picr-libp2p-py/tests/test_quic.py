@@ -506,6 +506,34 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().refused, 1)
         self.assertEqual(guard.stats().transport_unobserved, 1)
 
+    def test_a_stricter_duplicate_of_a_refusal_writes_no_line(self) -> None:
+        # The connection is refused already, so judging it again with
+        # require_group_capture is no new refusal. The line of the next peer
+        # must not count a line as left out.
+        guard = Guard(clock=lambda: T0)
+        guard.set_static_pin(pid("peer-quic"), 3)
+        guard.set_static_pin(pid("peer-other"), 3)
+        conn = FakeQuicConnection(group=None)
+        other = FakeQuicConnection(peer=pid("peer-other"), group=None)
+        with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
+            for strict in (False, True):
+                with self.assertRaises(RefusedError):
+                    run(
+                        enforce_connection(
+                            conn,
+                            guard,
+                            RefusedError,
+                            require_group_capture=strict,
+                        )
+                    )
+            with self.assertRaises(RefusedError):
+                run(enforce_connection(other, guard, RefusedError))
+        lines = [record.getMessage() for record in logs.records]
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn(f"peer={pid('peer-other')} ", lines[1])
+        self.assertTrue(lines[1].endswith(" left_out=0"), lines[1])
+        self.assertEqual(guard.stats().refused, 2)
+
     def test_memo_does_not_outlive_its_connection(self) -> None:
         memos = quic_module._IdentityWeakKeyDict()
         conn = FakeQuicConnection()
