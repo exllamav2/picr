@@ -11,6 +11,7 @@ import { Action, Verdict, defaultPinPolicy } from "picr-js";
 import type { PinPolicy } from "picr-js";
 
 import { Guard, NegotiationError, PicrRefusedError, wrapConnectionEncrypter } from "../src/index.ts";
+import { refuseNegotiation } from "../src/guard.ts";
 import type { GuardLogger } from "../src/index.ts";
 import { pid } from "../test-support/peer-ids.ts";
 
@@ -173,7 +174,7 @@ test("a refused negotiation check has its own message", () => {
   ] as const) {
     const peer = { toString: () => pid(kind) } as PeerId;
     const error = new NegotiationError(kind, { peer, ran: NOISE }, TLS);
-    guard.refusedNegotiation(error);
+    refuseNegotiation(guard, error);
     assert.deepEqual(lines.at(-1), {
       message: "picr: refused negotiation check",
       peer: pid(kind),
@@ -252,7 +253,7 @@ test("the default logger writes one line to the console", (t) => {
 test("no value can start a new line on the console", (t) => {
   const warn = t.mock.method(console, "warn", () => {});
   const guard = new Guard(defaultPinPolicy());
-  guard.refusedNegotiation({
+  refuseNegotiation(guard, {
     kind: "Unexpected",
     peer: "no\npicr: x",
     ran: "/noise\u2028y",

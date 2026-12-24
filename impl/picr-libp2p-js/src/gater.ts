@@ -2,7 +2,7 @@ import { Verdict } from "picr-js";
 import type { ConnectionGater, MultiaddrConnection, PeerId } from "@libp2p/interface";
 
 import { PicrRefusedError } from "./encrypter.ts";
-import { Guard } from "./guard.ts";
+import { Guard, takeObserved } from "./guard.ts";
 
 /** What `connection.encryption` says for a transport that secures itself. */
 const NATIVE_ENCRYPTION = "native";
@@ -40,7 +40,7 @@ export function guardedGater(guard: Guard, gater: ConnectionGater = {}): Connect
   }
 
   const judge = (peer: PeerId, connection: MultiaddrConnection): void => {
-    if (guard.takeObserved(peer)) {
+    if (takeObserved(guard, peer)) {
       return;
     }
     const outcome = guard.observeUnobservableConnection(peer, transportName(connection));

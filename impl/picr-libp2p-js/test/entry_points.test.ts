@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import test from "node:test";
 
+import * as main from "../src/index.ts";
 import * as persist from "../src/persist.ts";
 
 import "../test-support/time-limit.ts";
@@ -35,6 +36,24 @@ const needsNode = (name: string) => isBuiltin(name) || name === "picr-js/persist
 test("only the persist entry needs Node", () => {
   assert.deepEqual([...packages("index.ts")].filter(needsNode), []);
   assert.deepEqual([...packages("persist.ts")].filter(needsNode).sort(), ["node:fs", "picr-js/persist"]);
+});
+
+// Every name in these lists is a promise to the hosts that use it. What only the
+// files of this package need must not be here.
+test("the main entry exports these names and no others", () => {
+  assert.deepEqual(Object.keys(main).sort(), [
+    "DEFAULT_AUDIT_CAPACITY", "Guard", "HYBRID_NOISE_PROTOCOLS", "NOISE_PROTOCOL", "NegotiationError",
+    "PicrConnectionEncrypter", "PicrRefusedError", "TLS_GROUP_NAME_TO_SUITE", "TLS_PROTOCOL",
+    "UNOBSERVABLE", "canonicalPeerId", "checkedEncrypters", "defaultSuiteMapper", "guardedGater",
+    "guardedNoise", "guardedTls", "peerKey", "tlsGroupNameToSuite", "tlsGroupSuite",
+    "wrapConnectionEncrypter", "wrapConnectionEncrypterFactory",
+  ]);
+  // TypeScript lets only a subclass call `pinsChanged`.
+  assert.deepEqual(Object.getOwnPropertyNames(main.Guard.prototype).sort(), [
+    "beforeDial", "bindingExpected", "close", "constructor", "drainEvents", "droppedEvents",
+    "exportPins", "flush", "observeSecuredConnection", "observeUnobservableConnection", "pin",
+    "pinFileStatus", "pinsChanged", "requiredPqLevel", "reset", "restorePin", "setStaticPin", "stats",
+  ]);
 });
 
 test("the pin file is exported from picr-libp2p-js/persist only", async () => {

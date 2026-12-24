@@ -53,6 +53,13 @@ finding or event does.
 | `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
 | `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
 
+Gone without a new name:
+
+- `PinStore.purge` of `picr-js`. No other core had it. `observe` removes expired
+  pins by itself when it needs the space.
+- The input checks that `picr-js` exported, such as `requireU8`,
+  `saturatingSubU64` and `U64_MAX`. They are for its own files.
+
 ### Core implementations
 
 - A binding claim for a missing or unknown suite, and a suite or binding on

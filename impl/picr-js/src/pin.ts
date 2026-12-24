@@ -458,11 +458,6 @@ export class PinStore {
     return events;
   }
 
-  purge(now: Time): AuditEvent[] {
-    requireU64("now", now);
-    return this.#purge(now);
-  }
-
   reset(peer: string, now: Time): AuditEvent | null {
     requirePeer(peer);
     requireU64("now", now);
