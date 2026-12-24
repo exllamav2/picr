@@ -95,7 +95,7 @@ func Security(guard *Guard, options ...SecurityOption) libp2p.Option {
 			return err
 		}
 		for _, entry := range config.protocols {
-			constructor := func(id protocol.ID, key crypto.PrivKey, _ []tptu.StreamMuxer) (sec.SecureTransport, error) {
+			var constructor SecurityConstructor = func(id protocol.ID, key crypto.PrivKey, _ []tptu.StreamMuxer) (sec.SecureTransport, error) {
 				// The host builds its transports after it has applied every
 				// option, so this sees options that follow Security too.
 				if err := check.matchesHost(cfg); err != nil {

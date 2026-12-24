@@ -99,3 +99,9 @@ python3 "$ROOT/tools/interop/interop_runner.py" \
     --go-bin "$GO_BIN" \
     --rust-bin "$RUST_BIN" \
     --js-helper "$ROOT/impl/picr-libp2p-js/test-support/interop.ts"
+
+echo "running negotiation check scenarios"
+python3 "$ROOT/tools/interop/negotiation_runner.py" \
+    --go-bin "$GO_BIN" \
+    --rust-bin "$RUST_BIN" \
+    ${PICR_INTEROP_PYTHON:+--python-bin "$PICR_INTEROP_PYTHON"}

@@ -13,7 +13,9 @@ import { TLSSocket } from "node:tls";
 import { parseArgs } from "node:util";
 
 import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from "@libp2p/crypto/keys";
+import { noise } from "@libp2p/noise";
 import { tcp } from "@libp2p/tcp";
+import { tls } from "@libp2p/tls";
 import { yamux } from "@libp2p/yamux";
 import type { Connection, Libp2p, PrivateKey } from "@libp2p/interface";
 import { multiaddr } from "@multiformats/multiaddr";
@@ -22,7 +24,15 @@ import { createLibp2p } from "libp2p";
 import { Action, defaultPinPolicy } from "picr-js";
 import type { AuditEvent, Pin, SuiteId } from "picr-js";
 
-import { Guard, UNOBSERVABLE, defaultSuiteMapper, guardedNoise, guardedTls } from "../src/index.ts";
+import {
+  Guard,
+  NegotiationError,
+  UNOBSERVABLE,
+  checkedEncrypters,
+  defaultSuiteMapper,
+  guardedNoise,
+  guardedTls,
+} from "../src/index.ts";
 import type { SuiteMapper } from "../src/index.ts";
 
 const PINS_HEADER = "picr-pins-v1";
@@ -36,6 +46,7 @@ interface Config {
   registeredFile?: string;
   onWeakened: "refuse" | "log";
   staticPinLevel?: number;
+  negotiationCheck: boolean;
   timeoutMs: number;
 }
 
@@ -51,11 +62,16 @@ interface RecordedObservation {
   peer: string;
   protocol: string;
   suite: SuiteId | null | typeof UNOBSERVABLE;
+  /** Why the negotiation check refused the session. The pin store never saw it. */
+  refusal?: string;
 }
+
+type CheckedEncrypterFactory = ReturnType<typeof checkedEncrypters>[number];
 
 interface ObservationRecorder {
   entries: RecordedObservation[];
   suiteMapper: SuiteMapper;
+  recordRefusals: (factory: CheckedEncrypterFactory) => CheckedEncrypterFactory;
 }
 
 function fail(message: string): never {
@@ -93,6 +109,7 @@ function parseConfig(): Config {
       "registered-file": { type: "string" },
       "on-weakened": { type: "string", default: "refuse" },
       "static-pin-level": { type: "string" },
+      "negotiation-check": { type: "boolean", default: false },
       timeout: { type: "string", default: "12" },
     },
   });
@@ -127,6 +144,7 @@ function parseConfig(): Config {
     staticPinLevel: values["static-pin-level"] === undefined
       ? undefined
       : parseLevel(values["static-pin-level"]),
+    negotiationCheck: values["negotiation-check"],
     timeoutMs: parseTimeout(values.timeout ?? "12"),
   };
 }
@@ -368,8 +386,9 @@ async function waitFor(predicate: () => boolean, message: string, timeoutMs: num
   }
 }
 
-async function waitForFile(path: string, timeoutMs: number): Promise<void> {
-  await waitFor(() => existsSync(path), "timed out waiting for listener registration marker", timeoutMs);
+/** Wait until the registration marker exists, or until it is gone. */
+async function waitForMarker(path: string, exists: boolean, timeoutMs: number): Promise<void> {
+  await waitFor(() => existsSync(path) === exists, "timed out waiting for the registration marker", timeoutMs);
 }
 
 function remotePeerFromAddress(address: Multiaddr): string {
@@ -408,7 +427,34 @@ function makeObservationRecorder(): ObservationRecorder {
       });
       return suite;
     },
+    // js-libp2p does not report the error of an inbound connection.
+    recordRefusals: (factory) => (components) => {
+      const encrypter = factory(components);
+      for (const method of ["secureInbound", "secureOutbound"] as const) {
+        const secure = encrypter[method].bind(encrypter);
+        encrypter[method] = async (connection, options) => {
+          try {
+            return await secure(connection, options);
+          } catch (error) {
+            if (error instanceof NegotiationError) {
+              entries.push({
+                peer: error.peer.toString(),
+                protocol: error.ran,
+                suite: UNOBSERVABLE,
+                refusal: error.message,
+              });
+            }
+            throw error;
+          }
+        };
+      }
+      return encrypter;
+    },
   };
+}
+
+function isRefused(guard: Guard, observations: readonly RecordedObservation[]): boolean {
+  return guard.stats().refused > 0 || observations.some(({ refusal }) => refusal !== undefined);
 }
 
 function latestObservation(
@@ -454,6 +500,7 @@ function printOutcome(
     printLine(auditLine(event));
   }
   const suite = recordedSuite(observations, outcome.remotePeer);
+  const stats = guard.stats();
   const pin = outcome.remotePeer === "" ? null : guard.pin(outcome.remotePeer);
   printLine({
     type: "summary",
@@ -473,6 +520,11 @@ function printOutcome(
       binding: pin.binding,
       last_refreshed: Number(pin.lastRefreshed),
     },
+    negotiation: {
+      verified: stats.negotiationVerified,
+      absent: stats.negotiationAbsent,
+      refused: stats.negotiationRefused,
+    },
     ...(outcome.error === undefined ? {} : { error: outcome.error }),
   });
 }
@@ -483,12 +535,28 @@ function makeGuard(config: Config, suiteMapper: SuiteMapper): Guard {
   return new Guard(policy, { suiteMapper });
 }
 
-async function makeNode(key: PrivateKey, guard: Guard, config: Config): Promise<Libp2p> {
-  const encrypters = config.mode === "tls"
-    ? [guardedTls(guard)]
-    : config.mode === "noise"
-      ? [guardedNoise(guard)]
-      : [guardedTls(guard), guardedNoise(guard)];
+function makeEncrypters(guard: Guard, config: Config, recorder: ObservationRecorder) {
+  if (config.negotiationCheck) {
+    const encrypters = {
+      tls: [tls()],
+      noise: [noise()],
+      both: [tls(), noise()],
+    }[config.mode];
+    return checkedEncrypters(guard, { encrypters }).map(recorder.recordRefusals);
+  }
+  return {
+    tls: [guardedTls(guard)],
+    noise: [guardedNoise(guard)],
+    both: [guardedTls(guard), guardedNoise(guard)],
+  }[config.mode];
+}
+
+async function makeNode(
+  key: PrivateKey,
+  guard: Guard,
+  config: Config,
+  recorder: ObservationRecorder,
+): Promise<Libp2p> {
   return createLibp2p({
     privateKey: key,
     addresses: {
@@ -496,7 +564,7 @@ async function makeNode(key: PrivateKey, guard: Guard, config: Config): Promise<
     },
     transports: [tcp()],
     streamMuxers: [yamux()],
-    connectionEncrypters: encrypters,
+    connectionEncrypters: makeEncrypters(guard, config, recorder),
     connectionMonitor: {
       enabled: false,
     },
@@ -518,7 +586,7 @@ async function runListener(
   observations: readonly RecordedObservation[],
 ): Promise<number> {
   await waitFor(
-    () => findRemoteConnection(node) !== undefined || guard.stats().refused > 0,
+    () => findRemoteConnection(node) !== undefined || isRefused(guard, observations),
     "listener timed out waiting for a connection",
     config.timeoutMs,
   );
@@ -527,6 +595,7 @@ async function runListener(
     const remotePeer = connection.remotePeer.toString();
     if (config.registeredFile !== undefined) {
       writeFileAtomic(config.registeredFile, `${remotePeer}\n`);
+      await waitForMarker(config.registeredFile, false, config.timeoutMs);
     }
     printOutcome(node, guard, config, {
       remotePeer,
@@ -546,6 +615,7 @@ async function runListener(
     security: observation.protocol,
     connected: false,
     refused: true,
+    error: observation.refusal,
   }, observations);
   return exportPinsOrReport(config.pinsFile, guard) ? 2 : 1;
 }
@@ -575,7 +645,8 @@ async function runDialer(
   let outcome: SessionOutcome;
   if (connection !== undefined) {
     if (config.registeredFile !== undefined) {
-      await waitForFile(config.registeredFile, config.timeoutMs);
+      await waitForMarker(config.registeredFile, true, config.timeoutMs);
+      unlinkSync(config.registeredFile);
     }
     outcome = {
       remotePeer,
@@ -589,7 +660,7 @@ async function runDialer(
       remotePeer,
       security: observation?.protocol ?? refusalProtocol(dialError),
       connected: false,
-      refused: guard.stats().refused > 0,
+      refused: isRefused(guard, observations),
       error: errorMessage(dialError),
     };
   }
@@ -608,7 +679,7 @@ async function main(): Promise<number> {
   const recorder = makeObservationRecorder();
   const guard = makeGuard(config, recorder.suiteMapper);
   restorePins(config.pinsFile, guard);
-  const node = await makeNode(key, guard, config);
+  const node = await makeNode(key, guard, config, recorder);
   try {
     printReady(node, config);
     return config.role === "listener"

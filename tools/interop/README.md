@@ -7,14 +7,18 @@ learned-floor guards:
 - `impl/picr-libp2p-rs`, using rust-libp2p 0.57.1
 - `impl/picr-libp2p-js`, using js-libp2p 3.5.6 on Node 26
 
+A second script covers the experimental [negotiation check](#negotiation-check).
+There, `impl/picr-libp2p-py`, using py-libp2p 0.8.3, takes part as well.
+
 The harness uses real libp2p TCP connections, real Noise or TLS handshakes,
 and real yamux setup. It does not simulate the negotiated security suite.
-The JavaScript helper is `impl/picr-libp2p-js/test-support/interop.ts`; it
-is test harness code, not an additional public API of the prototype.
+The JavaScript helper is `impl/picr-libp2p-js/test-support/interop.ts`, and
+the Python helper is `impl/picr-libp2p-py/tests/interop.py`. They are test
+harness code, not an additional public API of the prototypes.
 
 ## What it shows
 
-The script runs seventeen checks.
+`interop_runner.py` runs seventeen checks.
 
 Six first-use TLS checks cover both directions of every cross-implementation
 pair:
@@ -150,14 +154,41 @@ This harness does not test PICR offer binding. None of these libp2p stacks
 carries and verifies a PICR offer on the wire yet, so all guards honestly
 report `binding_verified` as false.
 
-On a successful TLS connection the helpers coordinate shutdown with a
-loopback-test registration marker file. The listener writes the marker only
-after its swarm has registered the connection, then prints its summary and
-exits. The dialer keeps the connection open until that marker appears, so
-its exit cannot tear down an in-progress listener registration on a loaded
-machine. The file is harness synchronization only; it carries no protocol
-evidence. When the helpers are run manually without `--registered-file`,
-they fall back to the older brief wait for connection close.
+When a connection succeeds, the helpers coordinate shutdown with a
+registration marker file. The listener writes the marker only after its
+swarm has registered the connection. The dialer keeps the connection open
+until that marker appears, and then removes it. The listener prints its
+summary and exits when the marker is gone. So neither side can exit while the
+other one is still setting up the connection on a loaded machine. The file is
+harness synchronization only; it carries no protocol evidence. When the
+helpers are run manually without `--registered-file`, they fall back to the
+older brief wait for connection close.
+
+## Negotiation check
+
+`negotiation_runner.py` runs the EXPERIMENTAL check of
+[`spec/bp-c-libp2p.md`](../../spec/bp-c-libp2p.md) between every two of the
+four implementations, in both directions. The peers have no pins. They support
+TLS and then Noise, unless the table says something else.
+
+| Case | Situation | Expected result |
+| --- | --- | --- |
+| `honest` | Both peers run the check. | TLS. Both peers count a verified check. |
+| `noise-only-listener` | Both peers run the check. The listener supports only Noise. | Noise. Both peers count a verified check, because this is an honest choice. |
+| `unchecked-listener`, `unchecked-dialer` | One peer does not run the check. | TLS. The other peer counts an absent check. |
+| `attacked` | Both peers run the check. The proxy of [`tools/mitm`](../mitm/README.md) removes TLS from the plaintext negotiation. | Both peers refuse the connection and give the same reason. Neither peer makes a pin. |
+| `attacked-unchecked-listener`, `attacked-unchecked-dialer` | The same attack, but one peer does not run the check. | Noise. The connection is accepted, and the other peer counts an absent check. This is the limit of the check: it needs both peers. |
+
+For each peer, the script compares the outcome, the security protocol, the
+remote peer id, the three counters of the check and the exit code. For a
+refusal it also compares the reason, which has the same text in every
+implementation.
+
+js-libp2p 3.5.6 rejects the TLS certificates of py-libp2p 0.8.3, with and
+without PICR. It reads only the first extension of a certificate, and
+py-libp2p puts the extension with the peer's key after two others. So
+JavaScript and Python are combined only in the cases that end with Noise. That
+leaves 78 connections, or 42 without Python.
 
 ## How to run
 
@@ -172,7 +203,18 @@ the repository root relative to itself. It builds the Go and Rust interop
 programs, installs the locked JavaScript dependencies with
 `npm ci --ignore-scripts`, runs all seventeen scenarios, prints every JSON
 line produced by the programs, and exits nonzero on the first failed
-assertion or process error.
+assertion or process error. Then it runs the negotiation check. That part
+prints one line for each connection, and all output of a connection that
+fails.
+
+Python takes part when `PICR_INTEROP_PYTHON` names a Python interpreter that
+has py-libp2p. Otherwise the script says that Python is left out:
+
+```sh
+python3 -m venv /tmp/py-libp2p
+/tmp/py-libp2p/bin/python -m pip install libp2p==0.8.3 aioquic==1.9.3
+PICR_INTEROP_PYTHON=/tmp/py-libp2p/bin/python ./tools/interop/run.sh
+```
 
 Set `CARGO_TARGET_DIR` before running the script to choose where Cargo
 writes build artifacts:
@@ -212,10 +254,11 @@ completion the harness terminates any child processes it still owns.
 Each program prints JSON Lines on stdout. A `ready` line contains the peer
 id and a loopback multiaddr ending in `/p2p/<peer>`. Each `audit` line is
 one PICR audit event. A `summary` line contains the connected or refused
-outcome, the security protocol or null, the observed suite or null, and the
-learned pin for the remote peer. Startup and unexpected runtime failures
-are reported as an `error` JSON line where the helper can still reach
-stdout.
+outcome, the security protocol or null, the observed suite or null, the
+learned pin for the remote peer, and the counters of the negotiation check
+in `negotiation`. The option `--negotiation-check` turns the check on.
+Startup and unexpected runtime failures are reported as an `error` JSON line
+where the helper can still reach stdout.
 
 Helper exit codes are part of the harness contract. Exit 0 means the
 helper completed and printed its summary, including a non-PICR handshake
@@ -223,13 +266,13 @@ failure reported as data. Exit 2 means PICR refused the authenticated
 session. Exit 1 means helper usage, startup, timeout, or unexpected
 runtime failure.
 
-The three helpers use the same Ed25519 libp2p private-key protobuf encoding
+All helpers use the same Ed25519 libp2p private-key protobuf encoding
 for their per-scenario key files, so a peer identity can be reused across
 implementations. The harness currently gives each implementation role its
 own key file, but the encoding is deliberately not implementation-specific.
 
-Pins are persisted in a simple text format shared by the three helper
-programs. The first line is `picr-pins-v1`. Each later line is:
+Pins are persisted in a simple text format shared by the Go, Rust and
+JavaScript helpers. The first line is `picr-pins-v1`. Each later line is:
 
 ```text
 <peer id> <level> <binding 0 or 1> <last refreshed unix time>

@@ -38,15 +38,16 @@ import (
 )
 
 type config struct {
-	role           string
-	mode           string
-	keyFile        string
-	pinsFile       string
-	dial           string
-	registeredFile string
-	onWeakened     string
-	staticPinLevel int
-	timeout        time.Duration
+	role             string
+	mode             string
+	keyFile          string
+	pinsFile         string
+	dial             string
+	registeredFile   string
+	onWeakened       string
+	staticPinLevel   int
+	negotiationCheck bool
+	timeout          time.Duration
 }
 
 type readyLine struct {
@@ -90,27 +91,55 @@ type pinLine struct {
 	LastRefreshed picr.Time `json:"last_refreshed"`
 }
 
-type summaryLine struct {
-	Type             string        `json:"type"`
-	Implementation   string        `json:"implementation"`
-	Role             string        `json:"role"`
-	Mode             string        `json:"mode"`
-	Peer             string        `json:"peer"`
-	RemotePeer       string        `json:"remote_peer"`
-	Connected        bool          `json:"connected"`
-	Refused          bool          `json:"refused"`
-	Security         *protocol.ID  `json:"security"`
-	ObservedSuite    *picr.SuiteID `json:"observed_suite"`
-	ObservedSuiteHex string        `json:"observed_suite_hex,omitempty"`
-	Pin              *pinLine      `json:"pin"`
-	Error            string        `json:"error,omitempty"`
+// negotiationLine has the counters of the negotiation check.
+type negotiationLine struct {
+	Verified uint64 `json:"verified"`
+	Absent   uint64 `json:"absent"`
+	Refused  uint64 `json:"refused"`
 }
 
-var errPicrRefused = errors.New("picr pin store refused session")
+type summaryLine struct {
+	Type             string          `json:"type"`
+	Implementation   string          `json:"implementation"`
+	Role             string          `json:"role"`
+	Mode             string          `json:"mode"`
+	Peer             string          `json:"peer"`
+	RemotePeer       string          `json:"remote_peer"`
+	Connected        bool            `json:"connected"`
+	Refused          bool            `json:"refused"`
+	Security         *protocol.ID    `json:"security"`
+	ObservedSuite    *picr.SuiteID   `json:"observed_suite"`
+	ObservedSuiteHex string          `json:"observed_suite_hex,omitempty"`
+	Pin              *pinLine        `json:"pin"`
+	Negotiation      negotiationLine `json:"negotiation"`
+	Error            string          `json:"error,omitempty"`
+}
+
+var errPicrRefused = errors.New("picr refused session")
 
 type observedSession struct {
 	security protocol.ID
 	suite    *picr.SuiteID
+}
+
+// refusal is a session that PICR refused.
+type refusal struct {
+	peer     peer.ID
+	security protocol.ID
+	text     string
+}
+
+// asRefusal finds a refusal of the pin store or of the negotiation check.
+func asRefusal(err error) (refusal, bool) {
+	var refused *picrlibp2p.RefusedError
+	if errors.As(err, &refused) {
+		return refusal{peer: refused.Peer, security: refused.Protocol, text: refused.Error()}, true
+	}
+	var negotiation *picrlibp2p.NegotiationError
+	if errors.As(err, &negotiation) {
+		return refusal{peer: negotiation.Peer, security: negotiation.Ran, text: negotiation.Error()}, true
+	}
+	return refusal{}, false
 }
 
 type sessionRecorder struct {
@@ -118,13 +147,13 @@ type sessionRecorder struct {
 	sessions map[peer.ID]observedSession
 	// inboundRefusals carries guard refusals of inbound sessions. The
 	// swarm does not report those to the application.
-	inboundRefusals chan *picrlibp2p.RefusedError
+	inboundRefusals chan refusal
 }
 
 func newSessionRecorder() *sessionRecorder {
 	return &sessionRecorder{
 		sessions:        make(map[peer.ID]observedSession),
-		inboundRefusals: make(chan *picrlibp2p.RefusedError, 4),
+		inboundRefusals: make(chan refusal, 4),
 	}
 }
 
@@ -158,10 +187,9 @@ func (t *recordingTransport) ID() protocol.ID {
 func (t *recordingTransport) SecureInbound(ctx context.Context, insecure net.Conn, remote peer.ID) (sec.SecureConn, error) {
 	conn, err := t.inner.SecureInbound(ctx, insecure, remote)
 	if err != nil {
-		var refusal *picrlibp2p.RefusedError
-		if errors.As(err, &refusal) {
+		if refused, ok := asRefusal(err); ok {
 			select {
-			case t.recorder.inboundRefusals <- refusal:
+			case t.recorder.inboundRefusals <- refused:
 			default:
 			}
 		}
@@ -178,6 +206,21 @@ func (t *recordingTransport) SecureOutbound(ctx context.Context, insecure net.Co
 	}
 	t.recorder.record(conn.RemotePeer(), t.inner.ID(), conn)
 	return conn, nil
+}
+
+// recordSessions wraps every security transport that the options before it
+// installed.
+func recordSessions(recorder *sessionRecorder) libp2p.Option {
+	return func(cfg *libp2p.Config) error {
+		for i, entry := range cfg.SecurityTransports {
+			base, ok := entry.Constructor.(picrlibp2p.SecurityConstructor)
+			if !ok {
+				return fmt.Errorf("security protocol %s has a constructor of type %T", entry.ID, entry.Constructor)
+			}
+			cfg.SecurityTransports[i].Constructor = recordingConstructor(base, recorder)
+		}
+		return nil
+	}
 }
 
 func recordingConstructor(base picrlibp2p.SecurityConstructor, recorder *sessionRecorder) picrlibp2p.SecurityConstructor {
@@ -255,7 +298,7 @@ func run() error {
 	}
 
 	recorder := newSessionRecorder()
-	h, err := newHost(key, guard, cfg.mode, recorder)
+	h, err := newHost(key, guard, cfg, recorder)
 	if err != nil {
 		return err
 	}
@@ -290,8 +333,9 @@ func run() error {
 		if err == nil && outcome.connected && cfg.registeredFile != "" {
 			err = writeFileAtomic(cfg.registeredFile, []byte(outcome.remote.String()+"\n"), 0o600)
 			if err != nil {
-				err = fmt.Errorf("write listener registration marker: %w", err)
+				return fmt.Errorf("write listener registration marker: %w", err)
 			}
+			err = waitForMarker(ctx, cfg.registeredFile, false)
 		}
 	} else {
 		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected, cfg.registeredFile)
@@ -325,6 +369,7 @@ func parseFlagArgs(args []string) (config, error) {
 	flags.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
 	flags.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
 	flags.IntVar(&cfg.staticPinLevel, "static-pin-level", 0, "required static pin level for the dialed peer")
+	flags.BoolVar(&cfg.negotiationCheck, "negotiation-check", false, "run the experimental negotiation check")
 	flags.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flags.Usage = func() {
 		fmt.Fprintln(&usage, "Usage of picr-interop:")
@@ -514,7 +559,7 @@ func exportPins(path string, guard *picrlibp2p.Guard) error {
 	return nil
 }
 
-func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, mode string, recorder *sessionRecorder) (host.Host, error) {
+func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, cfg config, recorder *sessionRecorder) (host.Host, error) {
 	options := []libp2p.Option{
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"),
@@ -523,17 +568,21 @@ func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, mode string, recorder 
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	}
-	switch mode {
-	case "tls":
-		options = append(options, libp2p.Security(libp2ptls.ID, recordingConstructor(picrlibp2p.TLSConstructor(guard), recorder)))
-	case "noise":
-		options = append(options, libp2p.Security(noise.ID, recordingConstructor(picrlibp2p.NoiseConstructor(guard), recorder)))
-	default:
-		options = append(options,
-			libp2p.Security(libp2ptls.ID, recordingConstructor(picrlibp2p.TLSConstructor(guard), recorder)),
-			libp2p.Security(noise.ID, recordingConstructor(picrlibp2p.NoiseConstructor(guard), recorder)),
-		)
+	var protocols []picrlibp2p.SecurityProtocol
+	if cfg.mode != "noise" {
+		protocols = append(protocols, picrlibp2p.SecurityProtocol{ID: libp2ptls.ID, Constructor: picrlibp2p.TLSConstructor(guard)})
 	}
+	if cfg.mode != "tls" {
+		protocols = append(protocols, picrlibp2p.SecurityProtocol{ID: noise.ID, Constructor: picrlibp2p.NoiseConstructor(guard)})
+	}
+	if cfg.negotiationCheck {
+		options = append(options, picrlibp2p.Security(guard, picrlibp2p.WithSecurityProtocols(protocols...)))
+	} else {
+		for _, entry := range protocols {
+			options = append(options, libp2p.Security(string(entry.ID), entry.Constructor))
+		}
+	}
+	options = append(options, recordSessions(recorder))
 	h, err := libp2p.New(options...)
 	if err != nil {
 		return nil, fmt.Errorf("new host: %w", err)
@@ -568,7 +617,7 @@ func printReady(h host.Host, cfg config) error {
 	return json.NewEncoder(os.Stdout).Encode(line)
 }
 
-func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, refusals <-chan *picrlibp2p.RefusedError) (sessionOutcome, error) {
+func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNotice, refusals <-chan refusal) (sessionOutcome, error) {
 	select {
 	case notice := <-connected:
 		return sessionOutcome{
@@ -576,12 +625,12 @@ func waitForListenerOutcome(ctx context.Context, connected <-chan connectionNoti
 			security:  observedSecurity(notice.security),
 			connected: true,
 		}, nil
-	case refusal := <-refusals:
+	case refused := <-refusals:
 		return sessionOutcome{
-			remote:   refusal.Peer,
-			security: observedSecurity(refusal.Protocol),
+			remote:   refused.peer,
+			security: observedSecurity(refused.security),
 			refused:  true,
-			errText:  refusal.Error(),
+			errText:  refused.text,
 		}, nil
 	case <-ctx.Done():
 		return sessionOutcome{}, fmt.Errorf("listener timed out waiting for a connection: %w", ctx.Err())
@@ -605,18 +654,20 @@ func waitForPeerClose(ctx context.Context, peerID peer.ID, disconnected <-chan p
 	}
 }
 
-func waitForRegisteredFile(ctx context.Context, path string) error {
+// waitForMarker waits until the registration marker exists, or until it is
+// gone.
+func waitForMarker(ctx context.Context, path string, exists bool) error {
 	for {
 		_, err := os.Stat(path)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("stat registration marker: %w", err)
+		}
+		if (err == nil) == exists {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("timed out waiting for listener registration marker: %w", ctx.Err())
+			return fmt.Errorf("timed out waiting for the registration marker: %w", ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -639,10 +690,9 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 	outcome := sessionOutcome{remote: info.ID}
 	if err != nil {
 		outcome.errText = err.Error()
-		var refusal *picrlibp2p.RefusedError
-		if errors.As(err, &refusal) {
+		if refused, ok := asRefusal(err); ok {
 			outcome.refused = true
-			outcome.security = observedSecurity(refusal.Protocol)
+			outcome.security = observedSecurity(refused.security)
 		} else if strings.Contains(outcome.errText, "picr pin store refused session") {
 			outcome.refused = true
 			outcome.security = protocolFromRefusalText(outcome.errText)
@@ -663,8 +713,11 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
 	if registeredFile != "" {
-		if err := waitForRegisteredFile(ctx, registeredFile); err != nil {
+		if err := waitForMarker(ctx, registeredFile, true); err != nil {
 			return sessionOutcome{}, err
+		}
+		if err := os.Remove(registeredFile); err != nil {
+			return sessionOutcome{}, fmt.Errorf("remove registration marker: %w", err)
 		}
 	} else {
 		waitForPeerClose(ctx, info.ID, disconnected, 2*time.Second)
@@ -728,6 +781,7 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 	if observed != nil {
 		suiteHex = fmt.Sprintf("0x%04x", *observed)
 	}
+	stats := guard.Stats()
 	line := summaryLine{
 		Type:             "summary",
 		Implementation:   "go",
@@ -741,7 +795,12 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 		ObservedSuite:    observed,
 		ObservedSuiteHex: suiteHex,
 		Pin:              pin,
-		Error:            outcome.errText,
+		Negotiation: negotiationLine{
+			Verified: stats.NegotiationVerified,
+			Absent:   stats.NegotiationAbsent,
+			Refused:  stats.NegotiationRefused,
+		},
+		Error: outcome.errText,
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(line); err != nil {
 		return fmt.Errorf("print summary: %w", err)
