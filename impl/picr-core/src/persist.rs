@@ -546,7 +546,7 @@ impl std::fmt::Display for PinStoreSaveError {
         match self {
             Self::Changed { path } => write!(
                 f,
-                "pin snapshot {} changed while it was not being written",
+                "pin snapshot {} was changed by another program, so it was not overwritten",
                 path.display()
             ),
             Self::InvalidRecord { path, reason } => {
