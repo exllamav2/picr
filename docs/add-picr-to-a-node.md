@@ -165,9 +165,12 @@ async fn main() -> Result<(), String> {
 `impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
 connection gater; see its [README](../impl/picr-libp2p-js/README.md).
 Node 26 runs the file directly. The package is not published; depend
-on it from a checkout with `"picr-libp2p-js":
-"file:<checkout>/impl/picr-libp2p-js"`, which pulls in `picr-js` the
-same way.
+on it from a checkout with `"picr-js":
+"file:<checkout>/impl/picr-js"` and `"picr-libp2p-js":
+"file:<checkout>/impl/picr-libp2p-js"` in your `package.json`, after
+running `npm ci --ignore-scripts` in
+`<checkout>/impl/picr-libp2p-js` — npm links a `file:` package but
+does not install what it depends on.
 
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
 ```ts
@@ -233,11 +236,12 @@ print("peer", host.get_id(), "guarded; stats:", guard.stats())
 Every completed security session is judged against what the peer did
 before: a peer that once ran a post-quantum group and now offers only
 classical Noise is refused, and static pins set through the API are
-enforced. A first contact is always accepted; only a post-quantum one
-is learned, so a classical first contact leaves nothing to compare
-later sessions against and a man in the middle present from the start
-is not noticed. The `beforeDial` query (`BeforeDial` in Go) tells the
-dialer the floor and whether a binding is expected, so the application
+enforced. A first contact is accepted unless a floor or a static pin
+refuses it; only a post-quantum contact is learned, so a classical
+first contact leaves nothing to compare later sessions against and a
+man in the middle present from the start is not noticed. The
+`beforeDial` query (`BeforeDial` in Go) tells the dialer the floor and
+whether a binding is expected, so the application
 can pick a transport that can meet it. The policy defaults to refusal;
 switch `on_weakened` (`OnWeakened`) to `Action.Log` only for a
 measurement-only migration.
@@ -264,8 +268,8 @@ advice differs:
 | `BelowGlobalFloor` | The session's measured level is below the configured `globalMinPqLevel` floor. | Policy, not history. Lower the floor only if it was set too high. |
 | `BelowStaticPin` | The session is below a static pin you set for this peer. | Check that the peer still is who the pin assumed. Remove or lower the pin. |
 | `SuiteWeakened` | The peer proved a stronger suite before and now ran a weaker one. | The learned floor worked. If the peer's stack changed on purpose, call `reset(peer)` (`Reset` in Go) to forget the learned pin. |
-| `BindingLost` | A previous session verified a PICR offer binding and this one did not. | The peer may have lost its PICR keys; treat it like a weakening until explained. |
-| `SuiteUnknown` | The transport did not report which group it negotiated. | Logged by default; only refuses when a floor or static pin also fails. |
+| `BindingLost` | A previous session verified a PICR offer binding and this one carried none — the peer switched its offer off, or it was removed on the way. | Logged only, by default. Treat it like a weakening if it repeats. |
+| `SuiteUnknown` | The negotiated suite is not in this node's registry — a group too new for it, or a transport that cannot report. | Counted as level 0, so a learned pin, a floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
 
 If the peer changed on purpose — it moved to a stack without PICR, or
 its identity legitimately changed — `reset(peer)` forgets the learned
