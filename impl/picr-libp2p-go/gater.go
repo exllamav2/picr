@@ -11,25 +11,19 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-// Gater is a connmgr.ConnectionGater that observes every upgraded connection
-// which the wrapped security transport did not already observe. QUIC,
-// WebTransport and WebRTC bypass the sec.SecureTransport wrapper entirely.
-// Plain TCP and relayed byte streams reach this hook too when a host installs
-// only the gater, or when their security transport is not PICR-wrapped.
+// Gater is a connmgr.ConnectionGater that judges every connection which the
+// wrapped security transports have not judged. QUIC, WebTransport and WebRTC
+// secure themselves and never reach a sec.SecureTransport. A TCP or relayed
+// connection gets here unjudged when the host wraps no security transport.
 //
-// The wrapped transport marks its accepted session by the remote public-key
-// object of the handshake. go-libp2p keeps that object in the upgraded
-// network.Conn, so InterceptUpgraded consumes the mark instead of deciding
-// from the multiaddr. This is what makes a relayed connection over a QUIC
-// relay exactly one session: the end-to-end security upgrade owns its
-// observation, while the direct QUIC connection to the relay is separate.
+// A direct QUIC or WebTransport connection reports its TLS group. The other
+// connections do not show their key exchange here, so they are unobservable:
+// the global floor, the static pin of the peer and OnUnknownSuite apply, and
+// the learned pin is neither read nor written.
 //
-// A direct QUIC-family connection that exposes its quic-go connection still
-// reports its negotiated TLS group. Every other unmarked connection is
-// unobservable evidence: go-libp2p does not expose the DTLS group of
-// WebRTC, and a gater-only TCP or relay connection no longer exposes the TLS
-// state of its already finished security handshake. Relayed connections are
-// never mapped from the QUIC group of the relay hop.
+// The wrapped transport leaves a mark for each session that it has accepted, so
+// no session is judged twice. A connection through a QUIC relay is a session of
+// its own, although its remote address starts with the address of the relay.
 //
 // The go-libp2p gater slot is single-tenant: libp2p.ConnectionGater rejects a
 // second gater. NewGater therefore composes the PICR check with one optional
@@ -47,8 +41,7 @@ type Gater struct {
 
 var _ connmgr.ConnectionGater = (*Gater)(nil)
 
-// NewGater constructs the QUIC-family observing gater. The delegate may be
-// nil. When it is non-nil, the other hooks are delegated, and InterceptUpgraded
+// NewGater constructs the observing gater. The delegate may be nil. When it is non-nil, the other hooks are delegated, and InterceptUpgraded
 // is delegated when the PICR guard does not refuse first. The composition is
 // therefore a logical AND ordered with PICR evidence first.
 func NewGater(guard *Guard, delegate connmgr.ConnectionGater) (*Gater, error) {
@@ -88,10 +81,10 @@ func (g *Gater) InterceptSecured(direction network.Direction, p peer.ID, conn ne
 	return g.delegate == nil || g.delegate.InterceptSecured(direction, p, conn)
 }
 
-// InterceptUpgraded observes a session the security wrapper did not mark and
-// refuses it when the pin store refuses. go-libp2p closes the connection with
-// ConnGated when this method returns false, so the gater does not close it
-// itself.
+// InterceptUpgraded observes a session that no wrapped security transport has
+// observed, and refuses it when the pin store refuses. go-libp2p closes the
+// connection with ConnGated when this method returns false, so the gater does
+// not close it itself.
 func (g *Gater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectReason) {
 	if !g.guard.takeObserved(conn) {
 		outcome := g.guard.observeUpgraded(conn)
@@ -105,10 +98,9 @@ func (g *Gater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectRe
 	return true, 0
 }
 
-// directQUICFamilyConn reports whether conn is a direct QUIC-family transport
-// whose own TLS group may be measured. A relayed connection can expose the
-// relay's QUIC connection through its stream/transport capability chain, but
-// that group belongs to the relay hop, not to the end-to-end session.
+// directQUICFamilyConn reports whether conn is a QUIC or WebTransport
+// connection with the peer itself. The remote address of a relayed connection
+// starts with the address of the relay.
 func directQUICFamilyConn(conn network.Conn) bool {
 	if conn == nil {
 		return false

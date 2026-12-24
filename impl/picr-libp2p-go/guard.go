@@ -3,11 +3,11 @@ package picrlibp2p
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p/core/crypto"
@@ -140,15 +140,9 @@ type Guard struct {
 
 	stats GuardStats
 
-	// observedKeys marks handshakes already observed by a wrapped security
-	// transport. network.Conn returns the same remote public key object that
-	// its secure connection returned, so the gater can use that object identity
-	// to avoid a second observation. Entries are removed when the gater takes
-	// them, or later by a cleanup attached to the key object when the connection
-	// is garbage-collected without reaching the gater. The token prevents a
-	// stale cleanup or a recycled address from erasing or reusing a newer mark.
-	observedKeys      map[observedKey]uint64
-	nextObservedToken atomic.Uint64
+	// observed has the sessions that the wrapped security transport has judged
+	// and the gater has not seen yet.
+	observed map[any]struct{}
 }
 
 // GuardOption configures a Guard at construction time.
@@ -244,7 +238,7 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		clock:           monotonicSystemClock(),
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
-		observedKeys:    make(map[observedKey]uint64),
+		observed:        make(map[any]struct{}),
 	}
 	for _, option := range options {
 		if option == nil {
@@ -257,92 +251,71 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 	return guard, nil
 }
 
-type observedKey struct {
-	keyType reflect.Type
-	ptr     uintptr
-}
-
-type observedKeyCleanup struct {
-	guard *Guard
-	key   observedKey
-	token uint64
-}
-
-func cleanupObservedKey(arg observedKeyCleanup) {
-	arg.guard.mu.Lock()
-	if arg.guard.observedKeys[arg.key] == arg.token {
-		delete(arg.guard.observedKeys, arg.key)
-	}
-	arg.guard.mu.Unlock()
-}
-
-func publicKeyObservationKey(key crypto.PubKey) (observedKey, bool) {
-	if key == nil {
-		return observedKey{}, false
-	}
-	value := reflect.ValueOf(key)
-	if value.Kind() != reflect.Ptr || value.IsNil() {
-		return observedKey{}, false
-	}
-	return observedKey{keyType: value.Type(), ptr: value.Pointer()}, true
-}
-
-// markObserved records that the wrapped security upgrade has already judged
-// the connection that owns conn's remote public key object. go-libp2p keeps
-// that object in the upgraded network.Conn, so the gater can consume the mark
-// without knowing which transport or relay path carried the connection.
+// sessionMark identifies the handshake that made conn. The Noise and TLS
+// handshakes of go-libp2p make a new public key object for every session, and
+// the upgraded network.Conn returns the same object as the secure connection.
 //
-// The key object is a fresh pointer in the standard Noise and TLS handshakes.
-// runtime.AddCleanup supports the standard libp2p public-key implementations
-// without replacing any cleanup the key type may already have. An unknown key
-// implementation can still be marked and taken; if the connection never reaches
-// this guard's gater its entry lasts until process exit. Custom key types in
-// go-libp2p use the same small set of protobuf key types, so this fallback is
-// not part of the standard transport path.
-func (g *Guard) markObserved(conn sec.SecureConn) {
-	if conn == nil {
-		return
-	}
-	publicKey := conn.RemotePublicKey()
-	key, ok := publicKeyObservationKey(publicKey)
-	if !ok {
-		return
-	}
-	token := g.nextObservedToken.Add(1)
-	g.mu.Lock()
-	g.observedKeys[key] = token
-	g.mu.Unlock()
-
-	arg := observedKeyCleanup{guard: g, key: key, token: token}
-	switch key := publicKey.(type) {
+// The mark is a weak pointer to that object. The address alone would not do: Go
+// can give the address of a dead key to the key of another session before the
+// cleanup of the dead one has run.
+//
+// The mark is nil for a key type that is not from go-libp2p. The gater then
+// judges the session once more, as one that nothing has observed.
+func sessionMark(conn network.ConnSecurity) any {
+	switch key := conn.RemotePublicKey().(type) {
 	case *crypto.Ed25519PublicKey:
-		runtime.AddCleanup(key, cleanupObservedKey, arg)
-	case *crypto.RsaPublicKey:
-		runtime.AddCleanup(key, cleanupObservedKey, arg)
-	case *crypto.ECDSAPublicKey:
-		runtime.AddCleanup(key, cleanupObservedKey, arg)
+		return weak.Make(key)
 	case *crypto.Secp256k1PublicKey:
-		runtime.AddCleanup(key, cleanupObservedKey, arg)
+		return weak.Make(key)
+	case *crypto.ECDSAPublicKey:
+		return weak.Make(key)
+	case *crypto.RsaPublicKey:
+		return weak.Make(key)
+	default:
+		return nil
 	}
 }
 
-// takeObserved consumes the wrapped-upgrade mark of conn. It is atomic under
-// the guard mutex, so two gater calls cannot both consume one mark.
-func (g *Guard) takeObserved(conn network.Conn) bool {
-	if conn == nil {
-		return false
+// markObserved tells the gater that the wrapped security transport has judged
+// this session. The mark stays until the gater takes it or the key is gone.
+func (g *Guard) markObserved(conn sec.SecureConn) {
+	mark := sessionMark(conn)
+	if mark == nil {
+		return
 	}
-	key, ok := publicKeyObservationKey(conn.RemotePublicKey())
-	if !ok {
+	g.mu.Lock()
+	g.observed[mark] = struct{}{}
+	g.mu.Unlock()
+	switch key := conn.RemotePublicKey().(type) {
+	case *crypto.Ed25519PublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.Secp256k1PublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.ECDSAPublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.RsaPublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	}
+}
+
+func (g *Guard) forgetObserved(mark any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.observed, mark)
+}
+
+// takeObserved reports whether the wrapped security transport has judged this
+// session, and removes the mark.
+func (g *Guard) takeObserved(conn network.Conn) bool {
+	mark := sessionMark(conn)
+	if mark == nil {
 		return false
 	}
 	g.mu.Lock()
-	_, found := g.observedKeys[key]
-	if found {
-		delete(g.observedKeys, key)
-	}
-	g.mu.Unlock()
-	return found
+	defer g.mu.Unlock()
+	_, observed := g.observed[mark]
+	delete(g.observed, mark)
+	return observed
 }
 
 // BeforeDial queries the store before dialing, as in spec section 7.4.
@@ -540,11 +513,9 @@ func (g *Guard) observeBindingSuite(conn sec.SecureConn, protocolID protocol.ID,
 	return g.observeSession(conn.RemotePeer(), protocolID, suitePointer(suite, known), unobservable, bindingVerified, absent)
 }
 
-// observeUpgraded judges one network connection that no wrapped security
-// upgrade reported. Direct QUIC-family connections can expose their negotiated
-// TLS group. Every other transport is unobservable at this hook, because its
-// security evidence is either internal to the transport or no longer exposed
-// after the upgrade finished.
+// observeUpgraded judges a connection that no wrapped security transport has
+// judged. A direct QUIC or WebTransport connection reports its TLS group. No
+// other connection shows its key exchange here.
 func (g *Guard) observeUpgraded(conn network.Conn) picr.Outcome[peer.ID] {
 	if directQUICFamilyConn(conn) {
 		suite, known := g.quicMapper(conn)

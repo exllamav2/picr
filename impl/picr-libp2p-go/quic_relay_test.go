@@ -2,34 +2,35 @@ package picrlibp2p
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	libp2p "github.com/libp2p/go-libp2p"
-	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	relayservice "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-func newQUICRelayedHost(t *testing.T, key crypto.PrivKey, guard *Guard) host.Host {
+func newQUICRelayedHost(t *testing.T, guard *Guard, security libp2p.Option) host.Host {
 	t.Helper()
 	gater, err := NewGater(guard, nil)
 	if err != nil {
 		t.Fatalf("new gater: %v", err)
 	}
 	h, err := libp2p.New(
-		libp2p.Identity(key),
+		libp2p.Identity(generateIdentity(t)),
 		libp2p.NoListenAddrs,
 		libp2p.Transport(libp2pquic.NewTransport),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
 		libp2p.ConnectionGater(gater),
-		Security(guard),
+		security,
 		libp2p.EnableRelay(),
 		libp2p.Ping(false),
 	)
@@ -58,21 +59,11 @@ func newQUICRelayServiceHost(t *testing.T) host.Host {
 	return h
 }
 
-func TestRelayOverQUICObservesEndToEndExactlyOnce(t *testing.T) {
-	policy := picr.DefaultPinPolicy()
-	policy.GlobalMinPQLevel = 1
-	dialerGuard, err := NewGuard(policy)
-	if err != nil {
-		t.Fatalf("dialer guard: %v", err)
-	}
-	listenerGuard, err := NewGuard(policy)
-	if err != nil {
-		t.Fatalf("listener guard: %v", err)
-	}
+// connectOverQUICRelay connects dialer to listener through a relay that both
+// reach over QUIC. afterRelay runs when both are connected to the relay only.
+func connectOverQUICRelay(t *testing.T, dialer, listener host.Host, afterRelay func()) {
+	t.Helper()
 	relayHost := newQUICRelayServiceHost(t)
-	listener := newQUICRelayedHost(t, generateIdentity(t), listenerGuard)
-	dialer := newQUICRelayedHost(t, generateIdentity(t), dialerGuard)
-
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	relayInfo := peer.AddrInfo{ID: relayHost.ID(), Addrs: relayHost.Addrs()}
@@ -85,23 +76,61 @@ func TestRelayOverQUICObservesEndToEndExactlyOnce(t *testing.T) {
 	if err := dialer.Connect(ctx, relayInfo); err != nil {
 		t.Fatalf("dialer to relay: %v", err)
 	}
-	wantDirect := GuardStats{Accepted: 1}
-	requireGuardStatsEventually(t, dialerGuard, wantDirect)
-	requireGuardStatsEventually(t, listenerGuard, wantDirect)
+	afterRelay()
 
 	circuit := ma.StringCast(relayHost.Addrs()[0].String() + "/p2p/" + relayHost.ID().String() + "/p2p-circuit")
-	connectCtx := network.WithAllowLimitedConn(ctx, "test")
-	if err := dialer.Connect(connectCtx, peer.AddrInfo{ID: listener.ID(), Addrs: []ma.Multiaddr{circuit}}); err != nil {
-		t.Fatalf("relayed connection failed although both end-to-end suites satisfy the floor: %v", err)
+	ctx = network.WithAllowLimitedConn(ctx, "test")
+	if err := dialer.Connect(ctx, peer.AddrInfo{ID: listener.ID(), Addrs: []ma.Multiaddr{circuit}}); err != nil {
+		t.Fatalf("relayed connection failed: %v", err)
 	}
+}
 
-	// The direct QUIC connection to the relay is one session. The relayed
-	// end-to-end TLS session is exactly one more. If the gater also judges the
-	// relayed connection from the relay hop's QUIC address, the global floor
-	// refuses it here or TransportUnobserved increases.
+func TestRelayOverQUICIsObservedOnce(t *testing.T) {
+	policy := picr.DefaultPinPolicy()
+	policy.GlobalMinPQLevel = 1
+	dialerGuard, listenerGuard := newTestGuard(t, policy), newTestGuard(t, policy)
+	listener := newQUICRelayedHost(t, listenerGuard, Security(listenerGuard))
+	dialer := newQUICRelayedHost(t, dialerGuard, Security(dialerGuard))
+
+	connectOverQUICRelay(t, dialer, listener, func() {
+		want := GuardStats{Accepted: 1}
+		requireGuardStatsEventually(t, dialerGuard, want)
+		requireGuardStatsEventually(t, listenerGuard, want)
+	})
+
+	// The connection with the relay is one session, and the TLS session with
+	// the peer behind it is one more. A second look at that session through the
+	// address of the relay would be unobservable, and the floor would refuse it.
 	want := GuardStats{Accepted: 2, NegotiationVerified: 1}
 	requireGuardStatsEventually(t, dialerGuard, want)
 	requireGuardStatsEventually(t, listenerGuard, want)
 	requirePinLevel(t, dialerGuard, listener.ID(), 3)
 	requirePinLevel(t, listenerGuard, dialer.ID(), 3)
+}
+
+// Without a wrapped security transport the gater judges the relayed session.
+// The QUIC group of the relay is not its group.
+func TestRelayOverQUICWithoutWrapperIsUnobservable(t *testing.T) {
+	var mapped sync.Map
+	mapper := func(conn network.Conn) (picr.SuiteID, bool) {
+		mapped.Store(conn.RemotePeer(), true)
+		return QUICGroupSuite(conn)
+	}
+	dialerGuard := newTestGuard(t, picr.DefaultPinPolicy(), WithQUICSuiteMapper(mapper))
+	listenerGuard := newTestGuard(t, picr.DefaultPinPolicy())
+	security := libp2p.Security(libp2ptls.ID, libp2ptls.New)
+	listener := newQUICRelayedHost(t, listenerGuard, security)
+	dialer := newQUICRelayedHost(t, dialerGuard, security)
+
+	connectOverQUICRelay(t, dialer, listener, func() {})
+
+	want := GuardStats{Accepted: 2, SuiteUnknown: 1, TransportUnobserved: 1}
+	requireGuardStatsEventually(t, dialerGuard, want)
+	requireGuardStatsEventually(t, listenerGuard, want)
+	if _, ok := mapped.Load(listener.ID()); ok {
+		t.Fatal("the QUIC mapper got the relayed connection")
+	}
+	if _, ok := dialerGuard.Pin(listener.ID()); ok {
+		t.Fatal("the QUIC group of the relay became a pin of the peer behind it")
+	}
 }
