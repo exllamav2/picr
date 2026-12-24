@@ -24,6 +24,8 @@ jobs:
         with:
           python-version: "3.x"
       - run: ../tools/check_docs.sh
+      # release.yml needs this on the tag. Here it finds a wrong version early.
+      - run: ../tools/check_release_version.sh "$(sed -n 's/^version = "\(.*\)"$/\1/p' picr-core/Cargo.toml)"
       - run: python3 -m unittest discover -s ../tools -v
 
   supply-chain:

@@ -17,16 +17,18 @@ save them.
 Only connections that pass through the guard are judged: a transport
 the program did not wrap is unguarded, not merely unmeasured.
 
+No package is on crates.io, npm or PyPI. The lines below install a release
+straight from GitHub. To work with a checkout instead, see [Use a
+checkout](#use-a-checkout).
+
 ## Go
 
 `impl/picr-libp2p-go` wraps `go-libp2p` secure transports and adds a
 connection gater; see its [README](../impl/picr-libp2p-go/README.md)
-for every knob. The package is not published; depend on it from a
-checkout with two lines in your `go.mod`:
+for every knob.
 
-```text
-replace github.com/exllamav2/picr/impl/picr-go => <checkout>/impl/picr-go
-replace github.com/exllamav2/picr/impl/picr-libp2p-go => <checkout>/impl/picr-libp2p-go
+```sh
+go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha
 ```
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
@@ -97,8 +99,11 @@ func main() {
 guarded security upgrades for `SwarmBuilder`; see its
 [README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
 `quic_transport` wrapper, shown below: a `with_quic()` node without it
-is unguarded. The crate is not published; depend on it from a checkout
-with `picr-libp2p = { path = "<checkout>/impl/picr-libp2p-rs" }`.
+is unguarded.
+
+```toml
+picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
+```
 
 <!-- snippet: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```rust
@@ -170,13 +175,16 @@ async fn main() -> Result<(), String> {
 
 `impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
 connection gater; see its [README](../impl/picr-libp2p-js/README.md).
-Node 26 runs the file directly. The package is not published; depend
-on it from a checkout with `"picr-js":
-"file:<checkout>/impl/picr-js"` and `"picr-libp2p-js":
-"file:<checkout>/impl/picr-libp2p-js"` in your `package.json`, after
-running `npm ci --ignore-scripts` in
-`<checkout>/impl/picr-libp2p-js` — npm links a `file:` package but
-does not install what it depends on.
+Node 26 runs the file directly.
+
+```sh
+npm install \
+  https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-js-0.2.0-alpha.tgz \
+  https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-libp2p-js-0.2.0-alpha.tgz
+```
+
+The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
+itself, so your project needs them as its own dependencies.
 
 In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:
@@ -219,9 +227,13 @@ await node.stop();
 
 `impl/picr-libp2p-py` wraps the py-libp2p `TransportUpgrader` and hooks
 the swarm for connections the upgrader never sees; see its
-[README](../impl/picr-libp2p-py/README.md). The package is not
-published; depend on it from a checkout with `pip install
-<checkout>/impl/picr-py <checkout>/impl/picr-libp2p-py`.
+[README](../impl/picr-libp2p-py/README.md).
+
+```sh
+pip install \
+  "picr @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-py" \
+  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-libp2p-py"
+```
 
 <!-- snippet: impl/picr-libp2p-py/examples/add_picr.py -->
 ```python
@@ -240,6 +252,28 @@ wrapped = install(host.get_network(), guard)
 assert wrapped.guard is guard
 print("peer", host.get_id(), "guarded; stats:", guard.stats())
 ```
+
+## Use a checkout
+
+With a checkout, or with the unpacked source tarball of a release, name the
+folders instead:
+
+- **Go:** two lines in your `go.mod`:
+
+  ```text
+  replace github.com/exllamav2/picr/impl/picr-go => <checkout>/impl/picr-go
+  replace github.com/exllamav2/picr/impl/picr-libp2p-go => <checkout>/impl/picr-libp2p-go
+  ```
+
+- **Rust:** `picr-libp2p = { path = "<checkout>/impl/picr-libp2p-rs" }`.
+- **JavaScript:** run `tools/release/npm_pack.sh` in the checkout and install
+  the two files that it writes to `dist/npm/`. Or put `"picr-js":
+  "file:<checkout>/impl/picr-js"` and `"picr-libp2p-js":
+  "file:<checkout>/impl/picr-libp2p-js"` in your `package.json`, after
+  `npm ci --ignore-scripts` in `<checkout>/impl/picr-libp2p-js`. npm links a
+  `file:` package but does not install what it depends on.
+- **Python:** `pip install <checkout>/impl/picr-py
+  <checkout>/impl/picr-libp2p-py`.
 
 ## Keep the pins over a restart
 

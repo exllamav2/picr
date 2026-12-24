@@ -325,10 +325,17 @@
   OpenSSL new enough to name the negotiated TLS group.
 - `tools/check_release_version.sh` compares a release version with every
   package manifest, lock file, README, the Go module requirement and the
-  changelog. `release.yml` runs it on the pushed tag before it builds.
+  changelog. `release.yml` runs it on the pushed tag before it builds, and
+  CI runs it for the current version.
 - `docs/add-picr-to-a-node.md` shows how to wrap an existing libp2p node
   in each language. CI runs exactly those programs in each guard job, and
   the documentation check verifies the page against them word for word.
+- A release can be installed straight from GitHub, without a checkout: with
+  `go get`, as a Cargo git dependency, with `pip`, and with `npm` from two
+  files of the release.
+- The README starts with a picture of the attack and shows for each language
+  what changes in an existing node. The documentation check compares these
+  changes with the example programs.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs
