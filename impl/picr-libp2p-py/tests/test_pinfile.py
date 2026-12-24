@@ -235,6 +235,14 @@ class PinFileTest(PinFileCase):
             ["ERROR", "WARNING"],
         )
 
+    def test_a_path_in_bytes_is_refused_also_for_a_missing_file(self) -> None:
+        missing = os.fsencode(os.path.join(self.directory(), "missing"))
+        for call in (Guard.open, create_pin_file):
+            with self.subTest(call=call.__name__):
+                with self.assertRaisesRegex(TypeError, "path must be str"):
+                    call(missing)
+                self.assertFalse(os.path.lexists(missing))
+
     def test_open_and_create_refuse_and_change_nothing(self) -> None:
         directory = self.directory()
         missing = os.path.join(directory, "missing")
