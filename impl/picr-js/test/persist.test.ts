@@ -780,6 +780,13 @@ test("the temporary file is made next to the pin file", async (t) => {
   }
 });
 
+test("only a pin store can be saved", (t) => {
+  const target = path.join(tempDir(t), "pins.bin");
+  const lookalike = { export: () => [] } as unknown as PinStore;
+  assert.throws(() => savePinStore(target, lookalike), /^TypeError: store must be a PinStore$/);
+  assert.equal(fs.existsSync(target), false);
+});
+
 test("a path that names no file is refused", async () => {
   for (const save of SAVES) {
     await assert.rejects(save(path.parse(process.cwd()).root), /pin snapshot path has no file name/);

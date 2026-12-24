@@ -147,6 +147,20 @@ func TestLevelZeroTakesAStaticPinBack(t *testing.T) {
 	}
 }
 
+func TestStaticPinAboveTheMaximumIsRefused(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	if err := guard.SetStaticPin(peerID, 2); err != nil {
+		t.Fatalf("set static pin: %v", err)
+	}
+	if err := guard.SetStaticPin(peerID, picr.MaxPQLevel+1); !errors.Is(err, picr.ErrStaticPinAboveMax) {
+		t.Fatalf("error %v; want ErrStaticPinAboveMax", err)
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 2 {
+		t.Fatalf("required level %d; want 2", got)
+	}
+}
+
 func TestExportRestoreRoundTrip(t *testing.T) {
 	original := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)

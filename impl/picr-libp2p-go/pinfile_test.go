@@ -531,6 +531,12 @@ func TestRestorePinRefusesWhatOpenGuardRefuses(t *testing.T) {
 			t.Errorf("%s: RestorePin accepted %q", name, string(peerID))
 		}
 	}
+	// And no store could have these pins.
+	for _, impossible := range []picr.Pin{{LastRefreshed: 100}, {Level: picr.MaxPQLevel + 1, LastRefreshed: 100}} {
+		if guard.RestorePin(known, impossible) {
+			t.Errorf("RestorePin accepted %+v", impossible)
+		}
+	}
 	if status := guard.PinFileStatus(); status.Pins != 0 || status.Unsaved {
 		t.Fatalf("a refused record changed something: %+v", status)
 	}
