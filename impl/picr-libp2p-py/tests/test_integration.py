@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
 
 import picr
-from picr_libp2p import DowngradeGuard, GuardedUpgrader
+from picr_libp2p import DowngradeGuard
 
 try:
     import libp2p  # noqa: F401

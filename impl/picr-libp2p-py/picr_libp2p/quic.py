@@ -94,7 +94,7 @@ class _IdentityWeakKeyDict:
     """Very small identity-keyed weak dictionary for observation memos."""
 
     def __init__(self) -> None:
-        self._data = {}
+        self._data: dict[_IdentityKey, Any] = {}
 
     def get(self, obj: Any) -> Any:
         try:
@@ -104,7 +104,7 @@ class _IdentityWeakKeyDict:
         return self._data.get(key)
 
     def set(self, obj: Any, value: Any) -> bool:
-        holder = {}
+        holder: dict[str, _IdentityKey] = {}
         data = self._data
 
         def expire(ref: Any, holder: dict = holder, data: dict = data) -> None:

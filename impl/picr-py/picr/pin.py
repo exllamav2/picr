@@ -504,7 +504,7 @@ class PinStore(Generic[K]):
         s = Session(s.time, s.identity_authenticated, s.suite,
                     s.binding_verified, s.unobservable)
         now = s.time
-        out = Outcome(verdict=Verdict.Accept, events=[])
+        out: Outcome[K] = Outcome(verdict=Verdict.Accept, events=[])
         known = reg.pq_level(s.suite) if s.suite is not None else None
         level = known if known is not None else 0
         # verify() only succeeds on a suite the registry knows, so a
