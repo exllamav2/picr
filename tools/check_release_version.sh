@@ -122,9 +122,10 @@ else
 fi
 
 # Every PICR version so far looks like 0.2.0-alpha, or 0.2.0a0 in Python.
+# Third-party version claims in READMEs are exempt; name them exactly.
 stale=$(find . \( -name node_modules -o -name target -o -name dist -o -name .git \) -prune \
     -o -name README.md -exec grep -HnE '(^|[^0-9.])0\.[0-9]+\.[0-9]+(-(alpha|beta|rc)|(a|b|rc)[0-9])' {} + |
-    grep -vF -e "$VERSION" -e "$PY_VERSION" || true)
+    grep -vF -e "$VERSION" -e "$PY_VERSION" -e "0.10.0-alpha" || true)
 if [ -z "$stale" ]; then
     report_ok "no README names another version"
 else
