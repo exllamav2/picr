@@ -261,6 +261,12 @@ export class Guard {
     return this.#store.pin(peerKey(peer), this.#clock());
   }
 
+  /**
+   * The operator says that this peer must always run at least this level. A session
+   * below it is always refused. A static pin does not expire, and `reset` leaves it
+   * alone. It is not in the pin file, so set it at every start. Level 0 takes it
+   * back.
+   */
   setStaticPin(peer: PeerKey, level: number): void {
     this.#store.setStaticPin(peerKey(peer), level);
   }

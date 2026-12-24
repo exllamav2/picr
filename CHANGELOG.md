@@ -453,6 +453,9 @@ Gone without a new name:
   as one of three parts. `docs/ADOPTION.md` has the order of a rollout and how
   to go back. How a host without a guard keeps its pins is now in
   `docs/integration-guide.md`.
+- `docs/ADOPTION.md` and the guards say how to take a static pin back: set it to
+  level 0. The pin file does not have static pins, so a program sets them at every
+  start.
 - `docs/testing.md` starts with what is tested and what the tests cannot show.
   The audit of 14 December 2026 is now research note 021.
 - `tools/check_docs.sh` also checks links whose text goes over several lines.

@@ -416,8 +416,9 @@ func (g *Guard) Pin(peerID peer.ID) (picr.Pin, bool) {
 	return g.store.Pin(peerID, now)
 }
 
-// SetStaticPin configures that this peer must always run at least level.
-// A violation always refuses. Static pins never expire and survive Reset.
+// SetStaticPin configures that this peer must always run at least level. A
+// session below it is always refused. Static pins never expire, survive Reset and
+// are not in the pin file, so set them at every start. Level 0 takes one back.
 func (g *Guard) SetStaticPin(peerID peer.ID, level uint8) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
