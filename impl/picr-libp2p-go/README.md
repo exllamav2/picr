@@ -46,18 +46,18 @@ its `PinStore` is not safe for concurrent use. go-libp2p can upgrade many
 connections at the same time. The store key type is `peer.ID`, which is
 itself a string type in go-libp2p.
 
-`Gater` is the second observation path. QUIC and WebTransport are complete
-libp2p transports. They authenticate before returning a capable connection,
-but they do not pass through a `sec.SecureTransport`, so the `Transport`
-wrapper cannot see them. The gater's `InterceptUpgraded` method:
-
-1. uses the authenticated peer from `network.Conn.RemotePeer()`;
-2. checks `network.Conn.As` for the underlying quic-go connection;
-3. uses `ConnectionState().TLS.CurveID` when available;
-4. calls the same `PinStore.Observe` path with
-   `IdentityAuthenticated: true` and `BindingVerified: false`; and
-5. returns false when the verdict is `VerdictRefuse`, after which go-libp2p
-   closes the connection with `ConnGated`.
+`Gater` is the second observation path. It judges every upgraded connection
+that the security wrapper did not already report. The wrapper marks its
+session by the remote public-key object created for that handshake, and the
+gater consumes that mark from the upgraded `network.Conn`. The decision is
+therefore per connection, not inferred from a multiaddr. Direct QUIC and
+WebTransport connections can still report their outer TLS group through
+`Conn.As`. WebRTC, a relayed end-to-end connection whose wrapper did not run,
+and a plain TCP connection on a host that installed only the gater cannot
+report a group at this point, so they are unobservable evidence. A relayed
+end-to-end connection is never credited with the QUIC group of its relay
+hop. A refusal returns false, after which go-libp2p closes the connection
+with `ConnGated`.
 
 The TLS access path is type promotion, not reflection. In go-libp2p
 v0.52.0, `p2p/security/tls/conn.go` lines 12 to 13 define the secure
@@ -85,12 +85,10 @@ In go-libp2p v0.52.0:
   `p2p/muxer/yamux/conn.go:16-22` exposes only `**yamux.Session`.
 
 Ordinary TCP connections expose neither a quic-go connection nor a
-QUIC-family remote address. Their wrapped security transport observes
-them once. If the `As` probe fails but the remote multiaddr is QUIC, QUIC
-v1 or WebTransport, the connection still bypassed the security wrapper,
-so the gater observes it as unobservable evidence rather than skipping
-it. No per-connection tracking is needed. In quic-go v0.64.1,
-`interface.go:207-210` defines `ConnectionState.TLS` as a
+QUIC-family remote address. Their wrapped security transport observes and
+marks them once, so the gater only delegates them. If a TCP connection was
+never wrapped, the gater still observes it once as unobservable evidence. In
+quic-go v0.64.1, `interface.go:207-210` defines `ConnectionState.TLS` as a
 `tls.ConnectionState`, and `connection.go:777-784` copies the current TLS
 connection state before returning it.
 
@@ -110,25 +108,16 @@ Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
 is the id named by the spec draft. The 0.2.0 and 0.3.0 implementation
 draft ids are unknown until the draft and id settle. No go-libp2p release
 implements any of them today. Plain `/noise` really is classical X25519.
-`WithQUICSuiteMapper` can replace the QUIC-family mapping for private TLS
-groups or tests. It must report the group that actually ran, never the
-strongest group that was configured or offered. A missing TLS state on the TCP wrapper or a QUIC mapper returning
-`false` makes an observed session unobservable. The global floor,
-static pins and unknown-suite policy still apply. The learned record
-is neither read nor written. A reported `CurveID` of 0 is measured
-suite 0 on TCP, QUIC and WebTransport, so a live positive learned
-pin refuses it by default.
-
-Check the fallback when `Conn.As` fails. Starting with `8173e14`, the
-gater also recognizes `/quic`, `/quic-v1` and `/webtransport` in the
-remote multiaddr. The address identifies the transport, never its
-negotiated group. Without a quic-go connection the default mapper
-returns no measurement. The gater marks the session unobservable,
-so a positive global floor can still refuse it. See
-`TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved`.
-
-Earlier versions skip that observation. A connection with neither
-a quic-go connection nor a recognized address still bypasses this hook.
+`WithSuiteMapper` and `WithQUICSuiteMapper` can replace the mappings for
+private protocols or tests. Both return a three-answer `SuiteReport`:
+`SuiteRan(id)` is measured evidence, `SuiteMissing()` is level-0 evidence
+that can refuse against a learned pin, and `SuiteUnobservable()` means the
+transport can never tell and leaves the learned record alone. The zero value
+is `SuiteMissing()`. A mapper must report what actually ran, never the
+strongest group that was configured or offered. A reported `CurveID` of 0 is
+measured suite 0 on TCP, QUIC and WebTransport, so a live positive learned
+pin refuses it by default. If `Conn.As` cannot expose a quic-go connection,
+the default QUIC mapper reports `SuiteUnobservable()`.
 
 The shared conformance oracle for these rows is
 `../../tests/vectors/guard_mapping.json`. The Go tests check vector rows
@@ -138,11 +127,12 @@ both directions, including unknown rows and the Go QUIC support state.
 ## Use
 
 Save the example as `example/host.go` under this module and run
-`go build ./example` here to compile it. Install one wrapped constructor per TCP-style security arm and install one
-gater for the QUIC family. All pieces can share one guard and therefore one
-pin store. Put TLS first when the local policy prefers it. A host that does
-not enable QUIC or WebTransport can omit the gater. A host that enables those
-transports without the gater has no PICR coverage for them.
+`go build ./example` here to compile it. Install one wrapped constructor per TCP-style security arm and install the
+gater. All pieces can share one guard and therefore one pin store. Put TLS
+first when the local policy prefers it. The gater is required for QUIC,
+WebTransport and WebRTC, and is also the fallback observation path for a
+connection whose security transport was not PICR-wrapped. Without it those
+transports are unguarded.
 
 ```go
 package example
@@ -464,13 +454,15 @@ go-libp2p TLS or QUIC v1 hosts negotiate X25519MLKEM768 (`0x11ec`) by
 default. That is level 3 evidence. A later plain Noise session to the same
 peer is then cross-transport weakening.
 
-### WebRTC remains uncovered
+### WebRTC is unobservable, not positive evidence
 
-QUIC and WebTransport are covered only when the gater described above is
-installed. WebRTC is still outside both pieces. It is a complete transport
-that does not pass through the wrapped security upgrader and does not expose
-the quic-go connection capability used by the gater. Do not read protection
-for TCP, QUIC, or WebTransport as protection for WebRTC.
+WebRTC is covered when the gater described above is installed. It is a
+complete transport that does not pass through the wrapped security upgrader,
+and go-libp2p does not expose its DTLS key-exchange group. The gater
+therefore records every WebRTC session exactly once as unobservable evidence.
+Global floors, static pins and the unknown-suite action apply, but the
+session neither reads nor writes a learned pin. Do not read WebRTC coverage
+as proof that a post-quantum suite ran.
 
 ### Early muxer negotiation
 
@@ -553,8 +545,10 @@ identity. Doing so would let an impostor write into another peer's pin and
 poison the store. This integration cannot detect that misuse.
 
 A custom TCP or QUIC suite mapper has the same warning. It must report the
-suite that actually ran. Reporting a stronger suite because it was
-configured or offered is store poisoning, not evidence.
+suite evidence that actually ran. Reporting a stronger suite because it was
+configured or offered is store poisoning, not evidence. Reporting
+`SuiteUnobservable()` for a transport that can measure its suite disables
+learned-pin enforcement for that transport.
 
 ## Tests
 
@@ -591,6 +585,11 @@ go test -race ./...
 | `TestRealWebTransportHybridPinsDialer` | Two real go-libp2p hosts over loopback WebTransport are observed through the same gater path and pin level 3 | Nothing |
 | `TestConcurrentQUICConnectionsShareGuard` | Many parallel real loopback QUIC v1 connections share one dialer guard under the race detector | Nothing |
 | `TestTLSOverTCPIsNotObservedByQUICGater` | A real TCP plus TLS connection with the gater installed is observed exactly once by the security wrapper and zero times by the QUIC mapper | Nothing |
+| `TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero`, `TestWebRTCDirectStaticPinRefuses` | Two real WebRTC-direct hosts; every session is unobservable, floor zero accepts it and a static pin refuses it | Nothing |
+| `TestGaterOnlyPlainTCPIsUnobservable`, `TestGaterOnlyPlainTCPStaticPinRefuses` | Real TCP hosts with stock TLS and only the PICR gater; the otherwise invisible session is unobservable evidence and static-pin enforcement applies | Nothing |
+| `TestRelayOverQUICObservesEndToEndExactlyOnce` | A real circuit-relay connection over a QUIC relay with a nonzero floor; the end-to-end TLS session is observed once and is not credited with the relay hop's QUIC group | Nothing |
+| `TestSimultaneousOpenUsesAssignedRoles` | Real simultaneous-open TCP sockets where both sides are active dials, with the negotiation check in both logical role assignments | Raw transport sockets rather than a full hole-punching host |
+| `TestConcurrentQueryMethods` | Concurrent guard queries and mutations, with the race detector as the oracle | Fake sessions, no network |
 | `TestGaterComposesUserUpgradedDenial` | A real QUIC connection reaches a composed application gater, which denies it, while PICR evidence is still observed | Nothing |
 | `TestQUICStreamBytesCanArriveBeforeUpgradedGateReturns` | A real QUIC connection, a raw dialer stream, exact application bytes, and the real swarm gating order | Nothing. The test deliberately reads the underlying quic-go connection as a diagnostic |
 

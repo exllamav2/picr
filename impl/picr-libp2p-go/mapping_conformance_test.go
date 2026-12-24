@@ -162,7 +162,7 @@ func TestSharedGuardMappingConformance(t *testing.T) {
 		"/quic":          "observed",
 		"/quic-v1":       "observed",
 		"/webtransport":  "observed",
-		"/webrtc-direct": "unguarded",
+		"/webrtc-direct": "unobservable",
 	}
 	transportIDs := make(map[string]bool)
 	for _, row := range vector.TransportProtocols {

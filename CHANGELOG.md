@@ -38,6 +38,27 @@
 
 ### libp2p guard prototypes
 
+- The Go guard now observes every upgraded connection exactly once. The
+  security wrapper marks its handshake by the remote public-key object and
+  the gater consumes that mark, so relayed end-to-end sessions over QUIC
+  relays are no longer refused as a second unobservable session. WebRTC,
+  gater-only TCP and other unmarked non-QUIC connections are unobservable
+  evidence rather than invisible; direct QUIC/WebTransport connections still
+  use their measured outer TLS group. Permanent tests cover WebRTC-direct,
+  gater-only TCP, relay over QUIC and simultaneous-open roles.
+- Go and Rust suite mappers now distinguish measured suite evidence, a
+  missing suite, and a transport that can never tell. Go uses `SuiteReport`
+  (`SuiteRan`, `SuiteMissing`, `SuiteUnobservable`); Rust resolves to
+  `SuiteReport` and adds `ProtocolSuite::Unobservable`. A missing TLS group
+  remains level-0 evidence rather than unobservability. Rust's misleadingly
+  named `observe_unknown_suite` is now `observe_unobservable`.
+- picr-libp2p-rs streams carry a guard observation mark through
+  `SessionEvidence::observed_by`. Nested `PicrSecurity`/`CheckedSecurity`
+  layers using the same handle count a real TLS session once. The crate also
+  has `self_securing_transport` for authenticated self-securing transports,
+  plus permanent WebSocket, relay, simultaneous-role, concurrent-dial and
+  cancelled-dial regression tests.
+
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
