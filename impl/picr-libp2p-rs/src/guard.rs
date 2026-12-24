@@ -439,8 +439,10 @@ impl Guard {
         shared.store.pin(peer, now)
     }
 
-    /// Operator configuration: this peer must always run at least
-    /// `level`. A violation always refuses.
+    /// Operator configuration: this peer must always run at least `level`. A
+    /// session below it is always refused. A static pin does not expire, and
+    /// [`Guard::reset`] leaves it alone. It is not in the pin file, so set it
+    /// at every start. Level 0 takes it back.
     pub fn set_static_pin(&self, peer: PeerId, level: u8) -> Result<(), ConfigError> {
         lock(&self.shared).store.set_static_pin(peer, level)
     }
@@ -497,8 +499,14 @@ impl Guard {
     }
 
     /// Restore one persisted pin. Restoration trusts the storage it
-    /// reads from, as in spec section 7.5.
+    /// reads from, as in spec section 7.5. It returns false and changes
+    /// nothing for a pin that no store could have, and for a [`PeerId`]
+    /// that cannot be the ID of a key.
     pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
+        // `Guard::open` would refuse the whole file because of such a record.
+        if !pinfile::is_peer_id(&peer) {
+            return false;
+        }
         let mut shared = lock(&self.shared);
         let restored = shared.store.restore(peer, pin);
         if restored {
@@ -1739,6 +1747,17 @@ mod tests {
                 ..GuardStats::default()
             }
         );
+    }
+
+    #[test]
+    fn level_0_takes_a_static_pin_back() {
+        let guard = guard(PinPolicy::default());
+        let peer = PeerId::random();
+        for (level, verdict) in [(3, Verdict::Refuse), (0, Verdict::Accept)] {
+            guard.set_static_pin(peer, level).expect("valid static pin");
+            assert_eq!(guard.required_pq_level(&peer), level);
+            assert_eq!(guard.observe(&peer, NOISE, &NoEvidence).verdict, verdict);
+        }
     }
 
     #[test]

@@ -488,6 +488,11 @@ Gone without a new name:
   as one of three parts. `docs/ADOPTION.md` has the order of a rollout and how
   to go back. How a host without a guard keeps its pins is now in
   `docs/integration-guide.md`.
+- `docs/ADOPTION.md` and the guards say how to take a static pin back: set it to
+  level 0. The pin file does not have static pins, so a program sets them at every
+  start.
+- Every guard has a benchmark for its pin file: how long a save and an open take, and
+  how much memory a pin needs. `docs/design/pin-files.md` has the commands.
 - `docs/testing.md` starts with what is tested and what the tests cannot show.
   The audit of 14 December 2026 is now research note 021.
 - `tools/check_docs.sh` also checks links whose text goes over several lines.
@@ -497,8 +502,11 @@ Gone without a new name:
   the same parts. How a guard works inside, what its tests cover and which
   versions they use is in its new `INTERNALS.md`. The notes in
   `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
-  they described as old. The page of `tools/mitm` is shorter too: how to run the
-  attack, what has to happen in each case, and what that shows.
+  they described as old. The pages of `tools/mitm` and `tools/interop` are shorter
+  too: how to run the checks, what has to happen in each case, and what that shows.
+- The classes, functions and options of the two JavaScript packages have comments,
+  so an editor shows what they do. `GuardStats` in Go and JavaScript says for each
+  counter what it counts.
 - The Python example sets a security list with TLS first. The default list of
   py-libp2p starts with Noise, so two hosts with that list never use TLS over
   TCP, and the guard had nothing to learn there.

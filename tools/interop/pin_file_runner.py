@@ -31,7 +31,7 @@ class Checks:
         the same time would otherwise each make their own key."""
         listener = self.start(f"key of {name}", "go", "listener", "noise", self.key_of(name))
         try:
-            return listener.wait_ready(20.0)["peer"]
+            return listener.wait_ready()["peer"]
         finally:
             listener.stop()
 
@@ -82,13 +82,13 @@ class Checks:
                     name, listener, "listener", mode, self.key_of(peer), registered=registered
                 )
             )
-            address = running[0].wait_ready(20.0)["addr"]
+            address = running[0].wait_ready()["addr"]
             running.append(
                 self.start(
                     name, dialer, "dialer", mode, directory / "key", pins, address, registered
                 )
             )
-            running[1].wait_exit(30.0)
+            running[1].wait_exit()
             return interop.side_result(running[1].finish())
         finally:
             # After a refused session the listener would wait for another one.

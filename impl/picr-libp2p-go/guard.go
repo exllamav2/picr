@@ -127,45 +127,63 @@ func (k TransportAuditKind) String() string {
 // guard or any other delivered event. Events of the negotiation check have no
 // Suite.
 type TransportAuditEvent struct {
-	Peer            peer.ID
-	Protocol        protocol.ID
-	Time            picr.Time
-	Suite           *picr.SuiteID
+	// Peer is the authenticated remote peer.
+	Peer peer.ID
+	// Protocol is the security protocol of the session.
+	Protocol protocol.ID
+	// Time is when it happened, on the clock of the guard.
+	Time picr.Time
+	// Suite is the suite that ran, or nil.
+	Suite *picr.SuiteID
+	// BindingVerified reports whether the offers of both peers were verified.
 	BindingVerified bool
-	Kind            TransportAuditKind
+	// Kind says what happened.
+	Kind TransportAuditKind
 	// Negotiation is set only for TransportAuditNegotiationRefused.
 	Negotiation *NegotiationError
 }
 
-// GuardStats counts session verdicts and findings seen by a guard. Accepted
-// and Refused count sessions. Each finding field counts finding events, so
-// one session can increase several fields. TransportUnobserved counts
-// sessions whose transport could not report a suite, whether they were
-// accepted or refused; such a session never touches the learned record.
-// StoreFull counts sessions that would have pinned a new peer, but the store had
-// no room. The next weaker session of such a peer is not noticed.
-//
-// The Negotiation fields count the results of the negotiation check of
-// spec/bp-c-libp2p.md. A refused check is not in Refused, because the pin store
-// never sees that session. An exchange that ends with a connection error is not
-// counted.
-//
-// Stats are not audit events and are never dropped.
+// GuardStats has counters of what a guard has seen since it was made. One
+// session can increase several of them. Unlike the audit events, they are never
+// dropped.
 type GuardStats struct {
-	Accepted              uint64
-	Refused               uint64
-	BelowGlobalFloor      uint64
-	BelowStaticPin        uint64
-	SuiteWeakened         uint64
-	SuiteUnknown          uint64
-	BindingLost           uint64
-	PostExpiryBelowPrior  uint64
+	// Accepted counts sessions that the pin store accepted.
+	Accepted uint64
+	// Refused counts sessions that the pin store refused.
+	Refused uint64
+	// BelowGlobalFloor counts sessions below the global floor of the policy.
+	BelowGlobalFloor uint64
+	// BelowStaticPin counts sessions below the static pin of the peer.
+	BelowStaticPin uint64
+	// SuiteWeakened counts sessions below the learned level of the peer.
+	SuiteWeakened uint64
+	// SuiteUnknown counts sessions with a suite that the registry does not know,
+	// or with none.
+	SuiteUnknown uint64
+	// BindingLost counts unbound sessions of peers that have bound their offers
+	// before.
+	BindingLost uint64
+	// PostExpiryBelowPrior counts sessions below the level of an expired pin.
+	PostExpiryBelowPrior uint64
+	// PostExpiryBindingLost counts unbound sessions of peers that had bound
+	// their offers before the pin expired.
 	PostExpiryBindingLost uint64
-	TransportUnobserved   uint64
-	StoreFull             uint64
-	NegotiationVerified   uint64
-	NegotiationAbsent     uint64
-	NegotiationRefused    uint64
+	// TransportUnobserved counts sessions whose transport cannot report the
+	// suite, accepted or refused. Such a session never changes a pin.
+	TransportUnobserved uint64
+	// StoreFull counts sessions that would have pinned a new peer when the store
+	// was full. The next weaker session of such a peer is not noticed.
+	StoreFull uint64
+	// NegotiationVerified counts negotiation checks that passed. The check is in
+	// spec/bp-c-libp2p.md.
+	NegotiationVerified uint64
+	// NegotiationAbsent counts connections that went on although the peer does
+	// not run the negotiation check.
+	NegotiationAbsent uint64
+	// NegotiationRefused counts negotiation checks that refused the connection.
+	// They are not in Refused, because the pin store never sees such a session. An
+	// exchange that ends with a connection error is not counted at all.
+	NegotiationRefused uint64
 }
 
 // Guard is shared access to the pin store used by every wrapped security
@@ -416,8 +434,9 @@ func (g *Guard) Pin(peerID peer.ID) (picr.Pin, bool) {
 	return g.store.Pin(peerID, now)
 }
 
-// SetStaticPin configures that this peer must always run at least level.
-// A violation always refuses. Static pins never expire and survive Reset.
+// SetStaticPin configures that this peer must always run at least level. A
+// session below it is always refused. Static pins never expire, survive Reset and
+// are not in the pin file, so set them at every start. Level 0 takes one back.
 func (g *Guard) SetStaticPin(peerID peer.ID, level uint8) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()

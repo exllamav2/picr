@@ -1,175 +1,74 @@
-# PICR cross-implementation interop check
+# Nodes of all four languages together
 
-This directory contains a loopback-only interop harness for three PICR
-learned-floor guards:
+This tool connects go-libp2p, rust-libp2p, js-libp2p and py-libp2p nodes with each
+other. Each one has its PICR guard, and the tool checks what the guards see, learn
+and refuse. The TCP connections, the TLS and Noise handshakes and the muxers are
+real. Everything runs on one computer, over loopback.
 
-- `impl/picr-libp2p-go`, using go-libp2p v0.52.0
-- `impl/picr-libp2p-rs`, using rust-libp2p 0.57.1
-- `impl/picr-libp2p-js`, using js-libp2p 3.5.6 on Node 26
+| Guard | Tested with |
+|---|---|
+| `impl/picr-libp2p-go` | go-libp2p v0.52.0 |
+| `impl/picr-libp2p-rs` | rust-libp2p 0.57.1 |
+| `impl/picr-libp2p-js` | js-libp2p 3.5.6 on Node 26 |
+| `impl/picr-libp2p-py` | py-libp2p 0.8.3 |
 
-Two more scripts cover the [pin files](#pin-files) and the experimental
-[negotiation check](#negotiation-check). There, `impl/picr-libp2p-py`, using
-py-libp2p 0.8.3, takes part as well.
+## Run it
 
-The harness uses real libp2p TCP connections, real Noise or TLS handshakes,
-and real yamux setup. It does not simulate the negotiated security suite.
-The JavaScript helper is `impl/picr-libp2p-js/test-support/interop.ts`, and
-the Python helper is `impl/picr-libp2p-py/tests/interop.py`. They are test
-harness code, not an additional public API of the prototypes.
+From the root of the repository:
 
-## What it shows
+```sh
+tools/interop/run.sh
+```
 
-`interop_runner.py` runs seventeen checks.
+This builds the helper programs, installs the locked JavaScript packages and runs
+the checks for [pins](#pins), [pin files](#pin-files) and the [negotiation
+check](#negotiation-check). If a check fails, the script prints the output of the
+two programs and ends with an error. The [cost of the check](#cost) and the
+[browser](#browser-check) have scripts of their own.
 
-Six first-use TLS checks cover both directions of every cross-implementation
-pair:
+It needs Go 1.26, Rust 1.88, Node 26.5 and Python 3.11, or newer ones, a C compiler
+and a POSIX shell. The first build needs the network, if the packages are not in a
+cache yet.
 
-1. Go TLS listener, Rust TLS dialer.
-2. Rust TLS listener, Go TLS dialer.
-3. Go TLS listener, JavaScript TLS dialer.
-4. JavaScript TLS listener, Go TLS dialer.
-5. Rust TLS listener, JavaScript TLS dialer.
-6. JavaScript TLS listener, Rust TLS dialer.
+Python nodes take part when `PICR_INTEROP_PYTHON` names a Python that has py-libp2p:
 
-Each TLS dialer has a [pin file](../../docs/design/pin-files.md). Checks 7
-through 12 then restart the same listener identity with Noise only and start
-the same dialer identity with its pin file:
+```sh
+python3 -m venv /tmp/py-libp2p
+/tmp/py-libp2p/bin/python -m pip install libp2p==0.8.3 aioquic==1.9.3
+PICR_INTEROP_PYTHON=/tmp/py-libp2p/bin/python tools/interop/run.sh
+```
 
-7. Go Noise listener, Rust dialer.
-8. Rust Noise listener, Go dialer.
-9. Go Noise listener, JavaScript dialer.
-10. JavaScript Noise listener, Go dialer.
-11. Rust Noise listener, JavaScript dialer.
-12. JavaScript Noise listener, Rust dialer.
+Cargo builds in `impl/picr-libp2p-rs/target/interop`. `CARGO_TARGET_DIR` names
+another folder. Keys and pins are in a temporary folder, which is deleted at the
+end.
 
-In each case the dialer must refuse the classical Noise downgrade. The
-next three checks exercise static-pin refusal without relying on learned
-history:
+## Pins
 
-13. A JavaScript dialer with a static level 3 pin refuses classical Noise
-    from a Go listener.
-14. A Rust dialer with a static level 3 pin refuses classical Noise from a
-    JavaScript listener.
-15. A Go dialer with a static level 3 pin refuses classical Noise from a
-    Rust listener.
+Go, Rust and JavaScript take part in these 17 checks:
 
-The last two checks cover enforcement by the listening side:
+| Checks | What has to happen |
+|---|---|
+| `a`, `b`, `e` to `h` | Every pair connects for the first time, in both directions, over TLS. Each side sees X25519MLKEM768 (`0x11ec`) and learns a pin of level 3, except a JavaScript listener. |
+| `c`, `d`, `i` to `l` | The listener comes back with Noise only, and the dialer with its [pin file](../../docs/design/pin-files.md). The dialer sees X25519 (`0x001d`) and refuses with `SuiteWeakened`. The pin stays as it is. |
+| `m`, `n`, `o` | A dialer with a static pin of level 3 refuses a listener that has only Noise (`BelowStaticPin`): JavaScript to Go, Rust to JavaScript, and Go to Rust. |
+| `p`, `q` | A Go listener learns a Rust dialer over TLS, starts again with its pin file, and refuses the dialer when it comes back with Noise only. |
 
-16. A Go listener with a pin file accepts a Rust TLS dialer.
-17. The Go listener restarts with that file and refuses the same Rust dialer
-    when it returns with Noise only.
-
-The static-pin scenarios are representative cross-stack enforcement checks;
-they are not a full pairwise matrix because static-pin behavior is local
-policy evaluated after the authenticated Noise handshake and before muxer or
-application use. The remote implementation affects the measurable security
-handshake, not the local pin-store decision.
-
-## TLS evidence and the JavaScript asymmetry
-
-For a TLS connection between Go and Rust the script asserts that both
-sides:
-
-- negotiated `/tls/1.0.0`;
-- observed suite `0x11ec`, X25519MLKEM768;
-- pinned the remote peer at post-quantum level 3; and
-- produced audit events containing that suite.
-
-The same assertions apply to a JavaScript TLS dialer. On the tested Node
-26 runtime the client TLS socket reports X25519MLKEM768, so the JavaScript
-dialer observes `0x11ec` and pins level 3 exactly like Go and Rust.
-
-A JavaScript TLS listener is different. Node 26 does not report the
-key-exchange group on the server-side TLS socket: `getNegotiatedGroup()` is
-absent and `getEphemeralKeyInfo()` returns null. The JavaScript listener
-therefore must not invent suite evidence. For those sides the script
-asserts instead that:
-
-- the real `/tls/1.0.0` connection was established;
-- `observed_suite` is null;
-- no learned pin was created;
-- the audit contains `transport_unobserved`; and
-- the audit contains `suite_unknown` at the configured unknown-suite action.
-
-The helper states this limit itself: its summary carries
-`inbound_suite_observable`, which is false when the runtime's TLS socket has
-no `getNegotiatedGroup()`. The script excuses missing evidence only for a
-listener that reports false there. Once a Node release adds the method, the
-JavaScript listener has to meet the same assertions as Go and Rust.
-
-This is a Node 26 observability limit, not evidence that the server ran a
-weaker group. It also means a JavaScript listener does not enforce learned
-pins on inbound TLS, although global floors and static pins still apply.
-The remote Go or Rust dialer still observes and pins the same connection
-normally, which is what makes every subsequent downgrade scenario valid.
-
-## Downgrade assertions
-
-For each learned-pin downgrade the script asserts that the dialer:
-
-- observed the negotiated `/noise` protocol, suite `0x001d`, before refusal;
-- kept the level 3 pin;
-- emitted a `suite_weakened` finding with action `refuse` for suite
-  `0x001d`; and
-- did not establish the connection.
-
-For each static-pin scenario the script asserts that the dialer:
-
-- observed the negotiated `/noise` protocol, suite `0x001d`, before refusal;
-- emitted a `below_static_pin` finding with pinned level 3, actual level 0,
-  and action `refuse`; and
-- exited with the helper's PICR refusal exit code 2.
-
-For the listener-side scenario the script asserts the same `suite_weakened`
-refusal, `/noise` protocol, intact level 3 pin and exit code 2 on the Go
-listener, and that the dialer did not refuse. The dialer finishes the Noise
-handshake first, so whether it briefly sees a connection is not asserted.
-
-The reported security protocol is connection evidence, not the configured
-mode. On a successful TLS connection Go reads `ConnState().Security`, and
-JavaScript reads the connection encryption protocol. Rust records the
-protocol identifier selected during multistream upgrade negotiation because
-rust-libp2p does not expose that identifier on the established connection.
-During a downgrade the security protocol has been negotiated before the pin
-store refuses the session, and all three guards surface that protocol in
-their refusal path. The refused summaries therefore honestly report
-`/noise`. If a failure happens before the protocol and peer are observed,
-the summary reports JSON null for security.
-
-The TLS suite is read from the completed TLS session: `CurveID` in Go,
-`negotiated_key_exchange_group()` in rustls, and Node's TLS reporting APIs
-through the JavaScript guard's feature detection. Plain Noise has a fixed
-X25519 suite in each guard mapping. The helpers record completed-session
-evidence independently of audit emission so classical sessions can be
-measured even though level-0 evidence creates neither a pin nor an audit
-event. The summary `observed_suite` is therefore either copied from an
-audit event carrying that evidence or, when no audit event exists, taken
-from the same completed-session suite measurement given to the guard. It is
-never invented from the configured mode. Current Go, rustls, and Node
-client defaults prefer X25519MLKEM768, so the expected observable TLS group
-is `0x11ec`. If an operator disables hybrid key exchange, for example with
-Go's `GODEBUG=tlsmlkem=0`, the honest result will be a different group and
-this strict check will fail.
-
-This harness does not test PICR offer binding. None of these libp2p stacks
-carries and verifies a PICR offer on the wire yet, so all guards honestly
-report `binding_verified` as false.
-
-When a connection succeeds, the helpers coordinate shutdown with a
-registration marker file. The listener writes the marker only after its
-swarm has registered the connection. The dialer keeps the connection open
-until that marker appears, and then removes it. The listener prints its
-summary and exits when the marker is gone. So neither side can exit while the
-other one is still setting up the connection on a loaded machine. The file is
-harness synchronization only; it carries no protocol evidence. When the
-helpers are run manually without `--registered-file`, they fall back to the
-older brief wait for connection close.
-
-`connected` does not prove that both peers can use the connection. A dialer can
-have its connection before the listener has answered the muxer proposal, as in
-rust-libp2p. So the scripts start the dialer with `--ping`. It then sends a
-libp2p ping over the new connection, and `pinged` in its summary says whether the
-answer came back. Every accepted connection of the three scripts needs that.
+- **The suite comes from the finished session**, never from the configuration:
+  `CurveID` in Go, `negotiated_key_exchange_group()` in rustls and
+  `getNegotiatedGroup()` in Node. So the checks fail on a machine where the hybrid
+  group is turned off, for example with `GODEBUG=tlsmlkem=0`.
+- **Node 26 names the group only to the client.** A JavaScript listener therefore
+  has an unobservable TLS session (`transport_unobserved`) and learns no pin. The
+  other side sees the group of the same connection. The JavaScript program says so
+  itself, with `inbound_suite_observable: false`. If a new Node can name the group,
+  it says `true`, and the script expects a pin there too.
+- **An accepted connection has to carry data.** A dialer can have its connection
+  before the listener has answered the muxer proposal, as in rust-libp2p. So the
+  dialer sends a libp2p ping, here and in the two parts below, and the answer has to
+  come back.
+- **A static pin does not depend on the other side's language**, so three pairs are
+  enough.
+- **Nobody sends PICR offers here.** No stock libp2p transport carries them.
 
 ## Pin files
 
@@ -284,87 +183,38 @@ the browser that `npx playwright install chromium` downloads. The browser gets
 an empty profile in a new folder below `PICR_TEST_DISK` (default: the temporary
 directory of the system), and the folder is deleted at the end.
 
-## How to run
+## The helper programs
 
-From the repository root:
+| Language | Program |
+|---|---|
+| Go | [`cmd/picr-interop`](../../impl/picr-libp2p-go/cmd/picr-interop) |
+| Rust | [`examples/interop.rs`](../../impl/picr-libp2p-rs/examples/interop.rs) |
+| JavaScript | [`test-support/interop.ts`](../../impl/picr-libp2p-js/test-support/interop.ts) |
+| Python | [`tests/interop.py`](../../impl/picr-libp2p-py/tests/interop.py) |
 
-```sh
-./tools/interop/run.sh
-```
+They are for tests and no public API. All four print the same kind of output and take
+the same options, except that the Python one has no static pins and no log-only mode.
+They use only the address `127.0.0.1`, and a program that waits too long ends by
+itself.
 
-The script can also be run from another working directory because it finds
-the repository root relative to itself. It builds the Go and Rust interop
-programs, installs the locked JavaScript dependencies with
-`npm ci --ignore-scripts`, runs all seventeen scenarios, prints every JSON
-line produced by the programs, and exits nonzero on the first failed
-assertion or process error. Then it runs the checks of the pin files and the
-negotiation check. These parts print one line for each check, and all output
-of a check that fails.
+The output is one JSON object in each line:
 
-Python takes part when `PICR_INTEROP_PYTHON` names a Python interpreter that
-has py-libp2p. Otherwise the script says that Python is left out:
+| `type` | Contents |
+|---|---|
+| `ready` | The peer ID and the address of a listener |
+| `audit` | One audit event of the guard |
+| `summary` | Whether the node connected or refused, the security protocol, the suite that ran, the pin of the other peer, the counters of the negotiation check, and whether the ping came back. A value that the node did not see is `null` or missing. |
+| `error` | A program that could not start or failed otherwise |
 
-```sh
-python3 -m venv /tmp/py-libp2p
-/tmp/py-libp2p/bin/python -m pip install libp2p==0.8.3 aioquic==1.9.3
-PICR_INTEROP_PYTHON=/tmp/py-libp2p/bin/python ./tools/interop/run.sh
-```
+A program ends with 0 when it has reported its session, also when the handshake
+failed without PICR, with 2 when PICR refused, and with 1 for any other error.
 
-Set `CARGO_TARGET_DIR` before running the script to choose where Cargo
-writes build artifacts:
-
-```sh
-CARGO_TARGET_DIR=/tmp/my-picr-target ./tools/interop/run.sh
-```
-
-The default is `impl/picr-libp2p-rs/target/interop` in the repository. The script sets Cargo's dev
-profile debug level to zero by default so the large Rust dependency tree
-uses less temporary disk. Runtime keys and pins are written to a fresh
-temporary directory that is removed when the run ends. The Go binary is
-also temporary. The Rust executable path is taken from Cargo's JSON
-compiler artifact report rather than assumed from the target directory
-layout. The final example is rebuilt with a per-run rustc metadata value so
-a stale or replaced persistent output is not reused. Dependency artifacts
-remain in the selected Cargo target directory so repeated runs stay fast.
-
-## Requirements
-
-- a POSIX-like shell and `mktemp`
-- Python 3.10 or newer
-- Go 1.26 or newer
-- Rust 1.88 or newer and Cargo
-- Node.js 26.5 or newer and npm
-- network access on the first build if the Go modules, crates, or npm
-  packages are not already cached
-- loopback TCP availability
-
-The check only listens on `127.0.0.1` and only dials the loopback listener
-started by the same scenario. Every helper process has an internal timeout,
-and the Python harness applies its own wait limits. On failure or normal
-completion the harness terminates any child processes it still owns.
-
-## Output and files
-
-Each program prints JSON Lines on stdout. A `ready` line contains the peer
-id and a loopback multiaddr ending in `/p2p/<peer>`. Each `audit` line is
-one PICR audit event. A `summary` line contains the connected or refused
-outcome, the security protocol or null, the observed suite or null, the
-learned pin for the remote peer, and the counters of the negotiation check
-in `negotiation`. The option `--negotiation-check` turns the check on.
-Startup and unexpected runtime failures are reported as an `error` JSON line
-where the helper can still reach stdout.
-
-Helper exit codes are part of the harness contract. Exit 0 means the
-helper completed and printed its summary, including a non-PICR handshake
-failure reported as data. Exit 2 means PICR refused the authenticated
-session. Exit 1 means helper usage, startup, timeout, or unexpected
-runtime failure.
-
-All helpers use the same Ed25519 libp2p private-key protobuf encoding
-for their key files, so a peer identity can move between implementations. The
-checks of the pin files do that.
-
-`--pins-file` names the [pin file](../../docs/design/pin-files.md) of the
-helper's guard. The helper creates a missing file, opens the guard with it, and
-closes the guard at the end. A real node must not create a missing file at
-every start.
+- `--pins-file` names a [pin file](../../docs/design/pin-files.md). The program
+  creates it when it is missing. A real node must not do that at every start.
+- `--negotiation-check` turns on the negotiation check.
+- `--ping` makes a dialer send a ping over the new connection. `pinged` in its
+  summary says whether the answer came back.
+- `--registered-file` names a file with which the two programs wait for each other, so
+  that neither ends while the other still sets up the connection.
+- The key files have the same format in all languages, so a peer can move from one
+  language to another.

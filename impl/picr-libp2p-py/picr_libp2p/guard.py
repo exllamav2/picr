@@ -254,9 +254,10 @@ class Guard:
     ) -> Guard:
         """A guard with the learned pins of the pin file at path. It saves
         every change of its pins to the same file: a new or stronger pin and
-        a reset within about a second, a pin that only got newer within an
-        hour. Call this before the node listens or dials, and close() after
-        it has stopped. The other arguments are those of the constructor.
+        a reset after about a second (up to ten seconds after a slow save),
+        a pin that only got newer within an hour. Call this before the node
+        listens or dials, and close() after it has stopped. The other
+        arguments are those of the constructor.
 
         A missing file raises FileNotFoundError. Create the file once with
         create_pin_file(), in the step that creates the identity key of the
@@ -739,7 +740,9 @@ class Guard:
 
     def set_static_pin(self, peer_id: str, level: int) -> None:
         """Operator configuration: this peer must always run at least
-        `level`. A violation always refuses."""
+        `level`. A session below it is always refused. A static pin does not
+        expire, and reset leaves it alone. It is not in the pin file, so set
+        it at every start. Level 0 takes it back."""
         peer_id = canonical_peer_id(peer_id)
         with self._lock:
             self.store.set_static_pin(peer_id, level)

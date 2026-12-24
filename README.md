@@ -205,9 +205,9 @@ is accepted. A peer that only knows classical suites causes no false alarm.
 ## Status
 
 PICR is research software. No outside expert has reviewed the design or the
-code. A small [formal model](tools/formal/README.md) covers two of the rules, but
-the protocol has no full proof. Do not make it the only protection of production
-traffic.
+code. A small [formal model](tools/formal/README.md) covers the pins and the
+negotiation check, but the protocol has no full proof. Do not make PICR the only
+protection of production traffic.
 
 - **Cores.** Rust is the reference. Go, TypeScript and Python run the same
   test vectors and replay random traces of the Rust core. A bounded model
@@ -262,7 +262,7 @@ traffic.
 | `picr-js` | Node 26 |
 | `picr-libp2p-js` | Node 26.5.0. Older versions do not report the TLS group, not even to the dialer. |
 | `picr-py`, `picr-libp2p-py` | Python 3.11. The TLS group is readable from Python 3.15 on. |
-| `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.10, a C compiler and loopback TCP |
+| `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.11, a C compiler and loopback TCP |
 
 CI runs every test on Linux, and the tests of each package on macOS too.
 Windows is not tested.

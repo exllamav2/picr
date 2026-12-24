@@ -839,15 +839,17 @@ class PinFileRecordTest(PinFileCase):
             .read_text(encoding="utf-8")
         )
         pin = picr.Pin(3, False, T0)
-        for key in (vectors["peers"][0]["cids"][0], "not a peer"):
-            path = self.new_pin_file()
-            picr.save_pins(path, {key: pin})
-            saved = Path(path).read_bytes()
-            with self.assertRaisesRegex(
-                picr.PinSnapshotCorruptError, "is not a peer ID in base58"
-            ):
-                Guard.open(path)
-            self.assertEqual(Path(path).read_bytes(), saved)
+        cids = [cid for peer in vectors["peers"] for cid in peer["cids"]]
+        for key in cids + [case["text"] for case in vectors["invalid"]]:
+            with self.subTest(key):
+                path = self.new_pin_file()
+                picr.save_pins(path, {key: pin})
+                saved = Path(path).read_bytes()
+                with self.assertRaisesRegex(
+                    picr.PinSnapshotCorruptError, "is not a peer ID in base58"
+                ):
+                    Guard.open(path)
+                self.assertEqual(Path(path).read_bytes(), saved)
 
     @unittest.skipUnless(os.name == "posix", "file modes are for Unix")
     def test_the_file_is_private(self) -> None:

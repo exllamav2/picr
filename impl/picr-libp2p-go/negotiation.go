@@ -80,6 +80,7 @@ func (k NegotiationErrorKind) String() string {
 // connection. The secured connection has already been closed, before muxer
 // setup or application data, and the pin store has not seen the session.
 type NegotiationError struct {
+	// Kind says why the check refused.
 	Kind NegotiationErrorKind
 	// Peer is the authenticated remote peer.
 	Peer peer.ID

@@ -194,6 +194,21 @@ class GuardTest(unittest.TestCase):
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.BelowStaticPin, kinds)
 
+    def test_level_0_takes_a_static_pin_back(self) -> None:
+        guard = self.make_guard()
+        peer = pid("peer-static-back")
+        for level, verdict in (
+            (3, picr.Verdict.Refuse),
+            (0, picr.Verdict.Accept),
+        ):
+            with self.subTest(level=level):
+                guard.set_static_pin(peer, level)
+                self.assertEqual(guard.before_dial(peer).required_pq_level, level)
+                out = guard.after_handshake(
+                    peer, NOISE, authenticated=True, binding=None, now=T0
+                )
+                self.assertEqual(out.verdict, verdict)
+
     def test_global_floor_refuses_unknown_suite(self) -> None:
         """A nonzero global floor refuses an authenticated unknown suite."""
         guard = self.make_guard(

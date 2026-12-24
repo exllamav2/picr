@@ -115,6 +115,7 @@ export class PinSnapshotTooLargeError extends PinSnapshotError {
 
 /** The snapshot uses a format version this implementation does not understand. */
 export class PinSnapshotUnsupportedVersionError extends PinSnapshotError {
+  /** The version that the file names. */
   readonly version: number;
   readonly reason = "unsupported_version";
 
@@ -138,18 +139,23 @@ export class PinSnapshotChangedError extends PinSnapshotError {
  * and the CRC-32 at its end. A copy of the file has the same stamp.
  */
 export interface PinSnapshotStamp {
+  /** The length of the file in bytes. */
   readonly size: number;
+  /** The CRC-32 at the end of the file. */
   readonly checksum: number;
 }
 
 /** The records of a snapshot, in the order of the file, and its stamp. */
 export interface LoadedPins {
+  /** The peers with their pins. */
   pins: Array<[string, Pin]>;
+  /** Recognizes this version of the file, see `savePins`. */
   stamp: PinSnapshotStamp;
 }
 
 /** Result of loading a snapshot. */
 export interface PinStoreLoadReport {
+  /** The store with the pins of the file. */
   store: PinStore;
   /**
    * Records with a `lastRefreshed` after the supplied `now`. They are kept as

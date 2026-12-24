@@ -361,8 +361,8 @@ file. That takes three calls:
 - Open fails when the file is missing or damaged. Then stop the start. A node
   that goes on with an empty guard, or that creates the file at every start,
   gives up its protection when somebody deletes the file.
-- The guard saves a new pin after a second and writes in the background.
-  Close saves what is left.
+- The guard saves a new pin after a second, or up to ten seconds later when
+  saving is slow, and writes in the background. Close saves what is left.
 
 The file is the same in all four languages. `python -m picr.pin_file` lists,
 checks and resets the pins of a stopped node.
@@ -410,16 +410,18 @@ The finding in the brackets names the rule, and what helps depends on it:
 | Finding | Meaning | What to do |
 | --- | --- | --- |
 | `BelowGlobalFloor` | The session's measured level is below the configured `globalMinPqLevel` floor. | Policy, not history. Lower the floor only if it was set too high. |
-| `BelowStaticPin` | The session is below a static pin you set for this peer. | Check that the peer still is who the pin assumed. Remove or lower the pin. |
+| `BelowStaticPin` | The session is below a static pin you set for this peer. | Check that the peer still is who the pin assumed. Then set a lower level, or level 0 to take the pin back. |
 | `SuiteWeakened` | The peer proved a stronger suite before and now ran a weaker one. | The learned floor worked. If the peer's stack changed on purpose, call `reset(peer)` (`Reset` in Go) to forget the learned pin. |
-| `BindingLost` | A previous session verified a PICR offer binding and this one carried none — the peer switched its offer off, or it was removed on the way. | Logged only, by default. Treat it like a weakening if it repeats. |
+| `BindingLost` | An earlier session had verified PICR offers and this one has none. The peer switched its offer off, or another security protocol ran, which carries none. | Logged only, by default. Treat it like a weakening if it repeats. |
 | `SuiteUnknown` | The negotiated suite is not in this node's registry, for example a group that is too new for it. | Counted as level 0, so a learned pin, a floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
 | `SuiteUnknown` with `TransportUnobserved` | The transport can never tell which suite ran, for example WebRTC. | Counted as level 0 for a floor, a static pin and `onUnknownSuite = Refuse`. A learned pin neither refuses it nor changes. |
 
 If the peer changed on purpose, for example because its new stack has no
 post-quantum key exchange, `reset(peer)` forgets the learned pin, and the
 next session is judged as a first contact. Without a new post-quantum
-session, a pin expires after the default `maxAge` of 180 days.
+session, a pin expires after the default `maxAge` of 180 days. go-libp2p and
+py-libp2p wait before they dial a peer again after a failed dial; their
+READMEs say how to end the wait.
 
 The guard also writes one line to the log of the program, with the
 reason and what helps.

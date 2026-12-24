@@ -114,9 +114,9 @@ async def serve(host, listen_addrs):
 
 ## Refused connections
 
-- **The error.** py-libp2p tries a failed dial again and in the end raises
-  `SwarmDialAllFailedError`. `find` gets the error of the guard out of it, with `peer_id`,
-  `protocol` and `outcome`:
+- **The error.** py-libp2p tries a failed dial again, three times by default, and the guard
+  counts every try. In the end py-libp2p raises `SwarmDialAllFailedError`. `find` gets the
+  error of the guard out of it, with `peer_id`, `protocol` and `outcome`:
 
   ```python
   except SwarmDialAllFailedError as error:
@@ -128,6 +128,18 @@ async def serve(host, listen_addrs):
   ```
 
   py-libp2p does not tell the application about inbound failures.
+- **Dialing again.** After a failed dial py-libp2p does not try the peer again at
+  once: a cache blocks the peer for 60 seconds, and each address has to wait 5
+  seconds or more. This also holds after `reset`. The errors then name the negative
+  cache or the dial backoff, and `RefusedError.find` finds nothing. To dial at once,
+  clear both, where `peer_id` is the `ID` of the peer:
+
+  ```python
+  guard.reset(str(peer_id))
+  network = host.get_network()
+  network.unblock_peer(peer_id)
+  network.dial_backoff.clear(peer_id)
+  ```
 - **The log.** The guard writes one warning to the logger `picr_libp2p.refusal`, `picr:
   refused session`, with the fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A
   peer gets at most one line in 10 minutes, and `left_out` counts the refusals without a line.

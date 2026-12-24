@@ -142,8 +142,10 @@ the same ID as a CIDv1 with the `libp2p-key` codec, in base32 and in
 base36. A guard converts every text in `cids` to `peerId`. `invalid` has
 texts that a guard rejects, each with the reason.
 
-The Python and JavaScript guards read text, so they use this file. The Go
-and Rust guards take the peer ID type of their libp2p, which is binary.
+The Python and JavaScript guards take a peer ID as text. The Go and Rust
+guards take the type of their libp2p, which is binary. All four read the keys
+of a pin file: there only `peerId` is a key, and every text in `cids` and
+`invalid` is an error.
 
 ## bp_c_libp2p.json
 
