@@ -35,7 +35,8 @@ const node = await createLibp2p({
 program, which CI runs.
 
 - **Wrap every encrypter, and put TLS first.** Only TLS can have a post-quantum key
-  exchange today.
+  exchange today. A session of an encrypter that is not wrapped counts as level 0 at
+  the gater, so a pinned peer is refused there.
 - **QUIC, WebTransport and WebRTC need the gater.** They secure themselves and use
   no encrypter. Without the gater nothing judges them, not even a static pin.
 - **js-libp2p takes one gater.** Pass your own as the second argument of
@@ -53,6 +54,7 @@ program, which CI runs.
 | TCP, WebSocket or relay with TLS, accepted | Nothing. Node 26 does not tell a server which group ran. |
 | TCP, WebSocket or relay with Noise | X25519 (level 0) |
 | QUIC, WebTransport, WebRTC | Nothing |
+| An encrypter that is not wrapped, such as Noise or plaintext | Level 0 |
 
 - **A session of level 1 or higher makes a pin.** Noise is classical, so a node that
   has only Noise never learns a pin.

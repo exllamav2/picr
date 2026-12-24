@@ -134,8 +134,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         print(
             "picr pin_file: running as root; the file is owned by root "
-            "with mode 0600 and the node's guard cannot open it. Run "
-            "create as the user of the node instead.",
+            "with mode 0600. If the node runs as another user, its guard "
+            "cannot open the file. Then delete it and run create as the "
+            "user of the node.",
             file=sys.stderr,
         )
     print(f"{path}: created empty pin file")

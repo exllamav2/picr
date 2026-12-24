@@ -1,4 +1,5 @@
 import {
+  Action,
   PinStore,
   Session,
   SuiteRegistry,
@@ -7,6 +8,7 @@ import {
 } from "picr-js";
 import type {
   AuditEvent,
+  Finding,
   Outcome,
   Pin,
   PinPolicy,
@@ -207,6 +209,15 @@ function validateAuditCapacity(capacity: number): void {
  */
 export let takeObserved: (guard: Guard, peer: PeerId) => boolean;
 
+/**
+ * Judge a connection from an encrypter that no guard wraps. Nobody can say which
+ * encrypter ran, nor whether it proves who the peer is, and js-libp2p hands the
+ * connection on as the peer that it claims. So it is held against the pins of
+ * that peer as a session of level 0 without a binding, and it changes nothing
+ * (spec section 7.6).
+ */
+export let observeUnguarded: (guard: Guard, peer: PeerId, protocol: string) => Outcome;
+
 /** Count one negotiation check that did not refuse the connection. */
 export let countNegotiation: (guard: Guard, result: "verified" | "absent") => void;
 
@@ -234,6 +245,8 @@ export class Guard {
   readonly #events: AuditEvent[] = [];
   readonly #stats: GuardStats = zeroGuardStats();
   readonly #observed = new WeakSet<PeerId>();
+  // The static pins of the store, which gives none back.
+  readonly #staticPins = new Map<string, number>();
   // Lines about accepted weaker sessions have limits of their own, so they never
   // use up the line of a refusal.
   readonly #refusals: SessionLog;
@@ -242,6 +255,7 @@ export class Guard {
 
   static {
     takeObserved = (guard, peer) => guard.#observed.delete(peer);
+    observeUnguarded = (guard, peer, protocol) => guard.#observeUnguarded(peerKey(peer), protocol);
     countNegotiation = (guard, result) => {
       guard.#stats[result === "verified" ? "negotiationVerified" : "negotiationAbsent"] += 1;
     };
@@ -315,7 +329,13 @@ export class Guard {
    * back.
    */
   setStaticPin(peer: PeerKey, level: number): void {
-    this.#store.setStaticPin(peerKey(peer), level);
+    const key = peerKey(peer);
+    this.#store.setStaticPin(key, level);
+    if (level === 0) {
+      this.#staticPins.delete(key);
+    } else {
+      this.#staticPins.set(key, level);
+    }
   }
 
   /** Forget what was learned about the peer. Its next refusal is logged again. */
@@ -447,16 +467,48 @@ export class Guard {
     } else if (before?.lastRefreshed !== after?.lastRefreshed || before?.lastSuite !== after?.lastSuite) {
       this.pinsChanged(false);
     }
+    this.#log(key, protocol, outcome);
+    return outcome;
+  }
+
+  #observeUnguarded(key: string, protocol: string): Outcome {
+    const now = this.#clock();
+    const outcome = this.#store.observeUnauthenticated(key, Session.unbound(now, null), this.#registry);
+    const flag = (finding: Finding, action: Action): void => {
+      if (action === Action.Refuse) {
+        outcome.verdict = Verdict.Refuse;
+      }
+      const kind = { kind: "Finding", finding, action } as const;
+      outcome.events.push({ peer: key, time: now, suite: null, bindingVerified: false, kind });
+    };
+    const { onWeakened, onBindingLost } = this.#store.policy();
+    const pin = this.#store.pin(key, now);
+    const staticPin = this.#staticPins.get(key);
+    if (staticPin !== undefined) {
+      flag({ kind: "BelowStaticPin", pinned: staticPin, actual: 0 }, Action.Refuse);
+    }
+    if (pin !== null && pin.level > 0) {
+      flag({ kind: "SuiteWeakened", pinned: pin.level, actual: 0 }, onWeakened);
+    }
+    if (pin?.binding) {
+      flag({ kind: "BindingLost" }, onBindingLost);
+    }
+    this.#recordStats(outcome);
+    this.#enqueue(outcome.events);
+    this.#log(key, protocol, outcome);
+    return outcome;
+  }
+
+  #log(key: string, protocol: string, outcome: Outcome): void {
     if (outcome.verdict === Verdict.Refuse) {
       const { reason, advice } = describeRefusal(outcome);
       this.#refusals.write(key, protocol, reason, advice);
-    } else {
-      const reason = describeWeaker(outcome);
-      if (reason !== null) {
-        this.#weaker.write(key, protocol, reason, ADVICE_ACCEPTED, WEAKER_SESSION);
-      }
+      return;
     }
-    return outcome;
+    const reason = describeWeaker(outcome);
+    if (reason !== null) {
+      this.#weaker.write(key, protocol, reason, ADVICE_ACCEPTED, WEAKER_SESSION);
+    }
   }
 
   #recordStats(outcome: Outcome): void {

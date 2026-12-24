@@ -14,6 +14,7 @@ permissions:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
+    timeout-minutes: 210
     defaults:
       run:
         working-directory: .

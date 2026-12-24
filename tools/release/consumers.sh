@@ -142,6 +142,9 @@ rust_check() {
     mkdir -p "$dir/src"
     cp "$SRC/impl/picr-libp2p-rs/examples/add_picr.rs" "$dir/src/main.rs"
     mkdir -p "$dir/src/bin"
+    # The page says: a git dependency on the tag. The tag does not exist
+    # before the release, so the rehearsal uses the checkout itself.
+    rev=$(git -C "$ROOT" rev-parse HEAD)
     cat >"$dir/Cargo.toml" <<EOF
 [package]
 name = "consumer"
@@ -149,7 +152,7 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-picr-libp2p = { path = "$SRC/impl/picr-libp2p-rs" }
+picr-libp2p = { git = "file://$ROOT", rev = "$rev" }
 libp2p = { version = "=0.57.1", default-features = false, features = [
     "tcp", "noise", "tls", "quic", "yamux", "tokio", "macros",
 ] }
@@ -203,10 +206,19 @@ EOF
 
 
 js_check() {
+    # The page installs the two tarballs of a release, and "Use a checkout"
+    # names the folders. A pushed tag builds the tarballs with this script.
+    "$SRC/tools/release/npm_pack.sh" "$WORK/npm"
+    js_project tarballs "$WORK"/npm/picr-js-*.tgz "$WORK"/npm/picr-libp2p-js-*.tgz
     # The page tells the user to run this first: npm only links a file:
     # package and does not install what it depends on.
     (cd "$SRC/impl/picr-libp2p-js" && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
-    dir=$WORK/js-consumer
+    js_project folders "$SRC/impl/picr-js" "$SRC/impl/picr-libp2p-js"
+}
+
+# js_project <name> <picr-js> <picr-libp2p-js>
+js_project() {
+    dir=$WORK/js-$1
     mkdir "$dir"
     cp "$SRC/impl/picr-libp2p-js/examples/add_picr.ts" "$dir/"
     cat >"$dir/package.json" <<EOF
@@ -219,8 +231,8 @@ js_check() {
     "libp2p": "3.5.6",
     "@libp2p/tcp": "11.0.36",
     "@libp2p/yamux": "8.0.14",
-    "picr-js": "file:$SRC/impl/picr-js",
-    "picr-libp2p-js": "file:$SRC/impl/picr-libp2p-js"
+    "picr-js": "file:$2",
+    "picr-libp2p-js": "file:$3"
   }
 }
 EOF
@@ -250,7 +262,7 @@ EOF
         node add_picr.ts
         node pin.ts
     )
-    echo "js: example ran, pin file round trip ok"
+    echo "js: example ran, pin file round trip ok ($1)"
 }
 
 
@@ -259,21 +271,14 @@ py_check() {
     mkdir "$dir"
     VENV="$dir/venv"
     python3 -m venv "$VENV"
-    # The page says: pip install <checkout>/impl/picr-py
-    # <checkout>/impl/picr-libp2p-py (and the node needs libp2p==0.8.3
-    # aioquic==1.9.3). Prefer a warm-cache offline install.
-    if command -v uv >/dev/null 2>&1; then
-        uv pip install --offline --python "$VENV/bin/python" \
-            "$SRC/impl/picr-py" "$SRC/impl/picr-libp2p-py" \
-            "libp2p==0.8.3" "aioquic==1.9.3" 2>/dev/null ||
-        uv pip install --python "$VENV/bin/python" \
-            "$SRC/impl/picr-py" "$SRC/impl/picr-libp2p-py" \
-            "libp2p==0.8.3" "aioquic==1.9.3"
-    else
-        "$VENV/bin/pip" install \
-            "$SRC/impl/picr-py" "$SRC/impl/picr-libp2p-py" \
-            "libp2p==0.8.3" "aioquic==1.9.3"
-    fi
+    # The page says: pip with git+https at the tag and #subdirectory=.
+    # The tag does not exist before the release, so the rehearsal uses the
+    # checkout itself (and the node needs libp2p==0.8.3 aioquic==1.9.3).
+    rev=$(git -C "$ROOT" rev-parse HEAD)
+    "$VENV/bin/pip" install \
+        "picr @ git+file://$ROOT@$rev#subdirectory=impl/picr-py" \
+        "picr-libp2p @ git+file://$ROOT@$rev#subdirectory=impl/picr-libp2p-py" \
+        "libp2p==0.8.3" "aioquic==1.9.3"
     cp "$SRC/impl/picr-libp2p-py/examples/add_picr.py" "$dir/"
     # docs/design/pin-files.md: create once, open at every start, close.
     cat >"$dir/pin.py" <<'EOF'

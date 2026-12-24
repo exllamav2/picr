@@ -101,7 +101,8 @@ func main() {
 guarded security upgrades for `SwarmBuilder`; see its
 [README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
 `quic_transport` wrapper, shown below: a `with_quic()` node without it
-is unguarded.
+is unguarded. Many programs set up Noise only. The guard learns nothing from
+Noise, so add TLS, as the program below does.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
@@ -187,6 +188,15 @@ npm install \
 
 The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
 itself, so your project needs them as its own dependencies.
+
+To check the two files first, download them with their `.sha256` and
+`.sigstore.json` files, check them as [Verifying a
+release](../README.md#verifying-a-release) says, and install the files that
+you checked:
+
+```sh
+npm install ./picr-js-0.2.0-alpha.tgz ./picr-libp2p-js-0.2.0-alpha.tgz
+```
 
 In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:
@@ -305,7 +315,7 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
 | Go | go-libp2p v0.51.0, v0.52.0, v0.53.0, v0.54.0 and v0.55.0. CI uses v0.52.0. | v0.52.0 or newer. Go builds with the newest version that a module of your program asks for. |
 | Rust | libp2p 0.57.0 and 0.57.1. CI uses 0.57.1. | 0.57.1 or a newer 0.57 release. |
 | JavaScript | Five sets from libp2p 3.3.12 to 3.6.1. CI uses 3.5.6. | For the five `@libp2p` packages that the guard needs at run time: the version that CI uses, or a newer one with the same major version. |
-| Python | py-libp2p 0.8.3 with aioquic 1.9.2, 1.9.3 and 1.10.0. CI uses aioquic 1.9.3. | With the extra `[libp2p]`: py-libp2p 0.8.3 and aioquic from 1.9.3 up to, not including, 1.11. Without the extra, pip leaves your versions alone. |
+| Python | py-libp2p 0.8.3 with aioquic 1.9.1, 1.9.2, 1.9.3 and 1.10.0. CI uses aioquic 1.9.3. | With the extra `[libp2p]`: py-libp2p 0.8.3 and aioquic from 1.9.3 up to, not including, 1.11. Without the extra, pip leaves your versions alone. |
 
 - go-libp2p v0.54.0 needs quic-go v0.66.0, and v0.55.0 needs v0.67.0.
 - The Rust guard does not work with libp2p 0.56.0. A TLS session there
@@ -325,6 +335,9 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   sessions unobservable".
   py-libp2p 0.8.1 and 0.8.2 do not install on Python 3.14 or 3.15. On
   Python 3.13, 0.8.2 failed a test with real QUIC connections.
+- py-libp2p 0.8.3 takes zeroconf from 0.149.16 up to, not including,
+  0.151.0. The tests passed with 0.149.16 and 0.150.5. The guard does not
+  use zeroconf itself.
 
 To test another version, run the tests of one guard with it:
 

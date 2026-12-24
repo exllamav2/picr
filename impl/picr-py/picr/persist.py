@@ -28,7 +28,9 @@ import errno
 import os
 import stat
 import struct
+import sys
 import tempfile
+import time
 import zlib
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
@@ -304,6 +306,19 @@ def _decode_snapshot(
     return records
 
 
+def _fsync(fd: int) -> None:
+    """Write a file to the drive. On macOS os.fsync() leaves it in the cache of
+    the drive. Go, Rust and Node.js empty that cache, so this does it too."""
+    os.fsync(fd)
+    if sys.platform == "darwin":
+        import fcntl
+
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except OSError:
+            pass  # Not every file system can do this.
+
+
 def _fsync_directory(directory: str) -> None:
     try:
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
@@ -312,7 +327,7 @@ def _fsync_directory(directory: str) -> None:
         return
     try:
         try:
-            os.fsync(fd)
+            _fsync(fd)
         except OSError:
             pass
     finally:
@@ -347,6 +362,27 @@ def _check_unchanged(target: str, last: PinSnapshotStamp) -> None:
         raise PinSnapshotChangedError(target)
 
 
+def _rename(temp: str, target: str, check: Callable[[], None]) -> None:
+    """Replace target with temp, unless check raises.
+
+    Windows refuses that while another program has one of the two files open,
+    and a virus scanner may open every new file for a moment. So there this
+    tries again for about a second. It checks before every try, because target
+    can change in the meantime.
+    """
+    pause = 0.01
+    while True:
+        check()
+        try:
+            os.replace(temp, target)
+            return
+        except OSError:
+            if os.name != "nt" or pause > 1:
+                raise
+        time.sleep(pause)
+        pause *= 2
+
+
 def _write_atomic(
     target: str, data: bytes, check: Callable[[], None] = lambda: None
 ) -> None:
@@ -373,9 +409,8 @@ def _write_atomic(
         with fileobj as file:
             file.write(data)
             file.flush()
-            os.fsync(file.fileno())
-        check()
-        os.replace(temp, target)
+            _fsync(file.fileno())
+        _rename(temp, target, check)
     except BaseException:
         if fd >= 0:
             try:

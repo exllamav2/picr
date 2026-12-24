@@ -214,14 +214,18 @@ protection of production traffic.
   check covers the Rust pin store.
 - **Guards.** Prototypes for go-libp2p 0.52.0, rust-libp2p 0.57.1, js-libp2p
   3.5.6 and py-libp2p 0.8.3. They are tested with real connections on loopback
-  and against each other.
+  and against each other. [Tested libp2p
+  versions](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the other
+  versions that the tests passed with.
 - **What a guard can see.** Some transports do not report their key exchange,
   for example WebRTC, QUIC in rust-libp2p and inbound TLS on Node.js. Floors
   and static pins apply there, learned pins do not. The [threat
   model](docs/threat-model.md) lists every transport.
 - **Packages.** Every package has the same version, `0.2.0-alpha`, in Python
-  written as `0.2.0a0`. Nothing is on crates.io, npm or PyPI. Source releases
-  are on GitHub, and the [changelog](CHANGELOG.md) lists what changed.
+  written as `0.2.0a0`. Nothing is on crates.io, npm or PyPI, so install a guard
+  together with its core, as above. On its own, pip or npm looks for the core
+  there. Source releases are on GitHub, and the [changelog](CHANGELOG.md) lists
+  what changed.
 
 ## Read more
 
@@ -261,7 +265,7 @@ protection of production traffic.
 | `picr-libp2p-go` | Go 1.26.0 |
 | `picr-js` | Node 26 |
 | `picr-libp2p-js` | Node 26.5.0. Older versions do not report the TLS group, not even to the dialer. |
-| `picr-py`, `picr-libp2p-py` | Python 3.11. The TLS group is readable from Python 3.15 on. |
+| `picr-py`, `picr-libp2p-py` | Python 3.11. The TLS group is readable from Python 3.15 on, with OpenSSL 3.2 or newer. |
 | `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.11, a C compiler and loopback TCP |
 
 CI runs every test on Linux, and the tests of each package on macOS and Windows
@@ -270,10 +274,10 @@ them yet.
 
 ## Verifying a release
 
-Download the source tarball, checksum and Sigstore bundle from the
-same release into an empty directory. With `sha256sum`, GitHub CLI
-(`gh`) and `cosign` installed, run the following in that directory.
-Set `version` to the release number without the tag's leading `v`.
+Download the source tarball from a release into an empty directory, with the
+two files of the same name that end with `.sha256` and `.sigstore.json`. With
+`sha256sum`, GitHub CLI (`gh`) and `cosign` installed, run the following in that
+directory. Set `version` to the release number without the tag's leading `v`.
 
 ```sh
 version=0.2.0-alpha
@@ -286,6 +290,9 @@ cosign verify-blob \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "$archive"
 ```
+
+The two npm tarballs of a release have such files too. Check them in the same way,
+with their name as `archive`.
 
 For a local rebuild comparison, use a fresh clone checked out at the
 release tag. Run `tools/release/build.sh "$version"` from the root and

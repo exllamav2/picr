@@ -2,30 +2,38 @@ import { Verdict } from "picr-js";
 import type { ConnectionGater, MultiaddrConnection, PeerId } from "@libp2p/interface";
 
 import { RefusedError } from "./encrypter.ts";
-import { Guard, takeObserved } from "./guard.ts";
-
-/** What `connection.encryption` says for a transport that secures itself. */
-const NATIVE_ENCRYPTION = "native";
+import { Guard, observeUnguarded, takeObserved } from "./guard.ts";
 
 /** The transports that secure themselves, as their multiaddr names them. */
 const NATIVE_TRANSPORTS = ["webrtc-direct", "webrtc", "webtransport", "quic-v1", "quic"];
 
-/** The name of the transport in a refusal. */
-function transportName(connection: MultiaddrConnection): string {
+/** The security protocol in a refusal when js-libp2p does not say which one ran. */
+const UNKNOWN_PROTOCOL = "unknown";
+
+/** The name of the transport if it secures itself. */
+function nativeTransport(connection: MultiaddrConnection): string | undefined {
   const names = connection?.remoteAddr?.getComponents().map(({ name }) => name) ?? [];
-  return names.reverse().find((name) => NATIVE_TRANSPORTS.includes(name)) ?? NATIVE_ENCRYPTION;
+  // The address of a relayed connection starts with the address of the relay.
+  return names.slice(names.lastIndexOf("p2p-circuit") + 1)
+    .findLast((name) => NATIVE_TRANSPORTS.includes(name));
 }
 
 /**
- * A js-libp2p `connectionGater` that judges the connections which the wrapped
- * encrypters never see. WebRTC, WebTransport and QUIC secure themselves, so
- * js-libp2p does not run a connection encrypter for them.
+ * A js-libp2p `connectionGater` that judges the connections which no wrapped
+ * encrypter has judged.
  *
- * js-libp2p cannot say which key exchange these transports used. The sessions
- * are unobservable (spec section 7.2 rule 8): the global floor, the static pin
- * of the peer and `onUnknownSuite` apply, and the learned pin is neither read
- * nor written. A refusal is a `RefusedError`, thrown before js-libp2p sets
- * up the muxer.
+ * WebRTC, WebTransport and QUIC secure themselves, so js-libp2p runs no
+ * connection encrypter for them, and it cannot say which key exchange they used.
+ * These sessions are unobservable (spec section 7.2 rule 8): the global floor,
+ * the static pin of the peer and `onUnknownSuite` apply, and the learned pin is
+ * neither read nor written.
+ *
+ * Every other connection comes from an encrypter that is not wrapped. js-libp2p
+ * does not say which one ran, so it can be plaintext, which does not prove who
+ * the peer is. Such a session counts as level 0 against every pin of the peer
+ * that it claims, and it never changes a pin.
+ *
+ * A refusal is a `RefusedError`, thrown before js-libp2p sets up the muxer.
  *
  * js-libp2p takes one gater. Pass the gater of the application as `gater`. It
  * is asked after the guard, and all its other methods work as before. Methods
@@ -43,10 +51,12 @@ export function guardedGater(guard: Guard, gater: ConnectionGater = {}): Connect
     if (takeObserved(guard, peer)) {
       return;
     }
-    const protocol = transportName(connection);
-    const outcome = guard.observeUnobservableConnection(peer, protocol);
+    const transport = nativeTransport(connection);
+    const outcome = transport === undefined
+      ? observeUnguarded(guard, peer, UNKNOWN_PROTOCOL)
+      : guard.observeUnobservableConnection(peer, transport);
     if (outcome.verdict === Verdict.Refuse) {
-      throw new RefusedError(peer, protocol, outcome);
+      throw new RefusedError(peer, transport ?? UNKNOWN_PROTOCOL, outcome);
     }
   };
   const judged: ConnectionGater = {

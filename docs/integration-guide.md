@@ -389,7 +389,8 @@ Common mistakes, each a real failure mode:
   check passed; use `observe_unauthenticated` otherwise, also in Python.
   In TypeScript use `observeUnauthenticated`, and in Go
   `ObserveUnauthenticated`. The unauthenticated path skips all per-peer
-  state (spec §7.2 rule 1).
+  state (spec §7.2 rule 1), so its verdict says nothing about the pins of
+  the peer that the connection claims (spec §7.6).
   Reporting authenticated lets an impostor who completed a handshake
   under the wrong key write into the victim's pin, which is exactly
   the store poisoning T10 rules out.

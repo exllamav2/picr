@@ -21,17 +21,28 @@ handshake to the inner Noise or TLS transport. After the inner `SecureInbound` o
 5. closes the connection and returns a `RefusedError` when the verdict is
    `VerdictRefuse`.
 
-**`Gater`** judges what never passes a `sec.SecureTransport`: QUIC, WebTransport and
-WebRTC, and TCP when the host wraps no security transport. Its `InterceptUpgraded`
+**`Gater`** judges what never passes a wrapped transport: QUIC, WebTransport and
+WebRTC, and every security protocol that the host has not wrapped. Its
+`InterceptUpgraded`
 
 1. lets a session pass that the wrapped transport has already judged;
 2. takes the authenticated peer from `network.Conn.RemotePeer()`;
 3. reads `ConnectionState().TLS.CurveID` of a direct QUIC or WebTransport
    connection, which `network.Conn.As` leads to;
-4. treats every other connection as unobservable;
-5. gives the session to the same store; and
-6. returns false when the verdict is `VerdictRefuse`. go-libp2p then closes the
+4. takes Noise by its name as X25519, and WebRTC and TLS that is not wrapped as
+   unobservable;
+5. holds a session of any other protocol against the pins of the peer that it claims,
+   as level 0 without a binding, and writes nothing. It can be plaintext, which does
+   not prove who the peer is ([section 7.6](../../spec/draft-v0.2.md#76-host-obligations));
+6. gives the other sessions to the same store; and
+7. returns false when the verdict is `VerdictRefuse`. go-libp2p then closes the
    connection with `ConnGated`.
+
+`ConnState().Security` names the protocol, except to the peer that has dialed through a
+relay (`p2p/protocol/circuitv2/client/conn.go:160-164`). There a session without a guard
+counts as one of an unknown protocol when the guard wraps TLS, and as unobservable
+otherwise. So a host with only the gater loses no honest TLS connection to a peer that it
+has pinned over QUIC, and an attacker who removes TLS from the negotiation gains nothing.
 
 All judges share one store behind one mutex, because `picr.PinStore` is not safe
 for concurrent use and go-libp2p upgrades many connections at the same time. When
@@ -87,7 +98,7 @@ unobservable. The address of a connection names the transport, but never the gro
 | `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
 | `/tls/1.0.0` | the negotiated TLS group, such as `0x11ec` for X25519MLKEM768 |
 | QUIC v1 or WebTransport | the negotiated outer QUIC TLS group, such as `0x11ec` for X25519MLKEM768 |
-| WebRTC, and TCP or relayed connections whose security transport is not wrapped | not observable at the gater |
+| WebRTC, and `/tls/1.0.0` that is not wrapped | not observable at the gater |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
 - Only `/noise-mlkem768-hfs/0.1.0` counts as hybrid, because the specification names
@@ -237,6 +248,8 @@ released version.
 | `TestTLSOverTCPIsNotObservedByQUICGater` | A real TCP plus TLS connection with the gater installed is observed exactly once by the security wrapper and zero times by the QUIC mapper | Nothing |
 | `TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero`, `TestWebRTCDirectStaticPinRefuses` | Two real WebRTC-direct hosts; every session is unobservable, floor zero accepts it and a static pin refuses it | Nothing |
 | `TestGaterOnlyPlainTCPIsUnobservable`, `TestGaterOnlyPlainTCPStaticPinRefuses` | Real TCP hosts with stock TLS and only the PICR gater; the otherwise invisible session is unobservable evidence and static-pin enforcement applies | Nothing |
+| `TestUnwrappedNoiseIsBelowATLSPin`, `TestPlaintextCannotPassForAPinnedPeer`, `TestUnwrappedNoiseBehindARelayIsBelowATLSPin` | Real hosts that wrap TLS and forget Noise or plaintext. A pinned peer that comes back over Noise is refused, directly and on both sides of a relay, and so is a stranger that claims to be the pinned peer. The pin does not change | Nothing |
+| `TestSuiteOfAnUnwrappedProtocol`, `TestUnguardedSessionIsHeldAgainstThePins` | What the name of a protocol says, and every pin and policy that can refuse a session without a guard | A fake connection, no network |
 | `TestRelayOverQUICIsObservedOnce`, `TestRelayOverQUICWithoutWrapperIsUnobservable` | A real circuit-relay connection over a QUIC relay. With a nonzero floor the end-to-end TLS session is observed once. With only the gater it is unobservable and never gets the QUIC group of the relay | Nothing |
 | `TestSimultaneousOpenUsesAssignedRoles` | Real simultaneous-open TCP sockets where both sides are active dials, with the negotiation check in both logical role assignments | Raw transport sockets rather than a full hole-punching host |
 | `TestConcurrentQueryMethods` | Concurrent guard queries and mutations, with the race detector as the oracle | Fake sessions, no network |

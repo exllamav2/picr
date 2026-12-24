@@ -29,15 +29,20 @@ import { connectNodes, guardStats, startNode, waitFor } from "../test-support/he
 
 /**
  * TCP that tells js-libp2p that it secures itself, as WebRTC, WebTransport and
- * QUIC do. Like them, it names the peer that it has authenticated.
+ * QUIC do. Like them, it names the peer that it has authenticated, and its
+ * addresses name the transport.
  */
 function nativeTcp(remotePeer: PeerId): (components: TCPComponents) => Transport {
   const native = (upgrader: Upgrader): Upgrader => {
     const options = { skipEncryption: true, skipProtection: true, remotePeer } as const;
+    const named = (connection: MultiaddrConnection): MultiaddrConnection => {
+      connection.remoteAddr = connection.remoteAddr.encapsulate("/webrtc-direct");
+      return connection;
+    };
     return {
       ...upgrader,
-      upgradeInbound: async (connection, init) => upgrader.upgradeInbound(connection, { ...init, ...options }),
-      upgradeOutbound: async (connection, init) => upgrader.upgradeOutbound(connection, { ...init, ...options }),
+      upgradeInbound: async (connection, init) => upgrader.upgradeInbound(named(connection), { ...init, ...options }),
+      upgradeOutbound: async (connection, init) => upgrader.upgradeOutbound(named(connection), { ...init, ...options }),
     };
   };
   return (components) => {
@@ -125,7 +130,7 @@ test("floors and static pins hold for a transport that secures itself", async (t
         if (strict === "dialer") {
           await assert.rejects(dial, (error) => {
             assert.ok(error instanceof RefusedError);
-            assert.equal(error.protocol, "native");
+            assert.equal(error.protocol, "webrtc-direct");
             assert.equal(error.peerKey, peer.toString());
             return true;
           });
@@ -201,9 +206,9 @@ test("a peer ID object counts for one connection only", async () => {
   const remotePeer = await peerId();
   guard.observeSecuredConnection("/noise", { remotePeer } as SecuredConnection<unknown>);
   assert.equal(await gater.denyOutboundEncryptedConnection?.(remotePeer, CONNECTION), false);
-  assert.equal(guard.stats().transportUnobserved, 0);
+  assert.equal(guard.stats().accepted, 1);
   assert.equal(await gater.denyOutboundEncryptedConnection?.(remotePeer, CONNECTION), false);
-  assert.equal(guard.stats().transportUnobserved, 1);
+  assert.equal(guard.stats().accepted, 2);
 });
 
 test("the application keeps its own gater", async () => {
@@ -325,24 +330,33 @@ test("guardedGater checks its arguments", () => {
 
 test("a refusal names the transport", async (t) => {
   const warn = t.mock.method(console, "warn", () => {});
-  for (const [address, name] of [
-    ["/ip4/127.0.0.1/udp/4001/webrtc-direct", "webrtc-direct"],
-    ["/ip4/127.0.0.1/udp/4001/quic-v1/webtransport", "webtransport"],
-    ["/ip4/127.0.0.1/tcp/4001", "native"],
+  const relay = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN";
+  const unobserved = "the transport cannot report its key exchange";
+  const unguarded = "no guard wraps its security protocol";
+  for (const [address, name, note] of [
+    ["/ip4/127.0.0.1/udp/4001/webrtc-direct", "webrtc-direct", unobserved],
+    ["/ip4/127.0.0.1/udp/4001/quic-v1", "quic-v1", unobserved],
+    ["/ip4/127.0.0.1/udp/4001/quic-v1/webtransport", "webtransport", unobserved],
+    [`/ip4/127.0.0.1/tcp/4001/p2p/${relay}/p2p-circuit/webrtc`, "webrtc", unobserved],
+    // These three use an encrypter. Behind a relay the transport to the relay
+    // says nothing about the connection with the peer.
+    ["/ip4/127.0.0.1/tcp/4001", "unknown", unguarded],
+    ["/dns4/example.com/tcp/443/tls/ws", "unknown", unguarded],
+    [`/ip4/127.0.0.1/udp/4001/quic-v1/webtransport/p2p/${relay}/p2p-circuit`, "unknown", unguarded],
   ]) {
     const peer = await peerId();
     const guard = new Guard(defaultPinPolicy());
     guard.setStaticPin(peer, 1);
-    const connection = { remoteAddr: multiaddr(address) } as MultiaddrConnection;
+    const connection = { remoteAddr: multiaddr(address).encapsulate(`/p2p/${peer}`) } as MultiaddrConnection;
     await assert.rejects(
       async () => guardedGater(guard).denyInboundEncryptedConnection?.(peer, connection),
       (error) => {
         assert.ok(error instanceof RefusedError);
-        assert.equal(error.protocol, name);
+        assert.equal(error.protocol, name, address);
         assert.equal(
           error.message,
           `picr pin store refused session with ${peer} negotiated as ${name}: level 0 is below `
-            + "the static pin 1 (the transport cannot report its key exchange) [BelowStaticPin]",
+            + `the static pin 1 (${note}) [BelowStaticPin]`,
         );
         return true;
       },

@@ -33,7 +33,8 @@ h, err := libp2p.New(
 program, which CI runs.
 
 - **Wrap every security protocol, and put TLS first.** Only TLS can have a
-  post-quantum key exchange today.
+  post-quantum key exchange today. A session of a protocol that is not wrapped
+  counts as level 0 at the gater, so a pinned peer is refused there.
 - **QUIC, WebTransport and WebRTC need the gater.** They secure themselves and
   never reach the wrapped protocols. Without the gater nothing judges them, not
   even a static pin.
@@ -49,7 +50,8 @@ program, which CI runs.
 | TCP, WebSocket or relay with TLS | The group that ran, for example X25519MLKEM768 (level 3) |
 | TCP, WebSocket or relay with Noise | X25519 (level 0) |
 | QUIC, WebTransport | The TLS group that ran |
-| WebRTC, or a security protocol that is not wrapped | Nothing |
+| WebRTC, or TLS that is not wrapped | Nothing |
+| Another security protocol that is not wrapped, such as Noise or plaintext | Level 0 |
 
 - **A session of level 1 or higher makes a pin.** Two go-libp2p hosts with Go 1.26
   or 1.27 use X25519MLKEM768 for TLS and QUIC without any setting. Noise is

@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -16,6 +20,7 @@ defaults:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +37,7 @@ jobs:
 
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -66,6 +72,7 @@ jobs:
 
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,6 +108,7 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ["3.11", "3.x"]
@@ -122,6 +130,7 @@ jobs:
 
   python-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: .
@@ -145,6 +154,7 @@ jobs:
 
   libp2p-py:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-py
@@ -191,6 +201,7 @@ jobs:
 
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-go
@@ -208,6 +219,7 @@ jobs:
 
   js:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-js
@@ -224,6 +236,7 @@ jobs:
 
   libp2p-go:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-go
@@ -244,6 +257,7 @@ jobs:
 
   libp2p-js:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-js
@@ -266,6 +280,7 @@ jobs:
 
   interop:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: .
@@ -346,6 +361,7 @@ jobs:
 
   fuzz:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: .
@@ -409,6 +425,7 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: .
@@ -478,6 +495,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 60
     env:
       # With MSVC, aws-lc-sys needs NASM or its own ready-made objects.
       AWS_LC_SYS_PREBUILT_NASM: "1"

@@ -147,8 +147,13 @@ it. No floor, pin or check then applies. The same holds for every other
 transport that a host adds beside the guard: to protect TCP does not protect
 QUIC.
 
-- **Rust:** `with_observe_unguarded_transports(false)` turns all checks off for
-  the transports that secure themselves, such as QUIC.
+- **Go and JavaScript:** a security protocol that the host has forgotten to wrap
+  still reaches the gater. Its sessions count as level 0 there. So a pinned peer
+  is refused, and so is anybody who claims over plaintext to be that peer. Go
+  cannot see the group of TLS that is not wrapped, so that is unobservable.
+- **Rust:** the guard does not see a security protocol that it does not wrap.
+  `with_observe_unguarded_transports(false)` turns all checks off for the
+  transports that secure themselves, such as QUIC.
 - **JavaScript:** a global floor above 0 or `onUnknownSuite: Action.Refuse`
   refuses every accepted TLS connection on Node 26, also an honest one.
 - **Python:** the guard reads the suite of QUIC and WebTransport from private

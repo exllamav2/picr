@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readTestFile(t *testing.T, path string) []byte {
@@ -166,6 +167,48 @@ func TestSavePinsNoticesAChangeWhileItWrites(t *testing.T) {
 		t.Fatalf("the file has %q, want the other program's content", got)
 	}
 	requireNoSnapshotTempFiles(t, filepath.Dir(path))
+}
+
+// A virus scanner may open every new file for a moment. Windows does not let
+// anybody rename or replace the file then.
+func TestASaveWaitsForAVirusScanner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pins")
+	if _, err := SavePins(path, nil, PinSnapshotStamp{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := marshalPinSnapshot(path, seedSnapshotStore(t, 100, 90).Pins())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scanned := range []string{"pins", ".pins.tmp-*"} {
+		checks := 0
+		err := writePinSnapshotAtomic(path, data, func() error {
+			checks++
+			if checks == 2 { // The rename comes next.
+				names, err := filepath.Glob(filepath.Join(dir, scanned))
+				if err != nil || len(names) != 1 {
+					t.Fatalf("files %q: %v", names, err)
+				}
+				file, err := os.Open(names[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.AfterFunc(100*time.Millisecond, func() { _ = file.Close() })
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%s is open for a moment: %v", scanned, err)
+		}
+		if !bytes.Equal(readTestFile(t, path), data) {
+			t.Fatal("the file has other content")
+		}
+		// One before the write, and one before every try.
+		if runtime.GOOS == "windows" && checks < 3 {
+			t.Fatalf("%s: %d checks, so nothing was in the way or a try had none", scanned, checks)
+		}
+	}
 }
 
 func TestSavePinsAcceptsAnEqualOrMissingFile(t *testing.T) {

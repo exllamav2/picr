@@ -115,7 +115,7 @@ Gone without a new name:
   when it sees the changed file — writes through the real path of a
   link, passes the stamp through `save_pins` so a concurrent write is
   not overwritten, and keeps the owner and mode of the file when run as
-  root.
+  root. `create` warns when it runs as root.
 - **Changed rule:** a pin with a refresh time ahead of the clock is kept as
   stored. `restore` rejected such a record until now, so a host that started
   before its clock was right lost the pin. File loads keep it too and count
@@ -158,6 +158,10 @@ Gone without a new name:
   or the close of the temporary file fails. On Unix, Rust now reports that
   close error. Rust and Go stop on a failed file type check before opening
   a path that could block.
+- On Windows a save tries again for about a second while another program, such
+  as a virus scanner, has one of its two files open.
+- On macOS a save in Python empties the cache of the drive, like a save in the
+  other three languages.
 - Snapshot loads report `count_over_remaining` for a record count the file
   cannot hold and `count_over_capacity` for a valid count above the policy
   capacity. Go saves reject an uninitialized store and classify invalid
@@ -234,13 +238,13 @@ Gone without a new name:
 - **Breaking:** a suite mapper of the Go or the Rust guard gives one of three
   answers: the suite that ran, no suite this time, or a transport that can
   never tell. In Go, `SuiteMapper`, `QUICSuiteMapper`, `DefaultSuiteMapper`,
-  `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
-  suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
-  `SuiteUnobservable()`. In Rust, `Guard::suite_for` returns a
-  `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
-  that ran, and a mapper can answer `ProtocolSuite::Unobservable`. Before,
-  the QUIC mapper of a Go host could not say that the suite is missing, and
-  no mapper could name a private transport that cannot report one.
+  `DefaultQUICSuiteMapper`, `TLSGroupSuite` and `QUICGroupSuite` return a
+  `SuiteReport` instead of a suite and a boolean: `SuiteRan(suite)`,
+  `SuiteMissing()` or `SuiteUnobservable()`. In Rust, `Guard::suite_for`
+  returns a `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for
+  the suite that ran, and a mapper can answer `ProtocolSuite::Unobservable`.
+  Before, the QUIC mapper of a Go host could not say that the suite is missing,
+  and no mapper could name a private transport that cannot report one.
 - **Breaking:** the streams of `GuardedSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
   session, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
@@ -430,7 +434,7 @@ Gone without a new name:
   `docs/add-picr-to-a-node.md` has a table of the versions that passed:
   every go-libp2p release from v0.51.0 to v0.55.0, libp2p 0.57.0 and 0.57.1
   for Rust, five sets of js-libp2p from 3.3.12 to 3.6.1, and py-libp2p
-  0.8.3 with aioquic 1.9.2, 1.9.3 and 1.10.0. `tools/check_docs.sh` now
+  0.8.3 with aioquic 1.9.1 to 1.10.0. `tools/check_docs.sh` now
   compares the version table of the JavaScript guard with
   `package-lock.json`, not with `package.json`.
 - `spec/requirements.md` lists every MUST, MUST NOT, SHOULD and SHOULD NOT

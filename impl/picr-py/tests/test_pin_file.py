@@ -98,6 +98,10 @@ class CreateTest(unittest.TestCase):
                 code, _, err = run("create", path)
             self.assertEqual(code, 0)
             self.assertIn("as the user of the node", err)
+            # The node can be root too, as in many containers. Then it can
+            # open the file, so the warning must not say that it cannot.
+            self.assertIn("If the node runs as another user, its guard cannot", err)
+            self.assertEqual(picr.load_pins(path, 1)[0], {})
 
 
 class ShowTest(unittest.TestCase):

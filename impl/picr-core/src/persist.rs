@@ -29,7 +29,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -619,11 +620,33 @@ fn save_write_error(path: &Path, error: io::Error) -> PinStoreSaveError {
     }
 }
 
+/// Replace `target` with `temp` unless `check` fails. Windows refuses that
+/// while another program has one of the two files open, and a virus scanner may
+/// open every new file for a moment. So there this tries again for about a
+/// second. It checks before every try, because `target` can change in the
+/// meantime.
+fn rename_snapshot(
+    temp: &Path,
+    target: &Path,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let mut pause = Duration::from_millis(10);
+    loop {
+        check()?;
+        let renamed = fs::rename(temp, target);
+        if renamed.is_ok() || !cfg!(windows) || pause > Duration::from_secs(1) {
+            return renamed;
+        }
+        thread::sleep(pause);
+        pause *= 2;
+    }
+}
+
 fn write_atomic(
     target: &Path,
     bytes: &[u8],
     close_file: impl FnOnce(File) -> io::Result<()>,
-    before_rename: impl FnOnce() -> io::Result<()>,
+    before_rename: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
@@ -639,8 +662,7 @@ fn write_atomic(
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         write_and_sync(&mut file, bytes)?;
         close_file(file)?;
-        before_rename()?;
-        fs::rename(&temp, target)?;
+        rename_snapshot(&temp, target, before_rename)?;
         // Best-effort directory durability. Some platforms cannot open
         // or fsync a directory with this API; the rename remains atomic.
         if let Ok(directory) = File::open(parent) {
@@ -672,6 +694,46 @@ fn late_close_failure_preserves_prior_file_and_removes_temporary() {
     );
     assert_eq!(result.unwrap_err().to_string(), "delayed close failure");
     assert_eq!(fs::read(&path).unwrap(), b"previous");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+// A virus scanner may open every new file for a moment. Windows does not let
+// anybody rename or replace the file then.
+#[test]
+fn a_save_waits_for_a_virus_scanner() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-scanner")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    for scan_the_target in [true, false] {
+        fs::write(&path, b"previous").unwrap();
+        let mut checks = 0;
+        let check = || {
+            checks += 1;
+            if checks == 1 {
+                let scanned = fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|name| (*name == path) == scan_the_target)
+                    .unwrap();
+                let mut options = OpenOptions::new();
+                options.read(true);
+                // Others may read and write the file, but not rename it.
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+                let file = options.open(scanned).unwrap();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(100));
+                    drop(file);
+                });
+            }
+            Ok(())
+        };
+        write_atomic(&path, b"replacement", close_snapshot, check).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+        // There the first try fails, and every try has a check of its own.
+        assert!(!cfg!(windows) || checks > 1, "{checks} checks");
+    }
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap(); // Must be empty.
 }

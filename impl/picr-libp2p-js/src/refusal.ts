@@ -27,16 +27,26 @@ export const WEAKER_SESSION = "picr: weaker session accepted";
 // A level in a reason can have a note that explains it.
 const NOTE_UNOBSERVED = " (the transport cannot report its key exchange)";
 const NOTE_UNKNOWN_SUITE = " (the suite is unknown)";
+const NOTE_UNGUARDED = " (no guard wraps its security protocol)";
 
 const ADVICE_STATIC_PIN = "a reset does not help against a static pin";
 const ADVICE_GLOBAL_FLOOR = "a reset does not help against the global floor";
 const ADVICE_UNKNOWN_SUITE = "a reset does not help: the policy refuses unknown suites";
+const ADVICE_UNGUARDED = "wrap every security protocol, and leave out those that do not prove who the peer is, "
+  + "such as plaintext";
 const ADVICE_REGISTRY = "add the suite to the registry if it is strong enough";
 const ADVICE_RESET = "if the peer changed on purpose, call reset(peer)";
 export const ADVICE_ACCEPTED = "the default policy would refuse this session";
 // Several findings can refuse one session. The first of their texts in this
 // order is the advice, because it holds even if the others are solved.
-const ADVICE_ORDER = [ADVICE_STATIC_PIN, ADVICE_GLOBAL_FLOOR, ADVICE_UNKNOWN_SUITE, ADVICE_REGISTRY, ADVICE_RESET];
+const ADVICE_ORDER = [
+  ADVICE_STATIC_PIN,
+  ADVICE_GLOBAL_FLOOR,
+  ADVICE_UNKNOWN_SUITE,
+  ADVICE_UNGUARDED,
+  ADVICE_REGISTRY,
+  ADVICE_RESET,
+];
 
 /** What to do about a refused negotiation check. */
 export function negotiationAdvice(kind: NegotiationErrorKind): string {
@@ -51,10 +61,15 @@ export function describeRefusal(outcome: Outcome): { reason: string; advice: str
   // session with an unknown suite has level 0, whatever the suite is.
   const kinds = outcome.events.map(({ kind }) => kind);
   const unobserved = kinds.some((kind) => kind.kind === "TransportUnobserved");
-  const unknownSuite = !unobserved && kinds.some(
+  const unguarded = kinds.some((kind) => kind.kind === "Unauthenticated");
+  const unknownSuite = !unobserved && !unguarded && kinds.some(
     (kind) => kind.kind === "Finding" && kind.action !== Action.Refuse && kind.finding.kind === "SuiteUnknown",
   );
-  const note = unobserved ? NOTE_UNOBSERVED : unknownSuite ? NOTE_UNKNOWN_SUITE : "";
+  const note = unobserved
+    ? NOTE_UNOBSERVED
+    : unguarded ? NOTE_UNGUARDED : unknownSuite ? NOTE_UNKNOWN_SUITE : "";
+  // Without a guard, a reset could let an attacker in.
+  const changed = unguarded ? ADVICE_UNGUARDED : ADVICE_RESET;
 
   const reasons: string[] = [];
   const advices = new Set<string>();
@@ -80,11 +95,11 @@ export function describeRefusal(outcome: Outcome): { reason: string; advice: str
         reasons.push(belowLearnedPin(finding, note));
         // A reset would give up the pin of a peer that has moved to a suite
         // which this registry does not have.
-        advices.add(unknownSuite ? ADVICE_REGISTRY : ADVICE_RESET);
+        advices.add(unknownSuite ? ADVICE_REGISTRY : changed);
         break;
       case "BindingLost":
         reasons.push("the session has no binding, but earlier sessions had one");
-        advices.add(ADVICE_RESET);
+        advices.add(changed);
         break;
     }
   }
@@ -100,6 +115,9 @@ export function describeRefusal(outcome: Outcome): { reason: string; advice: str
 export function describeWeaker(outcome: Outcome): string | null {
   let note = "";
   for (const { kind } of outcome.events) {
+    if (kind.kind === "Unauthenticated") {
+      note = NOTE_UNGUARDED;
+    }
     if (kind.kind !== "Finding") {
       continue;
     }

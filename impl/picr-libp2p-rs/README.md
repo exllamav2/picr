@@ -14,6 +14,10 @@ Rust 1.88 or newer, for libp2p 0.57.1 or a newer 0.57 release ([tested versions]
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
 ```
 
+The guard uses libp2p from crates.io. A program that takes libp2p from git or from a
+path does not compile with it: the compiler reports two versions of `libp2p_core`.
+A `[patch.crates-io]` entry that points `libp2p` at the same copy fixes that.
+
 One guard judges all connections of the host. Its clones share the same pins:
 
 ```rust
@@ -94,6 +98,9 @@ guard.close()?;
   then.
 - `flush` and `close` wait for the disk. In a Tokio task call them through
   `tokio::task::spawn_blocking`.
+- `close` may also be called while the swarm still runs: the guard goes on judging,
+  and saves no more by itself. Dropping the guard saves nothing, so a program that
+  returns from `main` calls `close` first.
 - A new pin is saved after one second, and up to ten seconds later when saving is
   slow, for example on a busy disk.
 - SIGTERM ends a Rust process at once, without `close`. A service that wants to keep the
@@ -122,7 +129,8 @@ guard.close()?;
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
   line in 10 minutes, and `left_out` counts the refusals without a line. If the policy
   only logs weaker sessions, they get the line `picr: weaker session accepted` instead.
-  A program shows these lines only if it has a `tracing` subscriber.
+  A program shows these lines only if it has a `tracing` subscriber that lets warnings
+  through. With `EnvFilter::from_default_env()` that needs `RUST_LOG=warn`.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** `guard.drain_events()` returns them and empties the queue. The
