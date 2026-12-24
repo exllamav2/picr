@@ -674,13 +674,10 @@ async fn a_lost_connection_is_not_a_refusal() {
         assert!(find::<NegotiationError>(&error).is_none(), "{error:?}");
         let failed: &CheckedSecurityError<Either<tls::UpgradeError, noise::Error>> =
             find(&error).unwrap_or_else(|| panic!("{error:?}"));
-        assert_eq!(
-            failed.to_string(),
-            format!(
-                "picr negotiation check with {}: unexpected end of file",
-                lost.id
-            )
-        );
+        // The system decides whether a lost connection ends or is reset.
+        let text = failed.to_string();
+        let start = format!("picr negotiation check with {}: ", lost.id);
+        assert!(text.starts_with(&start), "{text}");
     }
     checked.assert_stats(|_| {});
 }

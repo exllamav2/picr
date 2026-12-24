@@ -229,7 +229,11 @@ impl fmt::Display for PinFileCreateError {
                     path.display()
                 )
             }
-            Self::Save(error) => write!(f, "picr cannot initialise the pin file: {error}"),
+            Self::Save(error) => write!(
+                f,
+                "picr cannot initialise the pin file: {}",
+                error_with_sources(error)
+            ),
         }
     }
 }
@@ -328,7 +332,11 @@ impl fmt::Display for PinFileOpenError {
                     path.display()
                 )
             }
-            Self::Load(error) => write!(f, "picr cannot open the pin file: {error}"),
+            Self::Load(error) => write!(
+                f,
+                "picr cannot open the pin file: {}",
+                error_with_sources(error)
+            ),
             Self::InvalidPeer { path, key } => write!(
                 f,
                 "{}: {key:?} is not a peer ID in canonical base58 form",
@@ -604,7 +612,7 @@ fn save_pin_file(
     }
     let failed = result.is_err();
     let changed = matches!(result, Err(PinStoreSaveError::Changed { .. }));
-    let error_text = result.as_ref().err().map(error_with_sources);
+    let error_text = result.as_ref().err().map(|error| error_with_sources(error));
 
     {
         let mut shared = lock(shared_arc);
@@ -636,9 +644,10 @@ fn save_pin_file(
     result.map(|_| ())
 }
 
-fn error_with_sources(error: &PinStoreSaveError) -> String {
+// The errors of the core name the file, and only their source names the cause.
+fn error_with_sources(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
-    let mut source = std::error::Error::source(error);
+    let mut source = error.source();
     while let Some(error) = source {
         text.push_str(": ");
         text.push_str(&error.to_string());
@@ -708,15 +717,60 @@ mod tests {
             .count()
     }
 
-    fn fast_delays(handle: &PicrHandle) {
+    fn set_delays(
+        handle: &PicrHandle,
+        save: Duration,
+        refresh: Duration,
+        retry: Duration,
+        slow: Duration,
+    ) {
         let mut shared = lock(&handle.shared);
-        let file = shared.pin_file.as_mut().expect("pin file state");
-        file.delays = PinFileDelays {
-            save: Duration::from_millis(5),
-            refresh: Duration::from_millis(20),
-            retry: Duration::from_millis(5),
-            slow: Duration::from_millis(5),
+        shared.pin_file.as_mut().expect("pin file state").delays = PinFileDelays {
+            save,
+            refresh,
+            retry,
+            slow,
         };
+    }
+
+    fn fast_delays(handle: &PicrHandle) {
+        let short = Duration::from_millis(5);
+        set_delays(handle, short, 4 * short, short, short);
+    }
+
+    /// The time of the next planned save.
+    fn due(handle: &PicrHandle) -> Option<Instant> {
+        let writer = handle.pin_file_writer.as_ref().expect("pin file writer");
+        writer.control.lock().unwrap().due
+    }
+
+    /// Check that `change` plans the next save after `delay`. The plan is
+    /// read, not waited for, so a slow machine cannot break the test.
+    fn assert_planned(handle: &PicrHandle, delay: Duration, change: impl FnOnce()) {
+        let before = Instant::now();
+        change();
+        let after = Instant::now();
+        let due = due(handle).expect("a save is planned");
+        assert!(
+            due >= before + delay && due <= after + delay,
+            "planned after {:?}, not after {delay:?}",
+            due.saturating_duration_since(before)
+        );
+    }
+
+    /// Returns false if this user can write anyway. File modes do not stop
+    /// root, so the tests that need a failed save cannot run as root.
+    #[cfg(unix)]
+    fn set_writable(dir: &Path, writable: bool) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = if writable { 0o700 } else { 0o500 };
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        if !writable && fs::write(dir.join("probe"), "").is_ok() {
+            eprintln!("skipped: this user ignores file modes");
+            return false;
+        }
+        true
     }
 
     fn wait_saved(handle: &PicrHandle) {
@@ -785,8 +839,10 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Refuse);
 
         thread::sleep(Duration::from_millis(60));
-        assert!(!guard.pin_file_status().unsaved);
         guard.flush().unwrap();
+        let status = guard.pin_file_status();
+        assert!(!status.unsaved);
+        assert_eq!(status.last_saved, None, "a refused session was saved");
         let (pins, _) = load_pins(&path, 100).unwrap();
         assert!(pins.is_empty());
     }
@@ -802,45 +858,27 @@ mod tests {
             guard_clock.load(Ordering::Relaxed)
         })
         .expect("open pin file");
-        {
-            let mut shared = lock(&guard.shared);
-            shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
-                save: Duration::from_millis(30),
-                refresh: Duration::from_millis(400),
-                retry: Duration::from_millis(30),
-                slow: Duration::from_millis(30),
-            };
-        }
+        let (save, refresh) = (Duration::from_secs(100), Duration::from_secs(3600));
+        set_delays(&guard, save, refresh, save, save);
 
         let peer = PeerId::random();
-        let started = Instant::now();
-        learn(&guard, peer);
-        wait_saved(&guard);
-        assert!(
-            started.elapsed() < Duration::from_millis(300),
-            "urgent pin saved after {:?}",
-            started.elapsed()
-        );
+        assert_planned(&guard, save, || learn(&guard, peer));
+        guard.flush().unwrap();
+        assert_eq!(due(&guard), None);
 
         clock.store(1_100, Ordering::Relaxed);
-        let outcome = guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
-        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert_planned(&guard, refresh, || learn(&guard, peer));
         assert!(guard.pin_file_status().unsaved);
-        thread::sleep(Duration::from_millis(150));
-        assert!(
-            guard.pin_file_status().unsaved,
-            "a time-only refresh did not wait"
-        );
-        wait_saved(&guard);
+        assert_planned(&guard, save, || learn(&guard, PeerId::random()));
 
-        let started = Instant::now();
-        learn(&guard, PeerId::random());
+        // The newer time alone is saved too, only later.
+        guard.flush().unwrap();
+        fast_delays(&guard);
+        clock.store(1_200, Ordering::Relaxed);
+        learn(&guard, peer);
         wait_saved(&guard);
-        assert!(
-            started.elapsed() < Duration::from_millis(300),
-            "new pin saved after {:?}",
-            started.elapsed()
-        );
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert_eq!(pins[&peer.to_base58()].last_refreshed, 1_200);
     }
 
     #[test]
@@ -893,54 +931,30 @@ mod tests {
             guard_clock.load(Ordering::Relaxed)
         })
         .expect("open pin file");
-        {
+        let (save, refresh) = (Duration::from_secs(100), Duration::from_secs(3600));
+        let slow = Duration::from_secs(1000);
+        set_delays(&guard, save, refresh, save, slow);
+        let last_save_took = |seconds| {
+            guard.flush().unwrap();
             let mut shared = lock(&guard.shared);
-            shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
-                save: Duration::from_millis(10),
-                refresh: Duration::from_millis(300),
-                retry: Duration::from_millis(10),
-                slow: Duration::from_millis(100),
-            };
-        }
+            shared.pin_file.as_mut().unwrap().took = Duration::from_secs(seconds);
+        };
         let peer = PeerId::random();
         learn(&guard, peer);
-        guard.flush().unwrap();
-        {
-            let mut shared = lock(&guard.shared);
-            shared.pin_file.as_mut().unwrap().took = Duration::from_millis(20);
-        }
-        let due = |guard: &PicrHandle| {
-            guard
-                .pin_file_writer
-                .as_ref()
-                .unwrap()
-                .control
-                .lock()
-                .unwrap()
-                .due
-        };
 
+        last_save_took(2);
         clock.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(
-            guard.observe(&peer, HYBRID_NOISE, &NoEvidence).verdict,
-            Verdict::Accept
-        );
-        let first_due = due(&guard).expect("time-only change is planned");
+        assert_planned(&guard, refresh, || learn(&guard, peer));
+        let first = due(&guard);
         clock.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(
-            guard.observe(&peer, HYBRID_NOISE, &NoEvidence).verdict,
-            Verdict::Accept
-        );
-        assert_eq!(due(&guard), Some(first_due), "the plan moved back");
-
-        learn(&guard, PeerId::random());
-        let urgent_due = due(&guard).expect("urgent change is planned");
-        assert!(urgent_due < first_due);
-        let pause = urgent_due.duration_since(Instant::now());
-        assert!(
-            pause >= Duration::from_millis(80) && pause <= Duration::from_millis(130),
-            "the slow-save pause was {pause:?}, not about 100 ms"
-        );
+        learn(&guard, peer);
+        assert_eq!(due(&guard), first, "the plan moved back");
+        // 100 times as long as the last save took.
+        assert_planned(&guard, 100 * Duration::from_secs(2), || {
+            learn(&guard, PeerId::random())
+        });
+        last_save_took(20);
+        assert_planned(&guard, slow, || learn(&guard, PeerId::random()));
     }
 
     #[test]
@@ -1095,6 +1109,25 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_names_the_cause() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+        if fs::read(&path).is_ok() {
+            eprintln!("skipped: this user ignores file modes");
+            return;
+        }
+        let error = PicrHandle::open(&path, PinPolicy::default())
+            .err()
+            .expect("an unreadable pin file opened");
+        assert!(error.to_string().contains("Permission denied"), "{error}");
+    }
+
     #[test]
     fn open_accepts_only_canonical_base58_peer_id_keys() {
         let pin = Pin {
@@ -1140,22 +1173,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failed_saves_log_once_per_series_and_recovery() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
         let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
-        {
-            let mut shared = lock(&guard.shared);
-            shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
-                save: Duration::from_secs(3600),
-                refresh: Duration::from_secs(3600),
-                retry: Duration::from_secs(3600),
-                slow: Duration::from_secs(3600),
-            };
+        let hour = Duration::from_secs(3600);
+        set_delays(&guard, hour, hour, hour, hour);
+        if !set_writable(dir.path(), false) {
+            return;
         }
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
         learn(&guard, PeerId::random());
 
         let (subscriber, lines) = capture();
@@ -1177,7 +1203,7 @@ mod tests {
             assert!(lines[0].contains("Permission denied"), "{}", lines[0]);
         }
 
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        set_writable(dir.path(), true);
         let (subscriber, lines) = capture();
         {
             let _default = tracing::subscriber::set_default(subscriber);
@@ -1225,6 +1251,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn dropped_handle_child() {
         let Some(path) = std::env::var_os("PICR_DROP_CHILD") else {
@@ -1233,15 +1260,8 @@ mod tests {
         {
             let guard =
                 PicrHandle::open(PathBuf::from(path), PinPolicy::default()).expect("open pin file");
-            {
-                let mut shared = lock(&guard.shared);
-                shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
-                    save: Duration::from_secs(3600),
-                    refresh: Duration::from_secs(3600),
-                    retry: Duration::from_secs(3600),
-                    slow: Duration::from_secs(3600),
-                };
-            }
+            let hour = Duration::from_secs(3600);
+            set_delays(&guard, hour, hour, hour, hour);
             learn(&guard, PeerId::random());
         }
         for _ in 0..1000 {
@@ -1280,6 +1300,7 @@ stderr:
         assert!(pins.is_empty(), "a waiting change was saved after the drop");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn closed_handle_child() {
         let Some(path) = std::env::var_os("PICR_CLOSE_CHILD") else {
@@ -1350,25 +1371,18 @@ stderr:
     #[cfg(unix)]
     #[test]
     fn a_changed_file_after_another_failure_gets_one_line() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
         let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
-        {
-            let mut shared = lock(&guard.shared);
-            shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
-                save: Duration::from_secs(3600),
-                refresh: Duration::from_secs(3600),
-                retry: Duration::from_secs(3600),
-                slow: Duration::from_secs(3600),
-            };
+        let hour = Duration::from_secs(3600);
+        set_delays(&guard, hour, hour, hour, hour);
+        if !set_writable(dir.path(), false) {
+            return;
         }
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
         learn(&guard, PeerId::random());
         assert!(guard.flush().is_err());
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        set_writable(dir.path(), true);
         let external = Pin {
             level: 3,
             binding: true,
@@ -1459,26 +1473,28 @@ stderr:
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
+        let old = fs::read(&path).unwrap();
         let first = open_fast(&path);
         let second = open_fast(&path);
         let first_peer = PeerId::random();
-        let second_peer = PeerId::random();
 
         learn(&first, first_peer);
         first.flush().unwrap();
-        let first_file = fs::read(&path).unwrap();
-        learn(&second, second_peer);
-        let error = second.flush().unwrap_err();
-        assert!(matches!(error, PinStoreSaveError::Changed { .. }));
-
-        // Even with the old content back, the conflict remains sticky until
-        // the process restarts. Nothing from the second guard is written.
-        fs::write(&path, &first_file).unwrap();
-        let error = second.flush().unwrap_err();
-        assert!(matches!(error, PinStoreSaveError::Changed { .. }));
+        learn(&second, PeerId::random());
+        let changed = || matches!(second.flush(), Err(PinStoreSaveError::Changed { .. }));
+        assert!(changed());
         let (pins, _) = load_pins(&path, 100).unwrap();
         assert_eq!(pins.len(), 1);
         assert!(pins.contains_key(&first_peer.to_base58()));
+
+        // The conflict stays until the process restarts, even with the exact
+        // content that the second guard knows, and even without a file.
+        fs::write(&path, &old).unwrap();
+        assert!(changed());
+        assert_eq!(fs::read(&path).unwrap(), old);
+        fs::remove_file(&path).unwrap();
+        assert!(changed());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1510,34 +1526,45 @@ stderr:
     #[cfg(unix)]
     #[test]
     fn a_failed_save_retries_and_then_clears_the_error() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
-        let guard = open_fast(&path);
-        let peer = PeerId::random();
-        let during_failure = PeerId::random();
+        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        // Every other save is an hour away, so only the retry can end this.
+        let hour = Duration::from_secs(3600);
+        let short = Duration::from_millis(5);
+        set_delays(&guard, hour, hour, short, short);
 
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
-        learn(&guard, peer);
-        assert!(guard.flush().is_err());
-        learn(&guard, during_failure);
-        let failed = guard.pin_file_status();
-        assert!(failed.failed_saves >= 1);
-        let error = failed.last_error.as_deref().expect("save error");
-        assert!(error.contains("Permission denied"), "{error}");
-        assert!(failed.unsaved);
+        for change_after_the_failure in [false, true] {
+            let peer = PeerId::random();
+            let later = PeerId::random();
+            if !set_writable(dir.path(), false) {
+                return;
+            }
+            learn(&guard, peer);
+            assert!(guard.flush().is_err());
+            if change_after_the_failure {
+                learn(&guard, later);
+            }
+            let failed = guard.pin_file_status();
+            assert!(failed.failed_saves >= 1);
+            let error = failed.last_error.as_deref().expect("save error");
+            assert!(error.contains("Permission denied"), "{error}");
+            assert!(failed.unsaved);
 
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        wait_saved(&guard);
-        let saved = guard.pin_file_status();
-        assert!(!saved.unsaved);
-        assert_eq!(saved.failed_saves, failed.failed_saves);
-        assert!(saved.last_error.is_none());
-        let (pins, _) = load_pins(&path, 100).unwrap();
-        assert!(pins.contains_key(&peer.to_base58()));
-        assert!(pins.contains_key(&during_failure.to_base58()));
+            set_writable(dir.path(), true);
+            wait_saved(&guard);
+            let saved = guard.pin_file_status();
+            // The writer can fail again before the directory is writable.
+            assert!(saved.failed_saves >= failed.failed_saves);
+            assert!(saved.last_error.is_none());
+            let (pins, _) = load_pins(&path, 100).unwrap();
+            assert!(pins.contains_key(&peer.to_base58()));
+            assert_eq!(
+                pins.contains_key(&later.to_base58()),
+                change_after_the_failure
+            );
+        }
     }
 
     #[test]
@@ -1667,6 +1694,7 @@ stderr:
 
         let second = dir.join("second.bin");
         let error = create_pin_file(&second).unwrap_err();
+        assert!(error.to_string().contains("No space left"), "{error}");
         assert!(match error {
             PinFileCreateError::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
             PinFileCreateError::Save(PinStoreSaveError::Io { source, .. }) => {

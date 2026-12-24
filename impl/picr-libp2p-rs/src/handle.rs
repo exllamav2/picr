@@ -726,7 +726,7 @@ pub(crate) mod testlog {
     use std::fmt;
     use std::sync::atomic::AtomicU64;
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use tracing::field::{Field, Visit};
     use tracing::span;
@@ -752,6 +752,16 @@ pub(crate) mod testlog {
     }
 
     pub(crate) fn capture() -> (CaptureSubscriber, Arc<Mutex<Vec<String>>>) {
+        // While the process has only one subscriber, tracing asks the thread
+        // that reaches a log call first whether anybody listens, and keeps the
+        // answer for all threads. Another test without a subscriber would then
+        // switch the call off. A second subscriber that stays prevents that.
+        static SECOND: OnceLock<tracing::Dispatch> = OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(new().0));
+        new()
+    }
+
+    fn new() -> (CaptureSubscriber, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
         (
             CaptureSubscriber {
