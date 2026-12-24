@@ -952,6 +952,22 @@ class PinRecordTests(unittest.TestCase):
         expected = [stamp.size, "rename"]
         self.assertEqual(steps, expected if os.name == "nt" else [*expected, "directory"])
 
+    @unittest.skipUnless(os.name == "posix", "Windows has no fcntl")
+    def test_on_macos_a_save_empties_the_cache_of_the_drive(self) -> None:
+        import fcntl
+
+        path = str(self.path())
+        for failure in (None, OSError(errno.ENOTSUP, "not supported")):
+            with (
+                self.subTest(failure=failure),
+                patch("sys.platform", "darwin"),
+                patch.object(fcntl, "F_FULLFSYNC", 51, create=True),
+                patch.object(fcntl, "fcntl", side_effect=failure) as flush,
+            ):
+                picr.save_pins(path, records())
+                # The file, and then its directory.
+                self.assertEqual([call.args[1] for call in flush.call_args_list], [51, 51])
+
     @unittest.skipUnless(
         os.name == "posix" and os.path.isdir("/proc/self/fd"), "needs a list of open files"
     )

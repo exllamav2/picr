@@ -160,6 +160,8 @@ Gone without a new name:
   a path that could block.
 - On Windows a save tries again for about a second while another program, such
   as a virus scanner, has one of its two files open.
+- On macOS a save in Python empties the cache of the drive, like a save in the
+  other three languages.
 - Snapshot loads report `count_over_remaining` for a record count the file
   cannot hold and `count_over_capacity` for a valid count above the policy
   capacity. Go saves reject an uninitialized store and classify invalid

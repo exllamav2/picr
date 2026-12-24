@@ -28,6 +28,7 @@ import errno
 import os
 import stat
 import struct
+import sys
 import tempfile
 import time
 import zlib
@@ -305,6 +306,19 @@ def _decode_snapshot(
     return records
 
 
+def _fsync(fd: int) -> None:
+    """Write a file to the drive. On macOS os.fsync() leaves it in the cache of
+    the drive. Go, Rust and Node.js empty that cache, so this does it too."""
+    os.fsync(fd)
+    if sys.platform == "darwin":
+        import fcntl
+
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except OSError:
+            pass  # Not every file system can do this.
+
+
 def _fsync_directory(directory: str) -> None:
     try:
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
@@ -313,7 +327,7 @@ def _fsync_directory(directory: str) -> None:
         return
     try:
         try:
-            os.fsync(fd)
+            _fsync(fd)
         except OSError:
             pass
     finally:
@@ -395,7 +409,7 @@ def _write_atomic(
         with fileobj as file:
             file.write(data)
             file.flush()
-            os.fsync(file.fileno())
+            _fsync(file.fileno())
         _rename(temp, target, check)
     except BaseException:
         if fd >= 0:
