@@ -348,7 +348,8 @@ class ResetTest(unittest.TestCase):
                 ):
                     code, _, _ = run("reset", path, PEER)
             self.assertEqual(code, 0)
-            self.assertEqual(calls, [(path, *owner)])
+            # On macOS the path to the temporary folder goes through a link.
+            self.assertEqual(calls, [(os.path.realpath(path), *owner)])
 
     @unittest.skipUnless(os.name == "posix", "Windows has no root")
     def test_reset_as_root_says_when_the_owner_is_lost(self) -> None:

@@ -631,6 +631,8 @@ func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// On Windows, SameFile looks up which file this is, and remembers it.
+		os.SameFile(info, info)
 		return info
 	}
 	for _, step := range []struct {
