@@ -180,7 +180,7 @@ From the repository root:
 ```
 
 The command builds the Go and Rust loopback helpers and runs the complete
-acceptance matrix. A successful run ends with `cases passed: 68/68` and
+acceptance matrix. A successful run ends with `cases passed: 70/70` and
 `all mitm checks passed`. It demonstrates a real multistream-select strip
 that forces authenticated end-to-end Noise fallback after an X25519MLKEM768
 pin exists. The same evidence is accepted with action `log` when enforcement

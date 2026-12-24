@@ -351,7 +351,7 @@ performs the multistream-select strip in both directions once with
 enforcement off and once with enforcement on, checks the TLS
 transcript-negative proof, checks first contact under the attacker, and runs
 20 legitimate classical-only controls. Success is exact:
-`cases passed: 68/68` followed by `all mitm checks passed`.
+`cases passed: 70/70` followed by `all mitm checks passed`.
 
 The central proof is intentionally narrow. Control connections negotiate
 TLS X25519MLKEM768 (`0x11ec`) and create level-3 pins. After the pin is

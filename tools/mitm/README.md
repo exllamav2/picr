@@ -120,7 +120,8 @@ otherwise.
 | `strip-guard-off` | Measurement-mode contrast. The pin learned by control run 1 is restored, enforcement is off (`--on-weakened log`), and the connection goes through the same strip proxy. Noise is selected, suite `0x001d` is observed, the dialer emits exactly `SuiteWeakened{pinned:3,actual:0}` with action `log`, verdict is `Accept`, the muxer/application path is reached, and both helpers exit 0. The learned pin remains at level 3 because the weak session does not refresh it. |
 | `strip` | Guard-on enforcement case. The same restored pin and strip proxy are used with `--on-weakened refuse`. Noise is selected, suite `0x001d` (X25519) is observed, the dialer emits exactly `SuiteWeakened{pinned:3,actual:0}` with action `refuse`, verdict is `Refuse`, no `SuiteChanged` event fires, the connection fails during security upgrade before muxer establishment, and the dialer helper exits 2. |
 | `tls-tamper` | Negative proof. The proxy accepts TLS but rewrites the ClientHello to remove hybrid key shares and hybrid entries from `supported_groups`, including `0x11ec`. TLS 1.3 transcript integrity prevents a successful classical downgrade: the endpoints derive inconsistent handshake state and the handshake fails with rustls `DecryptError` or Go `tls: bad record MAC`. PICR observes no completed session, emits no verdict, and the harness helper exits 0 after reporting the failure. This case must not be described as a downgrade. |
-| `first-contact-under-mitm` | With no prior pin, the same strip proxy produces an accepted level-0 Noise session, suite `0x001d`, no pin, no finding, and exit 0. This is the documented trust-on-first-use limitation. |
+| `first-contact-under-mitm` | With no prior pin, the same strip proxy produces an accepted level-0 Noise session, suite `0x001d`, no pin, no finding, and exit 0. This is the documented trust-on-first-use limitation of the pin store. |
+| `first-contact-checked` | The same first contact under the same strip proxy, but both helpers run the experimental negotiation check of [`spec/bp-c-libp2p.md`](../../spec/bp-c-libp2p.md) (`--negotiation-check`). Both peers refuse the Noise session with the reason that both support `/tls/1.0.0`, and both helpers exit 2. The pin store never sees the session, so there is no suite, no finding and no pin. |
 | `classical-only-control` | 20 direct TLS runs against a Go listener started with `GODEBUG=tlsmlkem=0`, making its TLS stack classical-only in practice. Suite `0x001d` is accepted at level 0 with no pin and no alert. This measures the false-positive behavior for a legitimately classical peer. go-libp2p does not expose a per-transport `CurvePreferences` knob for this helper; the Go runtime setting is the process-wide mechanism, and the completed-session evidence proves the peer really negotiated X25519. |
 
 The strict refusal exit code is part of the interop helper contract:
@@ -130,7 +131,7 @@ The strict refusal exit code is part of the interop helper contract:
 - `2`: PICR refused the authenticated session.
 - `1`: helper usage, startup, timeout, or unexpected runtime failure.
 
-`helper_exit` in `results.json` is the dialer's exit code. In the refusal
+`helper_exit` in `results.json` is the dialer's exit code. In the `strip`
 and failed-TLS cases the listener correctly remains in its accept loop
 because no muxer-level connection is established. The harness leaves a
 fixed one-second proof window for a contradictory listener success, then
@@ -163,12 +164,13 @@ From the repository root:
 matrix as CI. `run.sh` remains the implementation entry point used by CI;
 the wrapper exists so documentation can name a stable reproduction command.
 
-The full default matrix is 68 cases: 20 control runs in each direction,
+The full default matrix is 70 cases: 20 control runs in each direction,
 two measurement-mode strip attacks with enforcement off, two strict strip
-attacks with enforcement on, two TLS tamper proofs, two first-contact
-checks, and 20 classical-only controls. A successful run prints one
-`PASS strip-guard-off-...` line and one `PASS strip-guard-on-...` line in
-each direction, followed by explicit `PASS guard-contrast-...` lines.
+attacks with enforcement on, two TLS tamper proofs, two first contacts
+without and two with the negotiation check, and 20 classical-only controls.
+A successful run prints one `PASS strip-guard-off-...` line and one
+`PASS strip-guard-on-...` line in each direction, followed by explicit
+`PASS guard-contrast-...` lines.
 The runner passes a 30-second timeout to each helper. This limit
 applies to one invocation. Allow extra time for the build and the
 remaining cases.
@@ -209,11 +211,18 @@ is accepted and reaches muxer/application use; with enforcement on
 (`refuse`) it is closed during the security upgrade before muxer or
 application use.
 
-It does not prove first-contact downgrade protection. A peer with no prior
-pin that only ever negotiates classical Noise is indistinguishable from a
-legitimate classical-only peer, so PICR accepts it at level 0 without an
-alert. That is the intended TOFU boundary documented in
+The pin store gives no protection on first contact. For it, a peer with no
+prior pin that only ever negotiates classical Noise is indistinguishable
+from a legitimate classical-only peer, so it accepts the session at level 0
+without an alert. That is the intended TOFU boundary documented in
 `docs/threat-model.md`.
+
+`first-contact-checked` shows that the experimental negotiation check closes
+this gap for the choice between TLS and Noise when both peers run it. The
+peers tell each other inside the Noise session that they support TLS, and the
+proxy can neither read nor change that. When only one peer runs the check,
+the attack still succeeds. [`tools/interop`](../interop/README.md#negotiation-check)
+runs both situations between all four implementations.
 
 It also does not prove that rewriting a TLS ClientHello is a viable
 downgrade. The TLS tamper case is present precisely to show the opposite:

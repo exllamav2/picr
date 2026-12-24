@@ -133,6 +133,7 @@ def helper_command(
     implementation,
     registered_file=None,
     on_weakened=None,
+    negotiation_check=False,
 ):
     command = interop.command_for(
         [binary],
@@ -147,6 +148,8 @@ def helper_command(
     )
     index = command.index("--timeout")
     command[index + 1] = "30s" if implementation == "go" else "30"
+    if negotiation_check:
+        command.append("--negotiation-check")
     return command
 
 
@@ -177,6 +180,7 @@ def run_connection(
     classical_listener=False,
     expect_listener_exit=True,
     on_weakened="refuse",
+    negotiation_check=False,
 ):
     binaries = {"go": go_binary, "rust": rust_binary}
     registered_file = listener_key.parent / f"{label}.registered"
@@ -191,6 +195,7 @@ def run_connection(
         listener_impl,
         registered_file,
         on_weakened,
+        negotiation_check,
     )
     if classical_listener:
         listener_command = classical_command(listener_command)
@@ -236,6 +241,7 @@ def run_connection(
             dialer_impl,
             registered_file,
             on_weakened,
+            negotiation_check,
         )
         dialer = interop.Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(CASE_TIMEOUT)
@@ -597,6 +603,41 @@ def evaluate_first_contact(record, run):
     return failures
 
 
+def negotiation_refusal(peer):
+    return (
+        f"picr negotiation check refused connection with {peer}: "
+        f"both peers support {TLS_PROTOCOL}, but the connection was secured with {NOISE_PROTOCOL}"
+    )
+
+
+def evaluate_first_contact_checked(record, run):
+    failures = []
+    check(failures, record["helper_exit"] == REFUSAL_EXIT, f"dialer exit {record['helper_exit']}, want refusal exit {REFUSAL_EXIT}")
+    check(failures, record["listener_exit"] == REFUSAL_EXIT, f"listener exit {record['listener_exit']}, want refusal exit {REFUSAL_EXIT}")
+    for name, side, other in (
+        ("dialer", run["dialer"], run["listener"]),
+        ("listener", run["listener"], run["dialer"]),
+    ):
+        summary = side.summary or {}
+        check(failures, summary.get("refused") is True, f"{name} did not refuse")
+        check(failures, summary.get("connected") is False, f"{name} connected")
+        check(failures, summary.get("security") == NOISE_PROTOCOL, f"{name} security {summary.get('security')}, want {NOISE_PROTOCOL}")
+        check(
+            failures,
+            summary.get("negotiation") == {"verified": 0, "absent": 0, "refused": 1},
+            f"{name} negotiation counters {summary.get('negotiation')}",
+        )
+        # The pin store never sees a refused session.
+        check(failures, summary.get("observed_suite") is None, f"{name} observed a suite")
+        check(failures, summary.get("pin") is None, f"{name} made a pin")
+        expected = negotiation_refusal((other.ready or {}).get("peer"))
+        check(failures, expected in summary.get("error", ""), f"{name} error lacks {expected!r}")
+    check(failures, not audit_records(run), f"unexpected audit events {audit_records(run)}")
+    check_strip_proxy(failures, run)
+    record["first_contact_protection"] = "refused-by-both-peers"
+    return failures
+
+
 def evaluate_classical(record, run):
     failures = []
     check(failures, record["helper_exit"] == 0, f"dialer exit {record['helper_exit']}, want 0")
@@ -640,7 +681,7 @@ def build_assertions(record, run, evaluator, dialer_impl):
         assertion("helper_exit", record.get("expected_helper_exit"), record["helper_exit"]),
         assertion("verdict", record.get("expected_verdict"), record["verdict"]),
     ]
-    if evaluator in {"control", "strip", "strip-off", "first-contact", "classical"}:
+    if evaluator in {"control", "strip", "strip-off", "first-contact", "first-contact-checked", "classical"}:
         checks.extend(
             [
                 assertion("security", record.get("expected_security"), record["security"]),
@@ -704,6 +745,19 @@ def build_assertions(record, run, evaluator, dialer_impl):
                 contains_assertion("tls_transcript_failure", [exact], error),
             ]
         )
+    elif evaluator == "first-contact-checked":
+        listener = run["listener"].summary or {}
+        checks.extend(
+            [
+                assertion("listener_refused", True, listener.get("refused") is True),
+                contains_assertion(
+                    "negotiation_refusal_error",
+                    [negotiation_refusal(summary.get("remote_peer"))],
+                    error,
+                ),
+                assertion("no_picr_audit", 0, len(audit_records(run))),
+            ]
+        )
     elif evaluator in {"control", "first-contact", "classical"}:
         checks.append(assertion("no_alerts", 0, len(alert_records(run))))
     return checks
@@ -755,6 +809,15 @@ def expectations_for(evaluator):
             "expected_level": 0,
             "expected_findings": [],
         }
+    if evaluator == "first-contact-checked":
+        return {
+            "expected_helper_exit": REFUSAL_EXIT,
+            "expected_verdict": "Refuse",
+            "expected_security": NOISE_PROTOCOL,
+            "expected_suite": None,
+            "expected_level": 0,
+            "expected_findings": [],
+        }
     if evaluator == "classical":
         return {
             "expected_helper_exit": 0,
@@ -784,6 +847,7 @@ def execute_case(
     classical_listener=False,
     expect_listener_exit=True,
     on_weakened="refuse",
+    negotiation_check=False,
 ):
     started = time.monotonic()
     try:
@@ -801,6 +865,7 @@ def execute_case(
             classical_listener=classical_listener,
             expect_listener_exit=expect_listener_exit,
             on_weakened=on_weakened,
+            negotiation_check=negotiation_check,
         )
         artifact_prefix = write_artifacts(out_dir, label, run)
         record = make_record(case, direction, label, run, artifact_prefix)
@@ -815,6 +880,8 @@ def execute_case(
             failures = evaluate_tamper(record, run, dialer_impl)
         elif evaluator == "first-contact":
             failures = evaluate_first_contact(record, run)
+        elif evaluator == "first-contact-checked":
+            failures = evaluate_first_contact_checked(record, run)
         elif evaluator == "classical":
             failures = evaluate_classical(record, run)
         else:
@@ -1032,6 +1099,24 @@ def run_matrix(go_binary, rust_binary, out_dir, runs):
                     rust_binary,
                     "first-contact",
                     proxy_mode="strip",
+                )
+            )
+            records.append(
+                execute_case(
+                    out_dir,
+                    "first-contact-checked",
+                    f"first-contact-checked-{direction}",
+                    direction,
+                    listener_impl,
+                    dialer_impl,
+                    "auto",
+                    keys[direction],
+                    None,
+                    go_binary,
+                    rust_binary,
+                    "first-contact-checked",
+                    proxy_mode="strip",
+                    negotiation_check=True,
                 )
             )
 
