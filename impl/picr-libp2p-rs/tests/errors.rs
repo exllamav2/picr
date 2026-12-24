@@ -9,9 +9,7 @@ use libp2p::identity::Keypair;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, quic, relay, tcp, yamux};
 use picr_core::PinPolicy;
-use picr_libp2p::{
-    PicrHandle, RefusedError, noise_config, quic_transport, security_config, tls_config,
-};
+use picr_libp2p::{Guard, RefusedError, noise_config, quic_transport, security_config, tls_config};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -22,10 +20,9 @@ struct Behaviour {
 }
 
 /// TCP, QUIC, DNS, WebSocket and a relay client, all with the same guard.
-async fn host(key: &Keypair, handle: &PicrHandle) -> Swarm<Behaviour> {
-    let handles = || handle.clone();
-    let (tls, noise, quic, websocket, relay) =
-        (handles(), handles(), handles(), handles(), handles());
+async fn host(key: &Keypair, guard: &Guard) -> Swarm<Behaviour> {
+    let guards = || guard.clone();
+    let (tls, noise, quic, websocket, relay) = (guards(), guards(), guards(), guards(), guards());
     SwarmBuilder::with_existing_identity(key.clone())
         .with_tokio()
         .with_tcp(
@@ -83,13 +80,13 @@ async fn a_refusal_is_found_in_the_errors_of_a_complete_host() {
     ] {
         for strict_dialer in [true, false] {
             let keys = [Keypair::generate_ed25519(), Keypair::generate_ed25519()];
-            let handles = [(), ()].map(|()| PicrHandle::new(PinPolicy::default()).expect("policy"));
-            let mut dialer = host(&keys[0], &handles[0]).await;
-            let mut listener = host(&keys[1], &handles[1]).await;
+            let guards = [(), ()].map(|()| Guard::new(PinPolicy::default()).expect("policy"));
+            let mut dialer = host(&keys[0], &guards[0]).await;
+            let mut listener = host(&keys[1], &guards[1]).await;
             let (strict, refused) = if strict_dialer {
-                (&handles[0], *listener.local_peer_id())
+                (&guards[0], *listener.local_peer_id())
             } else {
-                (&handles[1], *dialer.local_peer_id())
+                (&guards[1], *dialer.local_peer_id())
             };
             strict.set_static_pin(refused, 5).expect("static pin");
 

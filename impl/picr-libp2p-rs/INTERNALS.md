@@ -7,7 +7,7 @@ rust-libp2p.
 
 ## Two places that judge a session
 
-**`PicrSecurity<U>`** wraps a libp2p security upgrade at the authenticate step. It leaves the
+**`GuardedSecurity<U>`** wraps a libp2p security upgrade at the authenticate step. It leaves the
 protocol list and the handshake to the inner upgrade. After that returns `(PeerId, stream)`,
 and before the muxer is negotiated, it
 
@@ -16,7 +16,7 @@ and before the muxer is negotiated, it
 3. maps the protocol to a suite, for `/tls/1.0.0` from the group that rustls reports for the
    `libp2p-tls` stream;
 4. makes an `AuthenticatedPeer` and gives the store a `Session::unbound`;
-5. puts the audit events in the queue of the handle; and
+5. puts the audit events in the queue of the guard; and
 6. returns a `RefusedError` in `GuardError::Refused` on `Verdict::Refuse`. That closes the
    connection before the muxer and before application data.
 
@@ -26,8 +26,8 @@ transport has authenticated the peer and before the swarm can register the conne
 is a transport error, and the connection object is dropped.
 
 **No session is judged twice.** The stream of a guarded upgrade is a `GuardedStream`. It says
-which guard has judged it, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with the
-same handle counts once. Two different handles both judge; do not nest them by accident.
+which guard has judged it, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
+with the same guard counts once. Two different guards both judge; do not nest them by accident.
 
 ## What the caller sees of a refusal
 
@@ -79,7 +79,7 @@ group lists of both sides. An attacker on the path cannot push two current rust-
 classical QUIC. That says something about the current implementation. It is no evidence for the pin
 store, because a peer with only classical groups looks the same here.
 
-`with_observe_unguarded_transports(false)`, set before the handle is cloned into the transports,
+`with_observe_unguarded_transports(false)`, set before the guard is cloned into the transports,
 turns this off. The store is then not called for QUIC, which leaves QUIC unguarded in the sense of
 section 7.6 of the specification.
 
@@ -125,7 +125,7 @@ also means that an honest peer whose transports differ can be refused.
 ## Audit events and counters
 
 `drain_events()` empties a queue of at most `DEFAULT_AUDIT_CAPACITY` (1024) events. It drops the oldest
-when it is full, and `dropped_events()` counts every loss since the handle was made. `stats()` is a copy
+when it is full, and `dropped_events()` counts every loss since the guard was made. `stats()` is a copy
 made under the lock, so its fields describe the same sessions. Finding fields count findings, and one
 session can have several.
 
@@ -138,11 +138,11 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 
 | Test | What is real | What is simulated |
 |---|---|---|
-| `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
+| `guard::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
-| `handle::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
-| `handle::tests::*refusal_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception | Log lines are captured in process |
+| `guard::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
+| `guard::tests::*refusal_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception | Log lines are captured in process |
 | `error::tests::*` | The common text of a refusal, and `find` with every error type that hides its cause | The errors are built by hand |
 | `tests/errors.rs` | Two complete hosts from `SwarmBuilder`. The dialer and then the listener refuses a session, over TCP, WebSocket, QUIC and a DNS name, and `find` gets the refusal out of the swarm event | Nothing |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
@@ -156,16 +156,16 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `broken_peers_are_refused_and_disconnected`, `stalled_peers_end_with_the_transport_timeout`, `a_lost_connection_is_not_a_refusal` | A real Noise handshake over loopback TCP, then a peer that sends invalid data, stops or hangs up | Nothing |
 | `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in this README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
 | `unusable_protocol_lists_are_rejected` | Configuration errors | No network I/O |
-| `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
-| `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
-| `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default handles connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
+| `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
+| `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
+| `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default guards connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
 | `opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts with the opt-out connect despite a static pin, and both audit queues stay empty | Rule 8 is disabled on QUIC by the explicit opt-out |
 | `quic_session_is_unobservable_and_later_tcp_noise_is_not_a_downgrade` | Real QUIC followed by real TCP/Noise for the same peer identity; QUIC emits `SuiteUnknown` plus `TransportUnobserved`, creates no pin, and therefore cannot make the later Noise session a learned-pin downgrade | Nothing |
 | `quic_fallback_after_hybrid_tls_pin_is_unobservable_and_preserves_pin` | Real TCP/TLS creates a level 3 pin, then real QUIC connects as unobservable evidence without reading, refreshing, weakening, or erasing that pin | Nothing |
 | `tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin, a later real TCP/Noise session is refused before registration, and the pin stays at level 3 | Nothing |
 | `tcp_tls_fallback_after_hybrid_pin_is_accepted_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin and a later real TCP/TLS session meeting that floor is accepted without `SuiteWeakened` | Nothing |
 | `report_only_tcp_noise_fallback_is_accepted_logged_and_preserves_pin` | Real TCP/TLS evidence followed by real TCP/Noise under `PinPolicy::report_only`; the weakened session is accepted, the finding is logged, and the pin stays at level 3 | Nothing |
-| `nested_security_wrappers_count_real_tls_once` | Real loopback TLS through two nested `PicrSecurity` layers and `CheckedSecurity`, all with one handle; exactly one session and one verified negotiation are counted per side | Nothing |
+| `nested_security_wrappers_count_real_tls_once` | Real loopback TLS through two nested `GuardedSecurity` layers and `CheckedSecurity`, all with one guard; exactly one session and one verified negotiation are counted per side | Nothing |
 | `websocket_security_upgrade_runs_the_negotiation_check` | Real loopback WebSocket transport, TLS, negotiation check and yamux | Nothing |
 | `relayed_connection_is_checked_end_to_end` | Real circuit relay v2 connection; the end-to-end security upgrade runs the negotiation check | The direct client-to-relay control connection deliberately uses stock security |
 | `hole_punching_client_role_runs_as_outbound`, `hole_punching_listener_role_runs_as_inbound` | Checked upgrades over real connected TCP socket pairs in both logical hole-punching roles | Not a full NAT hole-punching host |

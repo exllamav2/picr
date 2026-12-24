@@ -10,7 +10,7 @@ import type { MessageStream } from "@libp2p/interface";
 import { Action, Verdict, defaultPinPolicy } from "picr-js";
 import type { AuditEvent, PinPolicy } from "picr-js";
 
-import { Guard, NegotiationError, PicrRefusedError, wrapConnectionEncrypter } from "../src/index.ts";
+import { Guard, NegotiationError, RefusedError, wrapConnectionEncrypter } from "../src/index.ts";
 import { refuseNegotiation } from "../src/guard.ts";
 import type { GuardLogger } from "../src/index.ts";
 import { pid } from "../test-support/peer-ids.ts";
@@ -111,7 +111,7 @@ test("the error has the text of all four languages", () => {
       kind: { kind: "Finding", ...finding },
     }));
     const peer = { toString: () => pid("peer") } as PeerId;
-    const error = new PicrRefusedError(peer, NOISE, { verdict: Verdict.Refuse, events });
+    const error = new RefusedError(peer, NOISE, { verdict: Verdict.Refuse, events });
     assert.equal(error.message, `picr pin store refused session with ${pid("peer")} negotiated as /noise: ${reason}`);
   }
 });
@@ -310,7 +310,7 @@ test("a failing logger changes neither the verdict nor the close", async () => {
   const secure = async () => secured;
   const encrypter = wrapConnectionEncrypter({ protocol: NOISE, secureOutbound: secure, secureInbound: secure }, guard);
 
-  await assert.rejects(encrypter.secureInbound(connection), PicrRefusedError);
+  await assert.rejects(encrypter.secureInbound(connection), RefusedError);
   assert.equal(aborts.length, 1);
   assert.equal(guard.stats().refused, 1);
 });

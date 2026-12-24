@@ -24,7 +24,7 @@ import type { TCPComponents } from "@libp2p/tcp";
 import { Action, defaultPinPolicy } from "picr-js";
 import type { PinPolicy } from "picr-js";
 
-import { Guard, PicrRefusedError, guardedGater, guardedNoise } from "../src/index.ts";
+import { Guard, RefusedError, guardedGater, guardedNoise } from "../src/index.ts";
 import { connectNodes, guardStats, startNode, waitFor } from "../test-support/helpers.ts";
 
 /**
@@ -124,7 +124,7 @@ test("floors and static pins hold for a transport that secures itself", async (t
         const dial = connectNodes(dialer, listener);
         if (strict === "dialer") {
           await assert.rejects(dial, (error) => {
-            assert.ok(error instanceof PicrRefusedError);
+            assert.ok(error instanceof RefusedError);
             assert.equal(error.protocol, "native");
             assert.equal(error.peerKey, peer.toString());
             return true;
@@ -149,7 +149,7 @@ test("a policy can refuse every session with an unknown suite", async (t) => {
   const dialerHost = await host({ onUnknownSuite: Action.Refuse });
   const listener = await nativeNode(t, listenerHost, dialerHost);
   const dialer = await nativeNode(t, dialerHost, listenerHost);
-  await assert.rejects(connectNodes(dialer, listener), PicrRefusedError);
+  await assert.rejects(connectNodes(dialer, listener), RefusedError);
   assert.deepEqual(dialerHost.guard.stats(), guardStats({ refused: 1, ...UNOBSERVED }));
 });
 
@@ -184,7 +184,7 @@ test("an encrypter without a guard does not hide a connection from the gater", a
     connectionEncrypters: [guardedNoise(other)],
     connectionGater: guardedGater(guard),
   });
-  await assert.rejects(connectNodes(dialer, listener), PicrRefusedError);
+  await assert.rejects(connectNodes(dialer, listener), RefusedError);
   assert.equal(other.stats().accepted, 1);
   assert.equal(guard.stats().belowGlobalFloor, 1);
 });
@@ -254,11 +254,11 @@ test("the application keeps its own gater", async () => {
   guard.setStaticPin(peer, 1);
   await assert.rejects(
     async () => gater.denyInboundEncryptedConnection?.(peer, CONNECTION),
-    PicrRefusedError,
+    RefusedError,
   );
   await assert.rejects(
     async () => gater.denyOutboundEncryptedConnection?.(peer, CONNECTION),
-    PicrRefusedError,
+    RefusedError,
   );
   assert.equal(asked.length, 4);
 });
@@ -276,11 +276,11 @@ test("a gater that is built from the guarded one keeps the guard", async () => {
     assert.equal(await gater.denyDialPeer?.(peer), true);
     await assert.rejects(
       async () => gater.denyInboundEncryptedConnection?.(peer, CONNECTION),
-      PicrRefusedError,
+      RefusedError,
     );
     await assert.rejects(
       async () => gater.denyOutboundEncryptedConnection?.(peer, CONNECTION),
-      PicrRefusedError,
+      RefusedError,
     );
     assert.equal(guard.stats().belowStaticPin, 2);
   }
@@ -337,7 +337,7 @@ test("a refusal names the transport", async (t) => {
     await assert.rejects(
       async () => guardedGater(guard).denyInboundEncryptedConnection?.(peer, connection),
       (error) => {
-        assert.ok(error instanceof PicrRefusedError);
+        assert.ok(error instanceof RefusedError);
         assert.equal(error.protocol, name);
         assert.equal(
           error.message,

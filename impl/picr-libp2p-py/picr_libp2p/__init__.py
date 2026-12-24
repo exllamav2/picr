@@ -17,7 +17,7 @@ from .adapter import (
 from .guard import (
     DEFAULT_PROTOCOL_SUITES,
     DialAdvice,
-    DowngradeGuard,
+    Guard,
     GuardStats,
 )
 from .negotiation import NegotiationError, NegotiationErrorKind
@@ -28,7 +28,7 @@ __all__ = [
     "AUTHENTICATING_PROTOCOLS",
     "DEFAULT_PROTOCOL_SUITES",
     "DialAdvice",
-    "DowngradeGuard",
+    "Guard",
     "GuardStats",
     "GuardedUpgrader",
     "NegotiationError",

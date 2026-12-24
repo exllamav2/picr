@@ -23,7 +23,7 @@
 pub mod bp_t_noise;
 mod error;
 mod evidence;
-mod handle;
+mod guard;
 mod negotiation;
 mod quic;
 mod security;
@@ -37,8 +37,8 @@ pub use picr_core::create_pin_file;
 
 pub use error::{GuardError, RefusedError};
 pub use evidence::{GuardedStream, StreamEvidence};
-pub use handle::{
-    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, PinFileOpenError,
+pub use guard::{
+    DEFAULT_AUDIT_CAPACITY, DialAdvice, Guard, GuardId, GuardStats, PinFileOpenError,
     PinFileStatus, ProtocolSuite, SuiteReport, default_protocol_suite,
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
@@ -49,4 +49,4 @@ pub use security::{
     CheckedSecurity, CheckedSecurityError, ProtocolListError, SecurityConfigError, SecurityPair,
     security_config,
 };
-pub use upgrade::{PicrSecurity, noise_config, tls_config};
+pub use upgrade::{GuardedSecurity, noise_config, tls_config};

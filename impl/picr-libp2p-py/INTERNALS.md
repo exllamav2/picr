@@ -9,12 +9,12 @@ For maintainers of `picr-libp2p-py`. The [README](README.md) is for users. The g
 
 | File | Contents |
 |---|---|
-| `picr_libp2p/guard.py` | `DowngradeGuard`: the pin store, the mapping of protocols to suites, the counters. It does not import libp2p. |
+| `picr_libp2p/guard.py` | `Guard`: the pin store, the mapping of protocols to suites, the counters. It does not import libp2p. |
 | `picr_libp2p/adapter.py` | `install()` and `GuardedUpgrader`, which judges every session of the upgrader |
 | `picr_libp2p/quic.py` | Connections that do not use the upgrader, and the capture of the group in aioquic |
 | `picr_libp2p/tls_group.py` | Reads the group of a TLS connection from Python's `ssl` module |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only `read()` and `write()` of a secure connection. |
-| `picr_libp2p/pinfile.py` | The pin file behind `DowngradeGuard.open()` |
+| `picr_libp2p/pinfile.py` | The pin file behind `Guard.open()` |
 | `picr_libp2p/refusal.py` | The log line of a refusal |
 | `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md) |
 

@@ -50,14 +50,20 @@ finding or event does.
 | `picr` (Python) | `StaticPinAboveMax` | `StaticPinAboveMaxError` |
 | `picr` (Python) | `ZeroMaxAge` | `ZeroMaxAgeError` |
 | `picr` (Python) | `ZeroCapacity` | `ZeroCapacityError` |
+| `picr_libp2p` (Python) | `DowngradeGuard` | `Guard` |
 | `picr_libp2p` (Python) | `DowngradeRefused` | `RefusedError` |
 | `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
 | `picr-js` | `enforce()` | `enforcePolicy()` |
 | `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
+| `picr-libp2p-js` | `PicrConnectionEncrypter` | `GuardedEncrypter` |
+| `picr-libp2p-js` | `PicrRefusedError` | `RefusedError` |
 | `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
-| `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `PicrHandle::observe_unobservable()` |
-| `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
+| `picr-libp2p` (Rust) | `PicrHandle` | `Guard` |
+| `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `Guard::observe_unobservable()` |
+| `picr-libp2p` (Rust) | `PicrSecurity` | `GuardedSecurity` |
+| `picr-libp2p` (Rust) | `PicrSecurity::handle()` | `GuardedSecurity::guard()` |
 | `picr-libp2p` (Rust) | `PicrError` | `GuardError` |
+| `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
 
 Gone without a new name:
 
@@ -197,8 +203,8 @@ Gone without a new name:
   another program changed is never overwritten, and saving does not hold up
   handshakes. `docs/design/pin-files.md` has the rules for all four guards.
 - The Rust guard can keep its learned pins in the same file format.
-  `create_pin_file` makes the file once, `PicrHandle::open` loads it at every
-  start, and the handle saves changes by itself without holding up handshakes.
+  `create_pin_file` makes the file once, `Guard::open` loads it at every
+  start, and the guard saves changes by itself without holding up handshakes.
   It has the sticky changed-file error, `flush`, `close` and
   `pin_file_status`, and writes the contract's refusal and pin-file lines to
   `tracing`.
@@ -206,13 +212,12 @@ Gone without a new name:
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
-- **Breaking:** a refused session gives the same error in all four languages.
+- **Breaking:** a refused session gives a `RefusedError` in all four languages.
   It has the peer, the protocol and the outcome, and its text is `picr pin
   store refused session with <peer> negotiated as <protocol>: level 0 is below
   the learned pin 3 [SuiteWeakened]`. A finding that the policy only logs is no
-  longer in the text. In Rust, `RefusedError` is a type of its own and not only
-  a variant of the error of the upgrade. In Python, it has the new field
-  `protocol`.
+  longer in the text. In Rust, it is a type of its own and not only a variant of
+  the error of the upgrade. In Python, it has the new field `protocol`.
 - A host can get the refusal out of the errors that its libp2p puts around it.
   Rust has `RefusedError::find` and `NegotiationError::find`. Python has
   `find` as a class method of `RefusedError`, `NegotiationError` and
@@ -225,15 +230,15 @@ Gone without a new name:
   never tell. In Go, `SuiteMapper`, `QUICSuiteMapper`, `DefaultSuiteMapper`,
   `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
   suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
-  `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
+  `SuiteUnobservable()`. In Rust, `Guard::suite_for` returns a
   `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
   that ran, and a mapper can answer `ProtocolSuite::Unobservable`. Before,
   the QUIC mapper of a Go host could not say that the suite is missing, and
   no mapper could name a private transport that cannot report one.
-- **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
+- **Breaking:** the streams of `GuardedSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
-  session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
-  the same handle counts a session once. Before, it counted each time.
+  session, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
+  with the same guard counts a session once. Before, it counted each time.
 - Rust has `self_securing_transport` for transports that authenticate the peer
   in their own handshake and cannot report the suite. `quic_transport` uses it.
   The crate also has permanent WebSocket, relay, simultaneous-role,
@@ -242,7 +247,7 @@ Gone without a new name:
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
   them dropped with audit events. Rust exposes a locked snapshot copy as
-  `PicrHandle::stats()` on both TCP and QUIC observation paths, JavaScript
+  `Guard::stats()` on both TCP and QUIC observation paths, JavaScript
   returns a fresh copy from `guard.stats()`, and Python returns a frozen
   dataclass from `guard.stats()`. Counting never changes verdicts and is
   independent of bounded audit-queue loss.
@@ -320,7 +325,7 @@ Gone without a new name:
 - The Python and JavaScript guards count the sessions whose new peer got no
   pin because the store was full (`store_full`, `storeFull`).
 - The Python guard can keep its learned pins in a file. `create_pin_file`
-  makes it once, `DowngradeGuard.open` loads it at every start and saves
+  makes it once, `Guard.open` loads it at every start and saves
   every change by itself, and `flush`, `close` and `pin_file_status` do what
   they say. The rules are in `docs/design/pin-files.md`.
 - The Python and JavaScript guards log a warning for each refused session

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, RefusedError, create_pin_file
+from picr_libp2p import Guard, RefusedError, create_pin_file
 
 try:
     import libp2p  # noqa: F401
@@ -32,7 +32,7 @@ X25519 = 0x001D
 X25519_MLKEM768 = 0x11EC
 
 
-class RecordingGuard(DowngradeGuard):
+class RecordingGuard(Guard):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.observations = []
@@ -227,7 +227,7 @@ class QuicIntegrationTest(unittest.TestCase):
             create_pin_file(path)
             peer = trio.run(self._run_with_pin_file, path)
             self.assertEqual(
-                DowngradeGuard.open(path).pin(peer).level,
+                Guard.open(path).pin(peer).level,
                 3,
             )
 
@@ -254,9 +254,9 @@ class QuicIntegrationTest(unittest.TestCase):
             install(host.get_network(), guard)
             return host
 
-        guard = DowngradeGuard.open(path)
+        guard = Guard.open(path)
         listener = quic_host(guard)
-        dialer = quic_host(DowngradeGuard())
+        dialer = quic_host(Guard())
         peer = str(dialer.get_id())
         listen = [multiaddr.Multiaddr("/ip4/127.0.0.1/udp/0/quic-v1")]
         async with listener.run(listen_addrs=listen), dialer.run(

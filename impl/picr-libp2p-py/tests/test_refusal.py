@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, OfferVerificationError, RefusedError
+from picr_libp2p import Guard, OfferVerificationError, RefusedError
 from picr_libp2p.negotiation import (
     NegotiationError,
     NegotiationErrorKind,
@@ -117,9 +117,9 @@ class RefusedErrorTest(unittest.TestCase):
 
 
 class RefusalLineTest(unittest.TestCase):
-    def make_guard(self, **options) -> DowngradeGuard:
+    def make_guard(self, **options) -> Guard:
         self.seconds = 0.0
-        guard = DowngradeGuard(clock=lambda: T0, **options)
+        guard = Guard(clock=lambda: T0, **options)
         guard._refusals.clock = lambda: self.seconds
         return guard
 
@@ -132,12 +132,12 @@ class RefusalLineTest(unittest.TestCase):
             self.assertEqual(record.levelno, logging.WARNING)
         return [record.getMessage() for record in logs.records[1:]]
 
-    def observe(self, guard: DowngradeGuard, peer: str, protocol: str):
+    def observe(self, guard: Guard, peer: str, protocol: str):
         return guard.after_handshake(
             peer, protocol, authenticated=True, binding=None, now=T0
         )
 
-    def refuse(self, guard: DowngradeGuard, peer: str) -> list:
+    def refuse(self, guard: Guard, peer: str) -> list:
         """One refused Noise session of a peer with a static pin."""
 
         def action() -> None:

@@ -8,7 +8,7 @@ use libp2p::identity::Keypair;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{Swarm, SwarmBuilder, noise, relay, tcp, tls, yamux};
 use picr_core::PinPolicy;
-use picr_libp2p::{GuardStats, PicrHandle, security_config};
+use picr_libp2p::{Guard, GuardStats, security_config};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -37,8 +37,8 @@ fn relay_node(key: Keypair) -> Swarm<relay::Behaviour> {
         .build()
 }
 
-fn checked_client(key: Keypair, handle: PicrHandle) -> Swarm<ClientBehaviour> {
-    let relay_handle = handle;
+fn checked_client(key: Keypair, guard: Guard) -> Swarm<ClientBehaviour> {
+    let relay_guard = guard;
     SwarmBuilder::with_existing_identity(key)
         .with_tokio()
         .with_tcp(
@@ -48,7 +48,7 @@ fn checked_client(key: Keypair, handle: PicrHandle) -> Swarm<ClientBehaviour> {
         )
         .expect("client TCP transport")
         .with_relay_client(
-            move |key: &Keypair| security_config(key, relay_handle.clone()),
+            move |key: &Keypair| security_config(key, relay_guard.clone()),
             yamux::Config::default,
         )
         .expect("checked relay client")
@@ -85,10 +85,10 @@ async fn relayed_connection_is_checked_end_to_end() {
 
     let listener_key = Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = PicrHandle::new(PinPolicy::default()).expect("policy");
-    let dialer_handle = PicrHandle::new(PinPolicy::default()).expect("policy");
-    let mut listener = checked_client(listener_key, listener_handle.clone());
-    let mut dialer = checked_client(Keypair::generate_ed25519(), dialer_handle.clone());
+    let listener_guard = Guard::new(PinPolicy::default()).expect("policy");
+    let dialer_guard = Guard::new(PinPolicy::default()).expect("policy");
+    let mut listener = checked_client(listener_key, listener_guard.clone());
+    let mut dialer = checked_client(Keypair::generate_ed25519(), dialer_guard.clone());
 
     let circuit_addr = relay_addr
         .clone()
@@ -144,8 +144,8 @@ async fn relayed_connection_is_checked_end_to_end() {
     .expect("relayed connection was not established");
 
     // The direct client-to-relay TCP security upgrade is intentionally stock
-    // here. The single accepted session in each handle is therefore known to
+    // here. The single accepted session in each guard is therefore known to
     // be the end-to-end relayed upgrade, not the relay control connection.
-    assert_eq!(dialer_handle.stats(), checked_stats(1, 1));
-    assert_eq!(listener_handle.stats(), checked_stats(1, 1));
+    assert_eq!(dialer_guard.stats(), checked_stats(1, 1));
+    assert_eq!(listener_guard.stats(), checked_stats(1, 1));
 }

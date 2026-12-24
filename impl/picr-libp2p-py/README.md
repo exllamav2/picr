@@ -27,7 +27,7 @@ host = new_host(
         NOISE: NoiseTransport(key_pair, noise_privkey=noise_key),
     },
 )
-guard = DowngradeGuard()
+guard = Guard()
 install(host.get_network(), guard)
 ```
 
@@ -68,14 +68,14 @@ its imports, and CI runs it.
 
 ## Keep the pins over a restart
 
-`DowngradeGuard()` forgets its pins when the process ends. A guard with a pin file loads
+`Guard()` forgets its pins when the process ends. A guard with a pin file loads
 them again and saves every change by itself:
 
 ```python
 import signal
 
 import trio
-from picr_libp2p import DowngradeGuard, create_pin_file, install
+from picr_libp2p import Guard, create_pin_file, install
 
 # Once, in the step that creates the identity key of the node:
 create_pin_file("pins.picr")
@@ -90,7 +90,7 @@ async def stop_on_sigterm(nursery):
 
 async def serve(host, listen_addrs):
     # At every start, before the node listens or dials:
-    guard = DowngradeGuard.open("pins.picr")
+    guard = Guard.open("pins.picr")
     try:
         install(host.get_network(), guard)
         async with trio.open_nursery() as nursery:
@@ -102,7 +102,7 @@ async def serve(host, listen_addrs):
 ```
 
 - `open` fails when the file is missing (`FileNotFoundError`) or damaged
-  (`picr.PinSnapshotError`). Do not go on with `DowngradeGuard()` then.
+  (`picr.PinSnapshotError`). Do not go on with `Guard()` then.
 - **Take SIGTERM in a task, as above.** Without a handler it ends Python before `finally`
   runs. In a function for `signal.signal()`, `close()` can hang for ever, because the main
   thread may be inside the guard at that moment.
@@ -152,7 +152,7 @@ raises `ValueError`.
 | `pin(peer)` | Look at one peer |
 | `export_pins()`, `restore_pin(peer, pin)` | Keep the pins in your own storage |
 | `install(…, require_group_capture=True)` | Refuse a QUIC session whose group the guard could not read |
-| `DowngradeGuard(protocol_suites=…)` | Name the suites of a private protocol. Name what runs, never what is only offered. |
+| `Guard(protocol_suites=…)` | Name the suites of a private protocol. Name what runs, never what is only offered. |
 
 ## Experimental negotiation check
 

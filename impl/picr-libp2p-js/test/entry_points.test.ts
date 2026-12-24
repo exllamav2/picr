@@ -42,8 +42,8 @@ test("only the persist entry needs Node", () => {
 // files of this package need must not be here.
 test("the main entry exports these names and no others", () => {
   assert.deepEqual(Object.keys(main).sort(), [
-    "DEFAULT_AUDIT_CAPACITY", "Guard", "HYBRID_NOISE_PROTOCOLS", "NOISE_PROTOCOL", "NegotiationError",
-    "PicrConnectionEncrypter", "PicrRefusedError", "TLS_GROUP_NAME_TO_SUITE", "TLS_PROTOCOL",
+    "DEFAULT_AUDIT_CAPACITY", "Guard", "GuardedEncrypter", "HYBRID_NOISE_PROTOCOLS",
+    "NOISE_PROTOCOL", "NegotiationError", "RefusedError", "TLS_GROUP_NAME_TO_SUITE", "TLS_PROTOCOL",
     "UNOBSERVABLE", "canonicalPeerId", "checkedEncrypters", "defaultSuiteMapper", "guardedGater",
     "guardedNoise", "guardedTls", "peerKey", "tlsGroupNameToSuite", "tlsGroupSuite",
     "wrapConnectionEncrypter", "wrapConnectionEncrypterFactory",

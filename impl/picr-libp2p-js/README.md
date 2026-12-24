@@ -111,7 +111,7 @@ await guard.close();
   If several addresses of the peer fail, `node.dial` throws an `AggregateError`, with
   the error of each address in `errors`.
 
-  For QUIC, WebTransport and WebRTC `node.dial` throws the `PicrRefusedError`
+  For QUIC, WebTransport and WebRTC `node.dial` throws the `RefusedError`
   itself, with `peer`, `protocol` and `outcome`.
 - **The log.** The guard writes one warning to the console, or to the `logger` of its
   options, an object with `warn(message, fields)` and `error(message, fields)`. The

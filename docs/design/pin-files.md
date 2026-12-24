@@ -29,7 +29,7 @@ A node that already has its key needs the first step once by hand.
 | | Go | Rust | JavaScript | Python |
 | --- | --- | --- | --- | --- |
 | Create, once | `CreatePinFile(path)` | `create_pin_file(path)` | `await createPinFile(path)` | `create_pin_file(path)` |
-| Open, at every start | `OpenGuard(path, policy, options...)` | `PicrHandle::open(path, policy)` | `await openGuard(path, policy, options)` | `DowngradeGuard.open(path, policy=…)` |
+| Open, at every start | `OpenGuard(path, policy, options...)` | `Guard::open(path, policy)` | `await openGuard(path, policy, options)` | `Guard.open(path, policy=…)` |
 | Save now | `Flush()` | `flush()` | `await flush()` | `flush()` |
 | Stop | `Close()` | `close()` | `await close()` | `close()` |
 | Look | `PinFileStatus()` | `pin_file_status()` | `pinFileStatus()` | `pin_file_status()` |

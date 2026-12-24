@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import common  # noqa: F401
 from picr_libp2p import (
     AUTHENTICATING_PROTOCOLS,
-    DowngradeGuard,
+    Guard,
     GuardedUpgrader,
     NegotiationError,
     NegotiationErrorKind,
@@ -280,7 +280,7 @@ def upgrader(*protocols, **attributes):
 class ConfigurationTest(unittest.TestCase):
     def wrap(self, inner, **options):
         options = options or {"negotiation_check": True}
-        return GuardedUpgrader(inner, DowngradeGuard(), **options)
+        return GuardedUpgrader(inner, Guard(), **options)
 
     def test_an_unusable_configuration_is_rejected(self) -> None:
         unknown = "is not known to authenticate the peer"
@@ -332,7 +332,7 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(inner.upgrades, 0)
 
     def test_a_rejected_repeat_changes_nothing(self) -> None:
-        guard = DowngradeGuard()
+        guard = Guard()
         wrapped = GuardedUpgrader(upgrader("/plaintext/2.0.0"), guard)
         with self.assertRaises(ValueError):
             GuardedUpgrader(wrapped, guard, require_negotiation_check=True)

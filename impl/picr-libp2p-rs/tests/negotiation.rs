@@ -24,8 +24,8 @@ use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, noise, tcp, tls, yamux};
 use picr_core::PinPolicy;
 use picr_libp2p::{
-    CheckedSecurity, CheckedSecurityError, GuardStats, NegotiationError, NegotiationErrorKind,
-    PicrHandle, PicrSecurity, RefusedError, SecurityPair, security_config,
+    CheckedSecurity, CheckedSecurityError, Guard, GuardStats, GuardedSecurity, NegotiationError,
+    NegotiationErrorKind, RefusedError, SecurityPair, security_config,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -60,7 +60,7 @@ macro_rules! transport {
 struct Peer {
     key: Keypair,
     id: PeerId,
-    handle: PicrHandle,
+    guard: Guard,
 }
 
 impl Peer {
@@ -69,7 +69,7 @@ impl Peer {
         Self {
             id: key.public().to_peer_id(),
             key,
-            handle: PicrHandle::new(PinPolicy::default()).expect("valid policy"),
+            guard: Guard::new(PinPolicy::default()).expect("valid policy"),
         }
     }
 
@@ -82,18 +82,18 @@ impl Peer {
     }
 
     fn checked(&self) -> CheckedSecurity<SecurityPair<tls::Config, noise::Config>> {
-        security_config(&self.key, self.handle.clone()).expect("the default list is valid")
+        security_config(&self.key, self.guard.clone()).expect("the default list is valid")
     }
 
     fn checked_with<U: UpgradeInfo>(&self, inner: U) -> CheckedSecurity<U> {
-        CheckedSecurity::new(inner, self.handle.clone()).expect("the list is valid")
+        CheckedSecurity::new(inner, self.guard.clone()).expect("the list is valid")
     }
 
     /// The pin store without the check.
-    fn unchecked(&self) -> PicrSecurity<SecurityPair<tls::Config, noise::Config>> {
-        PicrSecurity::new(
+    fn unchecked(&self) -> GuardedSecurity<SecurityPair<tls::Config, noise::Config>> {
+        GuardedSecurity::new(
             SecurityPair::new(self.tls(), self.noise()),
-            self.handle.clone(),
+            self.guard.clone(),
         )
     }
 
@@ -101,7 +101,7 @@ impl Peer {
     fn assert_stats(&self, set: impl FnOnce(&mut GuardStats)) {
         let mut want = GuardStats::default();
         set(&mut want);
-        assert_eq!(self.handle.stats(), want);
+        assert_eq!(self.guard.stats(), want);
     }
 }
 
@@ -324,7 +324,7 @@ async fn honest_peers_are_verified() {
                 stats.accepted = 1;
                 stats.negotiation_verified = 1;
             });
-            let pin = local.handle.pin(&remote.id).expect("TLS evidence");
+            let pin = local.guard.pin(&remote.id).expect("TLS evidence");
             assert_eq!((pin.level, pin.binding), (3, false));
         }
     }
@@ -359,7 +359,7 @@ async fn different_honest_lists_are_verified() {
             stats.accepted = 3;
             stats.negotiation_verified = 3;
         });
-        assert!(peer.handle.export_pins().is_empty());
+        assert!(peer.guard.export_pins().is_empty());
     }
 }
 
@@ -375,8 +375,8 @@ async fn first_contact_attack_succeeds_without_the_check() {
     // Both peers have TLS with X25519MLKEM768, but nothing noticed.
     for peer in [&dialer, &listener] {
         peer.assert_stats(|stats| stats.accepted = 1);
-        assert!(peer.handle.export_pins().is_empty());
-        assert!(peer.handle.drain_events().is_empty());
+        assert!(peer.guard.export_pins().is_empty());
+        assert!(peer.guard.drain_events().is_empty());
     }
 }
 
@@ -394,7 +394,7 @@ async fn first_contact_attack_is_refused_by_both_peers() {
         for peer in [&dialer, &listener] {
             // The pin store never saw the session.
             peer.assert_stats(|stats| stats.negotiation_refused = 1);
-            assert!(peer.handle.export_pins().is_empty());
+            assert!(peer.guard.export_pins().is_empty());
         }
     }
 }
@@ -426,7 +426,7 @@ async fn stock_peers_still_connect() {
             stats.negotiation_absent = 3;
         });
         // The pin store reads the TLS group of an unaware peer as before.
-        let pin = checked.handle.pin(&stock.id).expect("TLS evidence");
+        let pin = checked.guard.pin(&stock.id).expect("TLS evidence");
         assert_eq!(pin.level, 3);
 
         let (checked, stock) = (Peer::new(), Peer::new());
@@ -502,7 +502,7 @@ async fn learned_floor_still_refuses_a_peer_without_tls() {
         stats.suite_weakened = 1;
         stats.negotiation_verified = 2;
     });
-    let pin = dialer.handle.pin(&listener.id).expect("the pin stays");
+    let pin = dialer.guard.pin(&listener.id).expect("the pin stays");
     assert_eq!(pin.level, 3);
 }
 
@@ -693,7 +693,7 @@ impl UpgradeInfo for Names {
 
 #[test]
 fn unusable_protocol_lists_are_rejected() {
-    let handle = PicrHandle::new(PinPolicy::default()).expect("valid policy");
+    let guard = Guard::new(PinPolicy::default()).expect("valid policy");
     for (names, reason) in [
         (vec![], "the protocol list is empty"),
         (
@@ -705,7 +705,7 @@ fn unusable_protocol_lists_are_rejected() {
             "protocol \"/noise\" is listed twice",
         ),
     ] {
-        let error = CheckedSecurity::new(Names(names), handle.clone())
+        let error = CheckedSecurity::new(Names(names), guard.clone())
             .err()
             .expect("the list was accepted");
         assert_eq!(
@@ -717,12 +717,12 @@ fn unusable_protocol_lists_are_rejected() {
 
 /// A complete host, as in the README.
 fn swarm(peer: &Peer) -> Swarm<dummy::Behaviour> {
-    let handle = peer.handle.clone();
+    let guard = peer.guard.clone();
     SwarmBuilder::with_existing_identity(peer.key.clone())
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            move |key: &Keypair| security_config(key, handle.clone()),
+            move |key: &Keypair| security_config(key, guard.clone()),
             yamux::Config::default,
         )
         .expect("security config")
@@ -805,12 +805,12 @@ async fn hosts_report_the_reason() {
     }
 }
 
-fn nested_checked(peer: &Peer) -> CheckedSecurity<PicrSecurity<PicrSecurity<tls::Config>>> {
-    let inner = PicrSecurity::new(
-        PicrSecurity::new(peer.tls(), peer.handle.clone()),
-        peer.handle.clone(),
+fn nested_checked(peer: &Peer) -> CheckedSecurity<GuardedSecurity<GuardedSecurity<tls::Config>>> {
+    let inner = GuardedSecurity::new(
+        GuardedSecurity::new(peer.tls(), peer.guard.clone()),
+        peer.guard.clone(),
     );
-    CheckedSecurity::new(inner, peer.handle.clone()).expect("one valid TLS protocol")
+    CheckedSecurity::new(inner, peer.guard.clone()).expect("one valid TLS protocol")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

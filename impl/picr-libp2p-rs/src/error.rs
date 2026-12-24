@@ -6,7 +6,7 @@ use libp2p::PeerId;
 use libp2p::swarm::DialError;
 use picr_core::{Action, EventKind, Outcome};
 
-use crate::handle::describe_refusal;
+use crate::guard::describe_refusal;
 
 /// The pin store refused an authenticated session. The connection is closed,
 /// before muxer setup or application data.

@@ -1,4 +1,4 @@
-"""Unit tests for DowngradeGuard: picr only, no py-libp2p needed.
+"""Unit tests for Guard: picr only, no py-libp2p needed.
 
 Import layout follows impl/picr-py/tests/common.py: sys.path picks up
 the picr package from the sibling impl/picr-py directory, and
@@ -22,7 +22,7 @@ import picr
 from picr_libp2p import (
     DEFAULT_PROTOCOL_SUITES,
     DialAdvice,
-    DowngradeGuard,
+    Guard,
     GuardStats,
 )
 from peer_ids import pid
@@ -46,8 +46,8 @@ def findings(outcome):
 
 
 class GuardTest(unittest.TestCase):
-    def make_guard(self, **kwargs) -> DowngradeGuard:
-        return DowngradeGuard(clock=lambda: T0, **kwargs)
+    def make_guard(self, **kwargs) -> Guard:
+        return Guard(clock=lambda: T0, **kwargs)
 
     def test_strip_scenario(self) -> None:
         """Hybrid bound session first, then plain unbound /noise: the
@@ -898,7 +898,7 @@ class GuardTest(unittest.TestCase):
         }
         for name, (policy, static_level) in cases.items():
             with self.subTest(name):
-                guard = DowngradeGuard(policy=policy)
+                guard = Guard(policy=policy)
                 if static_level is not None:
                     guard.set_static_pin(pid("peer"), static_level)
                 out = guard.after_unobservable_handshake(
@@ -916,7 +916,7 @@ class GuardTest(unittest.TestCase):
         # Nobody proved to be this peer, so its static pin does not apply.
         self.assertEqual(out.verdict, picr.Verdict.Accept)
 
-        floor = DowngradeGuard(policy=picr.PinPolicy(global_min_pq_level=1))
+        floor = Guard(policy=picr.PinPolicy(global_min_pq_level=1))
         out = floor.after_unobservable_handshake(
             pid("peer"), authenticated=False, now=T0
         )
@@ -1000,7 +1000,7 @@ class GuardTest(unittest.TestCase):
                 release_first.wait(2)
             return value
 
-        guard = DowngradeGuard(
+        guard = Guard(
             policy=picr.PinPolicy(max_age=10),
             clock=clock,
         )
@@ -1061,11 +1061,11 @@ class GuardTest(unittest.TestCase):
     def test_default_protocol_suites_cannot_be_mutated(self) -> None:
         with self.assertRaises(TypeError):
             DEFAULT_PROTOCOL_SUITES["/noise"] = X25519_MLKEM768  # type: ignore[index]
-        self.assertEqual(DowngradeGuard().suite_for("/noise"), X25519)
+        self.assertEqual(Guard().suite_for("/noise"), X25519)
 
     def test_after_handshake_flags_are_genuine_bools(self) -> None:
         good = {"authenticated": True, "binding": None}
-        guard = DowngradeGuard()
+        guard = Guard()
         guard.after_handshake(pid("peer-flag"), TLS, **good)
         for flag in (
             {"authenticated": "true"},
@@ -1078,7 +1078,7 @@ class GuardTest(unittest.TestCase):
     def test_session_flags_have_no_position(self) -> None:
         """Four of them are bools or optional numbers, so two swapped ones
         would go unnoticed."""
-        guard = DowngradeGuard()
+        guard = Guard()
         peer = pid("peer-position")
         with self.assertRaisesRegex(TypeError, "positional"):
             guard.after_handshake(peer, TLS, True, None)  # type: ignore[misc]
@@ -1159,9 +1159,9 @@ class GuardTest(unittest.TestCase):
     def test_constructor_uses_none_not_truthiness_for_defaults(self) -> None:
         for policy in (False, 0, "", {}, []):
             with self.subTest(policy=policy), self.assertRaises(TypeError):
-                DowngradeGuard(policy=policy)
+                Guard(policy=policy)
 
-        empty = DowngradeGuard(protocol_suites={})
+        empty = Guard(protocol_suites={})
         self.assertIsNone(empty.suite_for("/noise"))
 
         class QuietClock:
@@ -1172,16 +1172,16 @@ class GuardTest(unittest.TestCase):
                 return T0
 
         clock = QuietClock()
-        guard = DowngradeGuard(clock=clock)
+        guard = Guard(clock=clock)
         guard.after_handshake(
             pid("peer-quiet-clock"), NOISE, authenticated=True, binding=None
         )
         self.assertEqual(guard.stats().accepted, 1)
 
         with self.assertRaises(TypeError):
-            DowngradeGuard(registry=False)
+            Guard(registry=False)
         with self.assertRaises(TypeError):
-            DowngradeGuard(clock=0)
+            Guard(clock=0)
 
     def test_peer_ids_are_text_at_guard_boundaries(self) -> None:
         guard = self.make_guard()
@@ -1468,7 +1468,7 @@ class GuardTest(unittest.TestCase):
         process, as in the Rust, Go and JS guards."""
         from unittest import mock
 
-        guard = DowngradeGuard()
+        guard = Guard()
         readings = iter([1_100_000.0, 900_000.0, 1_100_005.5])
         with mock.patch("picr_libp2p.guard.time.time", lambda: next(readings)):
             self.assertEqual(guard._clock(), 1_100_000)
