@@ -22,17 +22,20 @@ mod handle;
 mod negotiation;
 mod quic;
 mod security;
+mod transport;
 mod upgrade;
 
 pub use picr_core;
 
-pub use evidence::SessionEvidence;
+pub use evidence::{GuardedStream, SessionEvidence};
 pub use handle::{
-    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardStats, PicrHandle, ProtocolSuite,
-    default_protocol_suite,
+    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, ProtocolSuite,
+    SuiteReport, default_protocol_suite,
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
 pub use quic::{QuicOutput, QuicTransportError, quic_transport};
+pub use transport::{SelfSecuringTransportError, self_securing_transport};
+
 pub use security::{
     CheckedSecurity, CheckedSecurityError, ProtocolListError, SecurityConfigError, SecurityPair,
     security_config,

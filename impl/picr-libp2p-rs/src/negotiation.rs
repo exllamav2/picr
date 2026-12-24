@@ -16,7 +16,7 @@ use libp2p::PeerId;
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use picr_core::SuiteId;
 
-use crate::SessionEvidence;
+use crate::{GuardId, SessionEvidence};
 
 /// Starts the message of every version.
 const FAMILY: &str = "/picr/negotiation/";
@@ -391,10 +391,11 @@ pub struct CheckedStream<S> {
     unread: Vec<u8>,
     /// The part of the header that the local side has not written yet.
     drop: &'static [u8],
+    observed_by: Option<GuardId>,
 }
 
 impl<S> CheckedStream<S> {
-    pub(crate) fn new(inner: S, exchange: Exchange) -> Self {
+    pub(crate) fn new(inner: S, exchange: Exchange, observed_by: Option<GuardId>) -> Self {
         let (unread, drop): (_, &[u8]) = match exchange {
             Exchange::Verified => (Vec::new(), &[]),
             Exchange::Absent { unread } => (unread, HEADER),
@@ -403,6 +404,7 @@ impl<S> CheckedStream<S> {
             inner,
             unread,
             drop,
+            observed_by,
         }
     }
 }
@@ -413,6 +415,10 @@ where
 {
     fn tls_group(&self) -> Option<SuiteId> {
         self.inner.tls_group()
+    }
+
+    fn observed_by(&self) -> Option<GuardId> {
+        self.observed_by.or_else(|| self.inner.observed_by())
     }
 }
 
@@ -702,7 +708,7 @@ mod tests {
     /// that an exchange with an unaware peer leaves behind.
     fn assert_replay(name: &str, replay: &Value, exchange: Exchange, chunk: usize) {
         let channel = Recorded::new(bytes(replay, "channel_read"), chunk);
-        let mut stream = CheckedStream::new(channel, exchange);
+        let mut stream = CheckedStream::new(channel, exchange, None);
         ready(stream.write_all(&bytes(replay, "local_write"))).expect(name);
         assert_eq!(
             stream.inner.sent,
@@ -722,7 +728,7 @@ mod tests {
     fn stream_refuses_other_first_bytes() {
         for write in [&b"\x0d/yamux/1.0.0\n"[..], b"\x13/multistream/1.0.1\n"] {
             let exchange = Exchange::Absent { unread: Vec::new() };
-            let mut stream = CheckedStream::new(Recorded::new(Vec::new(), 4096), exchange);
+            let mut stream = CheckedStream::new(Recorded::new(Vec::new(), 4096), exchange, None);
             let error = ready(stream.write_all(write)).expect_err("this is not the header");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(stream.inner.sent.is_empty());
@@ -732,7 +738,7 @@ mod tests {
     #[test]
     fn verified_stream_passes_everything_through() {
         let channel = Recorded::new(b"from the peer".to_vec(), 4096);
-        let mut stream = CheckedStream::new(channel, Exchange::Verified);
+        let mut stream = CheckedStream::new(channel, Exchange::Verified, None);
         ready(stream.write_all(b"to the peer")).expect("write");
         let mut read = Vec::new();
         ready(stream.read_to_end(&mut read)).expect("read");
@@ -749,7 +755,10 @@ mod tests {
             }
         }
         let exchange = Exchange::Absent { unread: Vec::new() };
-        assert_eq!(CheckedStream::new(Tls, exchange).tls_group(), Some(0x11ec));
+        assert_eq!(
+            CheckedStream::new(Tls, exchange, None).tls_group(),
+            Some(0x11ec)
+        );
     }
 
     #[test]

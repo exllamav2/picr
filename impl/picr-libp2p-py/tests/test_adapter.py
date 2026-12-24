@@ -10,6 +10,7 @@ import typing
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
@@ -26,6 +27,7 @@ from picr_libp2p import (
 )
 from picr_libp2p.adapter import LIBP2P_TLS_EXTENSION_OID
 from peer_ids import pid
+from proofs import HYBRID_PROOF, NOISE_PROOF
 
 try:
     import libp2p  # noqa: F401
@@ -403,15 +405,42 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(guard.observations, [])
         self.assertEqual(guard.pin(peer, now=T0), victim_pin)
 
-    def test_binding_verified_attribute(self) -> None:
-        """A transport that ran verify itself reports the boolean."""
-        conn = FakeSecureConn(NOISE, pid("peer-bv"), picr_binding_verified=True)
+    def test_binding_attribute(self) -> None:
+        """A transport that ran verify itself hands over the proof."""
+        conn = FakeSecureConn(NOISE, pid("peer-bv"), picr_binding=NOISE_PROOF)
         guard = DowngradeGuard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         pin = guard.pin(pid("peer-bv"), now=T0)
         self.assertIsNotNone(pin)
         self.assertTrue(pin.binding)
+
+    def test_a_claim_without_a_proof_is_ignored(self) -> None:
+        for name, value in (
+            ("picr_binding_verified", True),
+            ("picr_binding", True),
+            ("picr_binding", SimpleNamespace(suite=X25519, picr_version=2)),
+        ):
+            with self.subTest(name=name, value=value):
+                conn = FakeSecureConn(HYBRID, pid("peer-claim"), **{name: value})
+                guard = DowngradeGuard(clock=lambda: T0)
+                wrapped, _ = self.wrap(conn, guard)
+                with self.assertLogs("picr_libp2p.adapter", "WARNING") as logs:
+                    run(wrapped.upgrade_security(object(), False))
+                self.assertIn(f"ignoring {name} ", logs.output[0])
+                pin = guard.pin(pid("peer-claim"), now=T0)
+                self.assertEqual((pin.level, pin.binding), (3, False))
+
+    def test_a_proof_for_another_suite_closes_the_connection(self) -> None:
+        conn = FakeSecureConn(
+            NOISE, pid("peer-other"), picr_binding=HYBRID_PROOF
+        )
+        guard = DowngradeGuard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertRaises(ValueError):
+            run(wrapped.upgrade_security(object(), False))
+        self.assertTrue(conn.closed)
+        self.assertIsNone(guard.pin(pid("peer-other"), now=T0))
 
     @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
     def test_tls_group_attribute(self) -> None:
@@ -678,20 +707,22 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(pin.binding)
 
     @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
-    def test_tls_binding_verified_claim_masked(self) -> None:
-        """A direct picr_binding_verified on TLS is masked too: with no
-        binding profile nothing can have run verify()."""
+    def test_tls_binding_proof_masked(self) -> None:
+        """A direct picr_binding on TLS is masked too: with no binding
+        profile nothing can have run verify()."""
         peer, cert = make_tls_peer()
         conn = FakeSecureConn(
             TLS,
             peer,
             conn=FakeTlsIo(cert),
             picr_tls_group=X25519_MLKEM768,
-            picr_binding_verified=True,
+            picr_binding=HYBRID_PROOF,
         )
         guard = DowngradeGuard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
-        run(wrapped.upgrade_security(object(), False))
+        with self.assertLogs("picr_libp2p.adapter", "WARNING") as logs:
+            run(wrapped.upgrade_security(object(), False))
+        self.assertIn("no binding profile", logs.output[0])
         pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertFalse(pin.binding)

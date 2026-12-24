@@ -159,7 +159,7 @@ func newSessionRecorder() *sessionRecorder {
 
 func (r *sessionRecorder) record(peerID peer.ID, security protocol.ID, conn sec.SecureConn) {
 	var suite *picr.SuiteID
-	if value, ok := picrlibp2p.DefaultSuiteMapper(security, conn); ok {
+	if value, ok := picrlibp2p.DefaultSuiteMapper(security, conn).Measured(); ok {
 		copied := value
 		suite = &copied
 	}

@@ -129,7 +129,7 @@ class QuicIntegrationTest(unittest.TestCase):
                 self.assertEqual(args[0], str(peer))
                 self.assertEqual(args[1], "/quic-v1")
                 self.assertEqual(args[2], True)
-                self.assertEqual(args[3], False)
+                self.assertIsNone(args[3])
                 self.assertEqual(kwargs.get("tls_group"), X25519_MLKEM768)
                 self.assertEqual(outcome.verdict, picr.Verdict.Accept)
                 pin = guard.pin(str(peer))
@@ -313,7 +313,7 @@ class QuicIntegrationTest(unittest.TestCase):
                 ):
                     [(args, kwargs, _)] = guard.observations
                     self.assertEqual(
-                        args, (str(peer), "/webtransport", True, False)
+                        args, (str(peer), "/webtransport", True, None)
                     )
                     self.assertEqual(kwargs["tls_group"], X25519_MLKEM768)
                     self.assertEqual(guard.pin(str(peer)).level, 3)

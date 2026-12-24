@@ -40,6 +40,11 @@ updates:
     schedule:
       interval: weekly
 
+  - package-ecosystem: npm
+    directory: /tools/interop/browser
+    schedule:
+      interval: weekly
+
   - package-ecosystem: pip
     directory: /impl/picr-py
     schedule:

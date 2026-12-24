@@ -97,6 +97,10 @@ store could have (`level_above_maximum`, `no_evidence`).
 - The delays use a clock that no time service changes.
 - Flush saves at once. Close saves at once and ends the automatic saves. The
   guard then still works in memory. Both do nothing without a pin file.
+- A JavaScript or Python program that ends without close first saves a new pin
+  or a reset that is due. That holds up its end for a second, or for up to a
+  minute after a slow save. With close it ends at once. A Go program never
+  waits.
 
 ### Locks
 

@@ -351,6 +351,22 @@ test("standard registry extension rules and equal-level preference", () => {
   }
 });
 
+test("without takes out the given suites and nothing else", () => {
+  const withdrawn: number[] = [GROUP.X25519_MLKEM768, GROUP.PRIVATE_USE_START];
+  const all = standardRegistryWith([{ id: GROUP.PRIVATE_USE_START, info: hybridSuiteInfo(1) }]);
+  const rest = all.without(withdrawn);
+
+  assert.equal(all.entries().length, standardRegistry().entries().length + 1);
+  assert.deepEqual(rest.entries(), all.entries().filter(({ id }) => !withdrawn.includes(id)));
+  assert.equal(rest.entries().length, all.entries().length - 2);
+  assert.throws(() => rest.checkOwnOffer(withdrawn), UnknownSuiteError);
+
+  // A wrong id must not pass in silence, also not next to a right one.
+  assert.throws(() => all.without([GROUP.PRIVATE_USE_START, 0x9999, 0x7777]),
+    (e: unknown) => e instanceof UnknownSuiteError && e.suite === 0x9999);
+  assert.throws(() => rest.without([GROUP.PRIVATE_USE_START]), UnknownSuiteError);
+});
+
 test("policy defaults match the entire reference table", () => {
   assert.deepEqual(defaultPinPolicy(), {
     globalMinPqLevel: 0, onWeakened: Action.Refuse, onBindingLost: Action.Log,

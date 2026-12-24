@@ -600,7 +600,7 @@ func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 		{"same second again", func() { session(hybridNoiseProtocol) }, 0},
 		{"newer time", func() { now++; session(hybridNoiseProtocol) }, time.Hour},
 		{"another suite", func() { guard.observe(newFakeTLSConn(known, tls.SecP256r1MLKEM768), libp2ptls.ID) }, time.Hour},
-		{"first binding", func() { guard.observeBinding(newFakeSecureConn(known), hybridNoiseProtocol, true) }, time.Second},
+		{"first binding", func() { guard.observe(newBoundConn(t, known, picr.GroupX25519MLKEM768), hybridNoiseProtocol) }, time.Second},
 		{"newer time and a new pin", func() {
 			now++
 			session(hybridNoiseProtocol)

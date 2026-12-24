@@ -39,7 +39,7 @@ unobservable session. It neither reads nor changes the learned pin.
 
 | Path | What |
 |---|---|
-| `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
+| `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to the pin store and returns the picr `Outcome` (verdict plus audit events). Its `binding` argument is what `check_offers()` returned, or `None`. `check_offers()` runs `verify_binding_as()` when a transport carries both offers and returns the proof; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/pinfile.py` | `create_pin_file()` and the pin file behind `DowngradeGuard.open()`: loading, the delayed saves and `PinFileStatus`. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only the `read()` and `write()` methods of a secure connection. The adapter runs it. |
@@ -346,7 +346,7 @@ The sessions are reported under the prototype-local guard protocol ids
 mapping rows for them yet. On QUIC, `identity_authenticated` is true only
 when py-libp2p's `is_peer_verified` is true and a remote peer ID exists.
 On WebTransport it is true when the Noise handshake inside the session has
-set the remote peer ID. `binding_verified` is always false because these
+set the remote peer ID. Their sessions are never bound, because these
 transports have no PICR offer carriage and no binding profile in py-libp2p.
 
 ### Suite mapping
@@ -379,8 +379,8 @@ connection:
 |---|---|
 | `negotiated_security_protocol` | Set by `SecurityMultistream` in libp2p 0.8.3. |
 | `get_remote_peer()` | Authenticated peer ID on Noise and secio. On TLS only when the peer certificate carried the libp2p extension; see the TLS note below. |
-| `picr_offers` | Exactly `(role, local_offer, remote_offer)` with role a `picr.Role` or `"initiator"`/`"responder"` and both offers `picr.Offer`. Does not exist upstream. The adapter runs `verify_as` on it when present. Anything malformed aborts with `OfferVerificationFailed`; on a transport with no defined binding profile (today: `/tls/1.0.0`) the offers cannot be verified and the session is recorded unbound. |
-| `picr_binding_verified` | Direct boolean for a transport that ran `verify` itself. Does not exist upstream. Ignored when no binding profile is defined for the negotiated protocol, since nothing there can have run a spec `verify`. |
+| `picr_offers` | Exactly `(role, local_offer, remote_offer)` with role a `picr.Role` or `"initiator"`/`"responder"` and both offers `picr.Offer`. Does not exist upstream. The adapter runs `verify_binding_as` on it when present. Anything malformed aborts with `OfferVerificationFailed`; on a transport with no defined binding profile (today: `/tls/1.0.0`) the offers cannot be verified and the session is recorded unbound. |
+| `picr_binding` | The `picr.VerifiedBinding` of a transport that ran `verify_binding_as` itself. Does not exist upstream. Anything else is ignored with a warning, and so is the `picr_binding_verified` boolean of version 0.2. A proof is also ignored when no binding profile is defined for the negotiated protocol, since nothing there can have run a spec `verify`. When the proof names another suite than the transport reports, the connection is closed with `ValueError`. |
 | `picr_tls_group` | Negotiated TLS group as an IANA codepoint. Does not exist upstream. Without it the adapter asks Python's `ssl` module, see [above](#the-group-of-a-tls-connection). |
 | `picr_identity_authenticated` | Explicit boolean override. Without it the adapter assumes the transport authenticates identity iff its protocol id is in `AUTHENTICATING_PROTOCOLS` (`/noise`, the hybrid ids, `/secio/1.0.0`; not `/plaintext/2.0.0`, which only checks that the announced key matches the announced peer id). `/tls/1.0.0` is deliberately absent; see below. |
 
@@ -428,11 +428,11 @@ share availability. No BP-T or BP-C profile exists for TLS 1.3,
 including the TLS 1.3 key exchange inside QUIC, so `check_offers`
 raises `NegoError` for `/tls/1.0.0` and the QUIC protocol ids. Structurally valid
 `picr_offers` on TLS are recorded unbound rather than verified or
-aborted, and a direct `picr_binding_verified` claim on TLS is masked.
+aborted, and a direct `picr_binding` on TLS is masked.
 py-libp2p QUIC has no offer carriage to inspect in the first place, so
-the QUIC path always records `binding_verified=False`. A future TLS
-profile would need its own `expected` rule and explicit adapter support
-before TLS or QUIC `binding_verified` can be true.
+a QUIC session is never bound. A future TLS profile would need its own
+`expected` rule and explicit adapter support before a TLS or QUIC session
+can be bound.
 
 ## What py-libp2p would need
 
@@ -491,7 +491,8 @@ The [design note](../../docs/research/010-libp2p-integration.md) examines
 a proposal to sign protocol lists inside Noise. At the revision cited
 above it compares protocol ids. It does not carry PICR offers, check
 their floors or cover a move out of Noise to TLS. A successful check of
-that list alone must never set `picr_binding_verified`.
+that list alone is no binding: `picr_binding` takes only what
+`verify_binding` or `verify_binding_as` returned.
 
 The adapter gives the draft hybrid ids `0.2.0` and `0.3.0` no suite
 credit by default. An operator supplying a custom `protocol_suites`

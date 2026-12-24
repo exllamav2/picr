@@ -86,23 +86,12 @@ func TestSharedGuardMappingConformance(t *testing.T) {
 
 		switch row.Kind {
 		case "fixed":
-			suite, ok := DefaultSuiteMapper(protocol.ID(row.ID), plain)
-			want := mappingSuiteHex(t, row.Suite)
-			if !ok || suite != want {
-				t.Fatalf("%s mapped to 0x%04x, %t; want 0x%04x, true", row.ID, suite, ok, want)
-			}
+			requireMeasuredReport(t, DefaultSuiteMapper(protocol.ID(row.ID), plain), mappingSuiteHex(t, row.Suite))
 		case "tls-negotiated-group":
-			suite, ok := DefaultSuiteMapper(protocol.ID(row.ID), tlsConn)
-			if !ok || suite != 0x11ec {
-				t.Fatalf("%s with TLS group 0x11ec mapped to 0x%04x, %t; want 0x11ec, true", row.ID, suite, ok)
-			}
-			if _, ok := DefaultSuiteMapper(protocol.ID(row.ID), plain); ok {
-				t.Fatalf("%s without TLS state reported a suite", row.ID)
-			}
+			requireMeasuredReport(t, DefaultSuiteMapper(protocol.ID(row.ID), tlsConn), 0x11ec)
+			requireUnobservableReport(t, DefaultSuiteMapper(protocol.ID(row.ID), plain))
 		case "unknown":
-			if suite, ok := DefaultSuiteMapper(protocol.ID(row.ID), plain); ok {
-				t.Fatalf("%s mapped to 0x%04x; want unknown", row.ID, suite)
-			}
+			requireMissingReport(t, DefaultSuiteMapper(protocol.ID(row.ID), plain))
 		default:
 			t.Fatalf("%s has unknown row kind %q", row.ID, row.Kind)
 		}
@@ -129,9 +118,7 @@ func TestSharedGuardMappingConformance(t *testing.T) {
 		if _, ok := rowsByID[id]; ok {
 			t.Fatalf("unknown example %s has an explicit protocol row", id)
 		}
-		if suite, ok := DefaultSuiteMapper(protocol.ID(id), plain); ok {
-			t.Fatalf("unknown example %s mapped to 0x%04x", id, suite)
-		}
+		requireMissingReport(t, DefaultSuiteMapper(protocol.ID(id), plain))
 	}
 
 	suites := make(map[picr.SuiteID]bool)

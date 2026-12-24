@@ -373,7 +373,7 @@ def observe_connection(
     On QUIC, identity_authenticated is true only when py-libp2p's QUIC
     connection reports that certificate peer verification succeeded and a
     remote peer ID exists. None of these transports carries a PICR offer
-    in py-libp2p, so binding_verified is always false. group_capture is the
+    in py-libp2p, so no session here has a binding proof. group_capture is the
     fail-closed switch: when True, a connection with no recorded group is a
     reported unknown suite (level 0). The default False judges it
     unobservable. enforce_connection passes True only with
@@ -405,7 +405,7 @@ def _report(
         peer_str,
         protocol_id,
         authenticated,
-        False,
+        None,
         now=now,
         tls_group=group,
         group_capture=group_capture,
@@ -537,7 +537,7 @@ async def enforce_connection(
                                 cached.peer_id,
                                 cached.protocol_id,
                                 cached.authenticated,
-                                False,
+                                None,
                                 now=cached.time,
                                 tls_group=cached.tls_group,
                                 group_capture=True,

@@ -23,9 +23,10 @@
 //! constructing the returned store, so a rejected file cannot leave a
 //! half-restored store behind.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +44,28 @@ const HEADER_LEN: usize = 8 + 4 + 8;
 const CRC_LEN: usize = 4;
 const MIN_RECORD_LEN: usize = 8 + 1 + 1 + 8 + 1;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Identity of one snapshot content: its length and CRC-32 trailer. The
+/// zero value belongs to no snapshot and replaces whatever is at the path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotStamp {
+    size: u64,
+    checksum: u32,
+}
+
+impl SnapshotStamp {
+    fn of(data: &[u8]) -> Self {
+        let checksum_start = data.len() - CRC_LEN;
+        Self {
+            size: data.len() as u64,
+            checksum: u32::from_le_bytes(
+                data[checksum_start..]
+                    .try_into()
+                    .expect("the checksum trailer is four bytes"),
+            ),
+        }
+    }
+}
 
 /// Version of the binary pin-store snapshot format written by this crate.
 pub const PIN_SNAPSHOT_VERSION: u32 = 1;
@@ -259,11 +282,11 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
+fn encode_entries(entries: &[(&String, &Pin)]) -> Result<Vec<u8>, PinStoreEncodeError> {
     // Size the wire representation before allocating it. Keep the exact
-    // length for TooLarge even if the store exceeds the cap by many records.
+    // length for TooLarge even if the input exceeds the cap by many records.
     let mut size = HEADER_LEN + CRC_LEN;
-    for (peer, pin) in store.iter() {
+    for (peer, pin) in entries {
         if peer.len() as u64 > MAX_KEY_BYTES {
             return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
         }
@@ -274,13 +297,13 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeEr
     if size as u64 > MAX_SNAPSHOT_BYTES {
         return Err(PinStoreEncodeError::TooLarge { size });
     }
-    let mut entries: Vec<_> = store.iter().collect();
-    entries.sort_by_key(|(left, _)| *left);
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(|(left, _)| *left);
     let mut out = Vec::with_capacity(size);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&PIN_SNAPSHOT_VERSION.to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
-    for (peer, pin) in entries {
+    out.extend_from_slice(&(sorted.len() as u64).to_le_bytes());
+    for (peer, pin) in sorted {
         out.extend_from_slice(&(peer.len() as u64).to_le_bytes());
         out.extend_from_slice(peer.as_bytes());
         out.push(pin.level);
@@ -298,6 +321,11 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeEr
     out.extend_from_slice(&checksum.to_le_bytes());
     debug_assert_eq!(out.len(), size);
     Ok(out)
+}
+
+fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
+    let entries: Vec<_> = store.iter().collect();
+    encode_entries(&entries)
 }
 
 fn decode_snapshot_body(
@@ -481,10 +509,107 @@ fn close_snapshot(file: File) -> io::Result<()> {
     Ok(())
 }
 
+/// Error returned when records cannot be saved as a pin snapshot.
+#[derive(Debug)]
+pub enum PinStoreSaveError {
+    /// The snapshot at the path no longer has the content represented by the
+    /// supplied stamp. Nothing was overwritten.
+    Changed {
+        /// Path that was saved.
+        path: PathBuf,
+    },
+    /// A record is not one a pin store could have produced.
+    InvalidRecord {
+        /// Path that was saved.
+        path: PathBuf,
+        /// Stable validation failure kind.
+        reason: &'static str,
+    },
+    /// The encoded snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    TooLarge {
+        /// Path that was saved.
+        path: PathBuf,
+        /// Encoded snapshot size in bytes.
+        size: usize,
+    },
+    /// A filesystem operation failed.
+    Io {
+        /// Path that was saved.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        source: io::Error,
+    },
+}
+
+impl std::fmt::Display for PinStoreSaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed { path } => write!(
+                f,
+                "pin snapshot {} changed while it was not being written",
+                path.display()
+            ),
+            Self::InvalidRecord { path, reason } => {
+                write!(f, "cannot save pin snapshot {}: {reason}", path.display())
+            }
+            Self::TooLarge { path, size } => write!(
+                f,
+                "pin snapshot {} is {size} bytes, above the {} byte cap",
+                path.display(),
+                MAX_SNAPSHOT_BYTES
+            ),
+            Self::Io { path, .. } => write!(f, "could not save pin snapshot {}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for PinStoreSaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SaveCheckError(PinStoreSaveError);
+
+impl std::fmt::Display for SaveCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SaveCheckError {}
+
+fn save_check_io(error: PinStoreSaveError) -> io::Error {
+    io::Error::other(SaveCheckError(error))
+}
+
+fn save_write_error(path: &Path, error: io::Error) -> PinStoreSaveError {
+    if error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<SaveCheckError>())
+    {
+        let inner = error
+            .into_inner()
+            .expect("checked above")
+            .downcast::<SaveCheckError>()
+            .expect("checked above");
+        return inner.0;
+    }
+    PinStoreSaveError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    }
+}
+
 fn write_atomic(
     target: &Path,
     bytes: &[u8],
     close_file: impl FnOnce(File) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
@@ -500,6 +625,7 @@ fn write_atomic(
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         write_and_sync(&mut file, bytes)?;
         close_file(file)?;
+        before_rename()?;
         fs::rename(&temp, target)?;
         // Best-effort directory durability. Some platforms cannot open
         // or fsync a directory with this API; the rename remains atomic.
@@ -521,10 +647,15 @@ fn late_close_failure_preserves_prior_file_and_removes_temporary() {
     fs::create_dir(&dir).unwrap();
     let path = dir.join("pins.bin");
     fs::write(&path, b"previous").unwrap();
-    let result = write_atomic(&path, b"replacement", |file| {
-        close_snapshot(file)?;
-        Err(io::Error::other("delayed close failure"))
-    });
+    let result = write_atomic(
+        &path,
+        b"replacement",
+        |file| {
+            close_snapshot(file)?;
+            Err(io::Error::other("delayed close failure"))
+        },
+        || Ok(()),
+    );
     assert_eq!(result.unwrap_err().to_string(), "delayed close failure");
     assert_eq!(fs::read(&path).unwrap(), b"previous");
     fs::remove_file(path).unwrap();
@@ -600,6 +731,129 @@ fn read_regular_file(
     Ok(input)
 }
 
+fn check_snapshot_stamp(path: &Path, last: SnapshotStamp) -> Result<(), PinStoreSaveError> {
+    if last == SnapshotStamp::default() {
+        return Ok(());
+    }
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(PinStoreSaveError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !metadata.file_type().is_file() || metadata.len() != last.size || last.size < CRC_LEN as u64
+    {
+        return Err(PinStoreSaveError::Changed {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut file = File::open(path).map_err(|source| PinStoreSaveError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    file.seek(SeekFrom::Start(last.size - CRC_LEN as u64))
+        .map_err(|source| PinStoreSaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let mut checksum = [0; CRC_LEN];
+    file.read_exact(&mut checksum)
+        .map_err(|source| PinStoreSaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if u32::from_le_bytes(checksum) != last.checksum {
+        return Err(PinStoreSaveError::Changed {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_snapshot_pin(path: &Path, pin: &Pin) -> Result<(), PinStoreSaveError> {
+    let reason = if pin.level > MAX_PQ_LEVEL {
+        Some("level_above_maximum")
+    } else if pin.level == 0 && !pin.binding {
+        Some("no_evidence")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        return Err(PinStoreSaveError::InvalidRecord {
+            path: path.to_path_buf(),
+            reason,
+        });
+    }
+    Ok(())
+}
+
+/// Write records to `path` in the same atomic snapshot format as
+/// [`PinStore::save_to_file`], for hosts and tools that have records but no
+/// store. Records that no store could have are rejected.
+///
+/// `last` protects the work of other programs. Pass the stamp returned by
+/// [`load_pins`] or the previous `save_pins` call. If the file has another
+/// content now, nothing is written and the error is
+/// [`PinStoreSaveError::Changed`]. A missing file is written again. `None`
+/// replaces whatever is there. The new stamp is returned on success.
+pub fn save_pins(
+    path: impl AsRef<Path>,
+    pins: &BTreeMap<String, Pin>,
+    last: Option<SnapshotStamp>,
+) -> Result<SnapshotStamp, PinStoreSaveError> {
+    let path = path.as_ref();
+    for pin in pins.values() {
+        validate_snapshot_pin(path, pin)?;
+    }
+    let entries: Vec<_> = pins.iter().collect();
+    let encoded = encode_entries(&entries).map_err(|error| match error {
+        PinStoreEncodeError::KeyTooLong { .. } => PinStoreSaveError::InvalidRecord {
+            path: path.to_path_buf(),
+            reason: "key_too_long",
+        },
+        PinStoreEncodeError::TooLarge { size } => PinStoreSaveError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+        },
+    })?;
+    let last = last.unwrap_or_default();
+    check_snapshot_stamp(path, last)?;
+    let check_path = path.to_path_buf();
+    let result = write_atomic(path, &encoded, close_snapshot, || {
+        check_snapshot_stamp(&check_path, last).map_err(save_check_io)
+    });
+    result.map_err(|error| save_write_error(path, error))?;
+    Ok(SnapshotStamp::of(&encoded))
+}
+
+/// Read the records of the snapshot at `path`. More than `capacity` records
+/// are an error. The returned stamp is for [`save_pins`].
+pub fn load_pins(
+    path: impl AsRef<Path>,
+    capacity: usize,
+) -> Result<(BTreeMap<String, Pin>, SnapshotStamp), PinStoreLoadError> {
+    if capacity == 0 {
+        return Err(PinStoreLoadError::InvalidPolicy(ConfigError::ZeroCapacity));
+    }
+    let path = path.as_ref();
+    let input = read_regular_file(path, |p| fs::metadata(p))?;
+    let records = decode_snapshot(&input, capacity).map_err(|err| match err {
+        ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
+            path: path.to_path_buf(),
+            reason,
+        },
+        ValidationError::UnsupportedVersion(version) => PinStoreLoadError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            version,
+        },
+    })?;
+    Ok((records.into_iter().collect(), SnapshotStamp::of(&input)))
+}
+
 impl PinStore<String> {
     /// Atomically save all learned records to `path`.
     ///
@@ -620,7 +874,7 @@ impl PinStore<String> {
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let encoded = encode_snapshot(self)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        write_atomic(path.as_ref(), &encoded, close_snapshot)
+        write_atomic(path.as_ref(), &encoded, close_snapshot, || Ok(()))
     }
 
     /// Load a learned-pin snapshot from `path` into a fresh store.

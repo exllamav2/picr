@@ -137,7 +137,7 @@ where
         async move {
             match inner.upgrade_inbound(socket, info).await {
                 Ok((peer, stream)) => {
-                    let suite = handle.suite_for(&negotiated, &stream);
+                    let suite = handle.suite_for(&negotiated, &stream).measured();
                     protocols.insert(
                         peer,
                         RecordedSession {
@@ -179,7 +179,7 @@ where
         async move {
             match inner.upgrade_outbound(socket, info).await {
                 Ok((peer, stream)) => {
-                    let suite = handle.suite_for(&negotiated, &stream);
+                    let suite = handle.suite_for(&negotiated, &stream).measured();
                     protocols.insert(
                         peer,
                         RecordedSession {

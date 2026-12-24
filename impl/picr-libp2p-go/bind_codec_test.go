@@ -14,9 +14,9 @@ import (
 // Spec bp-t-noise.md §7 transcripts, copied byte-for-byte.
 const (
 	// T1 message 2 (responder): min 3, suites [0x11ec, 0x001d].
-	specT1Message2 = "22 0b a2 06 08 00 02 03 02 11 ec 00 1d"
+	specT1Message2 = "22 0b ca 61 08 00 02 03 02 11 ec 00 1d"
 	// T1 message 3 (initiator): min 0, suites [0x001d].
-	specT1Message3 = "22 09 a2 06 06 00 02 00 01 00 1d"
+	specT1Message3 = "22 09 ca 61 06 00 02 00 01 00 1d"
 )
 
 func mustHex(t *testing.T, s string) []byte {
@@ -122,6 +122,10 @@ func TestOfferCarrierSpecT2Absent(t *testing.T) {
 		"empty extensions":        mustHex(t, "22 00"),             // NoiseExtensions with no fields
 		"stock extensions only":   mustHex(t, "22 04 0a 00 12 00"), // webtransport_certhashes, stream_muxers
 		"unknown extension field": mustHex(t, "22 03 a8 06 01"),    // field 101, varint
+		// The pre-1561 experimental field 100 is just another unknown
+		// field now: a v0.2.0-alpha carrier counts as absent, not
+		// as an offer.
+		"legacy field 100 offer": mustHex(t, "22 0b a2 06 08 00 02 03 02 11 ec 00 1d"),
 	}
 	for name, payload := range absent {
 		t.Run(name, func(t *testing.T) {
@@ -158,22 +162,22 @@ func TestOfferCarrierMalformedFailsClosed(t *testing.T) {
 		wantSentinel error
 	}{
 		// §7 malformed example: n_suites = 0.
-		{"no suites", "22 07 a2 06 04 00 02 00 00", picr.ErrOfferNoSuites},
-		{"trailing byte in offer", "22 0c a2 06 09 00 02 03 02 11 ec 00 1d 00", nil},
-		{"truncated offer", "22 06 a2 06 03 00 02 03", nil},
-		{"empty picr_offer", "22 03 a2 06 00", nil},
-		{"bad picr_version", "22 09 a2 06 06 00 01 00 01 00 1d", picr.ErrOfferUnsupportedVersion},
-		{"min_pq_level out of range", "22 09 a2 06 06 00 02 06 01 00 1d", nil},
-		{"duplicate suite", "22 0b a2 06 08 00 02 00 02 11 ec 11 ec", nil},
+		{"no suites", "22 07 ca 61 04 00 02 00 00", picr.ErrOfferNoSuites},
+		{"trailing byte in offer", "22 0c ca 61 09 00 02 03 02 11 ec 00 1d 00", nil},
+		{"truncated offer", "22 06 ca 61 03 00 02 03", nil},
+		{"empty picr_offer", "22 03 ca 61 00", nil},
+		{"bad picr_version", "22 09 ca 61 06 00 01 00 01 00 1d", picr.ErrOfferUnsupportedVersion},
+		{"min_pq_level out of range", "22 09 ca 61 06 00 02 06 01 00 1d", nil},
+		{"duplicate suite", "22 0b ca 61 08 00 02 00 02 11 ec 11 ec", nil},
 		// Duplicate picr_offer fields. Spec Q3 is open; this codec rejects.
 		{"duplicate picr_offer in one extensions", "22 12 " +
-			"a2 06 06 00 02 00 01 00 1d " +
-			"a2 06 06 00 02 00 01 00 1d", nil},
-		{"duplicate picr_offer across extensions", "22 09 a2 06 06 00 02 00 01 00 1d " +
-			"22 09 a2 06 06 00 02 00 01 00 1d", nil},
-		{"picr_offer wrong wire type", "22 03 a0 06 01", nil},
+			"ca 61 06 00 02 00 01 00 1d " +
+			"ca 61 06 00 02 00 01 00 1d", nil},
+		{"duplicate picr_offer across extensions", "22 09 ca 61 06 00 02 00 01 00 1d " +
+			"22 09 ca 61 06 00 02 00 01 00 1d", nil},
+		{"picr_offer wrong wire type", "22 03 c8 61 01", nil},
 		{"extensions wrong wire type", "20 01", nil},
-		{"truncated inner length", "22 05 a2 06 08 00 02", nil},
+		{"truncated inner length", "22 05 ca 61 08 00 02", nil},
 		{"truncated tag", "a2", nil},
 		{"zero field number", "02 00", nil},
 		{"group wire type", "23", nil},
@@ -212,13 +216,13 @@ func TestEncodeOfferFieldRejectsInvalidOffer(t *testing.T) {
 func TestOfferCarrierRejectsNonMinimalVarints(t *testing.T) {
 	// Each tag, length and varint value must use the canonical (minimal)
 	// encoding. The overlong forms carry a redundant trailing 0x00 byte.
-	const offerBody = "a2 06 08 00 02 03 02 11 ec 00 1d"
+	const offerBody = "ca 61 08 00 02 03 02 11 ec 00 1d"
 	tests := []struct {
 		name    string
 		payload string
 	}{
-		// 802 is a2 06. a2 86 00 is the same value with a redundant byte.
-		{"overlong picr_offer tag", "22 0c a2 86 00 08 00 02 03 02 11 ec 00 1d"},
+		// 12490 is ca 61. ca e1 00 is the same value with a redundant byte.
+		{"overlong picr_offer tag", "22 0c ca e1 00 08 00 02 03 02 11 ec 00 1d"},
 		// Field 4 wire type 2 is 0x22. a2 00 is the same value.
 		{"overlong extensions tag", "a2 00 0b " + offerBody},
 		// Length 11 is 0b. 8b 00 is the same value.
