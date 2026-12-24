@@ -224,6 +224,12 @@
 
 ### Experimental BP-T Noise
 
+- **Breaking:** the offer moved from protobuf field 100 to 1561. libp2p
+  assigns the numbers through 1024 itself; 1561 is 1025 +
+  SHA-256("picr_offer")[:8], big-endian, mod 1023. Wire tags stay two bytes,
+  so no length bound changes. A v0.2.0-alpha peer and a newer one do not see
+  each other's offers: the Go guard records `BindingAbsent`, and the pin store
+  decides about the session as if nobody had sent an offer.
 - Added `tests/vectors/bp_t_noise.json`, a shared machine-readable oracle
   for the experimental Noise offer carrier. It covers the section 7 T1/T2
   transcripts, valid single- and multi-suite carriers, maximum and
@@ -472,18 +478,12 @@ package release versions.
   `cmd/picr-interop`.
 - EXPERIMENTAL BP-T Noise profile in `impl/picr-libp2p-go`
   (`BindNoiseConstructor`; `spec/bp-t-noise.md`). Go only, not normative,
-  not part of draft-v0.2. The offer rides as protobuf field 1561 written
-  as an unknown field (no fork, no proto change). Each side verifies the
+  not part of draft-v0.2. The offer rides as protobuf field 100 written as
+  an unknown field (no fork, no proto change). Each side verifies the
   peer's offer inside the handshake. `NoiseConstructor` is unchanged.
-- The BP-T field number moved from 100 to 1561 (numbers through 1024
-  need a libp2p registration; 1561 = 1025 + SHA-256("picr_offer")[:8]
-  big-endian mod 1023). Wire tags stay two bytes, so no length bound
-  changes. Consequence: a v0.2.0-alpha BP-T peer now presents an
-  unknown field — its offer reads as absent, which is an audit event
-  (`BindingAbsent`), not a refusal.
 - Known limit: a peer whose protobuf decoder discards unknown fields reads
-  the offer as absent. Spec Q1 (carrier), Q3 (duplicate `picr_offer`
-  aborts) and Q5 (field number) are resolved in `spec/bp-t-noise.md`.
+  the offer as absent. Spec Q1 (carrier) and Q3 (duplicate `picr_offer`
+  aborts) are resolved in `spec/bp-t-noise.md`.
 
 ### Active MITM demonstration
 
