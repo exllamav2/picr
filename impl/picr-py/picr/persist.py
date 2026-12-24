@@ -49,10 +49,10 @@ MIN_SNAPSHOT_LEN = len(MAGIC) + 4 + 8 + CRC_LEN
 PIN_SNAPSHOT_VERSION = 1
 
 # Maximum complete snapshot size accepted by all four implementations.
-MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+MAX_PIN_SNAPSHOT_BYTES = 64 * 1024 * 1024
 
 # Maximum peer-key byte length in the interoperable snapshot format.
-MAX_KEY_BYTES = 1024
+MAX_PIN_SNAPSHOT_KEY_BYTES = 1024
 
 
 class PinSnapshotError(Exception):
@@ -106,7 +106,7 @@ class PinSnapshotTooLargeError(PinSnapshotError, ValueError):
 
     def __init__(self, path: str) -> None:
         super().__init__(
-            f"pin snapshot {path} exceeds {MAX_SNAPSHOT_BYTES} bytes", path
+            f"pin snapshot {path} exceeds {MAX_PIN_SNAPSHOT_BYTES} bytes", path
         )
         self.reason = "too_large"
 
@@ -168,10 +168,10 @@ def _encode_snapshot(path: str, records: Iterable[Tuple[str, Pin]]) -> bytes:
             raise PinSnapshotEncodeError(
                 path, "peer key is not valid UTF-8"
             ) from exc
-        if len(key) > MAX_KEY_BYTES:
+        if len(key) > MAX_PIN_SNAPSHOT_KEY_BYTES:
             raise PinSnapshotEncodeError(path, "key_too_long")
         size += MIN_RECORD_LEN + len(key) + (2 if pin.last_suite is not None else 0)
-        if size > MAX_SNAPSHOT_BYTES:
+        if size > MAX_PIN_SNAPSHOT_BYTES:
             raise PinSnapshotEncodeError(path, "too_large")
         entries.append((key, pin))
     entries.sort(key=lambda entry: entry[0])
@@ -253,7 +253,7 @@ def _decode_snapshot(
     previous_key: bytes | None = None
     for _ in range(count):
         key_length = reader.u64()
-        if key_length > MAX_KEY_BYTES:
+        if key_length > MAX_PIN_SNAPSHOT_KEY_BYTES:
             raise PinSnapshotCorruptError(path, "key_too_long")
         if key_length > reader.remaining():
             raise PinSnapshotCorruptError(path, "truncated")
@@ -498,9 +498,9 @@ def _read_capped_regular_file(target: str) -> bytes:
         metadata = os.fstat(fd)
         if not stat.S_ISREG(metadata.st_mode):
             raise PinSnapshotNotRegularFileError(target)
-        if metadata.st_size > MAX_SNAPSHOT_BYTES:
+        if metadata.st_size > MAX_PIN_SNAPSHOT_BYTES:
             raise PinSnapshotTooLargeError(target)
-        remaining = MAX_SNAPSHOT_BYTES + 1
+        remaining = MAX_PIN_SNAPSHOT_BYTES + 1
         chunks = []
         while remaining:
             chunk = os.read(fd, min(1024 * 1024, remaining))
@@ -509,7 +509,7 @@ def _read_capped_regular_file(target: str) -> bytes:
             chunks.append(chunk)
             remaining -= len(chunk)
         data = b"".join(chunks)
-        if len(data) > MAX_SNAPSHOT_BYTES:
+        if len(data) > MAX_PIN_SNAPSHOT_BYTES:
             raise PinSnapshotTooLargeError(target)
         return data
     finally:

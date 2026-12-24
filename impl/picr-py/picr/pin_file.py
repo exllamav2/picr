@@ -23,7 +23,7 @@ from typing import NoReturn
 
 from .peer_id import canonical_peer_id
 from .persist import (
-    MAX_SNAPSHOT_BYTES,
+    MAX_PIN_SNAPSHOT_BYTES,
     PinSnapshotChangedError,
     PinSnapshotError,
     PinSnapshotStamp,
@@ -43,7 +43,7 @@ _STOPPED = (
 # records than one record per minimal record length, so a bound this big
 # accepts every file that can exist; the node's own policy bound belongs
 # to its config, not to this tool.
-_CAPACITY = MAX_SNAPSHOT_BYTES
+_CAPACITY = MAX_PIN_SNAPSHOT_BYTES
 
 
 def _fail(message: str, code: int = 1) -> NoReturn:

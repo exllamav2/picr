@@ -175,8 +175,8 @@ Module by module, mirroring `impl/picr-core/src`:
   `create_pin_file`, `save_pin_store`, `load_pin_store`,
   `load_pin_store_with_report`, `save_pins`, `load_pins`,
   `PinSnapshotStamp`, `PinSnapshotChangedError`, `PIN_SNAPSHOT_VERSION`,
-  `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`, `PinSnapshotError`,
-  `PinSnapshotEncodeError`, `PinSnapshotCorruptError`,
+  `MAX_PIN_SNAPSHOT_BYTES`, `MAX_PIN_SNAPSHOT_KEY_BYTES`,
+  `PinSnapshotError`, `PinSnapshotEncodeError`, `PinSnapshotCorruptError`,
   `PinSnapshotNotRegularFileError`, `PinSnapshotTooLargeError`, and
   `PinSnapshotUnsupportedVersionError`.
 - `picr/peer_id.py`: `canonical_peer_id`, the one base58 text form of a

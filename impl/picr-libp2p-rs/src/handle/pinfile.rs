@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use libp2p::PeerId;
 use picr_core::{
-    EventKind, Pin, PinPolicy, PinStoreLoadError, PinStoreSaveError, SnapshotStamp, Verdict,
+    EventKind, Pin, PinPolicy, PinSnapshotStamp, PinStoreLoadError, PinStoreSaveError, Verdict,
     load_pins, save_pins,
 };
 
@@ -75,7 +75,7 @@ impl PinFileShared {
 
 pub(super) struct PinFileWriter {
     path: PathBuf,
-    saving: Mutex<SnapshotStamp>,
+    saving: Mutex<PinSnapshotStamp>,
     shared: Weak<Mutex<Shared>>,
     control: Mutex<WorkerControl>,
     wake: Condvar,

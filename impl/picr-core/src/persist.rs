@@ -48,12 +48,12 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Identity of one snapshot content: its length and CRC-32 trailer. The
 /// zero value belongs to no snapshot and replaces whatever is at the path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SnapshotStamp {
+pub struct PinSnapshotStamp {
     size: u64,
     checksum: u32,
 }
 
-impl SnapshotStamp {
+impl PinSnapshotStamp {
     fn of(data: &[u8]) -> Self {
         let checksum_start = data.len() - CRC_LEN;
         Self {
@@ -70,9 +70,9 @@ impl SnapshotStamp {
 /// Version of the binary pin-store snapshot format written by this crate.
 pub const PIN_SNAPSHOT_VERSION: u32 = 1;
 /// Maximum accepted snapshot file size: 64 MiB.
-pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PIN_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum accepted UTF-8 peer-key length.
-pub const MAX_KEY_BYTES: u64 = 1024;
+pub const MAX_PIN_SNAPSHOT_KEY_BYTES: u64 = 1024;
 
 const fn crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
@@ -108,12 +108,12 @@ fn crc32(bytes: &[u8]) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PinStoreEncodeError {
-    /// A peer key exceeds [`MAX_KEY_BYTES`].
+    /// A peer key exceeds [`MAX_PIN_SNAPSHOT_KEY_BYTES`].
     KeyTooLong {
         /// UTF-8 byte length of the offending key.
         len: usize,
     },
-    /// The encoded snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// The encoded snapshot exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     TooLarge {
         /// Encoded snapshot size in bytes.
         size: usize,
@@ -125,11 +125,11 @@ impl std::fmt::Display for PinStoreEncodeError {
         match self {
             Self::KeyTooLong { len } => write!(
                 f,
-                "key_too_long: peer key is {len} bytes, above the {MAX_KEY_BYTES} byte cap"
+                "key_too_long: peer key is {len} bytes, above the {MAX_PIN_SNAPSHOT_KEY_BYTES} byte cap"
             ),
             Self::TooLarge { size } => write!(
                 f,
-                "too_large: encoded pin snapshot is {size} bytes, above the {MAX_SNAPSHOT_BYTES} byte cap"
+                "too_large: encoded pin snapshot is {size} bytes, above the {MAX_PIN_SNAPSHOT_BYTES} byte cap"
             ),
         }
     }
@@ -160,7 +160,7 @@ pub enum PinStoreLoadError {
         /// Path that was loaded.
         path: PathBuf,
     },
-    /// The snapshot file exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// The snapshot file exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     TooLarge {
         /// Path that was loaded.
         path: PathBuf,
@@ -199,7 +199,7 @@ impl std::fmt::Display for PinStoreLoadError {
                 f,
                 "pin snapshot {} is {size} bytes, above the {} byte cap",
                 path.display(),
-                MAX_SNAPSHOT_BYTES
+                MAX_PIN_SNAPSHOT_BYTES
             ),
             Self::Corrupt { path, reason } => {
                 write!(f, "pin snapshot {} is corrupt: {reason}", path.display())
@@ -290,14 +290,14 @@ fn encode_entries(entries: &[(&String, &Pin)]) -> Result<Vec<u8>, PinStoreEncode
     // length for TooLarge even if the input exceeds the cap by many records.
     let mut size = HEADER_LEN + CRC_LEN;
     for (peer, pin) in entries {
-        if peer.len() as u64 > MAX_KEY_BYTES {
+        if peer.len() as u64 > MAX_PIN_SNAPSHOT_KEY_BYTES {
             return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
         }
         size = size.saturating_add(
             MIN_RECORD_LEN + peer.len() + if pin.last_suite.is_some() { 2 } else { 0 },
         );
     }
-    if size as u64 > MAX_SNAPSHOT_BYTES {
+    if size as u64 > MAX_PIN_SNAPSHOT_BYTES {
         return Err(PinStoreEncodeError::TooLarge { size });
     }
     let mut sorted = entries.to_vec();
@@ -359,7 +359,7 @@ fn decode_snapshot_body(
     let mut previous_key: Option<&[u8]> = None;
     for _ in 0..count {
         let key_len = reader.u64()?;
-        if key_len > MAX_KEY_BYTES {
+        if key_len > MAX_PIN_SNAPSHOT_KEY_BYTES {
             return Err(ValidationError::Corrupt("key_too_long"));
         }
         if key_len > reader.remaining() as u64 {
@@ -529,7 +529,7 @@ pub enum PinStoreSaveError {
         /// Stable validation failure kind.
         reason: &'static str,
     },
-    /// The encoded snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// The encoded snapshot exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     TooLarge {
         /// Path that was saved.
         path: PathBuf,
@@ -560,7 +560,7 @@ impl std::fmt::Display for PinStoreSaveError {
                 f,
                 "pin snapshot {} is {size} bytes, above the {} byte cap",
                 path.display(),
-                MAX_SNAPSHOT_BYTES
+                MAX_PIN_SNAPSHOT_BYTES
             ),
             Self::Io { path, .. } => write!(f, "could not save pin snapshot {}", path.display()),
         }
@@ -712,7 +712,7 @@ fn read_regular_file(
             path: path.to_path_buf(),
         });
     }
-    if metadata.len() > MAX_SNAPSHOT_BYTES {
+    if metadata.len() > MAX_PIN_SNAPSHOT_BYTES {
         return Err(PinStoreLoadError::TooLarge {
             path: path.to_path_buf(),
             size: metadata.len(),
@@ -720,13 +720,13 @@ fn read_regular_file(
     }
     let mut input = Vec::new();
     std::io::Read::by_ref(&mut file)
-        .take(MAX_SNAPSHOT_BYTES + 1)
+        .take(MAX_PIN_SNAPSHOT_BYTES + 1)
         .read_to_end(&mut input)
         .map_err(|source| PinStoreLoadError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-    if input.len() as u64 > MAX_SNAPSHOT_BYTES {
+    if input.len() as u64 > MAX_PIN_SNAPSHOT_BYTES {
         return Err(PinStoreLoadError::TooLarge {
             path: path.to_path_buf(),
             size: input.len() as u64,
@@ -735,8 +735,8 @@ fn read_regular_file(
     Ok(input)
 }
 
-fn check_snapshot_stamp(path: &Path, last: SnapshotStamp) -> Result<(), PinStoreSaveError> {
-    if last == SnapshotStamp::default() {
+fn check_snapshot_stamp(path: &Path, last: PinSnapshotStamp) -> Result<(), PinStoreSaveError> {
+    if last == PinSnapshotStamp::default() {
         return Ok(());
     }
     let metadata = match fs::metadata(path) {
@@ -807,8 +807,8 @@ fn validate_snapshot_pin(path: &Path, pin: &Pin) -> Result<(), PinStoreSaveError
 pub fn save_pins(
     path: impl AsRef<Path>,
     pins: &BTreeMap<String, Pin>,
-    last: Option<SnapshotStamp>,
-) -> Result<SnapshotStamp, PinStoreSaveError> {
+    last: Option<PinSnapshotStamp>,
+) -> Result<PinSnapshotStamp, PinStoreSaveError> {
     let path = path.as_ref();
     for pin in pins.values() {
         validate_snapshot_pin(path, pin)?;
@@ -831,7 +831,7 @@ pub fn save_pins(
         check_snapshot_stamp(&check_path, last).map_err(save_check_io)
     });
     result.map_err(|error| save_write_error(path, error))?;
-    Ok(SnapshotStamp::of(&encoded))
+    Ok(PinSnapshotStamp::of(&encoded))
 }
 
 /// Read the records of the snapshot at `path`. More than `capacity` records
@@ -839,7 +839,7 @@ pub fn save_pins(
 pub fn load_pins(
     path: impl AsRef<Path>,
     capacity: usize,
-) -> Result<(BTreeMap<String, Pin>, SnapshotStamp), PinStoreLoadError> {
+) -> Result<(BTreeMap<String, Pin>, PinSnapshotStamp), PinStoreLoadError> {
     if capacity == 0 {
         return Err(PinStoreLoadError::InvalidPolicy(ConfigError::ZeroCapacity));
     }
@@ -855,7 +855,7 @@ pub fn load_pins(
             version,
         },
     })?;
-    Ok((records.into_iter().collect(), SnapshotStamp::of(&input)))
+    Ok((records.into_iter().collect(), PinSnapshotStamp::of(&input)))
 }
 
 impl PinStore<String> {
@@ -873,8 +873,8 @@ impl PinStore<String> {
     /// Parent directory sync after replacement is best effort.
     ///
     /// Encoding fails instead of writing a file this implementation could
-    /// not load when a peer key exceeds [`MAX_KEY_BYTES`] or the encoded
-    /// snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// not load when a peer key exceeds [`MAX_PIN_SNAPSHOT_KEY_BYTES`] or the encoded
+    /// snapshot exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let encoded = encode_snapshot(self)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
