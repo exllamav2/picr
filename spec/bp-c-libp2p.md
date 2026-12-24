@@ -216,9 +216,9 @@ without one sets its own or tells the host to set one.
 The check only refuses. A session that passes it is given to the pin store
 like any other session, with `binding_verified` false. In particular:
 
-- It does not lift a learned floor. A verified binding would be exempt from
-  `SuiteWeakened` (draft-v0.2 §7.2). A peer that truthfully stops offering
-  TLS still falls below its pin and is still refused by default.
+- It does not lift a learned floor. Not even a verified binding does that
+  (draft-v0.2 §7.2 rule 3). A peer that truthfully stops offering TLS
+  still falls below its pin and is still refused by default.
 - It does not create or refresh a pin.
 - A refused connection never reaches the pin store.
 
