@@ -428,8 +428,8 @@ stronger choices are to disable QUIC or use a rust-libp2p release containing
   can detect the loss. Drain at least as often as your session rate
   requires. `PicrHandle::stats()` is independent of that queue: its
   `GuardStats` copy counts accepted and refused sessions plus each finding
-  kind and `transport_unobserved`, is never dropped with audit events, and
-  never changes verdicts. Finding fields count events, so one session can
+  kind, `transport_unobserved` and `store_full`, is never dropped with
+  audit events, and never changes verdicts. Finding fields count events, so one session can
   increase several fields. The copy is taken under the guard lock, so all
   fields describe the same observed sessions. Stats are aggregate
   observability, not a replacement for the detailed audit trail.

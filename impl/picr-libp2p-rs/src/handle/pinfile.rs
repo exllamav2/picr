@@ -206,6 +206,7 @@ fn pin_file_worker(writer: Arc<PinFileWriter>) {
 
 /// Error returned by [`create_pin_file`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PinFileCreateError {
     /// Creating the empty file failed.
     Io {
@@ -276,6 +277,7 @@ pub fn create_pin_file(path: impl AsRef<Path>) -> Result<(), PinFileCreateError>
 
 /// Error returned by [`PicrHandle::open`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PinFileOpenError {
     /// The path could not be resolved to the real file it names.
     Canonicalize {
@@ -358,6 +360,7 @@ impl std::error::Error for PinFileOpenError {
 
 /// The state of a handle's pins and pin file.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct PinFileStatus {
     /// The real path of the file, or None when this handle has none.
     pub path: Option<PathBuf>,
@@ -475,7 +478,8 @@ impl PicrHandle {
 
     /// Save all changes and end automatic saves. The handle still judges
     /// sessions after that, but keeps later changes in memory unless `flush`
-    /// is called explicitly.
+    /// is called explicitly. If all clones are dropped without `close`, the
+    /// save worker ends too; changes that were still waiting are not saved.
     pub fn close(&self) -> Result<(), PinStoreSaveError> {
         let Some(writer) = self.pin_file_writer.clone() else {
             return Ok(());
@@ -1046,6 +1050,66 @@ mod tests {
                 .count();
             assert_eq!(workers, 1, "replanning started {workers} workers");
         }
+    }
+
+    #[test]
+    fn dropped_handle_child() {
+        let Some(path) = std::env::var_os("PICR_DROP_CHILD") else {
+            return;
+        };
+        {
+            let guard =
+                PicrHandle::open(PathBuf::from(path), PinPolicy::default()).expect("open pin file");
+            {
+                let mut shared = lock(&guard.shared);
+                shared.pin_file.as_mut().unwrap().delays = PinFileDelays {
+                    save: Duration::from_secs(3600),
+                    refresh: Duration::from_secs(3600),
+                    retry: Duration::from_secs(3600),
+                    slow: Duration::from_secs(3600),
+                };
+            }
+            learn(&guard, PeerId::random());
+        }
+        for _ in 0..1000 {
+            let workers = fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("comm")).ok())
+                .filter(|name| name.trim_end() == "picr-pin-file")
+                .count();
+            if workers == 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the pin file worker did not end with its handle");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_the_last_handle_ends_the_worker_without_saving() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("handle::pinfile::tests::dropped_handle_child")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("PICR_DROP_CHILD", &path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "drop child failed
+stdout:
+{}
+stderr:
+{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert!(pins.is_empty(), "a waiting change was saved after the drop");
     }
 
     #[cfg(target_os = "linux")]

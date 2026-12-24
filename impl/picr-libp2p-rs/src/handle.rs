@@ -208,6 +208,8 @@ pub struct GuardStats {
     pub post_expiry_below_prior: u64,
     pub post_expiry_binding_lost: u64,
     pub transport_unobserved: u64,
+    /// Sessions that would have pinned a new peer when the store was full.
+    pub store_full: u64,
     pub negotiation_verified: u64,
     pub negotiation_absent: u64,
     pub negotiation_refused: u64,
@@ -248,6 +250,9 @@ impl GuardStats {
                 },
                 picr_core::EventKind::TransportUnobserved => {
                     self.transport_unobserved = self.transport_unobserved.saturating_add(1);
+                }
+                picr_core::EventKind::StoreFull => {
+                    self.store_full = self.store_full.saturating_add(1);
                 }
                 _ => {}
             }
@@ -1843,6 +1848,28 @@ mod tests {
                 ..GuardStats::default()
             }
         );
+    }
+
+    #[test]
+    fn stats_count_sessions_that_miss_a_pin_because_the_store_is_full() {
+        let handle = handle(PinPolicy {
+            capacity: 1,
+            ..PinPolicy::default()
+        });
+        let first = PeerId::random();
+        let second = PeerId::random();
+        assert_eq!(
+            handle.observe(&first, HYBRID_NOISE, &NoEvidence).verdict,
+            Verdict::Accept
+        );
+        assert_eq!(
+            handle.observe(&second, HYBRID_NOISE, &NoEvidence).verdict,
+            Verdict::Accept
+        );
+        let stats = handle.stats();
+        assert_eq!(stats.accepted, 2);
+        assert_eq!(stats.store_full, 1);
+        assert!(handle.pin(&second).is_none());
     }
 
     #[test]
