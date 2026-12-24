@@ -1,5 +1,13 @@
-/** The default log target of the guard: one line on the console. */
-import type { GuardLogger } from "./guard.ts";
+/** Where the guard writes, and the default: one line on the console. */
+
+/**
+ * Where the guard writes its warnings and errors. The message is a fixed text,
+ * and everything that varies is in the fields.
+ */
+export interface GuardLogger {
+  warn(message: string, fields: Record<string, unknown>): void;
+  error(message: string, fields: Record<string, unknown>): void;
+}
 
 // Node and browsers both have this. The package compiles without the types of
 // either one, so that it runs in both.

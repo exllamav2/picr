@@ -1,4 +1,5 @@
 export * from "./guard.ts";
+export type { GuardLogger } from "./log.ts";
 export * from "./mapping.ts";
 export * from "./encrypter.ts";
 export * from "./gater.ts";

@@ -104,9 +104,11 @@
 - The Python and JavaScript guards count the sessions whose new peer got no
   pin because the store was full (`store_full`, `storeFull`).
 - The Python and JavaScript guards log a warning for each refused session
-  and negotiation check, with the peer, the protocol, the reason and the fix,
-  at most once per peer in 10 minutes. `GuardOptions.logger` of the
-  JavaScript guard takes another target than the console.
+  and negotiation check, with the peer, the protocol, the reason and what to
+  do, at most once per peer in 10 minutes and for at most 100 peers in that
+  time. A peer below its static pin always gets its line.
+  `GuardOptions.logger` of the JavaScript guard takes another target than
+  the console.
 
 ### Experimental BP-T Noise
 

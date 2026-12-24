@@ -10,12 +10,13 @@ import type { MessageStream } from "@libp2p/interface";
 import { Action, Verdict, defaultPinPolicy } from "picr-js";
 import type { PinPolicy } from "picr-js";
 
-import { Guard, PicrRefusedError, wrapConnectionEncrypter } from "../src/index.ts";
+import { Guard, NegotiationError, PicrRefusedError, wrapConnectionEncrypter } from "../src/index.ts";
 import type { GuardLogger } from "../src/index.ts";
 import { pid } from "../test-support/peer-ids.ts";
 
 const HYBRID = "/noise-mlkem768-hfs/0.1.0";
 const NOISE = "/noise";
+const TLS = "/tls/1.0.0";
 const TEN_MINUTES = 600_000;
 
 function observe(guard: Guard, protocol: string, name: string) {
@@ -31,7 +32,7 @@ interface Line {
   peer: string;
   protocol: string;
   reason: string;
-  fix: string;
+  advice: string;
   left_out: number;
 }
 
@@ -63,17 +64,22 @@ function clockMilliseconds(t: TestContext): { now: number } {
   return clock;
 }
 
-test("the line names peer, protocol, reason and fix", () => {
+/** The reason and the advice of a line. */
+function says(line: Line): [string, string] {
+  return [line.reason, line.advice];
+}
+
+test("the line names peer, protocol, reason and advice", () => {
   const { guard, lines } = makeGuard();
   observe(guard, HYBRID, "peer");
   assert.deepEqual(lines, []);
   observe(guard, NOISE, "peer");
   assert.deepEqual(lines, [{
-    message: "picr refused a session",
+    message: "picr: refused session",
     peer: pid("peer"),
     protocol: "/noise",
-    reason: "level 0 is below the learned level 3",
-    fix: "if the peer has a good reason to be weaker now, forget its pin with Guard.reset",
+    reason: "level 0 is below the learned pin 3",
+    advice: "if the peer changed on purpose, call reset(peer)",
     left_out: 0,
   }]);
 });
@@ -85,23 +91,59 @@ test("an accepted session writes nothing", () => {
   assert.deepEqual(lines, []);
 });
 
-test("the fix fits the reason", () => {
-  const floor = makeGuard({ ...defaultPinPolicy(), globalMinPqLevel: 1 });
-  observe(floor.guard, NOISE, "new");
-  assert.equal(floor.lines[0].reason, "level 0 is below the global floor 1");
-  assert.equal(floor.lines[0].fix, "update the peer or lower the global floor");
+test("the advice fits the reason", () => {
+  const floor = { ...defaultPinPolicy(), globalMinPqLevel: 1 };
+  const first = makeGuard(floor);
+  observe(first.guard, NOISE, "new");
+  assert.deepEqual(says(first.lines[0]), [
+    "level 0 is below the global floor 1",
+    "a reset does not help against the global floor",
+  ]);
 
-  // Two reasons with different fixes join both.
-  const pinned = makeGuard();
+  // Every finding is a reason. The advice is for the one that holds even if
+  // the others are solved.
+  const pinned = makeGuard(floor);
   observe(pinned.guard, HYBRID, "peer");
   refuse(pinned.guard, "peer");
-  assert.equal(pinned.lines[0].reason, "level 0 is below the static pin 3; level 0 is below the learned level 3");
-  assert.match(pinned.lines[0].fix, /^update the peer or change its static pin; if the peer has a good reason/);
+  assert.deepEqual(says(pinned.lines[0]), [
+    "level 0 is below the global floor 1; level 0 is below the static pin 3; level 0 is below the learned pin 3",
+    "a reset does not help against a static pin",
+  ]);
 
   const unknown = makeGuard({ ...defaultPinPolicy(), onUnknownSuite: Action.Refuse });
   observe(unknown.guard, "/future/1.0.0", "peer");
-  assert.equal(unknown.lines[0].reason, "the key exchange is not known");
-  assert.equal(unknown.lines[0].fix, "add the suite to the registry or the mapper");
+  assert.deepEqual(says(unknown.lines[0]), [
+    "the suite is unknown",
+    "a reset does not help: the policy refuses unknown suites",
+  ]);
+
+  const strict = makeGuard({ ...defaultPinPolicy(), onBindingLost: Action.Refuse });
+  strict.guard.restorePin(pid("peer"), { level: 3, binding: true, lastRefreshed: 1_000n });
+  observe(strict.guard, HYBRID, "peer");
+  assert.deepEqual(says(strict.lines[0]), [
+    "the session has no binding, but earlier sessions had one",
+    "if the peer changed on purpose, call reset(peer)",
+  ]);
+});
+
+test("an unknown suite is no reason to reset", () => {
+  // The peer may use a suite that this registry does not have yet. A reset
+  // would give up its pin.
+  const { guard, lines } = makeGuard();
+  observe(guard, HYBRID, "peer");
+  observe(guard, "/future/1.0.0", "peer");
+  assert.deepEqual(says(lines[0]), [
+    "level 0 is below the learned pin 3 (the suite is unknown)",
+    "add the suite to the registry if it is strong enough",
+  ]);
+
+  guard.reset(pid("peer"));
+  guard.setStaticPin(pid("peer"), 3);
+  observe(guard, "/future/1.0.0", "peer");
+  assert.deepEqual(says(lines[1]), [
+    "level 0 is below the static pin 3 (the suite is unknown)",
+    "a reset does not help against a static pin",
+  ]);
 });
 
 test("a transport that secures itself has its name as protocol", () => {
@@ -110,9 +152,55 @@ test("a transport that secures itself has its name as protocol", () => {
     guard.setStaticPin(pid("peer"), 1);
     assert.equal(guard.observeUnobservableConnection(pid("peer"), transport).verdict, Verdict.Refuse);
     assert.equal(lines[0].protocol, name);
-    // The unknown exchange is only logged, and it is the reason why the level is 0.
-    assert.equal(lines[0].reason, "the key exchange is not known; level 0 is below the static pin 1");
+    assert.deepEqual(says(lines[0]), [
+      "level 0 is below the static pin 1 (the transport cannot report its key exchange)",
+      "a reset does not help against a static pin",
+    ]);
   }
+  const unknown = makeGuard({ ...defaultPinPolicy(), onUnknownSuite: Action.Refuse });
+  unknown.guard.observeUnobservableConnection(pid("peer"));
+  assert.deepEqual(says(unknown.lines[0]), [
+    "the suite is unknown (the transport cannot report its key exchange)",
+    "a reset does not help: the policy refuses unknown suites",
+  ]);
+});
+
+test("a refused negotiation check has its own message", () => {
+  const { guard, lines } = makeGuard();
+  for (const [kind, advice] of [
+    ["Absent", "update the peer or do not require the check"],
+    ["Mismatch", "a reset does not help against a refused negotiation check"],
+  ] as const) {
+    const peer = { toString: () => pid(kind) } as PeerId;
+    const error = new NegotiationError(kind, { peer, ran: NOISE }, TLS);
+    guard.refusedNegotiation(error);
+    assert.deepEqual(lines.at(-1), {
+      message: "picr: refused negotiation check",
+      peer: pid(kind),
+      protocol: NOISE,
+      reason: error.reason,
+      advice,
+      left_out: 0,
+    });
+  }
+});
+
+test("a peer below its static pin always gets its line", () => {
+  // Identities cost nothing, so strangers can use up the lines. They must not
+  // hide the downgrade of a peer that the operator has named.
+  const { guard, lines } = makeGuard({ ...defaultPinPolicy(), globalMinPqLevel: 1 });
+  for (let i = 0; i < 100; i += 1) {
+    observe(guard, NOISE, `peer-${i}`);
+  }
+  observe(guard, NOISE, "new");
+  assert.equal(lines.length, 100);
+  refuse(guard, "named");
+  assert.equal(lines.length, 101);
+  assert.equal(lines[100].peer, pid("named"));
+  assert.equal(lines[100].left_out, 1);
+  // Still at most one line in ten minutes.
+  refuse(guard, "named");
+  assert.equal(lines.length, 101);
 });
 
 test("one line per peer in ten minutes", (t) => {
@@ -156,8 +244,8 @@ test("the default logger writes one line to the console", (t) => {
   const guard = new Guard(defaultPinPolicy());
   refuse(guard, "peer");
   assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[
-    `picr refused a session peer=${pid("peer")} protocol=/noise reason="level 0 is below the static pin 3" `
-    + 'fix="update the peer or change its static pin" left_out=0',
+    `picr: refused session peer=${pid("peer")} protocol=/noise reason="level 0 is below the static pin 3" `
+    + 'advice="a reset does not help against a static pin" left_out=0',
   ]]);
 });
 
@@ -174,7 +262,8 @@ test("no value can start a new line on the console", (t) => {
   const [line] = warn.mock.calls[0].arguments as [string];
   assert.doesNotMatch(line, /[^\x20-\x7e]/);
   assert.match(line, /peer="no\\npicr: x" protocol="\/noise\\u2028y" reason="said \\"a\\"\\r"/);
-  assert.match(line, /fix="look at the software of the peer, a reset does not help"/);
+  assert.match(line, /^picr: refused negotiation check /);
+  assert.match(line, /advice="a reset does not help against a refused negotiation check"/);
 });
 
 test("a failing logger changes neither the verdict nor the close", async () => {

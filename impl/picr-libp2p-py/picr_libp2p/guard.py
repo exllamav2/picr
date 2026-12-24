@@ -43,7 +43,12 @@ from picr import (
 
 from .negotiation import NegotiationError
 from .peer_id import canonical_peer_id
-from .refusal import RefusalLog, describe_refusal, negotiation_fix
+from .refusal import (
+    REFUSED_NEGOTIATION,
+    RefusalLog,
+    describe_refusal,
+    negotiation_advice,
+)
 
 # libp2p security protocol ids to PICR suite ids. The Noise and TLS
 # entries are the normative libp2p mapping in spec draft v0.2 section 3.
@@ -72,6 +77,9 @@ DEFAULT_PROTOCOL_SUITES: Mapping[str, Optional[SuiteId]] = MappingProxyType(
         "/webtransport": None,
     }
 )
+# The entries for transports that secure themselves. The line about a refusal
+# names the transport, without the slash.
+_TRANSPORT_KEYS = frozenset({"/quic-v1", "/quic", "/webtransport"})
 
 
 def _session_peer_id(peer_id: object, authenticated: bool) -> str:
@@ -411,7 +419,7 @@ class DowngradeGuard:
             if superseded is not None:
                 self._subtract_stats(superseded)
             self._record_stats(outcome)
-        self._log_refusal(peer_id, protocol_id or "unknown", outcome, superseded)
+        self._log_refusal(peer_id, protocol_id or "native", outcome, superseded)
         return outcome
 
     def after_unobservable_handshake(
@@ -513,8 +521,10 @@ class DowngradeGuard:
             return
         if superseded is not None and superseded.verdict is picr.Verdict.Refuse:
             return
-        reason, fix = describe_refusal(outcome, host_reason)
-        self._refusals.write(peer_id, protocol, reason, fix)
+        reason, advice = describe_refusal(outcome, host_reason)
+        if protocol in _TRANSPORT_KEYS:
+            protocol = protocol[1:]
+        self._refusals.write(peer_id, protocol, reason, advice)
 
     def stats(self) -> GuardStats:
         """Return an immutable snapshot of the session and finding counters."""
@@ -580,7 +590,8 @@ class DowngradeGuard:
             error.peer_id,
             error.ran,
             error.reason,
-            negotiation_fix(error.kind),
+            negotiation_advice(error.kind),
+            REFUSED_NEGOTIATION,
         )
 
     def pin(self, peer_id: str, now: Optional[int] = None) -> Optional[Pin]:

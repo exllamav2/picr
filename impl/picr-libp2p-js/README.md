@@ -300,13 +300,16 @@ event must continuously drain the queue and choose a capacity that
 absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
-A refused session and a refused negotiation check each write one warning:
-`picr refused a session`, with the fields `peer`, `protocol`, `reason`,
-`fix` and `left_out`. It goes to the `logger` of the guard options, or as
-one line to the console. A peer gets at most one line in 10 minutes, and
-lines go to at most 100 peers in that time; `left_out` counts the refusals
-without a line since the last one. `reset` allows the next line for that
-peer. A reset helps only against a learned pin, and `fix` says what helps.
+A refused session and a refused negotiation check each write one warning,
+`picr: refused session` or `picr: refused negotiation check`, with the
+fields `peer`, `protocol`, `reason`, `advice` and `left_out`. It goes to
+the `logger` of the guard options, or as one line to the console. A peer
+gets at most one line in 10 minutes, and lines go to at most 100 peers in
+that time; `left_out` counts the refusals without a line since the last
+one. A peer below its static pin gets its line even after 100 others.
+`protocol` is the security protocol, or the name of a transport that has
+none, such as `webrtc-direct`. `reset` allows the next line for that peer.
+A reset helps only against a learned pin, and `advice` says what helps.
 
 `guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
 `refused` session counts, one counter per finding kind,

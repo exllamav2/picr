@@ -17,9 +17,10 @@ import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
 import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
 import { consoleLogger } from "./log.ts";
+import type { GuardLogger } from "./log.ts";
 import { canonicalPeerId } from "./peer-id.ts";
 import type { NegotiationError } from "./negotiation.ts";
-import { RefusalLog, describeRefusal, negotiationFix } from "./refusal.ts";
+import { REFUSED_NEGOTIATION, RefusalLog, describeRefusal, negotiationAdvice } from "./refusal.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -79,15 +80,6 @@ function zeroGuardStats(): GuardStats {
     negotiationAbsent: 0,
     negotiationRefused: 0,
   };
-}
-
-/**
- * Where the guard writes its warnings and errors. The message is a fixed text,
- * and everything that varies is in the fields.
- */
-export interface GuardLogger {
-  warn(message: string, fields: Record<string, unknown>): void;
-  error(message: string, fields: Record<string, unknown>): void;
 }
 
 export interface GuardOptions {
@@ -283,8 +275,8 @@ export class Guard {
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);
     if (outcome.verdict === Verdict.Refuse) {
-      const { reason, fix } = describeRefusal(outcome);
-      this.#refusals.write(key, protocol, reason, fix);
+      const { reason, advice } = describeRefusal(outcome);
+      this.#refusals.write(key, protocol, reason, advice);
     }
     return outcome;
   }
@@ -292,7 +284,8 @@ export class Guard {
   /** Count and log one refusal of the negotiation check. `checkedEncrypters` calls this. */
   refusedNegotiation(error: NegotiationError): void {
     this.countNegotiation("refused");
-    this.#refusals.write(String(error.peer), error.ran, error.reason, negotiationFix(error.kind));
+    const advice = negotiationAdvice(error.kind);
+    this.#refusals.write(String(error.peer), error.ran, error.reason, advice, REFUSED_NEGOTIATION);
   }
 
   /** Count one result of the negotiation check. `checkedEncrypters` calls this. */

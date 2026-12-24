@@ -711,10 +711,27 @@ def _connection_type_name(connection: Any) -> str:
 
 
 def _transport_name(connection: Any) -> str:
-    """The protocol field of a refusal line without a security protocol."""
+    """The protocol field of a refusal line without a security protocol.
+
+    The name comes from the address of the connection, else from its type.
+    """
+    names: set[str] = set()
+    try:
+        for address in connection.get_transport_addresses():
+            names.update(protocol.name for protocol in address.protocols())
+    except Exception:
+        # A field of a log line must not fail a connection.
+        pass
+    for name in ("webrtc-direct", "webrtc", "webtransport", "quic-v1", "quic"):
+        if name in names:
+            return name
     type_name = _connection_type_name(connection).lower()
-    for name in ("webtransport", "webrtc", "quic"):
-        if name in type_name:
+    for part, name in (
+        ("webtransport", "webtransport"),
+        ("webrtc", "webrtc"),
+        ("quic", "quic-v1"),
+    ):
+        if part in type_name:
             return name
     return "native"
 

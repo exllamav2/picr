@@ -401,7 +401,16 @@ class QuicObservationTest(unittest.TestCase):
         # One line, from the guard.
         [record] = logs.records
         self.assertEqual(record.name, "picr_libp2p.refusal")
-        self.assertIn(" protocol=/quic-v1 ", record.getMessage())
+        self.assertTrue(
+            record.getMessage().startswith("picr: refused session peer="),
+            record.getMessage(),
+        )
+        self.assertIn(" protocol=quic-v1 ", record.getMessage())
+        self.assertIn(
+            'advice="install the guard before the listeners start, or do not '
+            'set require_group_capture"',
+            record.getMessage(),
+        )
         self.assertIn(
             "require_group_capture is set and the connection cannot report its "
             "TLS group",

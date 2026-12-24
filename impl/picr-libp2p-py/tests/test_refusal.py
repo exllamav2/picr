@@ -4,6 +4,7 @@ import logging
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
@@ -13,6 +14,12 @@ sys.path.insert(0, str(ROOT / "tests"))
 import common  # noqa: F401
 import picr
 from picr_libp2p import DowngradeGuard
+from picr_libp2p.negotiation import (
+    NegotiationError,
+    NegotiationErrorKind,
+    NegotiationSession,
+)
+from picr_libp2p.quic import _transport_name
 from picr_libp2p.refusal import MAX_PEERS, PERIOD_SECONDS
 from peer_ids import pid
 
@@ -51,7 +58,7 @@ class RefusalLineTest(unittest.TestCase):
 
         return self.lines(action)
 
-    def test_the_line_names_peer_protocol_reason_and_fix(self) -> None:
+    def test_the_line_names_peer_protocol_reason_and_advice(self) -> None:
         guard = self.make_guard()
         self.observe(guard, pid("peer"), HYBRID)
 
@@ -60,10 +67,10 @@ class RefusalLineTest(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                f"picr refused a session peer={pid('peer')} protocol=/noise "
-                'reason="level 0 is below the learned level 3" '
-                'fix="if the peer has a good reason to be weaker now, forget '
-                'its pin with DowngradeGuard.reset" left_out=0'
+                f"picr: refused session peer={pid('peer')} protocol=/noise "
+                'reason="level 0 is below the learned pin 3" '
+                'advice="if the peer changed on purpose, call reset(peer)" '
+                "left_out=0"
             ],
         )
 
@@ -74,26 +81,30 @@ class RefusalLineTest(unittest.TestCase):
             self.lines(lambda: self.observe(guard, pid("peer"), NOISE)), []
         )
 
-    def test_the_fix_fits_the_reason(self) -> None:
+    def assert_says(self, line: str, reason: str, advice: str) -> None:
+        self.assertIn(f' reason="{reason}" advice="{advice}" ', line)
+
+    def test_the_advice_fits_the_reason(self) -> None:
         floor = picr.PinPolicy(global_min_pq_level=1)
         guard = self.make_guard(policy=floor)
         [line] = self.lines(lambda: self.observe(guard, pid("new"), NOISE))
-        self.assertIn(
-            'reason="level 0 is below the global floor 1" '
-            'fix="update the peer or lower the global floor"',
+        self.assert_says(
             line,
+            "level 0 is below the global floor 1",
+            "a reset does not help against the global floor",
         )
 
-        # Two reasons with different fixes join both.
-        guard = self.make_guard()
+        # Every finding is a reason. The advice is for the one that holds
+        # even if the others are solved.
+        guard = self.make_guard(policy=floor)
         self.observe(guard, pid("peer"), HYBRID)
         [line] = self.refuse(guard, pid("peer"))
-        self.assertIn(
-            'reason="level 0 is below the static pin 3; '
-            'level 0 is below the learned level 3" '
-            'fix="update the peer or change its static pin; '
-            "if the peer has a good reason",
+        self.assert_says(
             line,
+            "level 0 is below the global floor 1; "
+            "level 0 is below the static pin 3; "
+            "level 0 is below the learned pin 3",
+            "a reset does not help against a static pin",
         )
 
         unknown = picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
@@ -101,10 +112,45 @@ class RefusalLineTest(unittest.TestCase):
         [line] = self.lines(
             lambda: self.observe(guard, pid("peer"), "/future/1.0.0")
         )
-        self.assertIn(
-            'reason="the key exchange is not known" '
-            'fix="add the suite to the registry or the mapper"',
+        self.assert_says(
             line,
+            "the suite is unknown",
+            "a reset does not help: the policy refuses unknown suites",
+        )
+
+        strict = picr.PinPolicy(on_binding_lost=picr.Action.Refuse)
+        guard = self.make_guard(policy=strict)
+        guard.after_handshake(pid("peer"), HYBRID, True, True, now=T0)
+        [line] = self.lines(lambda: self.observe(guard, pid("peer"), HYBRID))
+        self.assert_says(
+            line,
+            "the session has no binding, but earlier sessions had one",
+            "if the peer changed on purpose, call reset(peer)",
+        )
+
+    def test_an_unknown_suite_is_no_reason_to_reset(self) -> None:
+        # The peer may use a suite that this registry does not have yet. A
+        # reset would give up its pin.
+        guard = self.make_guard()
+        self.observe(guard, pid("peer"), HYBRID)
+        [line] = self.lines(
+            lambda: self.observe(guard, pid("peer"), "/future/1.0.0")
+        )
+        self.assert_says(
+            line,
+            "level 0 is below the learned pin 3 (the suite is unknown)",
+            "add the suite to the registry if it is strong enough",
+        )
+
+        guard.reset(pid("peer"), now=T0)
+        guard.set_static_pin(pid("peer"), 3)
+        [line] = self.lines(
+            lambda: self.observe(guard, pid("peer"), "/future/1.0.0")
+        )
+        self.assert_says(
+            line,
+            "level 0 is below the static pin 3 (the suite is unknown)",
+            "a reset does not help against a static pin",
         )
 
     def test_a_transport_that_cannot_report_its_key_exchange(self) -> None:
@@ -118,13 +164,87 @@ class RefusalLineTest(unittest.TestCase):
                     )
                 )
                 self.assertIn(f" protocol={name} ", line)
-                # The unknown exchange is only logged, and it is the reason
-                # why the level is 0.
-                self.assertIn(
-                    'reason="the key exchange is not known; '
-                    'level 0 is below the static pin 1"',
+                self.assert_says(
                     line,
+                    "level 0 is below the static pin 1 "
+                    "(the transport cannot report its key exchange)",
+                    "a reset does not help against a static pin",
                 )
+        unknown = picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
+        guard = self.make_guard(policy=unknown)
+        [line] = self.lines(
+            lambda: guard.after_unobservable_handshake(
+                pid("peer"), True, now=T0
+            )
+        )
+        self.assert_says(
+            line,
+            "the suite is unknown "
+            "(the transport cannot report its key exchange)",
+            "a reset does not help: the policy refuses unknown suites",
+        )
+
+    def test_a_transport_key_is_named_without_its_slash(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
+        for protocol in ("/quic-v1", "/quic", "/webtransport"):
+            [line] = self.lines(
+                lambda: self.observe(guard, pid(protocol), protocol)
+            )
+            self.assertIn(f" protocol={protocol[1:]} ", line)
+
+    def test_a_connection_is_named_by_its_address(self) -> None:
+        def connection(*names: str) -> object:
+            address = SimpleNamespace(
+                protocols=lambda: [SimpleNamespace(name=name) for name in names]
+            )
+            return SimpleNamespace(get_transport_addresses=lambda: [address])
+
+        for names, expected in (
+            (("ip4", "udp", "quic-v1"), "quic-v1"),
+            (("ip4", "udp", "quic"), "quic"),
+            (("ip4", "udp", "quic-v1", "webtransport"), "webtransport"),
+            (("ip4", "udp", "webrtc-direct"), "webrtc-direct"),
+            (("ip4", "tcp", "p2p-circuit", "webrtc"), "webrtc"),
+            (("ip4", "tcp"), "native"),
+        ):
+            with self.subTest(names):
+                self.assertEqual(_transport_name(connection(*names)), expected)
+
+        # Without an address, the type of the connection has to do.
+        class QUICConnection:
+            def get_transport_addresses(self):
+                raise RuntimeError("closed")
+
+        self.assertEqual(_transport_name(QUICConnection()), "quic-v1")
+        self.assertEqual(_transport_name(object()), "native")
+
+    def test_a_refused_negotiation_check_has_its_own_message(self) -> None:
+        guard = self.make_guard()
+        for kind, advice in (
+            (
+                NegotiationErrorKind.Absent,
+                "update the peer or do not require the check",
+            ),
+            (
+                NegotiationErrorKind.NoCommonProtocol,
+                "a reset does not help against a refused negotiation check",
+            ),
+        ):
+            session = NegotiationSession(
+                peer_id=pid(kind.value),
+                role="dialer",
+                own=(NOISE,),
+                ran=NOISE,
+            )
+            error = NegotiationError(kind, session)
+            [line] = self.lines(lambda: guard._refused_negotiation(error))
+            self.assertEqual(
+                line,
+                "picr: refused negotiation check "
+                f"peer={pid(kind.value)} protocol=/noise "
+                f'reason="{error.reason}" advice="{advice}" left_out=0',
+            )
+        self.assertEqual(guard.stats().negotiation_refused, 2)
 
     def test_a_broken_logging_setup_changes_nothing(self) -> None:
         guard = self.make_guard()
@@ -174,6 +294,27 @@ class RefusalLineTest(unittest.TestCase):
         self.seconds = PERIOD_SECONDS
         [line] = connect(["late"])
         self.assertTrue(line.endswith(" left_out=3"), line)
+
+    def test_a_peer_below_its_static_pin_always_gets_its_line(self) -> None:
+        # Identities cost nothing, so strangers can use up the lines. They
+        # must not hide the downgrade of a peer that the operator has named.
+        guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
+        self.lines(
+            lambda: [
+                self.observe(guard, pid(f"peer-{i}"), NOISE)
+                for i in range(MAX_PEERS)
+            ]
+        )
+        self.assertEqual(
+            self.lines(lambda: self.observe(guard, pid("new"), NOISE)), []
+        )
+
+        [line] = self.refuse(guard, pid("named"))
+
+        self.assertIn(f"peer={pid('named')} ", line)
+        self.assertTrue(line.endswith(" left_out=1"), line)
+        # Still at most one line in ten minutes.
+        self.assertEqual(self.refuse(guard, pid("named")), [])
 
     def test_the_line_is_written_without_the_locks(self) -> None:
         guard = self.make_guard()
