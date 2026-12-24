@@ -223,6 +223,12 @@ test("the application keeps its own gater", async () => {
       asked.push("inbound");
       return this.#denied.has(peer.toString());
     }
+
+    async denyOutboundEncryptedConnection(peer: PeerId, connection: MultiaddrConnection): Promise<boolean> {
+      assert.equal(connection, CONNECTION);
+      asked.push("outbound");
+      return this.#denied.has(peer.toString());
+    }
   }
   const own = new ApplicationGater();
   const guard = new Guard(defaultPinPolicy());
@@ -235,11 +241,12 @@ test("the application keeps its own gater", async () => {
 
   assert.equal(await gater.denyDialPeer?.(peer), false);
   assert.equal(await gater.denyInboundEncryptedConnection?.(peer, CONNECTION), false);
+  assert.equal(await gater.denyOutboundEncryptedConnection?.(peer, CONNECTION), false);
   own.deny(peer);
   assert.equal(await gater.denyDialPeer?.(peer), true);
   assert.equal(await gater.denyInboundEncryptedConnection?.(peer, CONNECTION), true);
-  assert.equal(await gater.denyOutboundEncryptedConnection?.(peer, CONNECTION), false);
-  assert.deepEqual(asked, ["inbound", "inbound"]);
+  assert.equal(await gater.denyOutboundEncryptedConnection?.(peer, CONNECTION), true);
+  assert.deepEqual(asked, ["inbound", "outbound", "inbound", "outbound"]);
 
   // The guard decides first.
   guard.setStaticPin(peer, 1);
@@ -247,7 +254,18 @@ test("the application keeps its own gater", async () => {
     async () => gater.denyInboundEncryptedConnection?.(peer, CONNECTION),
     PicrRefusedError,
   );
-  assert.equal(asked.length, 2);
+  await assert.rejects(
+    async () => gater.denyOutboundEncryptedConnection?.(peer, CONNECTION),
+    PicrRefusedError,
+  );
+  assert.equal(asked.length, 4);
+});
+
+test("a gater without the two methods denies nothing", async () => {
+  const gater = guardedGater(new Guard(defaultPinPolicy()));
+  const peer = await peerId();
+  assert.equal(await gater.denyInboundEncryptedConnection?.(peer, CONNECTION), false);
+  assert.equal(await gater.denyOutboundEncryptedConnection?.(peer, CONNECTION), false);
 });
 
 test("guardedGater checks its arguments", () => {
