@@ -24,6 +24,7 @@ export type SecurityComponents = NoiseComponents & TLSComponents;
 /** Creates one connection encrypter, like `tls()` and `noise()`. */
 export type EncrypterFactory = (components: SecurityComponents) => ConnectionEncrypter<unknown>;
 
+/** The options of `checkedEncrypters`. */
 export interface CheckedEncryptersOptions {
   /**
    * Replaces the default list, which is TLS and then Noise. The order is the

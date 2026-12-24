@@ -485,6 +485,16 @@ test("global floor refuses an unknown suite", () => {
   ));
 });
 
+test("level 0 takes a static pin back", () => {
+  const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
+  const peer = fakePeer("static-back");
+  for (const [level, verdict] of [[3, Verdict.Refuse], [0, Verdict.Accept]] as const) {
+    guard.setStaticPin(peer, level);
+    assert.equal(guard.requiredPqLevel(peer), level);
+    assert.equal(guard.observeSecuredConnection("/noise", fakeSecured(peer)).verdict, verdict);
+  }
+});
+
 test("static pin refuses an unknown suite", () => {
   const guard = new Guard(defaultPinPolicy(), { clock: () => 1_000n });
   const peer = fakePeer("static-unknown");

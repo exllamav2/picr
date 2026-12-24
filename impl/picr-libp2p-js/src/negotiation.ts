@@ -70,6 +70,7 @@ function refusalReason(kind: NegotiationErrorKind, ran: string, detail: string):
  * EncryptionFailedError.
  */
 export class NegotiationError extends Error {
+  /** Why the check refused. */
   readonly kind: NegotiationErrorKind;
   /** The authenticated remote peer. */
   readonly peer: PeerId;

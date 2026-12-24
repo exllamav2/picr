@@ -56,8 +56,10 @@ Four rules hold for every node:
    who removes the strong suites causes the same refusal, so check the peer
    another way before you reset it.
 5. **Ask for a minimum where you can.** Set a static pin for each persistent
-   peer that you operate. Set a global floor only when the whole network has
-   changed to post-quantum suites, because it refuses every peer that has not.
+   peer that you operate. The pin file does not have static pins, so set them at
+   every start. Level 0 takes one back. Set a global floor only when the whole
+   network has changed to post-quantum suites, because it refuses every peer that
+   has not.
    Both also refuse every session whose suite the transport cannot report, such
    as inbound TLS in js-libp2p, whatever suite ran. [Withdrawing a
    suite](#withdrawing-a-suite) lists these transports.

@@ -18,10 +18,13 @@ const CREATE = Symbol("Session");
  * when it did not.
  */
 export class Session {
+  /** When the handshake was completed, in seconds. */
   readonly time: bigint;
   /** The suite that ran, or `null` when the transport did not report one. */
   readonly suite: SuiteId | null;
+  /** Whether the offers of both peers were verified. */
   readonly bindingVerified: boolean;
+  /** Whether the session comes from `Session.unobservable`. */
   readonly isUnobservable: boolean;
   // Only the constructor adds this field, so it marks a real session.
   readonly #session = true;

@@ -26,6 +26,7 @@ const negotiationTimeout = 60 * time.Second
 
 // SecurityProtocol is one security protocol for Security.
 type SecurityProtocol struct {
+	// ID is the protocol id that the peers negotiate, such as libp2ptls.ID.
 	ID protocol.ID
 	// Constructor must be one of the constructors of this package, such as
 	// TLSConstructor, for the same guard.

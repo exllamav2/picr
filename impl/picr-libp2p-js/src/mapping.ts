@@ -2,8 +2,14 @@ import { GROUP } from "picr-js";
 import type { SuiteId } from "picr-js";
 import type { SecuredConnection } from "@libp2p/interface";
 
+/** The protocol id of plain Noise, which always runs X25519. */
 export const NOISE_PROTOCOL = "/noise";
+/** The protocol id of TLS. */
 export const TLS_PROTOCOL = "/tls/1.0.0";
+/**
+ * The protocol ids of Noise with X25519 and ML-KEM-768 that the default mapper
+ * knows.
+ */
 export const HYBRID_NOISE_PROTOCOLS = Object.freeze([
   "/noise-mlkem768-hfs/0.1.0",
 ] as const);
@@ -16,8 +22,15 @@ export const HYBRID_NOISE_PROTOCOLS = Object.freeze([
  * still `null`, an unknown suite.
  */
 export const UNOBSERVABLE = "unobservable" as const;
+/** The type of `UNOBSERVABLE`. */
 export type UnobservableSuite = typeof UNOBSERVABLE;
 
+/**
+ * Says which suite secured a connection: the suite, `null` when the transport did
+ * not report one that the mapper knows (it counts as level 0), or `UNOBSERVABLE`
+ * when this transport can never say. It must name the suite that really ran. A
+ * stronger one would teach the guard a wrong pin.
+ */
 export type SuiteMapper = (
   protocol: string,
   secured: SecuredConnection<unknown>,
@@ -66,7 +79,10 @@ const tlsGroups = new Map<string, SuiteId>([
   ["mlkem1024x448", 0x11ef],
 ]);
 
-// ReadonlyMap only restricts typed callers. Keep the mapper's lookup private.
+/**
+ * The names that Node and OpenSSL have for TLS groups. This is a copy: a change to
+ * it does not reach the guard.
+ */
 export const TLS_GROUP_NAME_TO_SUITE: ReadonlyMap<string, SuiteId> = new Map(tlsGroups);
 
 interface EphemeralKeyInfoLike {
@@ -80,6 +96,10 @@ interface TLSSocketLike {
   getEphemeralKeyInfo?: () => EphemeralKeyInfoLike | null | undefined;
 }
 
+/**
+ * The suite of a TLS group, or `null` for a name that is not in
+ * `TLS_GROUP_NAME_TO_SUITE`.
+ */
 export function tlsGroupNameToSuite(name: unknown): SuiteId | null {
   if (typeof name !== "string") {
     return null;

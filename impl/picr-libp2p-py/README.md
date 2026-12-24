@@ -114,9 +114,9 @@ async def serve(host, listen_addrs):
 
 ## Refused connections
 
-- **The error.** py-libp2p tries a failed dial again and in the end raises
-  `SwarmDialAllFailedError`. `find` gets the error of the guard out of it, with `peer_id`,
-  `protocol` and `outcome`:
+- **The error.** py-libp2p tries a failed dial again, three times by default, and the guard
+  counts every try. In the end py-libp2p raises `SwarmDialAllFailedError`. `find` gets the
+  error of the guard out of it, with `peer_id`, `protocol` and `outcome`:
 
   ```python
   except SwarmDialAllFailedError as error:

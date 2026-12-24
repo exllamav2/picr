@@ -14,22 +14,30 @@ import {
   saturatingSubU64,
 } from "./validation.ts";
 
+/** Seconds on the clock of the host. */
 export type Time = bigint;
 
+/** One day. */
 export const DAY = 86_400n;
 
+/** What the store does about a finding: only log it, or refuse the session. */
 export const Action = Object.freeze({
   Log: "Log",
   Refuse: "Refuse",
 } as const);
 export type Action = (typeof Action)[keyof typeof Action];
 
+/**
+ * The decision about one session. On `Refuse` the host closes the connection before
+ * it sends or accepts application data.
+ */
 export const Verdict = Object.freeze({
   Accept: "Accept",
   Refuse: "Refuse",
 } as const);
 export type Verdict = (typeof Verdict)[keyof typeof Verdict];
 
+/** Why a `PinStore` cannot use a policy or a static pin. */
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -37,6 +45,7 @@ export class ConfigError extends Error {
   }
 }
 
+/** This field of the policy is not an `Action`. */
 export class InvalidActionError extends ConfigError {
   readonly field: string;
   readonly action: unknown;
@@ -48,6 +57,7 @@ export class InvalidActionError extends ConfigError {
   }
 }
 
+/** `globalMinPqLevel` is this level, above `MAX_PQ_LEVEL`. */
 export class GlobalMinAboveMaxError extends ConfigError {
   readonly level: number;
 
@@ -57,6 +67,7 @@ export class GlobalMinAboveMaxError extends ConfigError {
   }
 }
 
+/** A static pin has this level, above `MAX_PQ_LEVEL`. */
 export class StaticPinAboveMaxError extends ConfigError {
   readonly level: number;
 
@@ -66,27 +77,53 @@ export class StaticPinAboveMaxError extends ConfigError {
   }
 }
 
+/** `maxAge` is 0, so every pin would expire at once. */
 export class ZeroMaxAgeError extends ConfigError {
   constructor() {
     super("maxAge must be above zero");
   }
 }
 
+/** `capacity` is 0, so the store could not hold a pin. */
 export class ZeroCapacityError extends ConfigError {
   constructor() {
     super("capacity must be above zero");
   }
 }
 
+/** The rules of a `PinStore`. Start from `defaultPinPolicy`. */
 export interface PinPolicy {
+  /**
+   * A session below this level is always refused, whoever the peer is. 0 means no
+   * global floor.
+   */
   globalMinPqLevel: number;
+  /**
+   * For a session below the learned pin of the peer. A verified binding does not
+   * change that, because it covers only the choices that the offers list.
+   */
   onWeakened: Action;
+  /** For an unbound session of a peer that has bound its offers before. */
   onBindingLost: Action;
+  /**
+   * For a suite that the registry does not know, or a session without a suite.
+   * Both count as level 0 everywhere.
+   */
   onUnknownSuite: Action;
+  /** A pin that was not refreshed for this long expires. */
   maxAge: Time;
+  /**
+   * The most learned pins that the store holds. A full store removes expired pins,
+   * but never a live one. If that makes no room, a new peer gets no pin.
+   */
   capacity: number;
 }
 
+/**
+ * The default policy: refuse a session below the learned pin, and only log unknown
+ * suites and lost bindings. A pin expires after 180 days without a refresh, and the
+ * store holds 100,000 pins.
+ */
 export function defaultPinPolicy(): PinPolicy {
   return {
     globalMinPqLevel: 0,
@@ -98,19 +135,14 @@ export function defaultPinPolicy(): PinPolicy {
   };
 }
 
-/**
- * The enforcing policy. This is exactly the reference default: a live
- * pinned-peer weakening refuses, while unknown-suite and binding-loss
- * findings are logged.
- */
+/** Another name for `defaultPinPolicy`, for a program that chooses between two policies. */
 export function enforcePolicy(): PinPolicy {
   return defaultPinPolicy();
 }
 
 /**
- * The report-only policy: a live pinned-peer weakening is logged and
- * accepted instead of refused. Every other field keeps the reference
- * default, so global floors and static pins still refuse.
+ * The default policy, except that a session below the learned pin is accepted and
+ * only logged. Global floors and static pins still refuse.
  */
 export function reportOnlyPolicy(): PinPolicy {
   return { ...defaultPinPolicy(), onWeakened: Action.Log };
@@ -142,52 +174,91 @@ function checkedPolicy(input: PinPolicy): PinPolicy {
   return policy;
 }
 
+/** Throws if a store cannot use this policy. `new PinStore` checks it too. */
 export function validatePinPolicy(policy: PinPolicy): void {
   checkedPolicy(policy);
 }
 
+/** What a session showed that the policy has an answer to. */
 export type Finding =
+  /** The session is below `PinPolicy.globalMinPqLevel`. */
   | { kind: "BelowGlobalFloor"; floor: number; actual: number }
+  /** The session is below the static pin of the peer. */
   | { kind: "BelowStaticPin"; pinned: number; actual: number }
+  /** The session is below the level that the store has learned for the peer. */
   | { kind: "SuiteWeakened"; pinned: number; actual: number }
+  /** The registry does not know the suite, or the transport did not report one. */
   | { kind: "SuiteUnknown" }
+  /** The peer has bound its offers before, and this session is unbound. */
   | { kind: "BindingLost" }
+  /** The pin had expired, and the session is below it. Always only logged. */
   | { kind: "PostExpiryBelowPrior"; prior: number; actual: number }
+  /** The pin had expired, and the session is unbound although the peer has bound its offers before. Always only logged. */
   | { kind: "PostExpiryBindingLost" };
 
+/** What an `AuditEvent` reports. */
 export type EventKind =
+  /** The session showed `finding`, and the policy answered with `action`. */
   | { kind: "Finding"; finding: Finding; action: Action }
+  /** The learned level of the peer went up. A new pin starts from 0. */
   | { kind: "Raised"; from: number; to: number }
+  /** The peer bound its offers. The pin expects that from now on. */
   | { kind: "BindingPinned" }
+  /** Another suite than `from` now refreshes the pin. */
   | { kind: "SuiteChanged"; from: SuiteId }
+  /** The pin was not refreshed for `PinPolicy.maxAge` and does not count any more. */
   | { kind: "Expired"; level: number; binding: boolean }
+  /** `PinStore.reset` removed the pin. */
   | { kind: "Reset"; level: number; binding: boolean }
+  /** The store has no room for a pin of this new peer. */
   | { kind: "StoreFull" }
+  /** The peer was not authenticated, so no state of any peer was read or written. */
   | { kind: "Unauthenticated" }
+  /** The transport can never say what ran, so the pin of the peer was not read or written. */
   | { kind: "TransportUnobserved" };
 
+/**
+ * One audit record. `suite` and `bindingVerified` describe the session. For an event
+ * without a session (a reset, or an expired pin that makes room for another one)
+ * they are `null` and `false`.
+ */
 export interface AuditEvent {
+  /** The peer that the event is about. */
   peer: string;
+  /** When it happened. */
   time: Time;
+  /** The suite that the transport reported, if any. */
   suite: SuiteId | null;
+  /** Whether the session had a verified binding. */
   bindingVerified: boolean;
+  /** What happened. */
   kind: EventKind;
 }
 
+/** The answer of a `PinStore` to one session. */
 export interface Outcome {
+  /** Whether the host may use the connection. */
   verdict: Verdict;
+  /** What the session showed and what it changed, for the audit log. */
   events: AuditEvent[];
 }
 
+/**
+ * What the store has learned about one peer. Either `level` is above 0, or
+ * `binding` is true, or both.
+ */
 export interface Pin {
+  /** The highest level that this peer has run with this host. */
   level: number;
+  /** Whether a session with this peer had verified offers. */
   binding: boolean;
+  /** The time of the last session at or above `level`. It never goes back. */
   lastRefreshed: Time;
-  // The suite that last vouched for the current level: the suite of the
-  // most recent session that created or refreshed the pin. Audit data,
-  // not a security fact: a session at the pin's level can be
-  // attacker-influenced just like the level itself. Absent or null only
-  // on a record restored without one.
+  /**
+   * The suite of the last session that created or refreshed the pin. It is for
+   * the audit log and decides nothing. It is missing or null only for a pin that
+   * was restored without one.
+   */
   lastSuite?: SuiteId | null;
 }
 
@@ -245,21 +316,31 @@ function requireRegistry(registry: SuiteRegistry): void {
   }
 }
 
-/** Serialize all calls on a store. An insertion can purge other peers. */
+/**
+ * What a host has learned about its peers, and its static pins. A peer is the
+ * text of the identity that the transport authenticates, such as a libp2p peer ID.
+ */
 export class PinStore {
   readonly #policy: PinPolicy;
   readonly #pins = new Map<string, Pin>();
   readonly #staticPins = new Map<string, number>();
   #noStaleBefore: Time = U64_MAX;
 
+  /** An empty store. Throws if the policy is not valid. */
   constructor(policy: PinPolicy) {
     this.#policy = checkedPolicy(policy);
   }
 
+  /** A copy of the policy. */
   policy(): PinPolicy {
     return { ...this.#policy };
   }
 
+  /**
+   * The operator says that this peer must always run at least this level. A session
+   * below it is always refused. A static pin does not expire, and `reset` leaves it
+   * alone.
+   */
   setStaticPin(peer: string, level: number): void {
     requirePeer(peer);
     requireU8("static pin level", level);
@@ -269,6 +350,7 @@ export class PinStore {
     this.#staticPins.set(peer, level);
   }
 
+  /** Remove the static pin of this peer. Its learned pin stays. */
   clearStaticPin(peer: string): void {
     requirePeer(peer);
     this.#staticPins.delete(peer);
@@ -458,6 +540,10 @@ export class PinStore {
     return events;
   }
 
+  /**
+   * Forget what was learned about this peer. Its static pin stays. Returns the audit
+   * event, or `null` if there was no pin.
+   */
   reset(peer: string, now: Time): AuditEvent | null {
     requirePeer(peer);
     requireU64("now", now);
@@ -473,6 +559,7 @@ export class PinStore {
     });
   }
 
+  /** A copy of the live pin of this peer, or `null`. */
   pin(peer: string, now: Time): Pin | null {
     requirePeer(peer);
     requireU64("now", now);
@@ -483,29 +570,42 @@ export class PinStore {
     return copyPin(pin);
   }
 
+  /**
+   * The lowest level at which a session with this peer has no finding about its
+   * level. A dialer that puts it in its own offer as `minPqLevel` cannot end below
+   * it.
+   */
   requiredPqLevel(peer: string, now: Time): number {
     const learned = this.pin(peer, now)?.level ?? 0;
     const staticPin = this.#staticPins.get(peer) ?? 0;
     return Math.max(this.#policy.globalMinPqLevel, learned, staticPin);
   }
 
+  /**
+   * Whether the pin of this peer says that it binds its offers. A dialer can then
+   * avoid transports that cannot carry them.
+   */
   bindingExpected(peer: string, now: Time): boolean {
     return this.pin(peer, now)?.binding ?? false;
   }
 
+  /** The number of learned pins. Expired ones count until they are removed. */
   len(): number {
     return this.#pins.size;
   }
 
+  /** Whether there are no learned pins. */
   isEmpty(): boolean {
     return this.#pins.size === 0;
   }
 
+  /** Copies of all pins, sorted by peer, for saving them. */
   export(): Array<[string, Pin]> {
     return sortPeers([...this.#pins.keys()])
       .map((peer): [string, Pin] => [peer, copyPin(this.#pins.get(peer)!)]);
   }
 
+  /** The same as `export`, as a map. */
   pins(): Map<string, Pin> {
     return new Map(this.export());
   }

@@ -739,7 +739,9 @@ class Guard:
 
     def set_static_pin(self, peer_id: str, level: int) -> None:
         """Operator configuration: this peer must always run at least
-        `level`. A violation always refuses."""
+        `level`. A session below it is always refused. A static pin does not
+        expire, and reset leaves it alone. It is not in the pin file, so set
+        it at every start. Level 0 takes it back."""
         peer_id = canonical_peer_id(peer_id)
         with self._lock:
             self.store.set_static_pin(peer_id, level)

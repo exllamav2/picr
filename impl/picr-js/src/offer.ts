@@ -2,15 +2,22 @@ import { MAX_PQ_LEVEL } from "./suite.ts";
 import type { SuiteId } from "./suite.ts";
 import { requireObject, requireU16, requireU8, requireUsize } from "./validation.ts";
 
+/** The PICR version that this package writes and accepts. */
 export const PICR_VERSION = 2;
+/** The most suites that one offer can have. */
 export const MAX_SUITES = 64;
 
+/** What one peer offers for a handshake. */
 export interface Offer {
+  /** `PICR_VERSION` in every valid offer. */
   picrVersion: number;
+  /** This peer accepts no suite below this level (0 to 5). */
   minPqLevel: number;
+  /** In the order of preference, the best one first. */
   suites: readonly SuiteId[];
 }
 
+/** The `kind` of an `OfferError`. */
 export type OfferErrorKind =
   | "Truncated"
   | "TrailingBytes"
@@ -20,6 +27,7 @@ export type OfferErrorKind =
   | "DuplicateSuite"
   | "MinPqLevelOutOfRange";
 
+/** Why an offer is not valid. */
 export class OfferError extends Error {
   readonly kind: OfferErrorKind;
 
@@ -30,18 +38,21 @@ export class OfferError extends Error {
   }
 }
 
+/** The bytes end before the offer does. */
 export class OfferTruncatedError extends OfferError {
   constructor() {
     super("Truncated", "offer truncated");
   }
 }
 
+/** Bytes follow the last suite. */
 export class OfferTrailingBytesError extends OfferError {
   constructor() {
     super("TrailingBytes", "trailing bytes after offer");
   }
 }
 
+/** The offer has this version instead of `PICR_VERSION`. */
 export class OfferUnsupportedVersionError extends OfferError {
   readonly version: number;
 
@@ -51,12 +62,14 @@ export class OfferUnsupportedVersionError extends OfferError {
   }
 }
 
+/** The offer lists no suite. */
 export class OfferNoSuitesError extends OfferError {
   constructor() {
     super("NoSuites", "offer lists no suites");
   }
 }
 
+/** The offer lists this many suites, more than `MAX_SUITES`. */
 export class OfferTooManySuitesError extends OfferError {
   readonly count: number;
 
@@ -66,6 +79,7 @@ export class OfferTooManySuitesError extends OfferError {
   }
 }
 
+/** The offer lists this suite twice. */
 export class OfferDuplicateSuiteError extends OfferError {
   readonly suite: SuiteId;
 
@@ -75,6 +89,7 @@ export class OfferDuplicateSuiteError extends OfferError {
   }
 }
 
+/** The minimum level is this one, above `MAX_PQ_LEVEL`. */
 export class OfferMinPqLevelOutOfRangeError extends OfferError {
   readonly level: number;
 
@@ -84,6 +99,10 @@ export class OfferMinPqLevelOutOfRangeError extends OfferError {
   }
 }
 
+/**
+ * An offer of the current version. `validateOffer` and `encodeOffer` check it, this
+ * function does not.
+ */
 export function newOffer(minPqLevel: number, suites: readonly SuiteId[]): Offer {
   return {
     picrVersion: PICR_VERSION,
@@ -128,10 +147,16 @@ export function checkedOffer(offer: Offer): Offer {
   return { picrVersion, minPqLevel, suites: [...seen] };
 }
 
+/**
+ * Throws an `OfferError` if the offer is not valid. An unknown suite is allowed: a
+ * newer peer can offer suites that this one has never heard of, and those are
+ * never selected.
+ */
 export function validateOffer(offer: Offer): void {
   checkedOffer(offer);
 }
 
+/** The bytes of an offer. Throws an `OfferError` if the offer is not valid. */
 export function encodeOffer(offer: Offer): Uint8Array {
   const snapshot = checkedOffer(offer);
   const out = new Uint8Array(4 + 2 * snapshot.suites.length);
@@ -178,6 +203,11 @@ const typedArrayName = Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag,
 )!.get!;
 
+/**
+ * Read an offer and check it. Throws an `OfferError` if the bytes are not exactly
+ * one valid offer. The host must then close the connection, whatever its policy
+ * says.
+ */
 export function decodeOffer(buf: Uint8Array): Offer {
   if (!ArrayBuffer.isView(buf) || typedArrayName.call(buf) !== "Uint8Array") {
     throw new TypeError("offer bytes must be a Uint8Array");

@@ -128,6 +128,25 @@ func TestStaticPinRefusesBelowFloor(t *testing.T) {
 	}
 }
 
+func TestLevelZeroTakesAStaticPinBack(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	for _, test := range []struct {
+		level uint8
+		want  picr.Verdict
+	}{{3, picr.VerdictRefuse}, {0, picr.VerdictAccept}} {
+		if err := guard.SetStaticPin(peerID, test.level); err != nil {
+			t.Fatalf("set static pin %d: %v", test.level, err)
+		}
+		if got := guard.RequiredPQLevel(peerID); got != test.level {
+			t.Fatalf("required level %d; want %d", got, test.level)
+		}
+		if outcome := observeForTest(guard, peerID, plainNoiseProtocol); outcome.Verdict != test.want {
+			t.Fatalf("static pin %d: verdict %s; want %s", test.level, outcome.Verdict, test.want)
+		}
+	}
+}
+
 func TestExportRestoreRoundTrip(t *testing.T) {
 	original := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)

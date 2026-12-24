@@ -84,6 +84,7 @@ function abortQuietly(secured: SecuredConnection<unknown>, error: unknown): void
  * plaintext or another non-authenticating encrypter.
  */
 export class GuardedEncrypter<Extension = unknown> implements ConnectionEncrypter<Extension> {
+  /** The protocol id of the wrapped encrypter. */
   readonly protocol: string;
   readonly [Symbol.toStringTag] = "picr-libp2p-js/connection-encrypter";
   readonly [serviceCapabilities]: string[];
@@ -107,18 +108,25 @@ export class GuardedEncrypter<Extension = unknown> implements ConnectionEncrypte
     this[serviceDependencies] = stringList(Reflect.get(inner, serviceDependencies), []);
   }
 
+  /** The wrapped encrypter. */
   inner(): ConnectionEncrypter<Extension> {
     return this.#inner;
   }
 
+  /** The guard that judges its sessions. */
   guard(): Guard {
     return this.#guard;
   }
 
+  /**
+   * Secure an outbound connection and let the guard judge it. Rejects with a
+   * `RefusedError` when the guard refuses.
+   */
   async secureOutbound(connection: MessageStream, options?: SecureConnectionOptions): Promise<SecuredConnection<Extension>> {
     return this.#finish(this.#inner.secureOutbound(connection, options));
   }
 
+  /** The same for an inbound connection. */
   async secureInbound(connection: MessageStream, options?: SecureConnectionOptions): Promise<SecuredConnection<Extension>> {
     return this.#finish(this.#inner.secureInbound(connection, options));
   }
@@ -144,10 +152,15 @@ export class GuardedEncrypter<Extension = unknown> implements ConnectionEncrypte
   }
 }
 
+/** Wrap one connection encrypter, which must authenticate the peer. */
 export function wrapConnectionEncrypter<Extension>(inner: ConnectionEncrypter<Extension>, guard: Guard): GuardedEncrypter<Extension> {
   return new GuardedEncrypter(inner, guard);
 }
 
+/**
+ * Wrap a function that creates a connection encrypter, such as `noise()`, for the
+ * `connectionEncrypters` of js-libp2p.
+ */
 export function wrapConnectionEncrypterFactory<Components, Extension>(
   innerFactory: (components: Components) => ConnectionEncrypter<Extension>,
   guard: Guard,

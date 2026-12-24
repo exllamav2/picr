@@ -65,7 +65,7 @@ the connection. The rules behind the table:
 - **Some transports do not report their suite**, for example WebRTC. The guard
   does not compare such a session with the pin and does not change the pin.
 - **A pin expires** 180 days after the last session that reached its level. A
-  weaker session after that is accepted and logged.
+  weaker session after that is accepted, and the guard records it.
 - **A peer can become weaker for an honest reason.** Then an operator resets
   its pin.
 - **A restart forgets the pins**, unless the node keeps them in a [pin
@@ -117,7 +117,7 @@ application data. Nobody sends the result, so there is nothing to forge.
 No libp2p stack carries offers today. The Go guard has an [experimental Noise
 profile](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile) that
 does. The pin also remembers that an offer of this peer was verified. If the
-peer comes without one later, the guard logs the finding `BindingLost`.
+peer comes without one later, the guard records the finding `BindingLost`.
 
 ## How they fit together
 
@@ -134,15 +134,15 @@ negotiation check cover different cases:
 ## What PICR does not do
 
 - **It has no outside review and no full formal proof.** There is only a [small
-  model](../tools/formal/README.md) of two of its rules. The protocol may still
-  change.
+  model](../tools/formal/README.md) of the pins and the negotiation check. The
+  protocol may still change.
 - **It does not protect every first contact.** Without the negotiation check on
   both peers, an attacker who is there from the start looks like a peer that
   has no post-quantum suite.
 - **It does not keep a connection alive.** An attacker can always block one.
   With PICR the peers then have no connection instead of a weak one.
 - **It compares levels, not suites.** A change between two suites of the same
-  level is logged and not refused.
+  level is recorded and not refused.
 - **It does not remember forever.** An attacker who prevents every strong
   session for 180 days lets the pin expire.
 - **It does not make identities post-quantum.** A peer ID still rests on a
