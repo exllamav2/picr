@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "The one text form of a peer ID is base58, as go-libp2p peer.ID.String() writes it. A guard that takes a peer ID as text accepts it in that form, converts the CIDv1 form (codec libp2p-key, base32 or base36) to it, and rejects anything else. The public keys are libp2p PublicKey messages in hex. The keys, peer IDs and CIDs were made with go-libp2p 0.52.0.",
+  "description": "The one text form of a peer ID is base58, as go-libp2p peer.ID.String() writes it. A guard that takes a peer ID as text accepts it in that form, converts the CIDv1 form (codec libp2p-key, base32 or base36) to it, and rejects anything else. The keys of a pin file have only the base58 form. The public keys are libp2p PublicKey messages in hex. The keys, peer IDs and CIDs were made with go-libp2p 0.52.0.",
   "peers": [
     {
       "keyType": "Ed25519",
@@ -99,6 +99,34 @@
     {
       "text": "z12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV",
       "why": "base58 multihash with a multibase prefix"
+    },
+    {
+      "text": "11",
+      "why": "an empty key"
+    },
+    {
+      "text": "1EzUyBtihNYiNj2UjRx9bd6fGy9yeAinGBwjFLXzxJJtrnR3YwDacK5gwyVaP",
+      "why": "a key of 43 bytes, too long to be stored whole"
+    },
+    {
+      "text": "bafzbeiag5q24xk6msw3vw274qgr3jd4ml5pjk3h7knhipihr6c2kl7pqbf",
+      "why": "CID with unused bits set in its last character, a second spelling"
+    },
+    {
+      "text": "bafzbehyg5q24xk6msw3vw274qgr3jd4ml5pjk3h7knhipihr6c2kl7pq",
+      "why": "CID with a sha2-256 multihash of 31 bytes"
+    },
+    {
+      "text": "6PDpS5XsDkHMmX2qrsoYi5EJnVYfGfbU4FSiEgtjf8CVM",
+      "why": "sha2-256 multihash of 31 bytes"
+    },
+    {
+      "text": "bafzbmift6xakskjq45kmdfgtucxhvtovssln5isz4yqygzdivo2gtscbey",
+      "why": "CID with a sha3-256 multihash, not sha2-256"
+    },
+    {
+      "text": "W1mZUZ6Yqb1Xn3hdZrH5npfsjA76sDYk77ntkcPczs7Q7X",
+      "why": "sha3-256 multihash, not sha2-256"
     }
   ]
 }

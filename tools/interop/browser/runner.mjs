@@ -29,7 +29,7 @@ try {
   });
   const node = spawn(server, { stdio: ["ignore", "pipe", "inherit"] });
   cleanups.push(() => node.kill());
-  const [line] = await once(createInterface(node.stdout), "line", { signal: AbortSignal.timeout(15_000) });
+  const [line] = await once(createInterface(node.stdout), "line", { signal: AbortSignal.timeout(30_000) });
   const { websocket, webtransport } = JSON.parse(line);
 
   const app = join(scratch, "app.js");

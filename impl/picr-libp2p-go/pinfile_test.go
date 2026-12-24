@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -471,14 +472,36 @@ func TestOpenGuardAcceptsOnlyBase58PeerIDs(t *testing.T) {
 	if pins := guard.ExportPins(); len(pins) != 2 || pins[known].Level != 3 || pins[old].Level != 3 {
 		t.Fatalf("loaded %v", pins)
 	}
-	for name, key := range map[string]string{
-		"CID":          peer.ToCid(old).String(),
-		"with a space": old.String() + " ",
-		"raw bytes":    strings.ToValidUTF8(string(known), "?"),
-		"empty":        "",
-		"not an ID":    "alice",
-		"with a path":  "/p2p/" + known.String(),
-	} {
+	data, err := os.ReadFile("../../tests/vectors/peer_ids.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Peers []struct {
+			PeerID string
+			CIDs   []string
+		}
+		Invalid []struct{ Text, Why string }
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]string{"raw bytes": strings.ToValidUTF8(string(known), "?")}
+	for _, vector := range vectors.Peers {
+		if _, err := open(t, vector.PeerID); err != nil {
+			t.Error(err)
+		}
+		for _, cid := range vector.CIDs {
+			refused[cid] = cid
+		}
+	}
+	for _, vector := range vectors.Invalid {
+		refused[vector.Why] = vector.Text
+	}
+	if len(refused) != 1+2*len(vectors.Peers)+len(vectors.Invalid) {
+		t.Fatalf("%d keys, two of them with the same name", len(refused))
+	}
+	for name, key := range refused {
 		t.Run(name, func(t *testing.T) {
 			if _, err := open(t, key); err == nil || !strings.Contains(err.Error(), "is not a peer ID in base58") {
 				t.Fatalf("key %q: %v", key, err)
@@ -499,6 +522,10 @@ func TestRestorePinRefusesWhatOpenGuardRefuses(t *testing.T) {
 		"cut off":       known[:len(known)-1],
 		"with a tail":   known + "x",
 		"text of an ID": peer.ID(known.String()),
+		"empty key":     "\x00\x00",
+		"long key":      peer.ID("\x00\x2b" + strings.Repeat("k", 43)),
+		"short hash":    peer.ID("\x12\x1f" + strings.Repeat("h", 31)),
+		"other hash":    peer.ID("\x16\x20" + strings.Repeat("h", 32)),
 	} {
 		if guard.RestorePin(peerID, pin) {
 			t.Errorf("%s: RestorePin accepted %q", name, string(peerID))

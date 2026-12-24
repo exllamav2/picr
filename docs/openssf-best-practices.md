@@ -135,9 +135,9 @@ Status: **Met**.
   behaviour needs a test, a bug fix starts with a failing test if possible,
   and a failing test must not be deleted or weakened to make a change pass.
 - [docs/testing.md](testing.md), section "Maintenance rule", says that a
-  failing implementation must not be fixed by deleting or weakening its
-  negative case, and that behavior changes update the shared oracle and
-  every runner in the same change.
+  failing implementation must not be repaired by deleting or weakening its
+  test, and that a change of behaviour updates the shared vectors and every
+  language in the same change.
 
 ## warnings
 

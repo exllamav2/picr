@@ -28,7 +28,6 @@ REFUSAL_TEXT = [
     "picr pin store refused session with ",
     " negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]",
 ]
-CASE_TIMEOUT = 30.0
 DEFAULT_RUNS = 20
 FIXED_SEED_LABEL = "picr-mitm-fixed-identities-v1"
 
@@ -151,8 +150,6 @@ def helper_command(
         registered_file,
         on_weakened,
     )
-    index = command.index("--timeout")
-    command[index + 1] = "30s" if implementation == "go" else "30"
     if negotiation_check:
         command.append("--negotiation-check")
     return command
@@ -210,7 +207,7 @@ def run_connection(
     proxy = None
     proxy_rc = None
     try:
-        ready = listener.wait_ready(10.0)
+        ready = listener.wait_ready()
         listener_address = ready.get("addr", "")
         require(
             isinstance(listener_address, str) and listener_address.startswith("/ip4/127.0.0.1/tcp/"),
@@ -230,10 +227,10 @@ def run_connection(
                 "--target-port",
                 match.group(1),
                 "--timeout",
-                str(int(CASE_TIMEOUT)),
+                str(interop.SESSION_TIMEOUT),
             ]
             proxy = interop.Process(f"{label} proxy", proxy_command)
-            proxy_ready = proxy.wait_ready(10.0)
+            proxy_ready = proxy.wait_ready()
             dial_address = replace_tcp_port(listener_address, proxy_ready["listen_port"])
 
         dialer_command = helper_command(
@@ -249,10 +246,10 @@ def run_connection(
             negotiation_check,
         )
         dialer = interop.Process(f"{label} dialer", dialer_command)
-        dialer_rc = dialer.wait_exit(CASE_TIMEOUT)
+        dialer_rc = dialer.wait_exit()
 
         if expect_listener_exit:
-            listener_rc = listener.wait_exit(10.0)
+            listener_rc = listener.wait_exit()
         else:
             time.sleep(1.0)
             listener.stop()
@@ -952,7 +949,7 @@ def write_results(out_dir, records, started, contrasts):
     payload = {
         "version": 1,
         "fixed_seed": FIXED_SEED_LABEL,
-        "case_timeout_seconds": int(CASE_TIMEOUT),
+        "case_timeout_seconds": interop.SESSION_TIMEOUT,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "summary": {
             "total": len(records),
