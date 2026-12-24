@@ -197,8 +197,7 @@ Module by module, mirroring `impl/picr-core/src`:
   `err.actual`, `err.error`, ...) and have the names of the Go and
   TypeScript ports, for example `OfferTruncatedError`,
   `RegistryDuplicateSuiteError` and `MismatchError`. Every exception ends
-  with `Error`; no finding and no event does. `check_own_offer` returns
-  the first unknown suite id or None.
+  with `Error`; no finding and no event does.
 - Rust enums with data (`Finding`, `EventKind`) are frozen dataclasses
   sharing a base class. `EventKind::Finding` is spelled `FindingEvent`
   here because `Finding` is already the findings base class, and

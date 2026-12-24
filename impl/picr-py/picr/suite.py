@@ -138,18 +138,17 @@ class SuiteRegistry:
         info = self._lookup(s)
         return info.pq_level if info is not None else None
 
-    def check_own_offer(self, suites: Sequence[SuiteId]) -> Optional[SuiteId]:
+    def check_own_offer(self, suites: Sequence[SuiteId]) -> None:
         """Check an offer this host is about to send.
 
         A host MUST NOT offer a suite its own registry does not know
         (spec v0.2 section 5); that rule is what makes both peers
-        compute the same `expected`. Returns the first unknown suite,
-        or None when every suite is known.
+        compute the same `expected`. Raises UnknownSuiteError for the
+        first suite that this registry does not know.
         """
-        for s in suites:
-            if self._lookup(s) is None:
-                return s
-        return None
+        for suite in suites:
+            if self._lookup(suite) is None:
+                raise UnknownSuiteError(suite)
 
     def without(self, suites: Iterable[SuiteId]) -> "SuiteRegistry":
         """This table without the given suites, for a host that
@@ -161,9 +160,7 @@ class SuiteRegistry:
         suite in use.
         """
         withdrawn = tuple(suites)
-        unknown = self.check_own_offer(withdrawn)
-        if unknown is not None:
-            raise UnknownSuiteError(unknown)
+        self.check_own_offer(withdrawn)
         return SuiteRegistry(
             (s, info) for s, info in self._suites if s not in withdrawn
         )

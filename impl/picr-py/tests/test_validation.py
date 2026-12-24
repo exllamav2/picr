@@ -354,11 +354,13 @@ class SuiteRegistryValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reg.check_own_offer([bad])
 
-    def test_unknown_valid_u16_suite_still_returns_none(self) -> None:
+    def test_unknown_valid_u16_suite_is_no_input_error(self) -> None:
         reg = registry()
         self.assertIsNone(reg.get(U16_MAX))
         self.assertIsNone(reg.pq_level(U16_MAX))
-        self.assertEqual(reg.check_own_offer([U16_MAX]), U16_MAX)
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            reg.check_own_offer([U16_MAX])
+        self.assertEqual(cm.exception.suite, U16_MAX)
 
 
 class NegoValidationTests(unittest.TestCase):

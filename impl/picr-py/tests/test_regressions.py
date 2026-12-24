@@ -161,8 +161,14 @@ class RegistryTests(unittest.TestCase):
 
     def test_registry_check_own_offer_names_first_unknown_suite(self) -> None:
         reg = registry()
-        self.assertIsNone(reg.check_own_offer([HYBRID3, CLASSICAL]))
-        self.assertEqual(reg.check_own_offer([HYBRID3, UNKNOWN, 0x7777]), UNKNOWN)
+        reg.check_own_offer([HYBRID3, CLASSICAL])
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            reg.check_own_offer([HYBRID3, UNKNOWN, 0x7777])
+        self.assertEqual(cm.exception.suite, UNKNOWN)
+        # Suite 0 is an unknown suite too, not a missing answer.
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            reg.check_own_offer([0])
+        self.assertEqual(cm.exception.suite, 0)
 
     def test_without_takes_out_the_given_suites_and_nothing_else(self) -> None:
         private = group.PRIVATE_USE_START
@@ -177,7 +183,9 @@ class RegistryTests(unittest.TestCase):
                 self.assertIsNotNone(info, hex(suite))
                 info = None
             self.assertEqual(rest.get(suite), info, hex(suite))
-        self.assertEqual(rest.check_own_offer(withdrawn), withdrawn[0])
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            rest.check_own_offer(withdrawn)
+        self.assertEqual(cm.exception.suite, withdrawn[0])
 
         # A wrong id must not pass in silence, also not next to a right one.
         with self.assertRaises(picr.UnknownSuiteError) as cm:

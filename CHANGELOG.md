@@ -108,6 +108,10 @@ finding or event does.
   transport reports `picr_binding` instead of `picr_binding_verified`.
   [The README](impl/picr-py/README.md#sessions) lists the old and the new
   calls.
+- **Breaking:** `check_own_offer` in Python raises `UnknownSuiteError` for the
+  first suite that the registry does not know, like Go and TypeScript. Until
+  now it returned that suite, so a host that did not look at the result
+  checked nothing.
 - **Breaking:** `restore` has no time argument any more, because the store
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
