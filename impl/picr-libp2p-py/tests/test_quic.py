@@ -1302,6 +1302,278 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(second.calls, 1)
         self.assertEqual(second.pin(pid("peer-quic"), now=T0).level, 3)
 
+    def test_a_second_guard_keeps_the_memo_of_the_first(self) -> None:
+        conn = FakeQuicConnection(group=X25519_MLKEM768)
+        first = CountingGuard(clock=lambda: T0)
+        second = CountingGuard(clock=lambda: T0)
+        run(enforce_connection(conn, first, RefusedError))
+        run(enforce_connection(conn, second, RefusedError))
+        run(enforce_connection(conn, first, RefusedError))
+        self.assertEqual(first.calls, 1)
+        self.assertEqual(second.calls, 1)
+
+    def test_the_capture_records_the_group_of_a_client_too(self) -> None:
+        """On the client, KeyExchange.complete runs for the group that the
+        server chose."""
+        modules = fake_aioquic_modules()
+        tls = modules["aioquic.tls"]
+
+        def handle_message(self, input_data, output_buf):
+            tls.KeyExchange(self.handshake_group).complete(b"")
+            return "handled"
+
+        tls.Context.handle_message = handle_message
+        with patch.dict(sys.modules, modules), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            self.assertTrue(quic_module._install_aioquic_group_capture())
+            context = tls.Context(X25519_MLKEM768)
+            context.handle_message(b"", None)
+        conn = FakeQuicConnection(group=None)
+        conn._quic.tls = context
+        self.assertEqual(negotiated_group(conn), X25519_MLKEM768)
+        self.assertTrue(quic_module._capture_participated(conn))
+
+    def test_an_installed_capture_gives_no_warning(self) -> None:
+        with patch.dict(sys.modules, fake_aioquic_modules()), patch(
+            "picr_libp2p.quic._capture_installed", False
+        ):
+            with self.assertNoLogs("picr_libp2p.quic", "WARNING"):
+                self.assertTrue(quic_module._install_capture_or_warn())
+                self.assertTrue(quic_module._install_capture_or_warn())
+
+    def test_the_capture_says_why_it_cannot_install(self) -> None:
+        missing = {"aioquic": None, "aioquic.tls": None}
+        static = fake_aioquic_modules()
+        respond = static["aioquic.tls"].KeyExchange.respond.__func__
+        static["aioquic.tls"].KeyExchange.respond = staticmethod(respond)
+        no_respond = fake_aioquic_modules()
+        del no_respond["aioquic.tls"].KeyExchange.respond
+        for modules, why in (
+            (missing, "aioquic is not importable"),
+            (static, "respond is not a classmethod"),
+            (no_respond, "aioquic TLS internals changed"),
+        ):
+            with self.subTest(why=why):
+                tls = modules["aioquic.tls"]
+                handle_message = tls and tls.Context.handle_message
+                with patch.dict(sys.modules, modules), patch(
+                    "picr_libp2p.quic._capture_installed", False
+                ):
+                    with self.assertLogs("picr_libp2p.quic", "WARNING") as logs:
+                        self.assertFalse(
+                            quic_module._install_aioquic_group_capture()
+                        )
+                    self.assertFalse(quic_module._capture_installed)
+                self.assertIn(why, logs.output[0])
+                if tls is not None:
+                    self.assertIs(tls.Context.handle_message, handle_message)
+
+    def test_an_unverified_quic_session_is_held_to_the_pins_of_its_peer(
+        self,
+    ) -> None:
+        """py-libp2p files the connection under peer_id, so the static pin
+        of that peer has to hold."""
+        guard = Guard(clock=lambda: T0)
+        guard.set_static_pin(pid("peer-named"), 3)
+        conn = FakeQuicConnection(peer=None, verified=False)
+        conn.peer_id = pid("peer-named")
+        with self.assertRaises(RefusedError) as refused:
+            run(enforce_connection(conn, guard, RefusedError))
+        self.assertEqual(refused.exception.peer_id, pid("peer-named"))
+        self.assertTrue(conn.closed)
+
+    def test_a_connection_without_a_peer_is_judged_as_unknown(self) -> None:
+        for conn in (PlainConnection(), FakeQuicConnection(peer=None)):
+            with self.subTest(connection=type(conn).__name__):
+                guard = Guard(clock=lambda: T0)
+                outcome = run(enforce_connection(conn, guard, RefusedError))
+                self.assertTrue(outcome.events)
+                self.assertEqual({e.peer for e in outcome.events}, {"unknown"})
+
+    def test_observe_connection_takes_only_a_bool_for_group_capture(
+        self,
+    ) -> None:
+        with self.assertRaises(TypeError):
+            observe_connection(PlainConnection(), Guard(), group_capture=1)
+
+    def test_a_draft_29_session_is_named_quic(self) -> None:
+        conn = FakeQuicConnection()
+        self.assertEqual(
+            quic_module.protocol_id_for(conn), quic_module.QUIC_V1_PROTOCOL_ID
+        )
+        conn._quic._version = 0xFF00001D
+        self.assertEqual(
+            quic_module.protocol_id_for(conn),
+            quic_module.QUIC_DRAFT29_PROTOCOL_ID,
+        )
+
+    def test_a_session_is_in_the_audit_log_once(self) -> None:
+        conn = FakeQuicConnection(group=None)
+        guard = Guard(clock=lambda: T0)
+        with self.assertLogs("picr_libp2p.quic", "INFO") as logs:
+            run(enforce_connection(conn, guard, RefusedError))
+        self.assertTrue(any("picr audit" in line for line in logs.output))
+        with self.assertNoLogs("picr_libp2p.quic", "INFO"):
+            run(enforce_connection(conn, guard, RefusedError))
+
+    def test_a_stricter_repeat_keeps_the_time_of_the_session(self) -> None:
+        clock = [T0]
+        guard = Guard(clock=lambda: clock[0])
+        conn = FakeQuicConnection(group=None)
+        run(enforce_connection(conn, guard, RefusedError))
+        clock[0] = T0 + 50
+        with self.assertLogs("picr_libp2p.quic", "INFO") as logs:
+            with self.assertRaises(RefusedError) as refused:
+                run(
+                    enforce_connection(
+                        conn, guard, RefusedError, require_group_capture=True
+                    )
+                )
+        self.assertTrue(any("picr audit" in line for line in logs.output))
+        events = refused.exception.outcome.events
+        self.assertTrue(events)
+        self.assertEqual({e.time for e in events}, {T0})
+        # The stricter result is kept, so a third call judges nothing again.
+        with self.assertNoLogs("picr_libp2p.quic", "INFO"):
+            with self.assertRaises(RefusedError):
+                run(
+                    enforce_connection(
+                        conn, guard, RefusedError, require_group_capture=True
+                    )
+                )
+        self.assertEqual(guard.stats().refused, 1)
+
+    def test_a_stricter_repeat_of_a_captured_session_without_a_group(
+        self,
+    ) -> None:
+        guard = Guard(clock=lambda: T0)
+        conn = FakeQuicConnection(group=None)
+        mark_capture_participated(conn)
+        run(enforce_connection(conn, guard, RefusedError))
+        with self.assertLogs("picr_libp2p.quic", "INFO") as logs:
+            outcome = run(
+                enforce_connection(
+                    conn, guard, RefusedError, require_group_capture=True
+                )
+            )
+        self.assertIn(picr.SuiteUnknown(), findings(outcome))
+        self.assertTrue(any("picr audit" in line for line in logs.output))
+        with self.assertNoLogs("picr_libp2p.quic", "INFO"):
+            run(
+                enforce_connection(
+                    conn, guard, RefusedError, require_group_capture=True
+                )
+            )
+
+    def test_a_stricter_repeat_of_a_session_with_a_group_judges_nothing_again(
+        self,
+    ) -> None:
+        guard = Guard(
+            policy=picr.PinPolicy(on_weakened=picr.Action.Log),
+            clock=lambda: T0,
+        )
+        guard.restore_pin(
+            pid("peer-quic"), picr.Pin(level=3, binding=False, last_refreshed=T0)
+        )
+        conn = FakeQuicConnection(group=X25519)
+        mark_capture_participated(conn)
+        outcome = run(enforce_connection(conn, guard, RefusedError))
+        self.assertIn(picr.SuiteWeakened(pinned=3, actual=0), findings(outcome))
+        with self.assertNoLogs("picr_libp2p.quic", "INFO"):
+            again = run(
+                enforce_connection(
+                    conn, guard, RefusedError, require_group_capture=True
+                )
+            )
+        self.assertEqual(again.events, outcome.events)
+        self.assertEqual(guard.stats().accepted, 1)
+
+    def test_a_strict_refusal_of_a_webrtc_session_names_webrtc(self) -> None:
+        guard = Guard(clock=lambda: T0)
+        fresh = FakeWebRtcConnection(peer=pid("peer-webrtc-fresh"))
+        repeat = FakeWebRtcConnection(peer=pid("peer-webrtc-repeat"))
+        with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
+            with self.assertRaises(RefusedError):
+                run(
+                    enforce_connection(
+                        fresh, guard, RefusedError, require_group_capture=True
+                    )
+                )
+            run(enforce_connection(repeat, guard, RefusedError))
+            with self.assertRaises(RefusedError):
+                run(
+                    enforce_connection(
+                        repeat, guard, RefusedError, require_group_capture=True
+                    )
+                )
+        lines = [record.getMessage() for record in logs.records]
+        self.assertEqual(len(lines), 2, lines)
+        for line in lines:
+            self.assertIn(" protocol=webrtc ", line)
+
+    def test_a_connection_is_closed_when_judging_it_fails(self) -> None:
+        def broken_clock():
+            raise RuntimeError("the clock is gone")
+
+        conn = FakeQuicConnection()
+        with self.assertRaisesRegex(RuntimeError, "the clock is gone"):
+            run(
+                enforce_connection(
+                    conn, Guard(clock=broken_clock), RefusedError
+                )
+            )
+        self.assertTrue(conn.closed)
+
+    def test_shapes_without_the_quic_parts_are_not_quic(self) -> None:
+        class BrokenTransport:
+            def protocols(self):
+                raise RuntimeError("closed")
+
+        class WebTransportShell:
+            pass
+
+        self.assertFalse(quic_module.is_quic_transport(BrokenTransport()))
+        self.assertFalse(
+            is_quic_connection(SimpleNamespace(_transport=FakeQuicTransport()))
+        )
+        self.assertFalse(
+            quic_module.is_webtransport_connection(WebTransportShell())
+        )
+
+    def test_a_lookalike_type_is_warned_about_once_on_first_sight(self) -> None:
+        network = FakeSwarm()
+        install_add_conn_hook(network, Guard(clock=lambda: T0), RefusedError)
+        with patch.object(
+            quic_module, "_unrecognised_warned", set()
+        ), patch.object(quic_module.logger, "warning") as warning:
+            run(network.add_conn(QuicLookalike(), direction="inbound"))
+            self.assertEqual(warning.call_count, 1)
+            run(network.add_conn(QuicLookalike(), direction="inbound"))
+            run(network.add_conn(QuicLookalike(), direction="inbound"))
+        self.assertEqual(warning.call_count, 1)
+
+    def test_the_hook_takes_only_a_bool_for_group_capture(self) -> None:
+        network = FakeSwarm()
+        add_conn = network.add_conn
+        with self.assertRaises(TypeError):
+            install_add_conn_hook(
+                network, Guard(), RefusedError, require_group_capture=1
+            )
+        self.assertEqual(network.add_conn, add_conn)
+
+    def test_a_repeat_hook_install_with_the_same_guard_keeps_one_hook(
+        self,
+    ) -> None:
+        network = FakeSwarm()
+        guard = Guard(clock=lambda: T0)
+        install_add_conn_hook(network, guard, RefusedError)
+        hook = network.add_conn
+        install_add_conn_hook(
+            network, guard, RefusedError, require_group_capture=True
+        )
+        self.assertIs(network.add_conn, hook)
+
 
 class ConnectionWithoutUpgraderTest(unittest.TestCase):
     """WebTransport, WebRTC and whatever a later transport brings."""
