@@ -134,6 +134,11 @@ def field(number, data):
     return varint(number << 3 | 2) + varint(len(data)) + data
 
 
+# The protobuf field of an offer, and its number in v0.2.0-alpha, which is an
+# unknown field now.
+PICR_OFFER, OLD_PICR_OFFER = 1561, 100
+
+
 def noise(rng, cases):
     """Build the two protobuf layers independently of either BP-T codec."""
     decode = []
@@ -144,7 +149,7 @@ def noise(rng, cases):
         offer = dict(version=2, min_pq_level=floor,
                      suites=[f"0x{suite:04x}" for suite in suites])
         raw = struct.pack(f">HBB{count}H", 2, floor, count, *suites)
-        inner = field(100, raw)
+        inner = field(PICR_OFFER, raw)
         canonical = field(4, inner)
 
         def add(label, payload, outcome, **fields):
@@ -156,7 +161,8 @@ def noise(rng, cases):
 
         # An unknown sibling can contain bytes indistinguishable from a
         # complete carrier. Only an offer inside field 4 counts.
-        number = rng.choice([101, (1 << 29) - 1, rng.randrange(101, 1 << 29)])
+        number = rng.choice([OLD_PICR_OFFER, (1 << 29) - 1,
+                             rng.randrange(PICR_OFFER + 1, 1 << 29)])
         tag = number << 3
         siblings = [
             varint(tag) + varint(rng.getrandbits(64)),
@@ -180,7 +186,7 @@ def noise(rng, cases):
             ("short-inner", field(4, inner[:-1]), "LengthExceedsInput"),
             ("long-length", left + b"\x22" + varint(U64_MAX), "LengthExceedsInput"),
             ("short-varint", canonical + b"\x80", "TruncatedVarint"),
-            ("non-minimal", field(4, left + b"\xa2\x86\x00" + inner[2:]), "NonMinimalVarint"),
+            ("non-minimal", field(4, left + b"\xca\xe1\x00" + inner[2:]), "NonMinimalVarint"),
             ("overflow", right + b"\x80" * 9 + b"\x02", "VarintOverflow"),
         ]:
             add(label, payload, "malformed", carrier_error={"kind": kind})
@@ -191,7 +197,7 @@ def noise(rng, cases):
             ("duplicate", raw[:3] + b"\x02" + raw[-2:] * 2,
              {"kind": "DuplicateSuite", "suite": offer["suites"][-1]}),
         ]:
-            add(label, field(4, left + field(100, bad)), "malformed",
+            add(label, field(4, left + field(PICR_OFFER, bad)), "malformed",
                 carrier_error={"kind": "InvalidOffer"}, offer_error=error)
     return {"decode": decode}
 
