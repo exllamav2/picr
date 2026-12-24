@@ -1183,6 +1183,22 @@ mod tests {
     }
 
     #[test]
+    fn the_default_clock_is_the_system_time() {
+        let seconds = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("the clock is past 1970")
+                .as_secs()
+        };
+        let guard = Guard::new(PinPolicy::default()).expect("valid policy");
+        let peer = PeerId::random();
+        let before = seconds();
+        guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        let refreshed = guard.pin(&peer).expect("a new pin").last_refreshed;
+        assert!((before..=seconds()).contains(&refreshed), "{refreshed}");
+    }
+
+    #[test]
     fn pin_export_restore_round_trip() {
         let original = guard(PinPolicy::default());
         let peer = PeerId::random();

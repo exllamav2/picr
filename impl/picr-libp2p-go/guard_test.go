@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -158,6 +159,20 @@ func TestStaticPinAboveTheMaximumIsRefused(t *testing.T) {
 	}
 	if got := guard.RequiredPQLevel(peerID); got != 2 {
 		t.Fatalf("required level %d; want 2", got)
+	}
+}
+
+func TestTheDefaultClockIsTheSystemTime(t *testing.T) {
+	guard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerID := randomPeerID(t)
+	before := picr.Time(time.Now().Unix())
+	observeForTest(guard, peerID, hybridNoiseProtocol)
+	after := picr.Time(time.Now().Unix())
+	if pin, ok := guard.Pin(peerID); !ok || pin.LastRefreshed < before || pin.LastRefreshed > after {
+		t.Fatalf("pin %+v (%t); want a time from %d to %d", pin, ok, before, after)
 	}
 }
 
