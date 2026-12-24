@@ -252,6 +252,9 @@ of production traffic.
 | `picr-py`, `picr-libp2p-py` | Python 3.11. The TLS group is readable from Python 3.15 on. |
 | `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.10, a C compiler and loopback TCP |
 
+CI runs every test on Linux, and the tests of each package on macOS too.
+Windows is not tested.
+
 ## Verifying a release
 
 Download the source tarball, checksum and Sigstore bundle from the

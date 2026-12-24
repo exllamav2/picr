@@ -42,6 +42,16 @@ It does not trigger learned weakening.
 - `013-open-questions-proposals.md`: concrete options and
   recommendations for the spec's open questions, including version
   rollback, typed evidence, and a BP-C profile for TLS.
+- `017-suite-retirement.md`: how a host withdraws a suite and keeps the
+  history of its peers.
+- `018-version-continuity.md`: what the store would have to remember so that
+  a later PICR version cannot be rolled back.
+- `019-pin-policy-choices.md`: what the suite trail, the binding latch and the
+  clock can prove, and why three defaults stay as they are.
+- `020-noise-profile-decisions.md`: the open choices of the experimental Noise
+  profile, and what the hooks of today cannot do.
+
+The `check_*` scripts next to notes 017 to 020 check the numbers in them.
 
 ## libp2p implementation evidence
 
