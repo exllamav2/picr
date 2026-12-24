@@ -1026,10 +1026,8 @@ impl ReferenceModel {
     /// Apply the persistence rules in spec section 7.5. A restore never
     /// purges: capacity is a hard acceptance condition here, unlike insertion
     /// of new evidence during `observe`.
-    fn restore(&mut self, peer: u8, pin: Pin, now: Time) -> bool {
-        let impossible =
-            pin.level > 5 || (pin.level == 0 && !pin.binding) || pin.last_refreshed > now;
-        if impossible {
+    fn restore(&mut self, peer: u8, pin: Pin) -> bool {
+        if pin.level > 5 || (pin.level == 0 && !pin.binding) {
             return false;
         }
         let index = peer_index(peer);
@@ -1441,8 +1439,8 @@ impl Harness {
 
     fn apply_restore(&mut self, peer: u8, choice: RestoreChoice) -> Result<(), CheckFailure> {
         let pin = choice.pin(self.now, self.scenario.policy.max_age);
-        let actual = self.store.restore(peer, pin, self.now);
-        let expected = self.model.restore(peer, pin, self.now);
+        let actual = self.store.restore(peer, pin);
+        let expected = self.model.restore(peer, pin);
         check!(
             actual == expected,
             &self.scenario,

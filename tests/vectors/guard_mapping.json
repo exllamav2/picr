@@ -82,7 +82,7 @@
       "provenance": "observed",
       "support": {
         "rust": "unguarded",
-        "go": "unguarded",
+        "go": "unobservable",
         "python": "unobservable",
         "js": "unobservable"
       },

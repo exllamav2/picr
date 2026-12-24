@@ -38,7 +38,7 @@ The first six rows run in Rust `json_vectors`, Go and TypeScript
 | [Adversarial pins](vectors/pin_adversarial.json) · `adv_` | `json_pin_adversarial_cases` | `TestPinAdversarialVectors` | `pin adversarial vectors` | `PinAdversarialVectors.test_cases` |
 | [Snapshots](vectors/pin_snapshot.json) · positive | `pin_snapshot_positive_vectors_round_trip_exactly` | `TestPinSnapshotPositiveVectorsRoundTripExactly` | `positive pin snapshot vectors load and re-encode exactly` | `PinSnapshotVectorTests.test_positive_vectors` |
 | Snapshots · negative | `pin_snapshot_negative_vectors_have_canonical_error_kinds` | `TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds` | `negative pin snapshot vectors produce canonical error kinds` | `PinSnapshotVectorTests.test_negative_vectors` |
-| Snapshots · clamp | `pin_snapshot_clamp_vector_clamps_and_reports_future_timestamps` | `TestPinSnapshotClampVectorClampsAndReportsFutureTimestamps` | `future timestamp vector clamps records and reports the count` | `PinSnapshotVectorTests.test_clamp_vector` |
+| Snapshots · future | `pin_snapshot_future_vector_keeps_and_counts_future_timestamps` | `TestPinSnapshotFutureVectorKeepsAndCountsFutureTimestamps` | `future timestamp vector keeps records and reports the count` | `PinSnapshotVectorTests.test_future_vector` |
 
 ## §§1–6 and §10 · negotiation
 
@@ -150,7 +150,8 @@ Names starting with `adv_` select the adversarial runner.
 | Session metadata and actions, maintenance events omit suite, Expired and Reset retain old level and binding | Audit, Reset, Purge | `events_carry_time_near_u64_max`, `expired_metadata_differs_on_contact_and_purge`, `reset_events`, `capacity_purge_expires_two_records_at_once` |
 | Raised and BindingPinned precede SuiteChanged, which names the old suite. No change event for an identical refresh | Learn, Audit | `adv_suite_changed_orders_after_raise_and_binding`, `suite_changed_audits_cross_suite_refresh`, `adv_replayed_identical_evidence_is_idempotent`, `adv_binding_only_pin_level0_suite_change` |
 | §7.4 · live-only pin and binding, required level is maximum of global, static and live | Query, Expiry | `query_required_level_and_binding_before_and_after_expiry`, `static_pin_keeps_required_level_after_learned_expiry`, `unobservable_preserves_binding_pin_and_query`, `same_suite_latch_read_only_expiry_then_stale_reset` |
-| §7.5 · export includes stale entries, restore rejects level >5, empty evidence or future time | Storage | `check_pins_lists_live_and_stale_records_exactly`, `restore_accepts_valid_records`, `restore_rejects_invalid_records`, `adv_export_import_roundtrip_preserves_suite_trail` |
+| §7.5 · export includes stale entries, restore rejects level >5 or empty evidence | Storage | `check_pins_lists_live_and_stale_records_exactly`, `restore_accepts_valid_records`, `restore_rejects_invalid_records`, `adv_export_import_roundtrip_preserves_suite_trail` |
+| §7.5 · restore keeps a refresh time ahead of the clock | Storage | `restore_keeps_future_refresh`, `adv_restore_boundaries_and_duplicate_last_wins` |
 | §7.5 · no purge on restore, count stale occupants, allow replacement at capacity | Storage | `adv_restore_at_capacity_with_stale_occupant`, `adv_restore_capacity_only_blocks_new_peers`, `adv_restore_boundaries_and_duplicate_last_wins`, `adv_restore_overwrites_live_pin_without_events` |
 | §7.5 · missing last suite adopts silently, unknown values retained, forged values affect audit only | Storage, Learn | `restored_pin_without_last_suite_adopts_silently`, `restored_unknown_last_suite_kept_until_refresh`, `adv_restore_level_inconsistent_last_suite`, `adv_binding_only_pin_foreign_last_suite`, `adv_forged_last_suite_suppresses_suite_changed` |
 
@@ -198,9 +199,9 @@ that can be exercised independently in all four ports.
 
 ## Snapshot and file tests
 
-The portable snapshot contains learned pins only. Direct restore rejects
-a future timestamp. File loading first clamps it to the supplied time and
-reports the count, then restores with the caller's policy.
+The portable snapshot contains learned pins only. File loading keeps a
+timestamp ahead of the clock as stored and restores with the caller's
+policy. The report form takes the time and counts such records.
 
 | Operation in `persist` | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
@@ -215,7 +216,7 @@ reports the count, then restores with the caller's policy.
 | Strict key ordering and UTF-8 | Decode | `unsorted`, `duplicate`, `duplicate-empty-key`, `reversed-unicode-keys`, `invalid-utf8`, `overlong-utf8`, `surrogate-utf8` |
 | Check key and record sizes, compare minimum record count against remaining bytes before capacity | Decode | `oversize-key`, `wide-key-length`, `count-over-remaining-bytes`, `count-includes-header`, `valid-over-capacity` |
 | Reject invalid tags, flags and impossible records throughout the file | Decode | `invalid-binding`, `unknown-tag`, `incomplete-suite`, `invalid-level`, `empty-evidence`, `bad-final-record` |
-| Count repaired future timestamps | Decode, Read | Clamp runner and restart tests |
+| Keep and count future timestamps | Read | Future runner and restart tests |
 
 The [parity command](../tools/check_pin_snapshot_parity.sh) runs all
 writer and reader combinations and the [file checks](../tools/check_pin_snapshot_files.py).
@@ -234,7 +235,8 @@ disk-full cases in `persist_unix` and the Rust disk-full case in
 
 | File contract | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
-| Restart with a new policy, omit static configuration, refuse until exact expiry | `reload_enforces_clamped_pin_under_current_policy` | `TestReloadEnforcesClampedPinUnderCurrentPolicy` | `reload enforces clamped pin under current policy` | `test_reload_enforces_clamped_pin_under_current_policy` |
+| Restart with a new policy, omit static configuration, refuse until exact expiry | `reload_enforces_future_pin_under_current_policy` | `TestReloadEnforcesFuturePinUnderCurrentPolicy` | `reload enforces future pin under current policy` | `test_reload_enforces_future_pin_under_current_policy` |
+| Start in 1970, save, get the right time and still refuse | `pins_survive_a_start_in_1970` | `TestPinsSurviveAStartIn1970` | `pins survive a start in 1970` | `test_pins_survive_a_start_in_1970` |
 | Serialized callers share one remaining capacity slot across observation and save | `serialized_observe_and_save_share_one_capacity_slot` | `TestSerializedObserveAndSaveShareOneCapacitySlot` | `event loop callers share one capacity slot across observe and save` | `test_serialized_observe_and_save_share_one_capacity_slot` |
 | Readers see complete versions during concurrent saves | `concurrent_save_and_load_reads_complete_snapshots` | `TestPinSnapshotConcurrentSaveAndLoad` | `concurrent save and load never observes a torn snapshot` | `test_concurrent_save_and_load_never_observes_torn_snapshot` |
 | Missing file | `missing_file_is_distinct` | `TestPinSnapshotMissingFileIsNotFound` | `missing pin snapshot is a distinct not-found error` | `test_missing_snapshot_is_file_not_found` |

@@ -34,6 +34,11 @@ effects, and persistence effects are all part of the oracle.
   --check` checks MLKEM coverage against the saved IANA snapshot offline.
 - `tools/check_pin_snapshot_parity.sh` compares the four writers and all
   sixteen writer/reader pairs with the same snapshot fixture.
+- `tools/small_disk.sh <command>` runs a command with a full-disk playground
+  of 64 KiB. The test that fills a disk during a save needs it, for example
+  `../../tools/small_disk.sh go test -run FullDisk .` in
+  `impl/picr-libp2p-go`. [Pin files](design/pin-files.md#tests) lists what
+  each guard tests with its pin file.
 - `tools/difftest.sh` replays Rust traces. Set `PICR_REQUIRE_ALL_REPLAYS=1`
   to require Go and Node as well as Python.
 - `python3 -m unittest tools/test_negotiation_check.py` runs the model of the
@@ -55,6 +60,9 @@ rules across the cores:
   `last_suite` is a real suite, whether it is consistent with the
   record level, or whether the record was written honestly. Forged
   `last_suite` data can mint or suppress audit, never a verdict.
+- `restore` and the file readers keep `last_refreshed` as stored, also
+  when it is ahead of the clock. Each core has a test that starts once in
+  1970, saves, gets the right time and still refuses the weaker session.
 - Old export shapes without `last_suite` remain acceptable. A missing
   suite trail is adopted silently by later qualifying evidence; an
   export/import round trip preserves a present suite trail exactly.

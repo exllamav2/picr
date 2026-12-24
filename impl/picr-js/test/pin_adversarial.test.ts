@@ -77,7 +77,6 @@ test("pin adversarial vectors", async (t) => {
               ok: store.restore(
                 asString(step.peer, `${context}.peer`),
                 pinFromJson(step.pin),
-                asU64(step.time, `${context}.time`),
               ),
             }, context);
           } else if (op === "query") {

@@ -13,13 +13,26 @@
   file cap, a 1024-byte key cap, and canonical strictly sorted keys.
   Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
   and impossible records are rejected without producing a partially
-  restored store; future refresh timestamps are clamped and counted in
-  load reports. All four implementations consume the shared
-  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  restored store. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and future cases,
   and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- **Changed rule:** a pin with a refresh time ahead of the clock is kept as
+  stored. `restore` rejected such a record until now, so a host that started
+  before its clock was right lost the pin. File loads keep it too and count
+  such records in their report (`future_records`). The specification
+  (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** `restore` has no time argument any more, because the store
+  does not need the clock to accept a record. The same goes for
+  `restore_pin` of the Python guard. File loads take the time only in the
+  form that reports `future_records`.
+- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
+  in Go. Load returns a stamp of the content, its length and checksum. A save
+  with that stamp fails instead of overwriting a file that another program
+  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
+  that no store could have.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
@@ -47,6 +60,18 @@
 
 ### libp2p guard prototypes
 
+- The Go guard can keep its learned pins in a file. `CreatePinFile` makes the
+  file once, `OpenGuard` loads it at every start, and the guard saves every
+  change by itself. Until now a restart lost all protection unless the host
+  exported the pins. A missing or damaged file is an error, a file that
+  another program changed is never overwritten, and saving does not hold up
+  handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Go guard writes one warning when it refuses a session or a negotiation
+  check, with the peer, the reason and what helps, at most one line per peer in
+  10 minutes. Before, a refusal was only visible as a failed connection and in
+  the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- `GuardStats` in Go counts sessions of new peers that got no pin because the
+  store was full (`StoreFull`).
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
@@ -77,6 +102,13 @@
   does not expose its quic-go connection as unobservable. Before, it was
   skipped, and a global floor or static pin did not apply to it. The stock
   Go constructors reject a protocol id that does not match the transport.
+- The Go gater judges every connection that no wrapped security transport has
+  judged. WebRTC connections, and TCP connections of a host that installs only
+  the gater, are unobservable, so global floors, static pins and
+  `OnUnknownSuite` apply. Before, they were not judged at all. A relayed
+  connection through a QUIC relay is observed once, with its own key exchange.
+  Before, the gater judged it a second time by the address of the relay, and a
+  global floor refused it.
 - The Python guard now judges every connection of a host. WebTransport
   reports its TLS group like QUIC. WebRTC and any other transport that
   bypasses the upgrader is unobservable, so global floors, static pins and
@@ -158,6 +190,14 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- CI now type-checks `picr-js`, lints and type-checks both Python
+  packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
+  seconds on each pull request plus a longer weekly run, and repeats the
+  unit tests on macOS. The Python guard job runs on Python 3.15 with an
+  OpenSSL new enough to name the negotiated TLS group.
+- `tools/check_release_version.sh` compares a release version with every
+  package manifest, lock file, README, the Go module requirement and the
+  changelog. `release.yml` runs it on the pushed tag before it builds.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs

@@ -897,7 +897,7 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 					Binding:       step.Pin.Binding,
 					LastRefreshed: step.Pin.LastRefreshed,
 					LastSuite:     lastSuite,
-				}, step.Time)
+				})
 				if step.Expect.OK == nil {
 					t.Fatal("restore vector is missing expect.ok")
 				}

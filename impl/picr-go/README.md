@@ -45,8 +45,14 @@ before parsing, requires strictly sorted keys of at most 1024 bytes, and
 validates the complete file before constructing a fresh store. A missing
 path matches `errors.Is(err, fs.ErrNotExist)`; corrupt, truncated,
 malformed, wrong-version, over-capacity, or impossible records are rejected
-with typed snapshot errors. Future `LastRefreshed` timestamps are clamped
-to `now`; the report form returns the clamped record count.
+with typed snapshot errors. A `LastRefreshed` ahead of the clock is kept as
+stored; `LoadPinStoreWithReport` takes the time and counts such records.
+
+`LoadPins` and `SavePins` do the same with plain records, for tools and for
+hosts without a `PinStore[string]`. `LoadPins` also returns a stamp of the
+content. `SavePins` takes it and fails with `ErrPinSnapshotChanged` instead of
+overwriting a file that another program has changed since. The libp2p guard
+uses both for its [pin file](../../docs/design/pin-files.md).
 
 Use this fragment inside a function returning `error`, importing `errors`,
 `io/fs` and `github.com/exllamav2/picr/impl/picr-go` as `picr`.
@@ -56,9 +62,8 @@ may not be valid UTF-8.
 ```go
 policy := picr.DefaultPinPolicy()
 path := "picr-pins.bin"
-now := uint64(1_764_000_000)
 
-store, err := picr.LoadPinStore(path, policy, now)
+store, err := picr.LoadPinStore(path, policy)
 if errors.Is(err, fs.ErrNotExist) {
 	store, err = picr.NewPinStore[string](policy)
 }

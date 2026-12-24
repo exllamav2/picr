@@ -40,6 +40,10 @@ jobs:
             echo "tag=$TAG"
             echo "name=picr-${TAG#v}"
           } >> "$GITHUB_OUTPUT"
+      - name: Check the tree is on the tag's version
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: tools/check_release_version.sh "$TAG"
       - name: Generate SBOM (SPDX JSON)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:

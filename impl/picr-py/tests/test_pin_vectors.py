@@ -119,11 +119,7 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                 else:
                     tc.assertIsNone(ev)
             elif op == "restore":
-                ok = store.restore(
-                    step["peer"],
-                    _pin_from_json(step["pin"]),
-                    step["time"],
-                )
+                ok = store.restore(step["peer"], _pin_from_json(step["pin"]))
                 tc.assertEqual(ok, expect["ok"])
             elif op == "query":
                 peer, now = step["peer"], step["time"]
@@ -138,7 +134,6 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
             elif op == "check_pins":
                 tc.assertEqual(_export_pins(store), expect["pins"])
             elif op == "export_restore":
-                now = step["time"]
                 exported = _export_pins(store)
                 tc.assertEqual(exported, expect["exported"])
 
@@ -148,14 +143,10 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
 
                 restore_results = []
                 for peer in sorted(exported):
-                    ok = migrated.restore(
-                        peer, _pin_from_json(exported[peer]), now
-                    )
+                    ok = migrated.restore(peer, _pin_from_json(exported[peer]))
                     restore_results.append({"peer": peer, "ok": ok})
                 for item in step["extra_pins"]:
-                    ok = migrated.restore(
-                        item["peer"], _pin_from_json(item["pin"]), now
-                    )
+                    ok = migrated.restore(item["peer"], _pin_from_json(item["pin"]))
                     restore_results.append({"peer": item["peer"], "ok": ok})
                 tc.assertEqual(restore_results, expect["restore"])
 
