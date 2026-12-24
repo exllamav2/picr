@@ -221,14 +221,14 @@ much memory in use as the same one without a guard: 16.4 and 15.1 MB of heap in 
 3.5 and 3.2 MB in Rust, 25.6 and 25.0 MB in JavaScript. In Python, 4,000
 connections gave the same picture.
 
-**Killed nodes.** Four nodes with pin files connected to each other for ten
+**Kills.** Four nodes with pin files connected to each other for ten
 minutes. Their clock ran ahead, so that pins expired. Peers were reset and
 refused, and nodes were killed with `kill -9` and started again:
 
 | | Go | Rust | JavaScript | Python |
 |---|---|---|---|---|
 | Attempts to connect | 894 | 796 | 32,224 | 6,376 |
-| Killed nodes | 21 | 20 | 14 | 14 |
+| Kills | 21 | 20 | 14 | 14 |
 
 At the end, the store, the file and a model of the pins were the same on every
 node. In JavaScript and Python every result on the way was compared with the model
