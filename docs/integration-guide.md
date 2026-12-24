@@ -454,7 +454,7 @@ Per-port API:
 - Python libp2p: `impl/picr-libp2p-py/picr_libp2p/guard.py` marks a
   per-session protocol unobservable by default when the group is
   unavailable. Review `require_group_capture` for stricter QUIC handling.
-- Go libp2p: `impl/picr-libp2p-go/mapping.go` (`groupUnobservable`)
+- Go libp2p: `impl/picr-libp2p-go/mapping.go` (`SuiteUnobservable`)
   and `guard.go` (`observeUpgraded`).
 - Rust libp2p observes sessions through `quic_transport` as unobservable
   by default. `with_observe_unguarded_transports(false)` disables that
