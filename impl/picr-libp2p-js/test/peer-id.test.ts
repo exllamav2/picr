@@ -121,3 +121,7 @@ test("a text that is longer than every peer ID is not read", () => {
   assert.equal(LONG.length, 150);
   assert.throws(() => canonicalPeerId(LONG), RangeError);
 });
+
+test("the error for another text quotes it from its start", () => {
+  assert.throws(() => canonicalPeerId("nobody"), { name: "RangeError", message: 'not a peer ID: "nobody"' });
+});
