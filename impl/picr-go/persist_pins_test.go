@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -207,6 +208,71 @@ func TestASaveWaitsForAVirusScanner(t *testing.T) {
 		// One before the write, and one before every try.
 		if runtime.GOOS == "windows" && checks < 3 {
 			t.Fatalf("%s: %d checks, so nothing was in the way or a try had none", scanned, checks)
+		}
+	}
+}
+
+// Another program can let nobody read the file while it has it open. The stamp
+// cannot be compared then.
+func TestASaveWaitsForAFileThatNobodyMayRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins")
+	busy := errors.New("in use")
+	checks := 0
+	err := writePinSnapshotAtomic(path, []byte("new"), func() error {
+		if checks++; checks < 5 {
+			return busy
+		}
+		return nil
+	})
+	if runtime.GOOS == "windows" {
+		if err != nil || string(readTestFile(t, path)) != "new" {
+			t.Fatalf("the save did not wait: %v after %d checks", err, checks)
+		}
+	} else if err != busy || checks != 2 {
+		t.Fatalf("got %v after %d checks, want the error of the second one", err, checks)
+	}
+	requireNoSnapshotTempFiles(t, filepath.Dir(path))
+}
+
+// While a save waits, another one can put newer pins into the file.
+func TestASaveThatWaitsKeepsNewerPins(t *testing.T) {
+	newer := seedSnapshotStore(t, 100, 90).Pins()
+	for _, withStamp := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "pins")
+		last, err := SavePins(path, nil, PinSnapshotStamp{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !withStamp {
+			last = PinSnapshotStamp{}
+		}
+		checks := 0
+		saved := make(chan error, 1)
+		err = writePinSnapshotAtomic(path, readTestFile(t, path), func() error {
+			if checks++; checks == 2 { // The rename comes next.
+				names, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".pins.tmp-*"))
+				if err != nil || len(names) != 1 {
+					t.Fatalf("files %q: %v", names, err)
+				}
+				scanned, err := os.Open(names[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.AfterFunc(20*time.Millisecond, func() {
+					_, err := SavePins(path, newer, PinSnapshotStamp{})
+					saved <- errors.Join(err, scanned.Close())
+				})
+			}
+			return checkPinSnapshotStamp(path, last)
+		})
+		if err := <-saved; err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" && (err == nil || errors.Is(err, ErrPinSnapshotChanged) != withStamp) {
+			t.Fatalf("got %v (with a stamp: %t)", err, withStamp)
+		}
+		if got, _, err := LoadPins(path, 100); err != nil || !reflect.DeepEqual(got, newer) {
+			t.Fatalf("the newer pins are gone: %v, %v", got, err)
 		}
 	}
 }

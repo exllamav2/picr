@@ -51,7 +51,7 @@ function openFiles(): number | null {
   return process.platform !== "win32" && fs.existsSync(list) ? fs.readdirSync(list).length : null;
 }
 
-type Replaceable = "writeFile" | "fsync" | "fsyncSync" | "renameSync";
+type Replaceable = "writeFile" | "fsync" | "fsyncSync" | "openSync" | "renameSync";
 
 function replaceMethod(t: TestContext, method: Replaceable, replacement: Function): void {
   const mock = t.mock.method(fsModule, method, replacement as never);
@@ -334,12 +334,43 @@ test("a file that changes while a save waits is not replaced", async (t) => {
   const { platform } = process;
   t.after(() => Object.defineProperty(process, "platform", { value: platform }));
   Object.defineProperty(process, "platform", { value: "win32" });
+  const busy = new Error("busy");
+  let other = "";
   replaceMethod(t, "renameSync", () => {
-    fs.writeFileSync(file, "other");
-    throw new Error("busy");
+    fs.writeFileSync(file, (other += "other"));
+    throw busy;
   });
   await assert.rejects(savePins(file, [["b", PIN]], stamp), PinSnapshotChangedError);
   assert.equal(fs.readFileSync(file, "utf8"), "other");
+  // Without a stamp too, because the other content can be newer.
+  await assert.rejects(savePins(file, [["b", PIN]]), (error) => error === busy);
+  assert.throws(() => savePinStore(file, new PinStore(defaultPinPolicy())), (error) => error === busy);
+  assert.equal(fs.readFileSync(file, "utf8"), "other".repeat(3));
+});
+
+test("a save waits for a file that nobody may read on Windows", async (t) => {
+  // The stamp cannot be compared then.
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  const stamp = await savePins(file, [["a", PIN]]);
+  const { platform } = process;
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  const { openSync } = fs;
+  const busy = Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+  let failures = 0;
+  replaceMethod(t, "openSync", (...args: Parameters<typeof openSync>) => {
+    if (args[0] === file && failures-- > 0) throw busy;
+    return openSync(...args);
+  });
+  Object.defineProperty(process, "platform", { value: "linux" });
+  failures = 4;
+  await assert.rejects(savePins(file, [], stamp), (error) => error === busy);
+  assert.equal(failures, 2);
+  Object.defineProperty(process, "platform", { value: "win32" });
+  failures = 4;
+  await savePins(file, [], stamp);
+  assert.deepEqual(loadPins(file, CAPACITY).pins, []);
+  assert.deepEqual(fs.readdirSync(dir), ["pins"]);
 });
 
 test("no file stays open", async (t) => {

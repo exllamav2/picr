@@ -349,20 +349,38 @@ func checkPinSnapshotStamp(path string, last PinSnapshotStamp) error {
 	return nil
 }
 
+// pinFileVersion tells the versions of path apart by their size and time. Unlike
+// the stamp, it needs no right to read the file.
+func pinFileVersion(path string) [2]int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return [2]int64{}
+	}
+	return [2]int64{info.Size(), info.ModTime().UnixNano()}
+}
+
 // renamePinSnapshot replaces path with temp unless check fails. Windows refuses
 // that while another program has one of the two files open, and a virus scanner
 // may open every new file for a moment. So there it tries again for about a
-// second. It checks before every try, because path can change in the meantime.
+// second. It stops when path has changed by then, because another save can have
+// put newer pins there.
 func renamePinSnapshot(temp, path string, check func() error) error {
+	before := pinFileVersion(path)
 	for pause := 10 * time.Millisecond; ; pause *= 2 {
-		if err := check(); err != nil {
-			return err
+		err := check()
+		if err == nil {
+			err = os.Rename(temp, path)
 		}
-		err := os.Rename(temp, path)
-		if err == nil || runtime.GOOS != "windows" || pause > time.Second {
+		if err == nil || runtime.GOOS != "windows" || errors.Is(err, ErrPinSnapshotChanged) || pause > time.Second {
 			return err
 		}
 		time.Sleep(pause)
+		if pinFileVersion(path) != before {
+			if changed := check(); changed != nil {
+				return changed
+			}
+			return err
+		}
 	}
 }
 
@@ -370,7 +388,8 @@ func renamePinSnapshot(temp, path string, check func() error) error {
 // before it writes anything, and again right before the rename, because
 // writing and syncing can take a while.
 func writePinSnapshotAtomic(path string, data []byte, check func() error) error {
-	if err := check(); err != nil {
+	// The second check decides about any other error, which can be gone by then.
+	if err := check(); errors.Is(err, ErrPinSnapshotChanged) {
 		return err
 	}
 	// Split leaves symlink/.. intact so the OS resolves the same parent
