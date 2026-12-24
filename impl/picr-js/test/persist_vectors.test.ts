@@ -109,7 +109,7 @@ test("pin snapshot vector file shape is complete", () => {
   assert.equal(vectors.max_file_bytes, MAX_PIN_SNAPSHOT_BYTES);
   assert.equal(vectors.max_key_bytes, MAX_PIN_SNAPSHOT_KEY_BYTES);
   assert.equal(vectors.positive.length, 6);
-  assert.equal(vectors.negative.length, 29);
+  assert.equal(vectors.negative.length, 37);
   assert.equal(vectors.canonical_error_kinds.includes("checksum_mismatch"), true);
   assert.equal(vectors.canonical_error_kinds.includes("unsorted"), true);
 });
@@ -202,6 +202,14 @@ test("every shared vector case is consumed by this test file", () => {
       "surrogate-utf8",
       "reversed-unicode-keys",
       "wide-key-length",
+      "no-second-record",
+      "half-key-length",
+      "half-key",
+      "no-level",
+      "no-binding",
+      "half-timestamp",
+      "no-suite-tag",
+      "no-suite",
       "crc-flip-in-level-byte",
       "crc-flip-in-timestamp",
       "duplicate",
