@@ -42,7 +42,8 @@ WebRTC, and every security protocol that the host has not wrapped. Its
 relay (`p2p/protocol/circuitv2/client/conn.go:160-164`). There a session without a guard
 counts as one of an unknown protocol when the guard wraps TLS, and as unobservable
 otherwise. So a host with only the gater loses no honest TLS connection to a peer that it
-has pinned over QUIC, and an attacker who removes TLS from the negotiation gains nothing.
+has pinned over QUIC. But that host does not hold a dial through a relay against the
+learned pin, also when an attacker has removed TLS. To wrap TLS closes this path.
 
 All judges share one store behind one mutex, because `picr.PinStore` is not safe
 for concurrent use and go-libp2p upgrades many connections at the same time. When

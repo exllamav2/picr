@@ -128,7 +128,7 @@ class ShowTest(unittest.TestCase):
             self.assertIn("last_suite=0x11ec", out)
             self.assertIn("last_suite=-", out)
             self.assertIn("2023-11-14T22:13:20Z", out)
-            self.assertIn("2 pins", out)
+            self.assertEqual(out.splitlines()[-1], f"{path}: 2 pins")
 
     def test_show_quotes_a_key_that_is_not_a_peer_id(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -176,9 +176,8 @@ class CheckTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
             seed(path, {PEER: picr.Pin(level=3, binding=False, last_refreshed=T0)})
-            code, out, _ = run("check", path)
-            self.assertEqual(code, 0)
-            self.assertIn("ok", out)
+            result = run("check", path)
+            self.assertEqual(result, (0, f"{path}: ok, 1 pins\n", ""))
 
     def test_check_refuses_a_corrupt_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -201,7 +200,7 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("not peer IDs in base58", err)
 
-    def test_check_warns_about_records_ahead_of_the_clock(self) -> None:
+    def test_check_and_show_count_records_ahead_of_the_clock(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
             future = 1 << 62
@@ -212,7 +211,11 @@ class CheckTest(unittest.TestCase):
             code, out, err = run("check", path)
             self.assertEqual(code, 0)
             self.assertIn("ok", out)
-            self.assertIn("ahead of the clock", err)
+            self.assertIn("1 records are dated ahead of the clock", err)
+            _, out, _ = run("show", path)
+            self.assertEqual(
+                out.splitlines()[-1], f"{path}: 1 pins (1 ahead of the clock)"
+            )
 
     def test_check_names_the_needed_capacity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -222,8 +225,11 @@ class CheckTest(unittest.TestCase):
             policy.return_value.capacity = 0
             with unittest.mock.patch.object(pin_file, "PinPolicy", policy):
                 code, out, err = run("check", path)
+                policy.return_value.capacity = 1
+                _, _, enough = run("check", path)
             self.assertEqual(code, 0)
             self.assertIn("capacity of at least 1", err)
+            self.assertEqual(enough, "")
 
 
 class ResetTest(unittest.TestCase):

@@ -15,6 +15,7 @@ import {
   PinSnapshotNotFoundError,
   PinSnapshotNotRegularFileError,
   createPinFile,
+  loadPinStore,
   loadPins,
   savePinStore,
   savePins,
@@ -42,6 +43,12 @@ function records(count: number): Array<[string, Pin]> {
     }));
   }
   return store.export();
+}
+
+/** How many files this process has open, or null where the system has no list. */
+function openFiles(): number | null {
+  const list = "/proc/self/fd";
+  return process.platform !== "win32" && fs.existsSync(list) ? fs.readdirSync(list).length : null;
 }
 
 type Replaceable = "writeFile" | "fsync" | "fsyncSync" | "renameSync";
@@ -82,7 +89,21 @@ test("loadPins has the errors of loadPinStore and applies the capacity", async (
   assert.throws(() => loadPins(file, "3" as unknown as number), TypeError);
   fs.truncateSync(file, 30);
   assert.throws(() => loadPins(file, CAPACITY), PinSnapshotCorruptError);
-  assert.throws(() => loadPins("pins-\ud800", CAPACITY), /well-formed Unicode/);
+});
+
+test("a path that no file can have is refused", async () => {
+  // Node would open another file: it replaces the broken character.
+  const broken = "pins-\ud800";
+  const calls = [
+    () => createPinFile(broken),
+    () => savePins(broken, []),
+    () => savePinStore(broken, new PinStore(defaultPinPolicy())),
+    () => loadPins(broken, CAPACITY),
+    () => loadPinStore(broken, defaultPinPolicy()),
+  ];
+  for (const call of calls) {
+    await assert.rejects(async () => call(), /well-formed Unicode/);
+  }
 });
 
 test("savePins refuses records that no snapshot can have, and keeps the old file", async (t) => {
@@ -217,12 +238,22 @@ for (const [method, code] of [["writeFile", "ENOSPC"], ["fsync", "EIO"]] as cons
     const stamp = await savePins(file, [["a", PIN]]);
     const failure = Object.assign(new Error(code), { code });
     replaceMethod(t, method, (...args: unknown[]) => (args.at(-1) as (error: Error) => void)(failure));
+    const before = openFiles();
     await assert.rejects(savePins(file, [["b", PIN]], stamp), (error) => error === failure);
     await assert.rejects(createPinFile(path.join(dir, "new")), (error) => error === failure);
+    assert.equal(openFiles(), before);
     assert.deepEqual(loadPins(file, CAPACITY).pins, [["a", PIN]]);
     assert.deepEqual(fs.readdirSync(dir), ["pins"]);
   });
 }
+
+test("a save that cannot start says why", async (t) => {
+  const file = path.join(tempDir(t), "gone", "pins");
+  const missing = { code: "ENOENT" };
+  await assert.rejects(savePins(file, []), missing);
+  await assert.rejects(createPinFile(file), missing);
+  assert.throws(() => savePinStore(file, new PinStore(defaultPinPolicy())), missing);
+});
 
 test("the file and then its directory reach the disk", async (t) => {
   // Without this, a power loss can leave an empty file or the old one.
@@ -312,14 +343,13 @@ test("a file that changes while a save waits is not replaced", async (t) => {
 });
 
 test("no file stays open", async (t) => {
-  const list = "/proc/self/fd";
-  if (process.platform === "win32" || !fs.existsSync(list)) {
+  const before = openFiles();
+  if (before === null) {
     t.skip("needs a list of open files");
     return;
   }
   const dir = tempDir(t);
   const file = path.join(dir, "pins");
-  const before = fs.readdirSync(list).length;
   for (let round = 0; round < 3; round++) {
     await createPinFile(path.join(dir, `new-${round}`));
     const stamp = await savePins(file, [["a", PIN]]);
@@ -328,7 +358,7 @@ test("no file stays open", async (t) => {
     savePinStore(file, new PinStore(defaultPinPolicy()));
     loadPins(file, CAPACITY);
   }
-  assert.equal(fs.readdirSync(list).length, before);
+  assert.equal(openFiles(), before);
 });
 
 test("a pin file is private under any umask", { skip: process.platform === "win32" }, async (t) => {
