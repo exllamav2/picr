@@ -15,6 +15,8 @@ from pathlib import Path
 
 SUITE_X25519MLKEM768 = 0x11EC
 SUITE_X25519 = 0x001D
+# The exit code of a helper whose guard refused the session.
+REFUSED = 2
 
 
 class CheckFailure(Exception):
@@ -289,11 +291,11 @@ def run_pair(
         dialer = Process(f"{label} dialer", dialer_command)
         dialer_rc = dialer.wait_exit(15.0)
 
-        # In both modes the listener exits on its own: a TLS listener prints
-        # its summary after the session, and a Noise listener whose dialer
-        # refused never sees a completed session, so it exits through its own
-        # --timeout. Wait for the natural exit with headroom above that
-        # timeout instead of racing a fixed sleep plus SIGTERM.
+        # A listener exits on its own after a session. When the dialer has
+        # refused the session, it would wait for another one until its
+        # --timeout. No check reads what it prints then, so stop it.
+        if dialer_rc == REFUSED:
+            listener.stop()
         listener_rc = listener.wait_exit(15.0)
 
         listener_result = listener.finish()
