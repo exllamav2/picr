@@ -22,7 +22,7 @@ import picr
 
 from .negotiation import NegotiationErrorKind
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 PERIOD_SECONDS = 600
 MAX_PEERS = 100

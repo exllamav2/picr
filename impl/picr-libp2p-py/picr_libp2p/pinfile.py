@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING, Optional, Tuple, Union
 
 import picr
 
-from .peer_id import canonical_peer_id
+from picr.peer_id import canonical_peer_id
 from .refusal import log_field
 
 if TYPE_CHECKING:
     from .guard import DowngradeGuard
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 PINS_AHEAD = "picr: stored pins are ahead of the clock"
 SAVE_FAILED = "picr: saving the pins failed"
@@ -84,19 +84,7 @@ def create_pin_file(path: Union[str, os.PathLike[str]]) -> None:
     had never met a peer. It fails when the path exists, also as a link that
     leads nowhere, and never replaces anything.
     """
-    target = _text_path(path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    os.close(os.open(target, flags, 0o600))
-    try:
-        # The path is ours now. save_pins() replaces the file as a whole and
-        # syncs the directory.
-        picr.save_pins(target, {})
-    except BaseException:
-        try:
-            os.unlink(target)
-        except OSError:
-            pass
-        raise
+    picr.create_pin_file(_text_path(path))
 
 
 def _text_path(path: Union[str, os.PathLike[str]]) -> str:
@@ -128,7 +116,7 @@ class PinFile:
         self, guard: DowngradeGuard, path: str, stamp: picr.PinSnapshotStamp
     ) -> None:
         self.path = path
-        self.delays = _Delays()
+        self.delays: _Delays = _Delays()
         self._guard = guard
         # Held for a whole save, so that only one runs at a time. It is always
         # taken before the lock of the guard.
@@ -363,6 +351,8 @@ class PinFile:
             )
 
     def close(self) -> None:
+        """Save what is not saved yet and start no save from now on. Raises
+        when the save fails."""
         with self._guard._lock:
             self._stopped = True
         self.save(automatic=False)

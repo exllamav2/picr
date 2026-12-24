@@ -171,12 +171,21 @@ Module by module, mirroring `impl/picr-core/src`:
   `clear_static_pin`, `iter`, `pins`), `Action`, `Verdict`,
   `ConfigError`.
 - `picr/persist.py` vs the Rust core's file persistence helpers:
-  `save_pin_store`, `load_pin_store`, `load_pin_store_with_report`,
-  `save_pins`, `load_pins`, `PinSnapshotStamp`, `PinSnapshotChangedError`,
-  `PIN_SNAPSHOT_VERSION`, `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`,
-  `PinSnapshotError`, `PinSnapshotEncodeError`,
-  `PinSnapshotCorruptError`, `PinSnapshotNotRegularFileError`,
-  `PinSnapshotTooLargeError`, and `PinSnapshotUnsupportedVersionError`.
+  `create_pin_file`, `save_pin_store`, `load_pin_store`,
+  `load_pin_store_with_report`, `save_pins`, `load_pins`,
+  `PinSnapshotStamp`, `PinSnapshotChangedError`, `PIN_SNAPSHOT_VERSION`,
+  `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`, `PinSnapshotError`,
+  `PinSnapshotEncodeError`, `PinSnapshotCorruptError`,
+  `PinSnapshotNotRegularFileError`, `PinSnapshotTooLargeError`, and
+  `PinSnapshotUnsupportedVersionError`.
+- `picr/peer_id.py`: `canonical_peer_id`, the one base58 text form of a
+  peer ID that the pin-file guards key their records by
+  (`tests/vectors/peer_ids.json`). Internal to the libp2p layer; it is
+  not re-exported by `picr/__init__.py`.
+- `picr/pin_file.py`: the `python -m picr.pin_file` tool
+  (`create`/`show`/`check`/`reset`) for a pin file while the node is
+  stopped. The format is shared, so it works with the file of every
+  guard.
 
 ## Mapping notes
 

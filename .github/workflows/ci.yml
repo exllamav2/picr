@@ -170,6 +170,12 @@ jobs:
         shell: bash
       # docs/add-picr-to-a-node.md shows this file word for word.
       - run: PYTHONPATH="$PWD:$PWD/../picr-py" python examples/add_picr.py
+      # python-lint checks the types without libp2p, where everything from it
+      # is Any. Here the calls into it are checked too.
+      - run: python -m pip install mypy==2.5.0
+      - run: python -m mypy picr_libp2p examples/add_picr.py --ignore-missing-imports
+        env:
+          MYPYPATH: ../picr-py
 
   go:
     runs-on: ubuntu-latest
@@ -275,6 +281,13 @@ jobs:
       - run: tools/interop/run.sh
         env:
           PICR_INTEROP_PYTHON: python
+      # The guard in the Chrome of the runner image. run.sh has installed the
+      # packages of picr-libp2p-js.
+      - run: npm ci --ignore-scripts
+        working-directory: tools/interop/browser
+      - run: node tools/interop/browser/runner.mjs
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
       - run: tools/mitm/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

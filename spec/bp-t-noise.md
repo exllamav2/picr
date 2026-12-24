@@ -85,9 +85,8 @@ above them. 1561 is derived from the field name:
      = 1025 + 536
 ```
 
-Deriving the number from the name keeps it collision-free with other
-one-off experiments that follow the same rule, and self-documenting:
-the number can be recomputed from the name alone.
+Anyone can recompute the number from the name. Two experiments that pick
+their numbers this way rarely collide.
 
 v0.2.0-alpha used field 100, below the registration boundary. A peer
 on the old number now emits an unknown field: a current receiver reads

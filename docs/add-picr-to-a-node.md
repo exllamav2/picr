@@ -20,8 +20,12 @@ the program did not wrap is unguarded, not merely unmeasured.
 `impl/picr-libp2p-go` wraps `go-libp2p` secure transports and adds a
 connection gater; see its [README](../impl/picr-libp2p-go/README.md)
 for every knob. The package is not published; depend on it from a
-checkout with a `replace` directive, the way
-`tools/interop/browser/server/go.mod` does.
+checkout with two lines in your `go.mod`:
+
+```text
+replace github.com/exllamav2/picr/impl/picr-go => <checkout>/impl/picr-go
+replace github.com/exllamav2/picr/impl/picr-libp2p-go => <checkout>/impl/picr-libp2p-go
+```
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
 ```go
@@ -172,6 +176,10 @@ running `npm ci --ignore-scripts` in
 `<checkout>/impl/picr-libp2p-js` — npm links a `file:` package but
 does not install what it depends on.
 
+In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
+js-libp2p does not run there. `checkedEncrypters` needs the same choice:
+pass it `encrypters: [noise()]`.
+
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
 ```ts
 import { tcp } from "@libp2p/tcp";
@@ -269,10 +277,18 @@ advice differs:
 | `BelowStaticPin` | The session is below a static pin you set for this peer. | Check that the peer still is who the pin assumed. Remove or lower the pin. |
 | `SuiteWeakened` | The peer proved a stronger suite before and now ran a weaker one. | The learned floor worked. If the peer's stack changed on purpose, call `reset(peer)` (`Reset` in Go) to forget the learned pin. |
 | `BindingLost` | A previous session verified a PICR offer binding and this one carried none — the peer switched its offer off, or it was removed on the way. | Logged only, by default. Treat it like a weakening if it repeats. |
-| `SuiteUnknown` | The negotiated suite is not in this node's registry — a group too new for it, or a transport that cannot report. | Counted as level 0, so a learned pin, a floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
+| `SuiteUnknown` | The negotiated suite is not in this node's registry, for example a group that is too new for it. | Counted as level 0, so a learned pin, a floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
+| `SuiteUnknown` with `TransportUnobserved` | The transport can never tell which suite ran, for example WebRTC. | Counted as level 0 for a floor, a static pin and `onUnknownSuite = Refuse`. A learned pin neither refuses it nor changes. |
 
 If the peer changed on purpose — it moved to a stack without PICR, or
 its identity legitimately changed — `reset(peer)` forgets the learned
 pin and the next session is judged as a first contact. Without a new
 post-quantum session, a pin expires after the default `maxAge` of 180
 days.
+
+The exact log line, its fields and the matching advice are specified in
+the [What the guard logs](design/pin-files.md#what-the-guard-logs)
+table. A guard that keeps its pins in a [pin file](design/pin-files.md)
+can also be reset while it is stopped, with `python -m picr.pin_file
+reset FILE PEER`. The file format is shared, so the tool works with the
+pin file of every guard.

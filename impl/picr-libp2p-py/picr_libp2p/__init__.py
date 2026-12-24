@@ -21,7 +21,7 @@ from .guard import (
     GuardStats,
 )
 from .negotiation import NegotiationError, NegotiationErrorKind
-from .peer_id import canonical_peer_id
+from picr.peer_id import canonical_peer_id
 from .pinfile import PinFileStatus, create_pin_file
 
 __all__ = [
