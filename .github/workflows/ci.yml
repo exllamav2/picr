@@ -172,12 +172,13 @@ jobs:
       # every certificate and real loopback test must run, not skip.
       - run: |
           python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.log"
-          # Two skips are resource gates, not missing transports: the
-          # negotiation cases exist only where check_codec_properties
-          # generated them, and the full-disk test runs under small_disk.sh.
+          # Two skips are fine: check_codec_properties.py generates the
+          # negotiation cases in another job, and the full-disk test needs
+          # small_disk.sh. This prints every other one. No "grep -q": it can
+          # end the pipe early, and the step would then pass.
           ! grep -F "... skipped" "$RUNNER_TEMP/tests.log" |
             grep -vF -e "PICR_NEGOTIATION_CASES is not set" \
-                     -e "run it with tools/small_disk.sh" | grep -q .
+                     -e "run it with tools/small_disk.sh"
         shell: bash
       # docs/add-picr-to-a-node.md shows this file word for word.
       - run: PYTHONPATH="$PWD:$PWD/../picr-py" python examples/add_picr.py
