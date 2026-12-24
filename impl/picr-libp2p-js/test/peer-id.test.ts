@@ -111,3 +111,13 @@ test("every method refuses other text", () => {
   assert.deepEqual(guard.exportPins(), []);
   assert.deepEqual(guard.drainEvents(), []);
 });
+
+// An Ed25519 key with a field that no library writes, in 150 characters. js-libp2p
+// reads it as a peer ID and writes it the same way.
+const LONG = "1EgWPxm1uFUQ6DWfhPnZpcWYPm4tbkMcivRAWVyMwGR7VfuVBh6qaknzNCskANFFEiF7ryeVTLWXVTwayyL17x"
+  + "sLHb1k2LrQfGJah7uhjj9PAgwWbnnKy1VL8RLTLzkSy9itX9mnxkXWvBpCZ5c7KW";
+
+test("a text that is longer than every peer ID is not read", () => {
+  assert.equal(LONG.length, 150);
+  assert.throws(() => canonicalPeerId(LONG), RangeError);
+});

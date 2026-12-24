@@ -180,6 +180,9 @@ test("TLS group extraction maps Node client names and handles server silence", (
   }
   const oddDh = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 1024 }) });
   assert.equal(tlsGroupSuite(oddDh), null);
+  // Only a finite-field report is read by its size.
+  const sized = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "ECDH", size: 2048 }) });
+  assert.equal(tlsGroupSuite(sized), null);
   const nonEphemeral = fakeSecured(peer, { getEphemeralKeyInfo: () => ({}) });
   assert.equal(tlsGroupSuite(nonEphemeral), null);
   const noReportingMethod = fakeSecured(peer, {});
