@@ -467,8 +467,13 @@ Gone without a new name:
 - CI now type-checks `picr-js`, lints and type-checks both Python
   packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
   seconds on each pull request plus a longer weekly run, and repeats the
-  unit tests on macOS. The Python guard job runs on Python 3.15 with an
-  OpenSSL new enough to name the negotiated TLS group.
+  unit tests on macOS and Windows. The Python guard job runs on Python 3.15
+  with an OpenSSL new enough to name the negotiated TLS group.
+- The tests of all eight packages have passed as Windows programs under Wine
+  11, not yet on a real Windows. `docs/design/pin-files.md` says what is
+  different for a pin file there: the file has the rights of its folder, a
+  save fails while another program has the file open, and a folder cannot be
+  synced.
 - `tools/check_release_version.sh` compares a release version with every
   package manifest, lock file, README, the Go module requirement and the
   changelog. `release.yml` runs it on the pushed tag before it builds, and

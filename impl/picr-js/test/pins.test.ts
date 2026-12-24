@@ -224,9 +224,11 @@ test("the file and then its directory reach the disk", async (t) => {
   const file = path.join(tempDir(t), "pins");
   const { fsync, fsyncSync, renameSync } = fs;
   let steps: Array<number | string> = [];
+  // Windows cannot sync a directory. It does not matter there who tries.
+  const directory = process.platform === "win32" ? [] : ["directory"];
   const synced = (handle: number) => {
     const status = fs.fstatSync(handle);
-    steps.push(status.isDirectory() ? "directory" : status.size);
+    steps.push(...status.isDirectory() ? directory : [status.size]);
   };
   replaceMethod(t, "fsync", (handle: number, done: (error: Error | null) => void) => {
     synced(handle);
@@ -240,7 +242,6 @@ test("the file and then its directory reach the disk", async (t) => {
     renameSync(from, to);
     steps.push("rename");
   });
-  const directory = process.platform === "win32" ? [] : ["directory"];
 
   await createPinFile(file);
   assert.deepEqual(steps, [fs.statSync(file).size, ...directory]);
@@ -254,7 +255,7 @@ test("the file and then its directory reach the disk", async (t) => {
 
 test("no file stays open", async (t) => {
   const list = "/proc/self/fd";
-  if (!fs.existsSync(list)) {
+  if (process.platform === "win32" || !fs.existsSync(list)) {
     t.skip("needs a list of open files");
     return;
   }
@@ -283,6 +284,10 @@ test("createPinFile makes an empty snapshot and replaces nothing", async (t) => 
   await savePins(file, [["a", PIN]]);
   await assert.rejects(createPinFile(file), { code: "EEXIST" });
   assert.deepEqual(loadPins(file, 1).pins, [["a", PIN]]);
+  const link = path.join(dir, "link");
+  fs.symlinkSync(path.join(dir, "gone"), link);
+  await assert.rejects(createPinFile(link), { code: "EEXIST", path: link });
+  fs.unlinkSync(link);
   await assert.rejects(createPinFile(path.join(dir, "pins-\ud800")), /well-formed Unicode/);
   assert.deepEqual(fs.readdirSync(dir), ["pins"]);
 

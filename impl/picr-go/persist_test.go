@@ -13,7 +13,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func snapshotTestPolicy(capacity int) PinPolicy {
@@ -201,13 +203,31 @@ func TestPinSnapshotWrongVersionRejected(t *testing.T) {
 	}
 }
 
-func TestPinSnapshotFailedSavePreservesExistingSnapshot(t *testing.T) {
+// failSaves makes every save to path fail until the returned function runs. On
+// Unix the directory is read-only, on Windows another program has the file open.
+func failSaves(t *testing.T, path string) (repair func()) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("directory permission bits do not prevent writes on Windows")
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		return func() { _ = file.Close() }
 	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can write in a read-only directory")
 	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	repair = func() { _ = os.Chmod(dir, 0o755) }
+	t.Cleanup(repair)
+	return repair
+}
+
+func TestPinSnapshotFailedSavePreservesExistingSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pins.bin")
 	if err := SavePinStore(path, seedSnapshotStore(t, 100, 90)); err != nil {
@@ -218,15 +238,11 @@ func TestPinSnapshotFailedSavePreservesExistingSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.Chmod(dir, 0o555); err != nil {
-		t.Fatal(err)
-	}
+	repair := failSaves(t, path)
 	err = SavePinStore(path, seedSnapshotStore(t, 150, 140))
-	if chmodErr := os.Chmod(dir, 0o755); chmodErr != nil {
-		t.Fatal(chmodErr)
-	}
-	if err == nil {
-		t.Fatal("save unexpectedly succeeded in read-only directory")
+	repair()
+	if err == nil || runtime.GOOS != "windows" && !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("save: %v, want fs.ErrPermission", err)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {
@@ -486,6 +502,17 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 		default:
 		}
 	}
+	// Windows does not let anybody replace a file that is open, or open a file
+	// that is being replaced.
+	patiently := func(action func() error) error {
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+			err := action()
+			var system syscall.Errno
+			if runtime.GOOS != "windows" || !errors.As(err, &system) || time.Now().After(end) {
+				return err
+			}
+		}
+	}
 	var done atomic.Bool
 	firstRead := make(chan struct{})
 	readerDone := make(chan struct{})
@@ -499,7 +526,7 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 				if (index+round)%2 != 0 {
 					store = second
 				}
-				if err := SavePinStore(path, store); err != nil {
+				if err := patiently(func() error { return SavePinStore(path, store) }); err != nil {
 					report(err)
 					return
 				}
@@ -518,7 +545,11 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 	go func() {
 		defer close(readerDone)
 		for reads := 0; !done.Load(); reads++ {
-			loaded, err := LoadPinStore(path, snapshotTestPolicy(10))
+			var loaded *PinStore[string]
+			err := patiently(func() (err error) {
+				loaded, err = LoadPinStore(path, snapshotTestPolicy(10))
+				return err
+			})
 			if err != nil {
 				report(err)
 				return
@@ -530,6 +561,9 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 			}
 			if reads == 0 {
 				close(firstRead)
+			}
+			if runtime.GOOS == "windows" {
+				time.Sleep(2 * time.Millisecond) // Let the writers have the file.
 			}
 		}
 	}()
