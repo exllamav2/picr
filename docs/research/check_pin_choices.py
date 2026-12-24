@@ -31,7 +31,7 @@ def suite_changes():
                                       (False, True), (False, True)):
         store = PinStore(PinPolicy(max_age=AGE))
         if initial:
-            assert store.restore("p", initial, 0)
+            assert store.restore("p", initial)
         first, _ = observe(store, 0, H, b1)
         second, events = observe(store, t, PQ, b2)
         count += 1
@@ -42,7 +42,7 @@ def suite_changes():
             visible += SuiteChanged in events
     print("Q1 cases:", count, "accepted H->PQ:", drops, "with SuiteChanged:", visible)
     store = PinStore(PinPolicy())
-    assert store.restore("p", Pin(3, False, 0), 0)
+    assert store.restore("p", Pin(3, False, 0))
     assert observe(store, 1, PQ) == (Verdict.Accept, ())
     assert observe(store, 2, PQ) == (Verdict.Accept, ())
 

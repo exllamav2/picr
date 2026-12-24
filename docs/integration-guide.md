@@ -9,24 +9,22 @@ checklist, and per-stack notes. The reference code is `impl/picr-core`
 and `impl/picr-js` (TypeScript). If ports disagree, check the draft and shared vectors
 and report the conflicting case.
 
-The Rust core is currently ahead of the portable API in one
-implementation detail: it uses typed session evidence
-(`AuthenticatedPeer`, `VerifiedBinding`, and `Session::unobservable`).
-The spec text and the Python/Go/TypeScript ports still use the legacy
-session fields, now including the portable unobservable marker used by
-shared vector entries. `docs/design/typed-evidence.md` records the
-Rust-only typed design and `impl/picr-core/MIGRATION.md` documents the
-exact translation. This is an implementation/API split, not a second
-wire protocol.
+The Rust and TypeScript cores use typed session evidence: a host can
+claim a verified binding only with the result of the check. The Python
+and Go ports and the spec text still use plain session fields,
+including the unobservable marker of the shared vectors.
+`docs/design/typed-evidence.md` records the design and the change for
+TypeScript hosts, and `impl/picr-core/MIGRATION.md` the change for Rust
+hosts. The APIs differ, but the wire protocol is the same.
 
 ## 1. The two calls and where they go
 
 PICR adds two calls to a transport's handshake path.
 
-- The binding check is per handshake. In Rust, call
-  `verify_binding_as` when the result will become pin store evidence;
-  `verify_as` remains for callers that need only the suite. Python calls
-  `verify_as`, Go calls `VerifyAs` and TypeScript calls `verifyAs`.
+- The binding check is per handshake. When the result will become pin
+  store evidence, call `verify_binding_as` in Rust and `verifyBindingAs`
+  in TypeScript. `verify_as` and `verifyAs` remain for callers that need
+  only the suite. Python calls `verify_as` and Go calls `VerifyAs`.
   Use the local offer for this handshake and the authenticated remote
   offer. Check before the first application byte in either direction
   (spec §5). On the initiator it runs as soon as the
@@ -39,8 +37,9 @@ PICR adds two calls to a transport's handshake path.
   window before application data. It is keyed by the authenticated
   peer identity and returns a verdict plus audit events. Rust passes
   that identity in an `AuthenticatedPeer` token; when identity was not
-  authenticated, `observe_unauthenticated` applies only the global
-  checks and touches no per-peer state. On `Refuse` the host closes
+  authenticated, `observe_unauthenticated` (TypeScript
+  `observeUnauthenticated`) applies only the global checks and touches
+  no per-peer state. On `Refuse` the host closes
   the connection.
 
 **Check where the offers came from.** `verify`, `verify_as` and
@@ -217,12 +216,13 @@ func run() error {
 #### TypeScript, enforcement
 
 Run from `impl/picr-js` so Node can resolve the package by its own name.
-Times are `bigint` seconds. A failed `verifyAs` throws before observation.
+Times are `bigint` seconds. A failed `verifyBindingAs` throws before
+observation.
 
 ```ts
 import {
-  GROUP, PinStore, Role, Verdict, decodeOffer, defaultPinPolicy,
-  encodeOffer, newOffer, standardRegistry, verifyAs,
+  GROUP, PinStore, Role, Session, Verdict, decodeOffer, defaultPinPolicy,
+  encodeOffer, newOffer, standardRegistry, verifyBindingAs,
 } from "picr-js";
 
 const reg = standardRegistry();
@@ -233,12 +233,11 @@ const local = newOffer(0, suites);
 const payload = encodeOffer(local);
 const remote = decodeOffer(Uint8Array.of(0, 2, 3, 1, 0x11, 0xec));
 const actual = GROUP.X25519_MLKEM768;
-const suite = verifyAs(Role.Initiator, local, remote, actual, reg);
+const binding = verifyBindingAs(Role.Initiator, local, remote, actual, reg);
 
 for (const [session, expected] of [
-  [{ time: 1n, identityAuthenticated: true, suite, bindingVerified: true }, Verdict.Accept],
-  [{ time: 2n, identityAuthenticated: true, suite: GROUP.X25519,
-     bindingVerified: false }, Verdict.Refuse],
+  [Session.bound(1n, binding), Verdict.Accept],
+  [Session.unbound(2n, GROUP.X25519), Verdict.Refuse],
 ] as const) {
   const out = pins.observe("peer-a", session, reg);
   console.dir(out.events, { depth: null });
@@ -319,8 +318,8 @@ peer, time, suite, or evidence detail needed for incident response.
 ## 3. Filling session evidence correctly
 
 Every session fact is a host security assertion, not a transport claim
-(spec §7.6). Rust makes the two sensitive facts typed evidence. The
-Python, Go and TypeScript ports still expose them as boolean fields,
+(spec §7.6). Rust and TypeScript make the two sensitive facts typed
+evidence. The Python and Go ports still expose them as boolean fields,
 with the same meaning.
 
 - Peer identity authentication: in Rust, transport adapter code calls
@@ -329,16 +328,18 @@ with the same meaning.
   token. In libp2p this is the peer ID check inside the handshake,
   never "we dialed this peer". If the identity was not authenticated,
   call `observe_unauthenticated`; it reads and writes no per-peer
-  state. Use the same transport result for Python `identity_authenticated`,
-  Go `IdentityAuthenticated` and TypeScript `identityAuthenticated`.
+  state. In TypeScript the same transport result decides between
+  `observe` and `observeUnauthenticated`. Use it for Python
+  `identity_authenticated` and Go `IdentityAuthenticated`.
 - Offer binding: in Rust, `verify_binding` and `verify_binding_as`
-  return the only `VerifiedBinding` values. Use the token returned by
+  return the only `VerifiedBinding` values. In TypeScript,
+  `verifyBinding` and `verifyBindingAs` do. Use the token returned by
   this handshake in `Session::bound`; do not save one connection's
   token and present it as evidence for another. If an offer is present but
   malformed or verification fails,
   abort immediately. Use `Session::unbound` only for an allowed unbound
-  handshake, such as a peer that sent no offer. Set Python `binding_verified`,
-  Go `BindingVerified` or TypeScript `bindingVerified` only after success.
+  handshake, such as a peer that sent no offer. Set Python `binding_verified`
+  or Go `BindingVerified` only after success.
   In every implementation this means both offers rode inside the authenticated transcript
   and the recomputed selection matched what ran.
 - `suite`: `Some(id)` only for the suite the transport reports
@@ -347,8 +348,8 @@ with the same meaning.
   unknown id according to the implementation API; either way it is
   measured as level 0/unknown evidence. If the runtime or transport
   class cannot report what ran for this session, mark the session
-  unobservable (`Session::unobservable` in Rust or the portable
-  unobservable field/marker in Python, Go, and TypeScript). Global
+  unobservable (`Session::unobservable` in Rust, `Session.unobservable`
+  in TypeScript, or the unobservable field in Python and Go). Global
   floors, static pins, and unknown-suite policy still apply, but the
   learned record is neither read nor written. Do not use unobservable
   for a measured unknown or unmapped suite, and do not report `None`
@@ -361,8 +362,8 @@ Common mistakes, each a real failure mode:
 - **Treating offer presence as verification.** Presence is not
   verification. A malformed offer aborts (R4), a mismatched one
   aborts, and an unattacked session still has to pass the binding
-  check. In Rust, bound evidence comes only from the token that check
-  returned for this handshake. In Python, Go and TypeScript, setting
+  check. In Rust and TypeScript, bound evidence comes only from the
+  token that check returned for this handshake. In Python and Go, setting
   the binding-verified field from presence records binding evidence
   the store then trusts, and a later honest peer that never binds
   reports `BindingLost` while that pin is live.
@@ -373,8 +374,9 @@ Common mistakes, each a real failure mode:
   abort an honest handshake (spec §5). Use the role-aware functions in §1.
 - **Reporting unauthenticated sessions as authenticated.** In Rust,
   do not construct `AuthenticatedPeer` unless the transport identity
-  check passed; use `observe_unauthenticated` otherwise. In Python,
-  Go and TypeScript, the identity-authenticated field must be false
+  check passed; use `observe_unauthenticated` otherwise. In TypeScript,
+  use `observeUnauthenticated`. In Python and Go, the
+  identity-authenticated field must be false
   in that case. The unauthenticated path skips all per-peer state
   (spec §7.2 rule 1).
   Reporting authenticated lets an impostor who completed a handshake
@@ -388,6 +390,9 @@ Common mistakes, each a real failure mode:
   no time passing, so pins stop refreshing. A forward jump expires
   pins early, and a far future timestamp makes a pin last until the
   clock catches up; the store cannot detect either (spec §7.6, §9).
+  A start with a clock that is behind does not weaken restored pins,
+  because they keep their stored time. A pin that is first learned then
+  can expire as soon as the clock is corrected.
 
 ### Reported suite, absent suite, or unobservable
 
@@ -439,18 +444,18 @@ Per-port API:
   `BindingVerified` when `Unobservable` is set.
 - Python: `Session(..., unobservable=True)` (`impl/picr-py/picr/pin.py`).
   It raises `ValueError` if `suite` or `binding_verified` is set.
-- TypeScript: `Session.unobservable` (`impl/picr-js/src/pin.ts`). It
-  must come with `suite: null` and `bindingVerified: false`, or
-  `observe` throws `TypeError`.
+- TypeScript: `Session.unobservable(time)`
+  (`impl/picr-js/src/session.ts`). A reported suite, or none, uses
+  `Session.unbound(time, suite)`.
 - js-libp2p: the default mapper returns the `UNOBSERVABLE` value
   (`impl/picr-libp2p-js/src/mapping.ts`); `guard.ts` turns it into
-  `unobservable: true` and `suite: null`. A custom `suiteMapper` can
-  return the same value.
+  `Session.unobservable`. A custom `suiteMapper` can return the same
+  value.
 - Python libp2p: `impl/picr-libp2p-py/picr_libp2p/guard.py` marks a
   per-session protocol unobservable by default when the group is
   unavailable. Review `require_group_capture` for stricter QUIC handling.
 - Go libp2p: `impl/picr-libp2p-go/mapping.go` (`groupUnobservable`)
-  and `guard.go` (`observeQUIC`).
+  and `guard.go` (`observeUpgraded`).
 - Rust libp2p observes sessions through `quic_transport` as unobservable
   by default. `with_observe_unguarded_transports(false)` disables that
   observation. Ordinary libp2p QUIC without the hook is unguarded.
@@ -462,9 +467,8 @@ Two port details to keep in mind:
   in `impl/picr-libp2p-go/mapping_test.go`. Missing TLS state on the
   TCP wrapper is unobservable. The default QUIC mapper needs
   `Conn.As` to expose a non-nil `*quic.Conn` to measure the group.
-  The [gater fallback](../impl/picr-libp2p-go/README.md#what-it-does)
-  can still recognize a QUIC-family address and apply global and
-  static floors without a measurement.
+  Without it the [gater](../impl/picr-libp2p-go/README.md#what-it-does)
+  still applies global and static floors, as it does for WebRTC.
 - js-libp2p on Node 26 cannot report the server side of TLS.
   `getEphemeralKeyInfo()` returns `null` on every server socket, so
   inbound `/tls/1.0.0` is unobservable (`impl/picr-libp2p-js/README.md`,
@@ -514,12 +518,12 @@ Two port details to keep in mind:
   full store just stops pinning new peers (`StoreFull`, spec §7.2
   rule 6).
 - Persistence: `pins.iter()` yields every `(&peer, &Pin)` record and
-  `pins.restore(peer, pin, now)` loads them back. `restore` rejects
+  `pins.restore(peer, pin)` loads them back. `restore` rejects
   records the store could never produce (level above 5, level 0 with
-  no binding, `last_refreshed` in the future, over capacity) and
-  otherwise trusts the storage: anyone who can write it can lower
-  pins (spec §7.5, §9). Without persistence, protection ends at
-  restart.
+  no binding) and new peers over the capacity. It keeps a
+  `last_refreshed` that is ahead of the clock as stored. Otherwise it
+  trusts the storage: anyone who can write it can lower pins (spec
+  §7.5, §9). Without persistence, protection ends at restart.
 - A single key per peer lets a pin learned over TLS cover a later
   observable, unbound Noise session. It can also block a legitimate
   change of transport. A separate key per `(peer, transport)` avoids that
@@ -612,7 +616,7 @@ the limits in [section 3](#3-filling-session-evidence-correctly).
 | Guard | Where to install it | What the host can observe |
 |---|---|---|
 | [Rust](../impl/picr-libp2p-rs/README.md) | Wrap the TCP security upgrade with `PicrSecurity`. Use `quic_transport` for QUIC. | Noise uses the protocol id. TLS uses the rustls group. QUIC is unobservable by default. Disabling that observation bypasses the checks. WebRTC is unguarded. |
-| [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC and WebTransport, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unguarded. |
+| [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC, WebTransport and WebRTC, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unobservable. |
 | [Python](../impl/picr-libp2p-py/README.md) | Call `install(host.get_network(), guard)` before starting the host. This wraps the security upgrader and `Swarm.add_conn`. | TLS reports its group from Python 3.15 on and is unobservable before. QUIC and WebTransport group capture depends on private aioquic methods. Review `require_group_capture` before relying on it. WebRTC is unobservable. |
 | [JavaScript](../impl/picr-libp2p-js/README.md) | Register `guardedTls` and `guardedNoise` in `connectionEncrypters`, and `guardedGater` as the `connectionGater`. | On the tested Node 26 release, the client can read the TLS group and the server cannot. WebTransport, WebRTC and QUIC are unobservable with the gater and unguarded without it. |
 

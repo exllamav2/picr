@@ -126,3 +126,21 @@ Keep `Session::unbound(time, None)` for the different case where the
 transport reports suites but this session had none to report, and
 `Session::unbound(time, Some(id))` for a suite the registry does not
 map. Both remain measurable peer evidence.
+
+## Restoring pins
+
+Old:
+
+```rust
+let accepted = pins.restore(peer, pin, now);
+```
+
+New:
+
+```rust
+let accepted = pins.restore(peer, pin);
+```
+
+`restore` used to reject a record dated after `now`. It now keeps such a
+record as stored, so it does not need the time. A host that starts before
+its clock is right keeps its pins this way.

@@ -33,7 +33,7 @@ func seedSnapshotStore(t *testing.T, refreshedA, refreshedB Time) *PinStore[stri
 		Binding:       true,
 		LastRefreshed: refreshedA,
 		LastSuite:     &hybrid,
-	}, 200) {
+	}) {
 		t.Fatal("seed restore peer-a was rejected")
 	}
 	if !store.Restore("peer-b", Pin{
@@ -41,7 +41,7 @@ func seedSnapshotStore(t *testing.T, refreshedA, refreshedB Time) *PinStore[stri
 		Binding:       false,
 		LastRefreshed: refreshedB,
 		LastSuite:     nil,
-	}, 200) {
+	}) {
 		t.Fatal("seed restore peer-b was rejected")
 	}
 	return store
@@ -98,7 +98,7 @@ func TestPinSnapshotRoundTrip(t *testing.T) {
 	if err := SavePinStore(path, store); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestPinSnapshotRoundTrip(t *testing.T) {
 
 func TestPinSnapshotMissingFileIsNotFound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.bin")
-	_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	_, err := LoadPinStore(path, snapshotTestPolicy(10))
 	if err == nil {
 		t.Fatal("missing snapshot unexpectedly loaded")
 	}
@@ -131,7 +131,7 @@ func TestPinSnapshotCorruptTruncatedAndMalformedRejected(t *testing.T) {
 
 	requireCorrupt := func(name string) {
 		t.Helper()
-		_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+		_, err := LoadPinStore(path, snapshotTestPolicy(10))
 		if !errors.Is(err, ErrPinSnapshotCorrupt) {
 			t.Fatalf("%s error = %v, want ErrPinSnapshotCorrupt", name, err)
 		}
@@ -142,7 +142,7 @@ func TestPinSnapshotCorruptTruncatedAndMalformedRejected(t *testing.T) {
 
 	for length := 0; length < len(valid); length++ {
 		writeSnapshotFile(t, path, valid[:length])
-		_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+		_, err := LoadPinStore(path, snapshotTestPolicy(10))
 		if !errors.Is(err, ErrPinSnapshotCorrupt) {
 			t.Fatalf("truncated length %d error = %v, want ErrPinSnapshotCorrupt", length, err)
 		}
@@ -171,7 +171,7 @@ func TestPinSnapshotCorruptTruncatedAndMalformedRejected(t *testing.T) {
 	requireCorrupt("trailing bytes")
 
 	writeSnapshotFile(t, path, valid)
-	_, err = LoadPinStore(path, snapshotTestPolicy(1), 200)
+	_, err = LoadPinStore(path, snapshotTestPolicy(1))
 	if !errors.Is(err, ErrPinSnapshotCorrupt) {
 		t.Fatalf("over-capacity error = %v, want ErrPinSnapshotCorrupt", err)
 	}
@@ -193,7 +193,7 @@ func TestPinSnapshotWrongVersionRejected(t *testing.T) {
 	binary.LittleEndian.PutUint32(bytes[bodyLen:], crc32.ChecksumIEEE(bytes[:bodyLen]))
 	writeSnapshotFile(t, path, bytes)
 
-	_, err = LoadPinStore(path, snapshotTestPolicy(10), 200)
+	_, err = LoadPinStore(path, snapshotTestPolicy(10))
 	if !errors.Is(err, ErrPinSnapshotUnsupportedVersion) {
 		t.Fatalf("wrong-version error = %v, want ErrPinSnapshotUnsupportedVersion", err)
 	}
@@ -301,7 +301,7 @@ func TestPinSnapshotSuccessfulOverwriteReplacesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestPinSnapshotNonRegularFileRejectedBeforeReading(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	_, err := LoadPinStore(path, snapshotTestPolicy(10))
 	if !errors.Is(err, ErrPinSnapshotNotRegularFile) {
 		t.Fatalf("non-regular-file error = %v, want ErrPinSnapshotNotRegularFile", err)
 	}
@@ -364,7 +364,7 @@ func TestPinSnapshotOversizeFileRejectedFromOpenHandleMetadata(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = LoadPinStore(path, snapshotTestPolicy(10), 200)
+	_, err = LoadPinStore(path, snapshotTestPolicy(10))
 	if !errors.Is(err, ErrPinSnapshotTooLarge) {
 		t.Fatalf("too-large error = %v, want ErrPinSnapshotTooLarge", err)
 	}
@@ -380,13 +380,13 @@ func TestPinSnapshotInvalidUTF8PreservesPreviousFile(t *testing.T) {
 	if err := SavePinStore(path, store); err != nil {
 		t.Fatal(err)
 	}
-	if !store.Restore("peer-\xff", Pin{Level: 3, LastRefreshed: 100}, 200) {
+	if !store.Restore("peer-\xff", Pin{Level: 3, LastRefreshed: 100}) {
 		t.Fatal("in-memory store rejected a binary key")
 	}
 	if err := SavePinStore(path, store); err == nil {
 		t.Fatal("saved an invalid UTF-8 peer key")
 	}
-	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,11 +408,11 @@ func TestPinSnapshotSizeLimitIncludesChecksumAndAllowsExactFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < full; i++ {
-		if !store.Restore(fmt.Sprintf("%0*d", width, i), pin, 100) {
+		if !store.Restore(fmt.Sprintf("%0*d", width, i), pin) {
 			t.Fatalf("restore record %d", i)
 		}
 	}
-	if !store.Restore(tail, pin, 100) {
+	if !store.Restore(tail, pin) {
 		t.Fatal("restore final record")
 	}
 	if err := SavePinStore(path, store); err != nil {
@@ -427,7 +427,7 @@ func TestPinSnapshotSizeLimitIncludesChecksumAndAllowsExactFit(t *testing.T) {
 	suite := GroupX25519MLKEM768
 	larger := pin
 	larger.LastSuite = &suite
-	if !store.Restore(tail, larger, 100) {
+	if !store.Restore(tail, larger) {
 		t.Fatal("replace final record")
 	}
 	err = SavePinStore(path, store)
@@ -435,7 +435,7 @@ func TestPinSnapshotSizeLimitIncludesChecksumAndAllowsExactFit(t *testing.T) {
 	if !errors.As(err, &tooLarge) || tooLarge.Size != MaxPinSnapshotBytes+2 {
 		t.Fatalf("save error = %v, want size %d", err, MaxPinSnapshotBytes+2)
 	}
-	loaded, err := LoadPinStore(path, policy, 100)
+	loaded, err := LoadPinStore(path, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestPinSnapshotOverlongKeyRejectedOnEncode(t *testing.T) {
 		Level:         1,
 		Binding:       false,
 		LastRefreshed: 100,
-	}, 200) {
+	}) {
 		t.Fatal("seed restore was rejected")
 	}
 	path := filepath.Join(t.TempDir(), "pins.bin")
@@ -520,7 +520,7 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 	go func() {
 		defer close(readerDone)
 		for reads := 0; !done.Load(); reads++ {
-			loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+			loaded, err := LoadPinStore(path, snapshotTestPolicy(10))
 			if err != nil {
 				report(err)
 				return
@@ -545,7 +545,7 @@ func TestPinSnapshotConcurrentSaveAndLoad(t *testing.T) {
 	default:
 	}
 
-	loaded, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+	loaded, err := LoadPinStore(path, snapshotTestPolicy(10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +563,7 @@ func TestSerializedObserveAndSaveShareOneCapacitySlot(t *testing.T) {
 	}
 	seed := seedSnapshotStore(t, 9, 0).Pins()
 	for peer, pin := range seed {
-		if !store.Restore(peer, pin, 10) {
+		if !store.Restore(peer, pin) {
 			t.Fatal("restore", peer)
 		}
 	}
@@ -595,7 +595,7 @@ func TestSerializedObserveAndSaveShareOneCapacitySlot(t *testing.T) {
 		lost.Verdict != VerdictAccept || len(lost.Events) != 1 || lost.Events[0].Kind != (StoreFull{}) {
 		t.Fatalf("unexpected capacity outcomes: %+v, %+v", won, lost)
 	}
-	saved, err := LoadPinStore(path, policy, 10)
+	saved, err := LoadPinStore(path, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +616,7 @@ func TestFailedStatStopsBeforeOpen(t *testing.T) {
 	}
 }
 
-func TestReloadEnforcesClampedPinUnderCurrentPolicy(t *testing.T) {
+func TestReloadEnforcesFuturePinUnderCurrentPolicy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pins")
 	original := seedSnapshotStore(t, 100, 90)
 	if err := original.SetStaticPin("peer-a", 5); err != nil {
@@ -634,20 +634,75 @@ func TestReloadEnforcesClampedPinUnderCurrentPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := report.Store
-	if report.ClampedRecords != 2 || store.RequiredPQLevel("peer-a", 59) != 3 || !store.BindingExpected("peer-a", 59) {
-		t.Fatalf("expected only the clamped learned pin after reload: %+v", report)
+	if report.FutureRecords != 2 {
+		t.Fatalf("future records = %d, want 2", report.FutureRecords)
 	}
 	before := store.Pins()
-	if before["peer-a"].LastRefreshed != 50 {
-		t.Fatalf("expected clamped timestamp: %+v", before)
+	if before["peer-a"].LastRefreshed != 100 {
+		t.Fatalf("the stored timestamp changed: %+v", before)
 	}
-	session := regressionSession(59, suitePointer(GroupX25519), true, false)
-	if out := store.Observe("peer-a", session, StandardRegistry()); out.Verdict != VerdictRefuse {
-		t.Fatalf("accepted downgrade after reload: %+v", out)
+	// The policy's MaxAge of 10 counts from the stored time, not from 50.
+	for _, now := range []Time{50, 109} {
+		if store.RequiredPQLevel("peer-a", now) != 3 || !store.BindingExpected("peer-a", now) {
+			t.Fatalf("expected only the learned pin at %d after reload", now)
+		}
+		session := regressionSession(now, suitePointer(GroupX25519), true, false)
+		if out := store.Observe("peer-a", session, StandardRegistry()); out.Verdict != VerdictRefuse {
+			t.Fatalf("accepted downgrade at %d after reload: %+v", now, out)
+		}
+		requireSameSnapshotPins(t, store.Pins(), before)
 	}
-	requireSameSnapshotPins(t, store.Pins(), before)
-	if store.RequiredPQLevel("peer-a", 60) != 0 || store.BindingExpected("peer-a", 60) {
+	if store.RequiredPQLevel("peer-a", 110) != 0 || store.BindingExpected("peer-a", 110) {
 		t.Fatal("pin should expire at the current policy boundary")
+	}
+}
+
+// A board without a battery clock can start in 1970 and get the right time
+// later. Its pins must work before and after, and a save in between must not
+// damage them.
+func TestPinsSurviveAStartIn1970(t *testing.T) {
+	const right = Time(1_798_100_000)
+	path := filepath.Join(t.TempDir(), "pins")
+	policy := snapshotTestPolicy(10)
+	verdict := func(store *PinStore[string], suite SuiteID, now Time) Verdict {
+		return store.Observe("peer-a", regressionSession(now, suitePointer(suite), true, false), StandardRegistry()).Verdict
+	}
+	load := func(now Time) *PinStore[string] {
+		store, err := LoadPinStore(path, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	save := func(store *PinStore[string]) {
+		if err := SavePinStore(path, store); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := NewPinStore[string](policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := verdict(store, GroupX25519MLKEM768, right); got != VerdictAccept {
+		t.Fatalf("hybrid session: %v", got)
+	}
+	save(store)
+
+	store = load(60)
+	if got := verdict(store, GroupX25519, 60); got != VerdictRefuse {
+		t.Fatalf("classical session in 1970: %v", got)
+	}
+	if got := verdict(store, GroupX25519MLKEM768, 61); got != VerdictAccept {
+		t.Fatalf("hybrid session in 1970: %v", got)
+	}
+	save(store)
+	if got := verdict(store, GroupX25519, right+300); got != VerdictRefuse {
+		t.Fatalf("classical session after the time was set: %v", got)
+	}
+
+	if got := verdict(load(right+400), GroupX25519, right+400); got != VerdictRefuse {
+		t.Fatalf("classical session after one more restart: %v", got)
 	}
 }
 
@@ -666,7 +721,7 @@ func TestInvalidStoreAndPeerPreserveSnapshot(t *testing.T) {
 	})
 	t.Run("invalid key", func(t *testing.T) {
 		bad := seedSnapshotStore(t, 1, 1)
-		if !bad.Restore("\xff", Pin{Level: 3}, 1) {
+		if !bad.Restore("\xff", Pin{Level: 3}) {
 			t.Fatal("restore")
 		}
 		err := SavePinStore(path, bad)
@@ -675,7 +730,7 @@ func TestInvalidStoreAndPeerPreserveSnapshot(t *testing.T) {
 			t.Fatalf("expected typed invalid_utf8 error for %s, got %T %v", path, err, err)
 		}
 	})
-	loaded, err := LoadPinStore(path, policy, 200)
+	loaded, err := LoadPinStore(path, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

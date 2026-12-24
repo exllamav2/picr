@@ -113,10 +113,15 @@ class PinSnapshotTooLargeError(PinSnapshotError, ValueError):
 
 @dataclass(frozen=True)
 class PinStoreLoadReport:
-    """Result of loading a snapshot, including repair metadata."""
+    """Result of loading a snapshot.
+
+    ``future_records`` counts the records with a ``last_refreshed`` after the
+    supplied ``now``. They are kept as stored. A count above zero means that
+    this clock or the clock of the host that wrote the file was wrong.
+    """
 
     store: PinStore[str]
-    clamped_records: int
+    future_records: int
 
 
 def _path_string(path: Pathish) -> str:
@@ -202,8 +207,8 @@ class _Reader:
 
 
 def _decode_snapshot(
-    path: str, data: bytes, now: Time, capacity: int
-) -> Tuple[List[Tuple[str, Pin]], int]:
+    path: str, data: bytes, capacity: int
+) -> List[Tuple[str, Pin]]:
     if len(data) < MIN_SNAPSHOT_LEN:
         raise PinSnapshotCorruptError(path, "truncated")
     body = data[:-CRC_LEN]
@@ -224,7 +229,6 @@ def _decode_snapshot(
         raise PinSnapshotCorruptError(path, "count_over_capacity")
 
     records: List[Tuple[str, Pin]] = []
-    clamped_records = 0
     previous_key: bytes | None = None
     for _ in range(count):
         key_length = reader.u64()
@@ -262,9 +266,6 @@ def _decode_snapshot(
             raise PinSnapshotCorruptError(path, "level_above_maximum")
         if level == 0 and not binding:
             raise PinSnapshotCorruptError(path, "no_evidence")
-        if last_refreshed > now:
-            last_refreshed = now
-            clamped_records += 1
         records.append(
             (
                 peer,
@@ -278,7 +279,7 @@ def _decode_snapshot(
         )
     if reader.remaining() != 0:
         raise PinSnapshotCorruptError(path, "trailing_bytes")
-    return records, clamped_records
+    return records
 
 
 def _fsync_directory(directory: str) -> None:
@@ -392,19 +393,17 @@ def _read_capped_regular_file(target: str) -> bytes:
         os.close(fd)
 
 
-def load_pin_store_with_report(
-    path: Pathish, policy: PinPolicy, now: Time
-) -> PinStoreLoadReport:
-    """Load a snapshot and return the store plus clamping metadata.
+def load_pin_store(path: Pathish, policy: PinPolicy) -> PinStore[str]:
+    """Load a learned-pin snapshot from ``path`` into a fresh store.
 
     The checksum is verified before structural parsing. The complete file
     is then validated before the store is constructed, so corrupt,
     truncated, malformed, wrong-version, unsorted, duplicate-key,
     over-capacity, or impossible records reject the load without producing
-    a partially restored store. A missing file raises the usual
-    ``FileNotFoundError``. Records refreshed after ``now`` are clamped to
-    ``now`` and counted in ``PinStoreLoadReport.clamped_records``. Static
-    pins are configuration and are not restored.
+    a partially restored store. Every timestamp is kept as stored, also
+    when it is ahead of the host's clock. A missing file raises the usual
+    ``FileNotFoundError``. Static pins are configuration and are not
+    restored.
     """
     target = _path_string(path)
     if not isinstance(policy, PinPolicy):
@@ -413,24 +412,22 @@ def load_pin_store_with_report(
         )
     policy = replace(policy)
     policy.validate()
-    require_u64("now", now)
     data = _read_capped_regular_file(target)
-    records, clamped_records = _decode_snapshot(target, data, now, policy.capacity)
     store: PinStore[str] = PinStore(policy)
-    for peer, pin in records:
-        if not store.restore(peer, pin, now):
+    for peer, pin in _decode_snapshot(target, data, policy.capacity):
+        if not store.restore(peer, pin):
             raise PinSnapshotCorruptError(
                 target, "validated snapshot record was rejected"
             )
-    return PinStoreLoadReport(store=store, clamped_records=clamped_records)
+    return store
 
 
-def load_pin_store(
+def load_pin_store_with_report(
     path: Pathish, policy: PinPolicy, now: Time
-) -> PinStore[str]:
-    """Load a learned-pin snapshot from ``path`` into a fresh store.
-
-    Use ``load_pin_store_with_report`` when the count of records clamped
-    because their refresh timestamp was in the future is needed.
-    """
-    return load_pin_store_with_report(path, policy, now).store
+) -> PinStoreLoadReport:
+    """Load a snapshot like ``load_pin_store`` and count the records dated
+    after ``now``, see ``PinStoreLoadReport.future_records``."""
+    require_u64("now", now)
+    store = load_pin_store(path, policy)
+    future_records = sum(pin.last_refreshed > now for _, pin in store.iter())
+    return PinStoreLoadReport(store=store, future_records=future_records)

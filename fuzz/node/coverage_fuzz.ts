@@ -322,8 +322,9 @@ function snapshotTarget(data: Buffer, context: any): void {
   if (records.length > capacity) {
     throw new Error("decoded records exceed capacity");
   }
-  if (report.clampedRecords > records.length) {
-    throw new Error("clamped count exceeds decoded records");
+  const future = records.filter(([, pin]) => pin.lastRefreshed > now).length;
+  if (report.futureRecords !== future) {
+    throw new Error("wrong count of future records");
   }
   for (const [peer, pin] of records) {
     if (Buffer.byteLength(peer, "utf8") > MAX_KEY_BYTES) {
@@ -335,18 +336,15 @@ function snapshotTarget(data: Buffer, context: any): void {
     if (pin.level === 0 && !pin.binding) {
       throw new Error("decoded record without evidence");
     }
-    if (pin.lastRefreshed > now) {
-      throw new Error("decoded future timestamp");
-    }
   }
   const canonical = canonicalSnapshot(records);
-  if (report.clampedRecords === 0 && !canonical.equals(snapshot)) {
-    throw new Error("unclamped snapshot round trip changed bytes");
+  if (!canonical.equals(snapshot)) {
+    throw new Error("snapshot round trip changed bytes");
   }
   fs.writeFileSync(context.roundtripPath, canonical, { mode: 0o600 });
   const reloaded = context.persistModule.loadPinStoreWithReport(context.roundtripPath, policy, now);
-  if (reloaded.clampedRecords !== 0) {
-    throw new Error("canonical snapshot clamps records");
+  if (reloaded.futureRecords !== future) {
+    throw new Error("canonical snapshot changes the count of future records");
   }
   if (!sameRecords(reloaded.store.export(), records)) {
     throw new Error("snapshot round trip changed records");

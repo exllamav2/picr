@@ -220,6 +220,7 @@ jobs:
       - run: go test -race ./...
       # docs/add-picr-to-a-node.md shows this file word for word.
       - run: go run ./examples/addpicr
+      - run: ../../tools/small_disk.sh go test -race -run FullDisk -v .
 
   libp2p-js:
     runs-on: ubuntu-latest

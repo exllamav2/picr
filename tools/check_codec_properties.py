@@ -80,7 +80,7 @@ def damaged_snapshots(rng, header, rows):
 
 
 def snapshots(rng, cases):
-    positive, negative, clamps = [], [], []
+    positive, negative, futures = [], [], []
     # Distinct UTF-8 keys include normalization and UTF-16 ordering traps.
     pairs = [
         ("", "\0"), ("a", "\ufeffa"), ("é", "e\u0301"), ("\uffff", "😀"),
@@ -100,15 +100,13 @@ def snapshots(rng, cases):
         positive.append(case)
 
         now = rng.choice((*TIMES[:-1], rng.randrange(U64_MAX)))
-        clamped = [dict(pin, last_refreshed=str(min(now, int(pin["last_refreshed"]))))
-                   for pin in records]
-        clamps.append(dict(case, now=str(now), records=clamped,
-                           clamped_records=sum(a != b for a, b in zip(records, clamped))))
+        futures.append(dict(case, now=str(now), future_records=sum(
+            int(pin["last_refreshed"]) > now for pin in records)))
         for kind, (error, data) in enumerate(damaged_snapshots(rng, header, rows)):
             capacity = 1 if error == "count_over_capacity" else len(records)
             negative.append(dict(name=f"{name}-{kind}-{error}", error=error,
                                  hex=data.hex(), capacity=capacity))
-    return dict(positive=positive, negative=negative, clamps=clamps)
+    return dict(positive=positive, negative=negative, futures=futures)
 
 
 def run_snapshots(path):

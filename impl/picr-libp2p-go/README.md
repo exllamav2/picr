@@ -1,7 +1,7 @@
 # picr-libp2p-go
 
 A small Go module that puts the PICR learned floor inside go-libp2p
-security transports and QUIC-family connection gating. It is the Go
+security transports and its connection gater. It is the Go
 counterpart of `impl/picr-libp2p-rs` and implements the cross-session half
 of PICR from `spec/draft-v0.2.md`
 section 7: for each authenticated peer identity, remember the highest
@@ -46,17 +46,20 @@ its `PinStore` is not safe for concurrent use. go-libp2p can upgrade many
 connections at the same time. The store key type is `peer.ID`, which is
 itself a string type in go-libp2p.
 
-`Gater` is the second observation path. QUIC and WebTransport are complete
-libp2p transports. They authenticate before returning a capable connection,
-but they do not pass through a `sec.SecureTransport`, so the `Transport`
-wrapper cannot see them. The gater's `InterceptUpgraded` method:
+`Gater` is the second observation path. QUIC, WebTransport and WebRTC are
+complete libp2p transports. They authenticate the peer themselves and never
+pass through a `sec.SecureTransport`, so the `Transport` wrapper cannot see
+them. A TCP connection is not seen either when the host wraps no security
+transport. The gater's `InterceptUpgraded` method:
 
-1. uses the authenticated peer from `network.Conn.RemotePeer()`;
-2. checks `network.Conn.As` for the underlying quic-go connection;
-3. uses `ConnectionState().TLS.CurveID` when available;
-4. calls the same `PinStore.Observe` path with
+1. passes a session that the wrapped transport has already observed;
+2. uses the authenticated peer from `network.Conn.RemotePeer()`;
+3. reads `ConnectionState().TLS.CurveID` of a direct QUIC or WebTransport
+   connection, which `network.Conn.As` leads to;
+4. treats every other connection as unobservable;
+5. calls the same `PinStore.Observe` path with
    `IdentityAuthenticated: true` and `BindingVerified: false`; and
-5. returns false when the verdict is `VerdictRefuse`, after which go-libp2p
+6. returns false when the verdict is `VerdictRefuse`, after which go-libp2p
    closes the connection with `ConnGated`.
 
 The TLS access path is type promotion, not reflection. In go-libp2p
@@ -84,14 +87,14 @@ In go-libp2p v0.52.0:
   connection only to its muxer, and the bundled yamux connection at
   `p2p/muxer/yamux/conn.go:16-22` exposes only `**yamux.Session`.
 
-Ordinary TCP connections expose neither a quic-go connection nor a
-QUIC-family remote address. Their wrapped security transport observes
-them once. If the `As` probe fails but the remote multiaddr is QUIC, QUIC
-v1 or WebTransport, the connection still bypassed the security wrapper,
-so the gater observes it as unobservable evidence rather than skipping
-it. No per-connection tracking is needed. In quic-go v0.64.1,
-`interface.go:207-210` defines `ConnectionState.TLS` as a
-`tls.ConnectionState`, and `connection.go:777-784` copies the current TLS
+The wrapped transport and the gater meet in the public key of the peer. Every
+Noise and TLS handshake makes a new key object, and the upgraded connection
+returns the same object. The wrapped transport marks it, and the gater takes
+the mark. So each session is observed once, also a relayed one: its remote
+address starts with the address of the relay, but its key exchange is its own.
+
+In quic-go v0.64.1, `interface.go:207-210` defines `ConnectionState.TLS` as
+a `tls.ConnectionState`, and `connection.go:777-784` copies the current TLS
 connection state before returning it.
 
 The default protocol mapping is:
@@ -104,6 +107,7 @@ The default protocol mapping is:
 | `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
 | `/tls/1.0.0` | the negotiated TLS group, such as `0x11ec` for X25519MLKEM768 |
 | QUIC v1 or WebTransport | the negotiated outer QUIC TLS group, such as `0x11ec` for X25519MLKEM768 |
+| WebRTC, and TCP or relayed connections whose security transport is not wrapped | not observable at the gater |
 | anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
 
 Only `/noise-mlkem768-hfs/0.1.0` receives hybrid suite credit because it
@@ -119,16 +123,9 @@ is neither read nor written. A reported `CurveID` of 0 is measured
 suite 0 on TCP, QUIC and WebTransport, so a live positive learned
 pin refuses it by default.
 
-Check the fallback when `Conn.As` fails. Starting with `8173e14`, the
-gater also recognizes `/quic`, `/quic-v1` and `/webtransport` in the
-remote multiaddr. The address identifies the transport, never its
-negotiated group. Without a quic-go connection the default mapper
-returns no measurement. The gater marks the session unobservable,
-so a positive global floor can still refuse it. See
-`TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved`.
-
-Earlier versions skip that observation. A connection with neither
-a quic-go connection nor a recognized address still bypasses this hook.
+When `Conn.As` leads to no quic-go connection, the default QUIC mapper has no
+measurement, and the session is unobservable like one of WebRTC. The address
+of a connection names the transport, but never the group that ran.
 
 The shared conformance oracle for these rows is
 `../../tests/vectors/guard_mapping.json`. The Go tests check vector rows
@@ -137,12 +134,14 @@ both directions, including unknown rows and the Go QUIC support state.
 
 ## Use
 
-Save the example as `example/host.go` under this module and run
-`go build ./example` here to compile it. Install one wrapped constructor per TCP-style security arm and install one
-gater for the QUIC family. All pieces can share one guard and therefore one
-pin store. Put TLS first when the local policy prefers it. A host that does
-not enable QUIC or WebTransport can omit the gater. A host that enables those
-transports without the gater has no PICR coverage for them.
+Install one wrapped constructor per TCP-style security arm and one gater for
+the transports that secure themselves. All pieces share one guard and
+therefore one pin store. Put TLS first when the local policy prefers it. A
+host without QUIC, WebTransport and WebRTC can omit the gater. With them and
+without the gater, nothing judges these connections, not even a static pin.
+
+To compile the example, save it as `example/host.go` under this module and run
+`go build ./example` here.
 
 ```go
 package example
@@ -200,6 +199,48 @@ func newGuardedHost() (host.Host, *picrlibp2p.Guard, error) {
 }
 ```
 
+### Keep the pins in a file
+
+`NewGuard` forgets its pins when the process ends, and then the next weak
+session of every peer looks like a first contact. A node with a lasting
+identity should use a pin file instead:
+
+```go
+// Once, in the step that creates the identity key of the node:
+if err := picrlibp2p.CreatePinFile(path); err != nil {
+	return err
+}
+
+// At every start, before the host listens or dials:
+guard, err := picrlibp2p.OpenGuard(path, picr.DefaultPinPolicy())
+if err != nil {
+	return err // do not go on with an empty guard
+}
+defer guard.Close()
+```
+
+The guard then saves by itself: a new or stronger pin and a reset after about
+a second, a pin that only got newer within an hour. `OpenGuard` fails when the
+file is missing or damaged. `guard.PinFileStatus()` says how many pins there
+are, how many fit, and whether the last save worked. Only one process may use
+the file at a time. [Pin files](../../docs/design/pin-files.md) has all rules
+and limits.
+
+### Refused sessions in the log
+
+The guard writes one warning when it refuses a session, without any setup:
+
+```text
+WARN picr: refused session peer=12D3KooW… protocol=/noise reason="level 0 is below the learned pin 3" advice="if the peer changed on purpose, call Reset(peer)" left_out=0
+```
+
+A peer gets at most one line in 10 minutes, and at most 100 peers get one in
+that time. `left_out` counts the refusals without a line. The lines go to
+`slog.Default()` or to the logger of `WithLogger`. The audit events and
+counters below have every refusal.
+
+### Before a dial
+
 Before dialing, query the same guard with the destination `peer.ID`:
 
 ```go
@@ -213,8 +254,8 @@ if guard.BindingExpected(peerID) {
 ```
 
 The guard also exposes `RequiredPQLevel`, `Pin`, `SetStaticPin`, `Reset`,
-`ExportPins`, and `RestorePin`. Pins are process-local unless the host
-persists the exported values and restores them later.
+`ExportPins`, and `RestorePin`. The last two are for hosts that keep the pins
+in their own storage.
 
 Pin-store audit events are available from `guard.Events()`. A nonblocking
 snapshot can be taken with `guard.DrainEvents()`. Both consume the same
@@ -242,7 +283,9 @@ uses the same `WithAuditCapacity` capacity and newest-events drop rule, and
 must consume both audit streams.
 
 `guard.Stats()` returns a `GuardStats` copy with `Accepted` and `Refused`
-session counts and one counter per finding kind, plus `TransportUnobserved`.
+session counts and one counter per finding kind, plus `TransportUnobserved`
+and `StoreFull`. The last one counts sessions of new peers that got no pin
+because the store had no room.
 The copy is taken under the guard mutex, so its fields describe the same
 sessions. Finding counters count finding events, so one session can increase
 several fields. Counting never changes a verdict, and stats are kept even
@@ -279,12 +322,12 @@ a logical AND ordered with PICR evidence first: PICR observes and can refuse;
 when it does not refuse, the delegate makes its own upgraded decision. A PICR
 refusal therefore short-circuits the delegate at that one hook.
 
-For a QUIC-family connection, PICR evidence is observed before the delegate's
-`InterceptUpgraded` decision. This ordering matches the TCP-style security
-wrapper: the authenticated handshake really did complete, and a later
-application policy refusal does not erase that evidence. If the delegate
-refuses at an earlier hook such as `InterceptSecured`, the connection never
-reaches `InterceptUpgraded` and no QUIC observation occurs. Hosts that need
+PICR evidence is observed before the delegate's `InterceptUpgraded` decision.
+This ordering matches the TCP-style security wrapper: the authenticated
+handshake really did complete, and a later application policy refusal does
+not erase that evidence. If the delegate refuses at an earlier hook such as
+`InterceptSecured`, the connection never reaches `InterceptUpgraded`, and the
+gater observes nothing. Hosts that need
 the opposite application-first ordering must implement their own composition
 and accept that a delegate refusal can suppress PICR evidence.
 
@@ -464,13 +507,14 @@ go-libp2p TLS or QUIC v1 hosts negotiate X25519MLKEM768 (`0x11ec`) by
 default. That is level 3 evidence. A later plain Noise session to the same
 peer is then cross-transport weakening.
 
-### WebRTC remains uncovered
+### WebRTC does not report its key exchange
 
-QUIC and WebTransport are covered only when the gater described above is
-installed. WebRTC is still outside both pieces. It is a complete transport
-that does not pass through the wrapped security upgrader and does not expose
-the quic-go connection capability used by the gater. Do not read protection
-for TCP, QUIC, or WebTransport as protection for WebRTC.
+WebRTC runs DTLS, and go-libp2p does not say which group it negotiated. With
+the gater, every WebRTC session is unobservable. The global floor, a static
+pin and `OnUnknownSuite` apply to it. A learned pin does not: a peer that was
+seen with a post-quantum key exchange over TCP or QUIC is still accepted over
+WebRTC. Set a static pin for a peer that must never be weaker, or leave the
+transport out.
 
 ### Early muxer negotiation
 
@@ -521,15 +565,16 @@ negotiated.
 
 ### Persistence and time
 
-Pins and audit events are in memory. `ExportPins` and `RestorePin` are
-only data movement helpers; the host chooses the format and storage.
-For the core snapshot helpers, convert `peer.ID` to canonical text
-with `id.String()`, and use `peer.Decode` on restore. A raw
-`string(id)` contains binary data that may be invalid UTF-8.
+Audit events and counters are in memory only. Pins are too, unless the guard
+was opened with a [pin file](#keep-the-pins-in-a-file). A host with its own
+storage can move them with `ExportPins` and `RestorePin`. Use `id.String()` as
+the key there and `peer.Decode` on restore. A raw `string(id)` contains binary
+data that may be invalid UTF-8.
 Anyone who can write that storage can lower pins. The default clock clamps
 backward movement within this process, but it cannot prove monotonic time
-across restarts. A host that persists pins must provide a clock meeting
-spec section 7.6. When two handshakes overlap, their store order is the
+across restarts. A restart with a clock that is behind loses no pin. A clock
+that jumps ahead can expire pins, see spec section 7.6.
+When two handshakes overlap, their store order is the
 order in which they acquire the guard mutex. There is no global wire order
 for concurrent upgrades in go-libp2p.
 

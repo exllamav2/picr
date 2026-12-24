@@ -74,7 +74,8 @@ def external_or_nonfile(target: str) -> bool:
 
 def slugify_heading(heading: str) -> str:
     heading = re.sub(r"<[^>]+>", "", heading)
-    heading = re.sub(r"[`*_~\[\]()]", "", heading)
+    # GitHub keeps underscores, as in the anchor of "pin_snapshot.json".
+    heading = re.sub(r"[`*~\[\]()]", "", heading)
     heading = heading.strip().lower()
     heading = re.sub(r"[^\w\s-]", "", heading, flags=re.UNICODE)
     return re.sub(r"[\s-]+", "-", heading).strip("-")

@@ -161,7 +161,7 @@ func TestPurgeBoundCoversRestoredStaleRecord(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(1, 10))
 	old := Pin{Level: 5, Binding: true, LastRefreshed: 0}
-	if !store.Restore("old", old, 20) {
+	if !store.Restore("old", old) {
 		t.Fatal("restore rejected the old record")
 	}
 
@@ -391,7 +391,7 @@ func TestStoreValueCopySharesPurgeBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias := *store
-	if !alias.Restore("old", Pin{Level: 3, LastRefreshed: 1}, 1) {
+	if !alias.Restore("old", Pin{Level: 3, LastRefreshed: 1}) {
 		t.Fatal("restore")
 	}
 	session := regressionSession(2, suitePointer(GroupX25519MLKEM768), true, false)

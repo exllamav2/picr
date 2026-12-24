@@ -4,15 +4,18 @@ import {
   OfferMinPqLevelOutOfRangeError,
   OfferTooManySuitesError,
   OfferUnsupportedVersionError,
+  newOffer,
 } from "./offer.ts";
 import {
   InitiatorMalformedError,
   MismatchError,
   NegoError,
   ResponderMalformedError,
+  verifyBinding,
 } from "./nego.ts";
-import type { AuditEvent, Finding } from "./pin.ts";
-import type { SuiteId } from "./suite.ts";
+import type { AuditEvent, Finding, Outcome, PinStore } from "./pin.ts";
+import { Session } from "./session.ts";
+import type { SuiteId, SuiteRegistry } from "./suite.ts";
 
 export type JsonValue =
   | null
@@ -502,6 +505,73 @@ function findingToJson(finding: Finding, out: { [key: string]: JsonValue }): voi
     out.prior = finding.prior;
     out.actual = finding.actual;
   }
+}
+
+/** The session of a recorded `observe` step. */
+export interface RecordedSession {
+  session: Session;
+  authenticated: boolean;
+  /** The record claims a verified binding that no check can confirm. */
+  droppedClaim: boolean;
+}
+
+/**
+ * Read a recorded session. The JSON has separate fields, so it can claim a
+ * verified binding for a missing suite or for one that `registry` does not
+ * know. No `Session` can say that. Such a record becomes `Session.unbound`.
+ */
+export function recordedSession(value: JsonValue, registry: SuiteRegistry): RecordedSession {
+  if (!isObject(value)) {
+    throw new Error("session must be an object");
+  }
+  const { identity_authenticated: authenticated, binding_verified: claimed, unobservable = false } = value;
+  if (typeof authenticated !== "boolean" || typeof claimed !== "boolean" || typeof unobservable !== "boolean") {
+    throw new Error("session flags must be booleans");
+  }
+  // Session checks the type and the range of the time.
+  const time = (typeof value.time === "number" ? BigInt(value.time) : value.time) as bigint;
+  const suite = value.suite === null ? null : parseSuiteHex(value.suite as string);
+  if (unobservable) {
+    if (suite !== null || claimed) {
+      throw new Error("an unobservable session has no suite and no binding");
+    }
+    return { session: Session.unobservable(time), authenticated, droppedClaim: false };
+  }
+  if (claimed && suite !== null && registry.pqLevel(suite) !== undefined) {
+    const offer = newOffer(0, [suite]);
+    const binding = verifyBinding(offer, offer, suite, registry);
+    return { session: Session.bound(time, binding), authenticated, droppedClaim: false };
+  }
+  return { session: Session.unbound(time, suite), authenticated, droppedClaim: claimed };
+}
+
+export function observeRecorded(
+  store: PinStore,
+  peer: string,
+  recorded: RecordedSession,
+  registry: SuiteRegistry,
+): Outcome {
+  return recorded.authenticated
+    ? store.observe(peer, recorded.session, registry)
+    : store.observeUnauthenticated(peer, recorded.session, registry);
+}
+
+/** The recorded result of an `observe` step, without a dropped claim. */
+export function recordedExpectation(expect: JsonValue, recorded: RecordedSession): JsonValue {
+  if (!recorded.droppedClaim) {
+    return expect;
+  }
+  const out = cloneJson(expect);
+  if (!isObject(out) || !Array.isArray(out.events)) {
+    throw new Error("an observe step must have expected events");
+  }
+  for (const event of out.events) {
+    if (!isObject(event) || event.binding_verified !== true) {
+      throw new Error("a dropped claim must be in every expected event");
+    }
+    event.binding_verified = false;
+  }
+  return out;
 }
 
 export function auditEventToJson(event: AuditEvent): { [key: string]: JsonValue } {

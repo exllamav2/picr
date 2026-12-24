@@ -420,7 +420,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_stricter_duplicate_reclassifies_without_double_counting(self) -> None:
         guard = DowngradeGuard(clock=lambda: T0)
-        guard.restore_pin("peer-quic", picr.Pin(3, False, T0 - 1), now=T0 - 1)
+        guard.restore_pin("peer-quic", picr.Pin(3, False, T0 - 1))
         conn = FakeQuicConnection(group=None)
         mark_capture_participated(conn)
 
@@ -1223,7 +1223,6 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
         guard.restore_pin(
             "peer-webrtc",
             picr.Pin(level=3, binding=True, last_refreshed=T0),
-            now=T0,
         )
         pins = guard.export_pins()
         conn = FakeWebRtcConnection()

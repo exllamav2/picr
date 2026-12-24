@@ -41,7 +41,7 @@ CI-verified program per language before reading the API detail below.
 
 Use `impl/picr-libp2p-go` when the host already uses go-libp2p TCP-style
 Noise/TLS. Install one wrapped constructor for each security arm, and
-install the gater if QUIC v1 or WebTransport is enabled:
+install the gater if QUIC v1, WebTransport or WebRTC is enabled:
 
 ```go
 // Fragment inside host construction; pass nil instead of applicationGater
@@ -60,7 +60,7 @@ if err != nil {
 h, err := libp2p.New(
 	libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
 	libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-	libp2p.ConnectionGater(gater), // needed for QUIC-family observation
+	libp2p.ConnectionGater(gater), // needed for QUIC, WebTransport and WebRTC
 )
 ```
 
@@ -77,7 +77,9 @@ Important details:
 - read `guard.Stats()` for aggregate accepted/refused and per-finding
   counters; unlike audit events, those counters are not dropped, but they
   carry no peer or time detail;
-- export and restore pins if protection must survive restart.
+- open the guard with `OpenGuard`, so that its pins survive a restart, see
+  [pin files](design/pin-files.md);
+- the guard writes a warning to `slog.Default()` when it refuses a session.
 
 ### rust-libp2p host
 
@@ -160,9 +162,9 @@ A conservative adoption sequence is:
    If the first rollout is measurement-only, set `OnWeakened = Log`
    deliberately rather than accidentally. Measure unknown or weak
    evidence and whether transport coverage is what you expected.
-3. **Persist pins deliberately.** Store exports in host-protected state,
-   restore them as trusted input, and use a clock that does not move
-   backwards across restarts. Provide an operator reset path.
+3. **Persist pins deliberately.** Use a [pin file](design/pin-files.md) where
+   the guard has one, or store exports in host-protected state and restore
+   them as trusted input. Provide an operator reset path.
 4. **Use pre-history policy only where intended.** Static pins suit a
    small set of operator-controlled persistent peers. A nonzero global
    floor suits a network that has already finished migration. Both can
@@ -188,11 +190,13 @@ A conservative adoption sequence is:
 ## File-backed pin persistence
 
 The Rust, Go, TypeScript, and Python cores use the same PICRPINS v1 binary
-snapshot format for stores keyed by identity strings. The libp2p guards
-do not save or reload snapshots automatically. Export their learned
-records, use a consistent text encoding of each peer ID and check every
-restore result. In Go use `peer.ID.String()` and `peer.Decode`. Converting
-raw binary IDs with `string(id)` can produce invalid UTF-8.
+snapshot format for stores keyed by identity strings.
+
+The Go guard keeps its pins in such a file by itself. [Pin
+files](design/pin-files.md) describes how, and the next pieces of this
+section are then only background. For a guard without that, export the learned
+records, use the base58 text of each peer ID as the key and check every
+restore result.
 
 Use one serialized writer per path, including across processes. A later
 save replaces the entire snapshot and can undo another writer's changes.
@@ -226,13 +230,19 @@ TypeScript raises `PinSnapshotNotFoundError` with `code === "ENOENT"`, and
 Python raises the usual `FileNotFoundError`.
 
 A record whose `last_refreshed` timestamp is ahead of the host clock is
-clamped to the supplied `now` instead of rejecting the snapshot. Rust
-`load_from_file_with_report`, Go `LoadPinStoreWithReport`, TypeScript
-`loadPinStoreWithReport`, and Python `load_pin_store_with_report` return the
-number of clamped records (`clamped_records` in Rust and Python,
-`ClampedRecords` in Go, and `clampedRecords` in TypeScript). A nonzero
-count means the host clock or the snapshot source deserves investigation;
-the clamp preserves pin protection while avoiding a startup failure.
+kept as stored. A host can start before its clock is right, for example a
+board without a battery clock that starts in 1970, and keeps all its pins
+this way. Rust `load_from_file_with_report`, Go `LoadPinStoreWithReport`,
+TypeScript `loadPinStoreWithReport`, and Python `load_pin_store_with_report`
+return the number of such records (`future_records` in Rust and Python,
+`FutureRecords` in Go, and `futureRecords` in TypeScript). A count above
+zero means that this host's clock, or the clock of the host that wrote the
+file, is or was wrong. Check it. A pin dated far in the future lasts until
+the clock has passed that time by `max_age`; `reset` removes it earlier.
+
+Start the node after the time service if you can. A pin that is first
+learned while the clock is behind can expire as soon as the clock is
+corrected.
 
 The following table covers load failures across the four ports.
 [Shared snapshot vectors](../tests/vectors/pin_snapshot.json) exercise
@@ -303,8 +313,8 @@ with `path: &Path`, `now: u64` and a host alert function):
 ```rust
 let policy = picr_core::PinPolicy::default();
 let report = picr_core::PinStore::<String>::load_from_file_with_report(path, policy, now)?;
-if report.clamped_records != 0 {
-    alert_operator(&format!("clamped {} future pin timestamps", report.clamped_records));
+if report.future_records != 0 {
+    alert_operator(&format!("{} pins are dated in the future, check the clock", report.future_records));
 }
 let pins = report.store;
 // Process observations under the store lock, then commit the new state.
@@ -319,8 +329,8 @@ report, err := picr.LoadPinStoreWithReport(path, policy, now)
 if err != nil {
 	return fmt.Errorf("cannot restore learned pins: %w", err)
 }
-if report.ClampedRecords != 0 {
-	alertOperator(fmt.Sprintf("clamped %d future pin timestamps", report.ClampedRecords))
+if report.FutureRecords != 0 {
+	alertOperator(fmt.Sprintf("%d pins are dated in the future, check the clock", report.FutureRecords))
 }
 store := report.Store
 // Process observations and save under the same store mutex.

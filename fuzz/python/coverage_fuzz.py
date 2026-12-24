@@ -229,13 +229,11 @@ def snapshot_bytes(data):
 def snapshot_target(data, context):
     snapshot, now, capacity, use_file = snapshot_bytes(data)
     try:
-        records, clamped = _decode_snapshot("fuzz", snapshot, now, capacity)
+        records = _decode_snapshot("fuzz", snapshot, capacity)
     except PinSnapshotError:
         return
     if len(records) > capacity:
         raise AssertionError("decoded records exceed capacity")
-    if clamped > len(records):
-        raise AssertionError("clamped count exceeds decoded records")
     for peer, pin in records:
         if len(peer.encode("utf-8")) > 1024:
             raise AssertionError("decoded oversize key")
@@ -243,29 +241,24 @@ def snapshot_target(data, context):
             raise AssertionError("decoded level above maximum")
         if pin.level == 0 and not pin.binding:
             raise AssertionError("decoded record without evidence")
-        if pin.last_refreshed > now:
-            raise AssertionError("decoded future timestamp")
 
     policy = PinPolicy(capacity=capacity)
     store = PinStore(policy)
     for peer, pin in records:
-        if not store.restore(peer, pin, now):
+        if not store.restore(peer, pin):
             raise AssertionError("validated snapshot record was rejected")
     encoded = _encode_snapshot("fuzz", store)
-    if clamped == 0 and encoded != snapshot:
-        raise AssertionError("unclamped snapshot round trip changed bytes")
-    reparsed, reparsed_clamped = _decode_snapshot("fuzz", encoded, now, capacity)
-    if reparsed_clamped != 0:
-        raise AssertionError("encoded snapshot clamps records")
-    if reparsed != records:
+    if encoded != snapshot:
+        raise AssertionError("snapshot round trip changed bytes")
+    if _decode_snapshot("fuzz", encoded, capacity) != records:
         raise AssertionError("snapshot round trip changed records")
 
     if use_file:
         path = context["snapshot_path"]
         path.write_bytes(snapshot)
         report = load_pin_store_with_report(path, policy, now)
-        if report.clamped_records != clamped:
-            raise AssertionError("file reader clamp count differs")
+        if report.future_records != sum(pin.last_refreshed > now for _, pin in records):
+            raise AssertionError("wrong count of future records")
         if list(report.store.iter()) != records:
             raise AssertionError("file reader records differ")
 
