@@ -430,7 +430,7 @@ Gone without a new name:
   `docs/add-picr-to-a-node.md` has a table of the versions that passed:
   every go-libp2p release from v0.51.0 to v0.55.0, libp2p 0.57.0 and 0.57.1
   for Rust, five sets of js-libp2p from 3.3.12 to 3.6.1, and py-libp2p
-  0.8.3 with aioquic 1.9.2, 1.9.3 and 1.10.0. `tools/check_docs.sh` now
+  0.8.3 with aioquic 1.9.1 to 1.10.0. `tools/check_docs.sh` now
   compares the version table of the JavaScript guard with
   `package-lock.json`, not with `package.json`.
 - `spec/requirements.md` lists every MUST, MUST NOT, SHOULD and SHOULD NOT
