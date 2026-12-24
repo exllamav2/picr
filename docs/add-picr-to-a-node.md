@@ -385,6 +385,9 @@ file. That takes three calls:
 - Open takes the place of the constructor (`NewGuard`, `Guard::new`,
   `new Guard`, `Guard()`). The rest of the program stays as it is. In
   JavaScript both functions come from `picr-libp2p-js/persist`.
+- If you keep pins in storage of your own, as with v0.2.0-alpha, move them once:
+  open the guard, call `RestorePin` (`restore_pin`, `restorePin`) for each one,
+  and flush.
 - Open fails when the file is missing or damaged. Then stop the start. A node
   that goes on with an empty guard, or that creates the file at every start,
   gives up its protection when somebody deletes the file.
