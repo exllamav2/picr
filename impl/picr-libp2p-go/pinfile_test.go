@@ -21,7 +21,6 @@ import (
 	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
-	"github.com/ipfs/go-cid"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 )
@@ -473,12 +472,12 @@ func TestOpenGuardAcceptsOnlyBase58PeerIDs(t *testing.T) {
 		t.Fatalf("loaded %v", pins)
 	}
 	for name, key := range map[string]string{
-		"CID":         peer.ToCid(old).String(),
-		"old CID":     cid.NewCidV0(peer.ToCid(old).Hash()).String() + " ",
-		"raw bytes":   strings.ToValidUTF8(string(known), "?"),
-		"empty":       "",
-		"not an ID":   "alice",
-		"with a path": "/p2p/" + known.String(),
+		"CID":          peer.ToCid(old).String(),
+		"with a space": old.String() + " ",
+		"raw bytes":    strings.ToValidUTF8(string(known), "?"),
+		"empty":        "",
+		"not an ID":    "alice",
+		"with a path":  "/p2p/" + known.String(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := open(t, key); err == nil || !strings.Contains(err.Error(), "is not a peer ID in base58") {
@@ -751,6 +750,38 @@ func TestPinFileThatSomethingElseChanged(t *testing.T) {
 	requireNoTempFiles(t, path)
 	if lines := log.find("picr: saving the pins failed"); len(lines) != 1 {
 		t.Fatalf("lines about the changed file: %v, want one", lines)
+	}
+}
+
+// The first line of a series is about another problem. The operator must still
+// read that the automatic saves have ended.
+func TestPinFileChangedAfterAnotherFailure(t *testing.T) {
+	path := newPinFile(t)
+	log := new(testLog)
+	guard := openTestGuard(t, path, WithLogger(log.logger()))
+	observeForTest(guard, randomPeerID(t), hybridNoiseProtocol)
+	dir := filepath.Dir(path)
+	if err := os.Rename(dir, dir+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := guard.Flush(); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("flush without the directory: %v, want fs.ErrNotExist", err)
+		}
+	}
+	if err := os.Rename(dir+"-away", dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := picr.SavePins(path, map[string]picr.Pin{randomPeerID(t).String(): {Level: 3, LastRefreshed: 1}}, picr.PinSnapshotStamp{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := guard.Flush(); !errors.Is(err, picr.ErrPinSnapshotChanged) {
+			t.Fatalf("flush: %v, want picr.ErrPinSnapshotChanged", err)
+		}
+	}
+	if lines := log.find("picr: saving the pins failed"); len(lines) != 2 {
+		t.Fatalf("got the lines %v, want one for each problem", lines)
 	}
 }
 

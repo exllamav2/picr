@@ -293,19 +293,24 @@ func (f *pinFile) planLocked() {
 }
 
 // save writes the pins if there are unsaved changes. It logs the first failure
-// of a series and the end of the series, after it has released all locks.
+// of a series and the end of the series, after it has released all locks. A
+// changed file ends the automatic saves, so it always gets a line.
 func (f *pinFile) save(automatic bool) error {
-	failedBefore, err := f.saveChanges(automatic)
-	if err != nil && !failedBefore {
+	before, err := f.saveChanges(automatic)
+	if err != nil && (before == nil || changedFile(err) && !changedFile(before)) {
 		f.guard.log().Error("picr: saving the pins failed", "path", f.path, "error", err)
 	}
-	if err == nil && failedBefore {
+	if err == nil && before != nil {
 		f.guard.log().Warn("picr: saving the pins works again", "path", f.path)
 	}
 	return err
 }
 
-func (f *pinFile) saveChanges(automatic bool) (failedBefore bool, err error) {
+func changedFile(err error) bool {
+	return errors.Is(err, picr.ErrPinSnapshotChanged)
+}
+
+func (f *pinFile) saveChanges(automatic bool) (before, err error) {
 	f.saving.Lock()
 	defer f.saving.Unlock()
 
@@ -317,7 +322,7 @@ func (f *pinFile) saveChanges(automatic bool) (failedBefore bool, err error) {
 	}
 	if f.changes == f.saved || (automatic && f.stopped) {
 		g.mu.Unlock()
-		return false, nil
+		return nil, nil
 	}
 	pins, changes := g.store.Pins(), f.changes
 	f.running, f.urgent = true, false
@@ -332,17 +337,17 @@ func (f *pinFile) saveChanges(automatic bool) (failedBefore bool, err error) {
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	failedBefore = f.lastError != nil
+	before = f.lastError
 	f.running, f.took, f.lastError = false, time.Since(start), err
 	if err == nil {
 		f.saved, f.lastSaved = changes, time.Now()
 	} else {
 		f.failedSaves++
 		f.urgent = true
-		if errors.Is(err, picr.ErrPinSnapshotChanged) {
+		if changedFile(err) {
 			f.stopped = true
 		}
 	}
 	f.planLocked()
-	return failedBefore, err
+	return before, err
 }

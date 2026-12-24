@@ -119,7 +119,8 @@ saves, Go 1.27.4, 24 December 2026):
 
 - The node keeps running, and the pins in memory still protect it.
 - The old file stays as it was, and no temporary file is left.
-- The guard tries again after 10 seconds, and again until it works.
+- The guard tries again every 10 seconds until it works, also when more pins
+  change in the meantime.
 - Flush and Close return the error.
 
 ### When something else changes the file
@@ -163,7 +164,7 @@ target. Everything is a warning, except a failed save, which is an error.
 | --- | --- | --- |
 | `picr: refused session`, `picr: refused negotiation check` | `peer`, `protocol`, `reason`, `advice`, `left_out` | At most one line per peer in 10 minutes, and for at most 100 peers in that time, see below |
 | `picr: stored pins are ahead of the clock` | `path`, `pins` | Open |
-| `picr: saving the pins failed` | `path`, `error` | First failure of a series |
+| `picr: saving the pins failed` | `path`, `error` | First failure of a series, and always when something else changed the file |
 | `picr: saving the pins works again` | `path` | First save after a failure |
 
 - `left_out` is the number of refusals without a line since the last line. A
@@ -240,6 +241,8 @@ shorten the pauses.
 - A process that is killed while it saves can leave a temporary file with a
   name like `.pins.tmp-123` next to the pin file. Delete it when the node is
   stopped.
+- A process that is killed in the middle of create can leave a file that open
+  refuses. Delete it and create it again.
 - Anyone who can write the file can lower pins. An older copy of the file is
   valid too. The checksum only finds damage.
 - The file shows which peers the node had sessions with, and when.
