@@ -828,7 +828,7 @@ impl ReferenceModel {
         // A session the transport cannot observe carries no evidence
         // about this peer: after the global findings and the static pin
         // check the record is neither read nor written.
-        if session.unobservable_evidence() {
+        if session.is_unobservable() {
             events.push(model_session_event(
                 peer,
                 &session,
@@ -1118,7 +1118,7 @@ fn update_evidence_epochs(
     // An unobservable session never reaches the learned record, so it
     // neither consumes a stale record nor contributes evidence: the
     // existing pin keeps its original evidence basis.
-    if session.unobservable_evidence() {
+    if session.is_unobservable() {
         return;
     }
 

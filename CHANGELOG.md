@@ -54,6 +54,7 @@ finding or event does.
 | `picr_libp2p` (Python) | `OfferVerificationFailed` | `OfferVerificationError` |
 | `picr-js` | `enforce()` | `enforcePolicy()` |
 | `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
+| `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
 
 Gone without a new name:
 

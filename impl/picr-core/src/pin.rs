@@ -285,8 +285,8 @@ impl Session {
         }
     }
 
-    /// Whether this session carries no per-session evidence at all.
-    pub fn unobservable_evidence(&self) -> bool {
+    /// Whether this is a session from [`Session::unobservable`].
+    pub fn is_unobservable(&self) -> bool {
         self.evidence == SessionEvidence::Unobservable
     }
 
@@ -574,7 +574,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
         // measured, so the learned record is neither read nor written:
         // no weaken or binding-lost finding can be minted, no refresh
         // happens, and lazy expiry is not triggered.
-        if s.unobservable_evidence() {
+        if s.is_unobservable() {
             out.events
                 .push(event(peer, s, EventKind::TransportUnobserved));
             return out;
