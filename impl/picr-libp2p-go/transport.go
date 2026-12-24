@@ -19,39 +19,31 @@ import (
 )
 
 // ErrRefused is matched by errors.Is when a RefusedError is in an error
-// chain. RefusedError carries the peer, protocol, outcome, and findings.
+// chain. errors.As gets the RefusedError itself.
 var ErrRefused = errors.New("picr pin store refused session")
 
 // RefusedError is returned when the pin store refuses an authenticated
 // session. The secured connection has already been closed, before muxer
 // setup or application data.
 type RefusedError struct {
-	Peer     peer.ID
+	// Peer is the authenticated remote peer.
+	Peer peer.ID
+	// Protocol is the security protocol of the session.
 	Protocol protocol.ID
-	Outcome  picr.Outcome[peer.ID]
+	// Outcome has the findings and events of the session.
+	Outcome picr.Outcome[peer.ID]
 }
 
+// Error has the same text in the guards of all four languages.
 func (e *RefusedError) Error() string {
-	var text strings.Builder
-	fmt.Fprintf(&text, "picr pin store refused session with %s negotiated as %s", e.Peer, e.Protocol)
-	first := true
+	reason, _ := describeRefusal(e.Outcome.Events)
+	var names []string
 	for _, event := range e.Outcome.Events {
-		finding, ok := event.Kind.(picr.FindingEvent)
-		if !ok {
-			continue
+		if kind, ok := event.Kind.(picr.FindingEvent); ok && kind.Action == picr.ActionRefuse {
+			names = append(names, strings.TrimPrefix(fmt.Sprintf("%T", kind.Finding), "picr."))
 		}
-		if first {
-			text.WriteString(": ")
-			first = false
-		} else {
-			text.WriteString(", ")
-		}
-		fmt.Fprintf(&text, "%T %+v (%s)", finding.Finding, finding.Finding, finding.Action)
 	}
-	if first {
-		text.WriteString(": policy refusal")
-	}
-	return text.String()
+	return fmt.Sprintf("%s with %s negotiated as %s: %s [%s]", ErrRefused, e.Peer, e.Protocol, reason, strings.Join(names, ", "))
 }
 
 // Is reports whether target is ErrRefused.

@@ -8,18 +8,16 @@ use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use either::Either;
 use libp2p::core::UpgradeInfo;
-use libp2p::core::transport::TransportError;
 use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
-use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
+use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
 use picr_libp2p::{
-    CheckedSecurity, NegotiationError, PicrError, PicrHandle, SecurityPair, StreamEvidence,
+    CheckedSecurity, NegotiationError, PicrHandle, RefusedError, SecurityPair, StreamEvidence,
     create_pin_file, noise_config, tls_config,
 };
 
@@ -669,7 +667,7 @@ async fn listener_outcome(
                 }
                 SwarmEvent::IncomingConnectionError { error, peer_id, .. } => {
                     last_error = format!("{} {error:?}", error_text(&error));
-                    let typed_refusal = picr_refusal_in_listen_error(&error);
+                    let typed_refusal = find_refusal(&error);
                     let Some(peer) = peer_id.or_else(|| {
                         typed_refusal
                             .as_ref()
@@ -791,8 +789,8 @@ async fn dial_outcome(
                     if peer_id == Some(target) || peer_id.is_none() =>
                 {
                     let text = format!("{error} {error:?}");
-                    let typed_refusal = picr_refusal_in_dial_error(&error)
-                        .filter(|(refused_peer, _)| *refused_peer == target);
+                    let typed_refusal =
+                        find_refusal(&error).filter(|(refused_peer, _)| *refused_peer == target);
                     let recorded = protocols.get(&target);
                     let recorded_refusal = recorded.as_ref().is_some_and(|session| session.refused);
                     let refused = typed_refusal.is_some() || recorded_refusal;
@@ -820,7 +818,7 @@ fn record_refusal<E>(protocols: &SecurityProtocols, error: &E)
 where
     E: Error + 'static,
 {
-    if let Some((peer, protocol)) = find_picr_refusal(error) {
+    if let Some((peer, protocol)) = find_refusal(error) {
         protocols.insert(
             peer,
             RecordedSession {
@@ -842,52 +840,12 @@ fn peer_from_addr(address: &Multiaddr) -> Option<PeerId> {
     })
 }
 
-fn picr_refusal_in_listen_error(error: &ListenError) -> Option<(PeerId, String)> {
-    let ListenError::Transport(TransportError::Other(error)) = error else {
-        return None;
-    };
-    find_picr_refusal(error)
-}
-
-fn picr_refusal_in_dial_error(error: &DialError) -> Option<(PeerId, String)> {
-    let DialError::Transport(errors) = error else {
-        return None;
-    };
-    errors.iter().find_map(|(_, transport_error)| {
-        if let TransportError::Other(error) = transport_error {
-            find_picr_refusal(error)
-        } else {
-            None
-        }
-    })
-}
-
-fn find_picr_refusal(mut error: &(dyn Error + 'static)) -> Option<(PeerId, String)> {
-    loop {
-        if let Some(refusal) = picr_refusal::<noise::Error>(error) {
-            return Some(refusal);
-        }
-        if let Some(refusal) = picr_refusal::<tls::UpgradeError>(error) {
-            return Some(refusal);
-        }
-        if let Some(refusal) = picr_refusal::<Either<tls::UpgradeError, noise::Error>>(error) {
-            return Some(refusal);
-        }
-        if let Some(refusal) = error.downcast_ref::<NegotiationError>() {
-            return Some((refusal.peer, refusal.ran.clone()));
-        }
-        error = error.source()?;
-    }
-}
-
-fn picr_refusal<E>(error: &(dyn Error + 'static)) -> Option<(PeerId, String)>
-where
-    E: Error + 'static,
-{
-    match error.downcast_ref::<PicrError<E>>() {
-        Some(PicrError::Refused { peer, protocol, .. }) => Some((*peer, protocol.clone())),
-        _ => None,
-    }
+/// The peer and the protocol of a refused session or negotiation check.
+fn find_refusal(error: &(dyn Error + 'static)) -> Option<(PeerId, String)> {
+    let session = RefusedError::find(error).map(|refused| (refused.peer, &refused.protocol));
+    let check = || NegotiationError::find(error).map(|refused| (refused.peer, &refused.ran));
+    let (peer, protocol) = session.or_else(check)?;
+    Some((peer, protocol.clone()))
 }
 
 fn print_outcome(handle: &PicrHandle, args: &Args, local_peer: &PeerId, outcome: &SessionOutcome) {

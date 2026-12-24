@@ -33,9 +33,9 @@ has only the new field `RTCTransportStats.tlsGroup`; Firefox did not have it whe
 ## What the caller sees of a refusal
 
 libp2p 3.5.6 catches errors of a connection encrypter and puts their text into an
-`EncryptionFailedError`. A caller of `node.dial` sees the words `picr pin store refused
-session` and `SuiteWeakened`, but `instanceof PicrRefusedError` does not work there. An
-error of the gater reaches the caller unchanged.
+`EncryptionFailedError`. A caller of `node.dial` gets no `PicrRefusedError` there, only
+its text. So the first words, `picr pin store refused session`, are part of the public
+interface and must not change. An error of the gater reaches the caller unchanged.
 
 ## Suite mapping
 

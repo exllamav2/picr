@@ -137,8 +137,11 @@ class RelayTest(HostTestCase):
             async with relayed(relay, dialer, listener) as dial:
                 with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
                     # A weak dialer can finish before the listener refuses.
-                    with contextlib.suppress(RefusedError, BaseLibp2pError):
+                    failure = None
+                    try:
                         await dial()
+                    except (RefusedError, BaseLibp2pError) as error:
+                        failure = error
                     await wait_until(
                         lambda: guarded.errors, "nothing was refused"
                     )
@@ -146,6 +149,9 @@ class RelayTest(HostTestCase):
                 self.assertIn(f"refused session peer={weak.id} ", line)
                 [error] = guarded.errors
                 self.assertIsInstance(error, RefusedError)
+                self.assertEqual(error.protocol, NOISE)
+                if dialer_refuses:
+                    self.assertIs(RefusedError.find(failure), error)
                 await self.assert_stats(
                     guarded,
                     accepted=1,

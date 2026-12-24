@@ -23,6 +23,11 @@ SUITE_CLASSICAL = "0x001d"
 TLS_PROTOCOL = "/tls/1.0.0"
 NOISE_PROTOCOL = "/noise"
 REFUSAL_EXIT = 2
+# The guards of all languages say it in the same words.
+REFUSAL_TEXT = [
+    "picr pin store refused session with ",
+    " negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]",
+]
 CASE_TIMEOUT = 30.0
 DEFAULT_RUNS = 20
 FIXED_SEED_LABEL = "picr-mitm-fixed-identities-v1"
@@ -513,13 +518,8 @@ def evaluate_strip(record, run, dialer_impl):
         not [event for event in audit_records(run) if event.get("kind") == "suite_changed"],
         "strip emitted SuiteChanged",
     )
-    check(failures, "pin store refused session" in error.lower(), "error lacks normalized refusal text")
-    check(failures, "negotiated as /noise" in error, "error lacks negotiated /noise")
-    if dialer_impl == "rust":
-        exact = "SuiteWeakened { pinned: 3, actual: 0 } (Refuse)"
-    else:
-        exact = "picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)"
-    check(failures, exact in error, f"error lacks exact implementation string {exact!r}")
+    for part in REFUSAL_TEXT:
+        check(failures, part in error, f"error lacks {part!r}")
     check(failures, run["listener"].summary is None, "listener reached ConnectionEstablished/muxer despite refusal")
     if dialer_impl == "go":
         check(failures, "failed to negotiate security protocol" in error, "Go error does not place failure in security negotiation")
@@ -691,19 +691,9 @@ def build_assertions(record, run, evaluator, dialer_impl):
             ]
         )
     if evaluator == "strip":
-        exact = (
-            "SuiteWeakened { pinned: 3, actual: 0 } (Refuse)"
-            if dialer_impl == "rust"
-            else "picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)"
-        )
         checks.extend(
             [
-                contains_assertion(
-                    "normalized_refusal_error",
-                    ["pin store refused session", "negotiated as /noise"],
-                    error.lower() if "pin store refused session" in error.lower() else error,
-                ),
-                contains_assertion("implementation_refusal_error", [exact], error),
+                contains_assertion("refusal_error", REFUSAL_TEXT, error),
                 assertion("closed_before_muxer", True, record.get("closed_before_muxer") is True),
                 assertion(
                     "no_suite_changed",

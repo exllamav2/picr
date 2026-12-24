@@ -50,6 +50,7 @@ from picr._validation import require_bool, require_u64
 
 from ._cleanup import close_best_effort
 from .guard import DowngradeGuard
+from .refusal import protocol_name
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -500,6 +501,7 @@ async def enforce_connection(
 
                 if cached is not None:
                     peer_str = cached.peer_id
+                    protocol_id = cached.protocol_id
                     if require_group_capture and not cached.strict:
                         if (
                             cached.capture_at_handshake
@@ -602,7 +604,8 @@ async def enforce_connection(
             logger.info("picr audit %s", event)
     if outcome.verdict is Verdict.Refuse:
         await close_best_effort(connection)
-        raise refused_error(peer_str, outcome)
+        protocol = protocol_name(protocol_id or _transport_name(connection))
+        raise refused_error(peer_str, protocol, outcome)
     return outcome
 
 

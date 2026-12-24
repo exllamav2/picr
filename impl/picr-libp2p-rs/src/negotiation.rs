@@ -42,6 +42,12 @@ pub struct NegotiationError {
 }
 
 impl NegotiationError {
+    /// Look for a refusal of the negotiation check in `error` and in its causes,
+    /// as [`RefusedError::find`](crate::RefusedError::find) does.
+    pub fn find<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a Self> {
+        crate::error::find(error)
+    }
+
     pub(crate) fn reason(&self) -> String {
         let ran = &self.ran;
         match &self.kind {
@@ -64,23 +70,10 @@ impl fmt::Display for NegotiationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "picr negotiation check refused connection with {}: ",
-            self.peer
-        )?;
-        let ran = &self.ran;
-        match &self.kind {
-            NegotiationErrorKind::Mismatch { expected } => write!(
-                f,
-                "both peers support {expected}, but the connection was secured with {ran}"
-            ),
-            NegotiationErrorKind::NoCommonProtocol => write!(
-                f,
-                "the peers list no common security protocol, but the connection was secured with {ran}"
-            ),
-            NegotiationErrorKind::Malformed { detail } => write!(f, "malformed message: {detail}"),
-            NegotiationErrorKind::Unexpected { detail } => write!(f, "unexpected answer: {detail}"),
-            NegotiationErrorKind::Absent => write!(f, "the peer does not run the check"),
-        }
+            "picr negotiation check refused connection with {}: {}",
+            self.peer,
+            self.reason()
+        )
     }
 }
 

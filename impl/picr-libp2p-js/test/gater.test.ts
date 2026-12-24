@@ -323,7 +323,7 @@ test("guardedGater checks its arguments", () => {
   assert.throws(() => guardedGater(guard, null as unknown as ConnectionGater), /gater must be an object/);
 });
 
-test("the line of a refusal names the transport", async (t) => {
+test("a refusal names the transport", async (t) => {
   const warn = t.mock.method(console, "warn", () => {});
   for (const [address, name] of [
     ["/ip4/127.0.0.1/udp/4001/webrtc-direct", "webrtc-direct"],
@@ -336,7 +336,16 @@ test("the line of a refusal names the transport", async (t) => {
     const connection = { remoteAddr: multiaddr(address) } as MultiaddrConnection;
     await assert.rejects(
       async () => guardedGater(guard).denyInboundEncryptedConnection?.(peer, connection),
-      PicrRefusedError,
+      (error) => {
+        assert.ok(error instanceof PicrRefusedError);
+        assert.equal(error.protocol, name);
+        assert.equal(
+          error.message,
+          `picr pin store refused session with ${peer} negotiated as ${name}: level 0 is below `
+            + "the static pin 1 (the transport cannot report its key exchange) [BelowStaticPin]",
+        );
+        return true;
+      },
     );
     assert.match(String(warn.mock.calls.at(-1)?.arguments[0]), new RegExp(` protocol=${name} `), address);
   }

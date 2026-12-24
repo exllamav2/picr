@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity};
 use picr_core::{Action, EventKind, Finding, PinPolicy};
-use picr_libp2p::{GuardStats, PicrHandle, quic_transport};
+use picr_libp2p::{GuardStats, PicrHandle, RefusedError, quic_transport};
 
 /// `GuardStats` is non-exhaustive, so tests set fields on a default value.
 fn guard_stats(set: impl FnOnce(&mut GuardStats)) -> GuardStats {
@@ -89,7 +89,7 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm) {
 async fn dial_error_before_registration(
     listener: &mut TestSwarm,
     dialer: &mut TestSwarm,
-) -> String {
+) -> DialError {
     let address = listen_addr(listener).await;
     dialer.dial(address).expect("dial listener");
 
@@ -103,7 +103,7 @@ async fn dial_error_before_registration(
                             panic!("refused QUIC connection was registered on the dialer")
                         }
                         SwarmEvent::OutgoingConnectionError { error, .. } => {
-                            break format!("{error} {error:?}");
+                            break error;
                         }
                         _ => {}
                     }
@@ -113,6 +113,15 @@ async fn dial_error_before_registration(
     })
     .await
     .expect("dial did not fail")
+}
+
+fn assert_refused(error: &DialError, peer: PeerId, reason: &str) {
+    let refused = RefusedError::find(error).unwrap_or_else(|| panic!("no refusal: {error:?}"));
+    assert_eq!((refused.peer, &*refused.protocol), (peer, "quic-v1"));
+    assert_eq!(
+        refused.to_string(),
+        format!("picr pin store refused session with {peer} negotiated as quic-v1: {reason}")
+    );
 }
 
 fn assert_suite_unknown(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
@@ -157,9 +166,11 @@ async fn default_static_pin_refuses_quic_before_registration() {
     let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
     let error = dial_error_before_registration(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
+    assert_refused(
+        &error,
+        listener_peer,
+        "level 0 is below the static pin 3 (the transport cannot report its key exchange) \
+         [BelowStaticPin]",
     );
     let events = dialer_handle.drain_events();
     assert!(
@@ -206,9 +217,11 @@ async fn default_global_floor_refuses_quic_before_registration() {
     let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
     let error = dial_error_before_registration(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
+    assert_refused(
+        &error,
+        listener_peer,
+        "level 0 is below the global floor 1 (the transport cannot report its key exchange) \
+         [BelowGlobalFloor]",
     );
     let events = dialer_handle.drain_events();
     assert!(

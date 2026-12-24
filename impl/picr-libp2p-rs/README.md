@@ -102,9 +102,20 @@ handle.close()?;
 
 ## Refused connections
 
-- **The error.** The connection fails with `PicrError::Refused`, which has the peer, the
+- **The error.** The connection fails with a `RefusedError`, which has the peer, the
   protocol and the findings. libp2p wraps it several times on the way to
-  `SwarmEvent::OutgoingConnectionError` and `IncomingConnectionError`.
+  `SwarmEvent::OutgoingConnectionError` and `IncomingConnectionError`. `find` gets it back:
+
+  ```rust
+  SwarmEvent::OutgoingConnectionError { error, .. } => {
+      if let Some(refused) = RefusedError::find(&error) {
+          // picr pin store refused session with 12D3KooW… negotiated as /noise:
+          // level 0 is below the learned pin 3 [SuiteWeakened]
+          println!("{refused}");
+      }
+  }
+  ```
+
 - **The log.** The guard writes one `tracing` warning, `picr: refused session`, with the
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
   line in 10 minutes, and `left_out` counts the refusals without a line.
@@ -154,7 +165,7 @@ use picr_libp2p::security_config;
 ```
 
 - **A refusal is a `NegotiationError`.** It names the protocol that both peers support and
-  the one that ran. libp2p wraps it like `PicrError::Refused`.
+  the one that ran. `NegotiationError::find(&error)` gets it out of the errors of libp2p.
 - **Peers without the check still connect.** `GuardStats::negotiation_absent` counts them.
   An attacker cannot fake this, because the answer comes through the secured channel. The
   first contact with such a peer stays unprotected. `require_negotiation_check()` refuses

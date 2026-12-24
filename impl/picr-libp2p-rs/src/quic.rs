@@ -1,19 +1,14 @@
-use std::convert::Infallible;
-
 use libp2p::core::ConnectedPoint;
 use libp2p::core::Transport;
 use libp2p::multiaddr::Protocol;
 use libp2p::{PeerId, quic as libp2p_quic};
 
 use crate::transport::self_securing_transport_with_protocol;
-use crate::{PicrError, PicrHandle};
+use crate::{GuardError, PicrHandle};
 
 /// The authenticated peer and multiplexed QUIC connection produced by the
 /// guarded QUIC transport.
 pub type QuicOutput = (PeerId, libp2p_quic::Connection);
-
-/// Either the underlying QUIC transport error or a PICR policy refusal.
-pub type QuicTransportError = either::Either<libp2p_quic::Error, PicrError<Infallible>>;
 
 /// A QUIC transport that applies the shared pin store after QUIC has
 /// authenticated the peer and before the swarm can register the connection.
@@ -36,10 +31,13 @@ pub fn quic_transport(
     handle: PicrHandle,
 ) -> impl Transport<
     Output = QuicOutput,
-    Error = QuicTransportError,
-    Dial = impl std::future::Future<Output = Result<QuicOutput, QuicTransportError>> + Send + 'static,
-    ListenerUpgrade = impl std::future::Future<Output = Result<QuicOutput, QuicTransportError>>
-                      + Send
+    Error = GuardError<libp2p_quic::Error>,
+    Dial = impl std::future::Future<Output = Result<QuicOutput, GuardError<libp2p_quic::Error>>>
+           + Send
+           + 'static,
+    ListenerUpgrade = impl std::future::Future<
+        Output = Result<QuicOutput, GuardError<libp2p_quic::Error>>,
+    > + Send
                       + 'static,
 > + Send
 + Unpin
