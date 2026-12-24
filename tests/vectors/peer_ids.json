@@ -129,6 +129,10 @@
       "why": "sha3-256 multihash, not sha2-256"
     },
     {
+      "text": "Qm2BY316D2Rs7t8ZszusxsqwXFizfJhWRAcTXqXUiB628Xkj",
+      "why": "multihash of another function whose text begins with Qm too"
+    },
+    {
       "text": "z5AanNVJCxnQr2rKNDmE3Lnx1yjtA7gengh5gojirsCqtsQBkvHqiP5",
       "why": "CID in base58btc, not in base32 or base36"
     },
