@@ -309,6 +309,13 @@ Gone without a new name:
   wrapper with a different guard or protocol set.
 - The Python `libp2p` extra now names py-libp2p and aioquic with the
   versions the tests have run against. Before, it accepted any version.
+- The Rust guard accepts every libp2p 0.57 release from 0.57.1 on, and the
+  JavaScript guard accepts newer releases of its five `@libp2p` packages
+  with the same major version. Before, both asked for one exact version.
+  An application could then not take a newer libp2p release with a
+  security fix before a new PICR release, and npm gave the guard its own
+  copy of each package when the application had another version. The lock
+  files keep the tests on the versions they had.
 - Refusing a connection in the Python and JavaScript guards keeps the
   original refusal when closing fails. Python limits the close to one
   second and completes it when the task is cancelled.

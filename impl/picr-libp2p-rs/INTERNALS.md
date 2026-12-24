@@ -181,7 +181,8 @@ sessions over TCP.
 
 ## Exact versions
 
-The crate needs `libp2p = "=0.57.1"`. Important versions in the committed `Cargo.lock`:
+The crate asks for `libp2p = "0.57.1"`, so cargo can pick a newer 0.57 release. CI tests the
+versions in the committed `Cargo.lock`:
 
 | Crate | Version |
 |---|---|
