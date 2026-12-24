@@ -380,6 +380,8 @@ file. That takes three calls:
   `python -m picr.pin_file create FILE`, as the user of the node. The tool
   comes with the Python package `picr`; a command of your own program can
   call the create function of your language instead.
+- In a container, put the file on a volume and mount its folder, not the file
+  alone. A save replaces the file, and that fails for a mounted one.
 - Open takes the place of the constructor (`NewGuard`, `Guard::new`,
   `new Guard`, `Guard()`). The rest of the program stays as it is. In
   JavaScript both functions come from `picr-libp2p-js/persist`.

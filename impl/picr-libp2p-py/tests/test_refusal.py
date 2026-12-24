@@ -529,6 +529,9 @@ class RefusalLineTest(unittest.TestCase):
         self.seconds = PERIOD_SECONDS
         [line] = self.refuse(guard, pid("peer"))
         self.assertTrue(line.endswith(" left_out=2"), line)
+        self.seconds = 2 * PERIOD_SECONDS
+        [line] = self.refuse(guard, pid("peer"))
+        self.assertTrue(line.endswith(" left_out=0"), line)
 
     def test_a_reset_allows_the_next_line(self) -> None:
         guard = self.make_guard()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -147,6 +148,48 @@ func TestLevelZeroTakesAStaticPinBack(t *testing.T) {
 	}
 }
 
+func TestStaticPinAboveTheMaximumIsRefused(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	if err := guard.SetStaticPin(peerID, 2); err != nil {
+		t.Fatalf("set static pin: %v", err)
+	}
+	if err := guard.SetStaticPin(peerID, picr.MaxPQLevel+1); !errors.Is(err, picr.ErrStaticPinAboveMax) {
+		t.Fatalf("error %v; want ErrStaticPinAboveMax", err)
+	}
+	if got := guard.RequiredPQLevel(peerID); got != 2 {
+		t.Fatalf("required level %d; want 2", got)
+	}
+}
+
+func TestTheDefaultClockIsTheSystemTime(t *testing.T) {
+	guard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerID := randomPeerID(t)
+	before := picr.Time(time.Now().Unix())
+	observeForTest(guard, peerID, hybridNoiseProtocol)
+	after := picr.Time(time.Now().Unix())
+	if pin, ok := guard.Pin(peerID); !ok || pin.LastRefreshed < before || pin.LastRefreshed > after {
+		t.Fatalf("pin %+v (%t); want a time from %d to %d", pin, ok, before, after)
+	}
+}
+
+func TestTheDefaultClockNeverGoesBack(t *testing.T) {
+	readings := []int64{-5, 1, 1_100_000, 900_000, 1_100_005}
+	next := 0
+	clock := monotonicClock(func() int64 {
+		next++
+		return readings[next-1]
+	})
+	for i, want := range []picr.Time{0, 1, 1_100_000, 1_100_000, 1_100_005} {
+		if got := clock(); got != want {
+			t.Errorf("reading %d: got %d, want %d", readings[i], got, want)
+		}
+	}
+}
+
 func TestExportRestoreRoundTrip(t *testing.T) {
 	original := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
@@ -215,6 +258,11 @@ func TestUnknownProtocolReportsUnknownSuite(t *testing.T) {
 	}
 	if !hasFinding(outcome.Events, peerID, want) {
 		t.Fatalf("outcome lacks SuiteUnknown: %#v", outcome.Events)
+	}
+	for _, event := range outcome.Events {
+		if event.Suite != nil {
+			t.Errorf("an event names the suite %#x; want none", *event.Suite)
+		}
 	}
 	if _, ok := guard.Pin(peerID); ok {
 		t.Fatal("unknown suite created a pin")
@@ -444,6 +492,26 @@ func TestGuardRejectsUnsetAction(t *testing.T) {
 		if _, err := NewGuard(policy, WithClock(func() picr.Time { return testTime })); err != nil {
 			t.Fatalf("%s: NewGuard error = %v, want nil", name, err)
 		}
+	}
+}
+
+// With one of these, the guard would crash or block at its first session.
+func TestGuardRejectsUnusableOptions(t *testing.T) {
+	for name, option := range map[string]GuardOption{
+		"no registry":          WithRegistry(nil),
+		"no suite mapper":      WithSuiteMapper(nil),
+		"no QUIC suite mapper": WithQUICSuiteMapper(nil),
+		"no clock":             WithClock(nil),
+		"audit capacity 0":     WithAuditCapacity(0),
+		"audit capacity -1":    WithAuditCapacity(-1),
+	} {
+		if _, err := NewGuard(picr.DefaultPinPolicy(), option); err == nil {
+			t.Errorf("%s: NewGuard returned no error", name)
+		}
+	}
+	// An option that a program leaves out changes nothing.
+	if _, err := NewGuard(picr.DefaultPinPolicy(), nil); err != nil {
+		t.Errorf("a missing option: %v", err)
 	}
 }
 

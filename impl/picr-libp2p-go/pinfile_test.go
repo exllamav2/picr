@@ -526,22 +526,33 @@ func TestRestorePinRefusesWhatOpenGuardRefuses(t *testing.T) {
 		"long key":      peer.ID("\x00\x2b" + strings.Repeat("k", 43)),
 		"short hash":    peer.ID("\x12\x1f" + strings.Repeat("h", 31)),
 		"other hash":    peer.ID("\x16\x20" + strings.Repeat("h", 32)),
+		// The text begins with Qm, like that of a SHA-256 hash.
+		"other Qm hash": peer.ID("\xee\x1d\x20" + strings.Repeat("h", 32)),
 	} {
 		if guard.RestorePin(peerID, pin) {
 			t.Errorf("%s: RestorePin accepted %q", name, string(peerID))
 		}
 	}
+	// And no store could have these pins.
+	for _, impossible := range []picr.Pin{{LastRefreshed: 100}, {Level: picr.MaxPQLevel + 1, LastRefreshed: 100}} {
+		if guard.RestorePin(known, impossible) {
+			t.Errorf("RestorePin accepted %+v", impossible)
+		}
+	}
 	if status := guard.PinFileStatus(); status.Pins != 0 || status.Unsaved {
 		t.Fatalf("a refused record changed something: %+v", status)
 	}
-	if !guard.RestorePin(known, pin) || !guard.RestorePin(other, pin) {
-		t.Fatal("RestorePin refused a peer ID")
+	shortest, longest := peer.ID("\x00\x01k"), peer.ID("\x00\x2a"+strings.Repeat("k", 42))
+	for _, peerID := range []peer.ID{known, other, shortest, longest} {
+		if !guard.RestorePin(peerID, pin) {
+			t.Fatalf("RestorePin refused the peer ID %q", string(peerID))
+		}
 	}
 	if err := guard.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if pins := openTestGuard(t, path).ExportPins(); len(pins) != 2 {
-		t.Fatalf("the next start has %d pins, want 2", len(pins))
+	if pins := openTestGuard(t, path).ExportPins(); len(pins) != 4 {
+		t.Fatalf("the next start has %d pins, want 4", len(pins))
 	}
 }
 
@@ -598,6 +609,43 @@ func TestPinFileBehindARelativePathOrALink(t *testing.T) {
 	}
 }
 
+// "link/.." is the parent of the link's target, except on Windows. The link can also be
+// in the name of the working directory.
+func TestCreateAndOpenMeanTheSameFile(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"app", "releases/5"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "releases", "5"), filepath.Join(root, "app", "current")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ dir, path string }{
+		{"app/current", "../pins-1"},
+		{"app", "current/../pins-2"},
+		{"", root + "/app/current/../pins-3"},
+	} {
+		t.Run(filepath.Base(c.path), func(t *testing.T) {
+			t.Chdir(filepath.Join(root, c.dir))
+			if err := CreatePinFile(c.path); err != nil {
+				t.Fatal(err)
+			}
+			guard := openTestGuard(t, c.path)
+			peerID := randomPeerID(t)
+			observeForTest(guard, peerID, hybridNoiseProtocol)
+			if err := guard.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			requirePinsInFile(t, c.path, peerID)
+			got := guard.PinFileStatus().Path
+			if real, err := filepath.EvalSymlinks(got); err != nil || got != real {
+				t.Fatalf("path is %s, want %s: %v", got, real, err)
+			}
+		})
+	}
+}
+
 func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 	path := newPinFile(t)
 	now := picr.Time(1000)
@@ -613,6 +661,16 @@ func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 			return 0
 		}
 		return time.Until(file.due)
+	}
+	fileInfo := func() fs.FileInfo {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// On Windows, SameFile looks up which file this is, and remembers it.
+		os.SameFile(info, info)
+		return info
 	}
 	for _, step := range []struct {
 		name string
@@ -637,6 +695,8 @@ func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 		{"reset without a pin", func() { guard.Reset(other) }, 0},
 		{"restored pin", func() { guard.RestorePin(other, picr.Pin{Level: 3, LastRefreshed: 5}) }, time.Second},
 		{"impossible pin", func() { guard.RestorePin(other, picr.Pin{}) }, 0},
+		{"restored pin of this second", func() { guard.RestorePin(other, picr.Pin{Level: 3, LastRefreshed: now}) }, time.Second},
+		{"first suite of this pin", func() { observeForTest(guard, other, hybridNoiseProtocol) }, time.Hour},
 		{"expired pin refused", func() {
 			now += picr.DefaultPinPolicy().MaxAge
 			if err := guard.SetStaticPin(other, 3); err != nil {
@@ -646,10 +706,8 @@ func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 		}, 0},
 		{"expired pin removed", func() { session(plainNoiseProtocol) }, time.Second},
 	} {
-		if err := guard.Flush(); err != nil {
-			t.Fatal(err)
-		}
 		file.took = 0 // a slow disk would make the next save wait longer
+		before := fileInfo()
 		step.do()
 		got := wait()
 		if (got == 0) != (step.atMost == 0) || got > step.atMost || got < step.atMost-step.atMost/2 {
@@ -657,6 +715,13 @@ func TestPinFileSavesOnlyWhatChanged(t *testing.T) {
 		}
 		if unsaved := guard.PinFileStatus().Unsaved; unsaved != (step.atMost != 0) {
 			t.Fatalf("%s: unsaved is %t", step.name, unsaved)
+		}
+		if err := guard.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		// Every save makes a new file.
+		if written := !os.SameFile(before, fileInfo()); written != (step.atMost != 0) {
+			t.Fatalf("%s: a flush after it wrote the file: %t", step.name, written)
 		}
 	}
 }
@@ -694,10 +759,12 @@ func TestPinFileChangeDuringASave(t *testing.T) {
 		defer guard.mu.Unlock()
 		return file.running
 	})
+	begun := time.Now()
 	late := randomPeerID(t)
 	observeForTest(guard, late, hybridNoiseProtocol)
 	guard.mu.Lock()
 	planned, running := file.timer != nil, file.running
+	ran := time.Since(begun)
 	guard.mu.Unlock()
 	if !running {
 		t.Skip("the save was too fast for this test")
@@ -710,6 +777,9 @@ func TestPinFileChangeDuringASave(t *testing.T) {
 	}
 	if !guard.PinFileStatus().Unsaved || file.timer == nil {
 		t.Fatal("the change during the save is forgotten")
+	}
+	if file.took < ran {
+		t.Errorf("the save ran for more than %s, and the pause after it counts %s", ran, file.took)
 	}
 	if err := guard.Close(); err != nil {
 		t.Fatal(err)
@@ -803,7 +873,7 @@ func TestPinFileRetriesAFailedSave(t *testing.T) {
 	}
 	waitUntil(t, 30*time.Second, "both lines", func() bool { return len(log.find("picr: saving the pins works again")) == 1 })
 	failures := log.find("picr: saving the pins failed")
-	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != path || !strings.Contains(fmt.Sprint(failures[0]["error"]), cause.Error()) {
+	if len(failures) != 1 || failures[0]["level"] != "ERROR" || failures[0]["path"] != status.Path || !strings.Contains(fmt.Sprint(failures[0]["error"]), cause.Error()) {
 		t.Fatalf("lines about the failures: %v, want one", failures)
 	}
 }
@@ -948,6 +1018,24 @@ func TestCloseEndsTheAutomaticSaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePinsInFile(t, path, first, second)
+}
+
+// The timer can fire while Close still saves. Its own save then runs after Close,
+// when another guard may have the file already.
+func TestTimerThatFiresDuringClose(t *testing.T) {
+	path := newPinFile(t)
+	guard := openTestGuard(t, path)
+	guard.file.delays.save = time.Hour // the test fires the timer itself
+	first, second := randomPeerID(t), randomPeerID(t)
+	observeForTest(guard, first, hybridNoiseProtocol)
+	timer := guard.file.timer
+	if err := guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	observeForTest(guard, second, hybridNoiseProtocol)
+	timer.Reset(0)
+	time.Sleep(50 * time.Millisecond)
+	requirePinsInFile(t, path, first)
 }
 
 func TestGuardWithoutAPinFile(t *testing.T) {

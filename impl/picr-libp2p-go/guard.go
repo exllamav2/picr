@@ -879,11 +879,15 @@ func (g *Guard) now() picr.Time {
 }
 
 func monotonicSystemClock() func() picr.Time {
+	return monotonicClock(func() int64 { return time.Now().Unix() })
+}
+
+// monotonicClock repeats the latest time while read goes back.
+func monotonicClock(read func() int64) func() picr.Time {
 	var last atomic.Uint64
 	return func() picr.Time {
-		now := time.Now().Unix()
 		var current uint64
-		if now > 0 {
+		if now := read(); now > 0 {
 			current = uint64(now)
 		}
 		for {

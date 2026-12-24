@@ -813,12 +813,19 @@ pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String,
 }
 
 fn system_clock() -> Arc<Clock> {
-    let last = AtomicU64::new(0);
-    Arc::new(move || {
-        let now = SystemTime::now()
+    monotonic_clock(|| {
+        SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
-            .unwrap_or(0);
+            .unwrap_or(0)
+    })
+}
+
+/// Repeats the latest time while `read` goes back.
+fn monotonic_clock(read: impl Fn() -> Time + Send + Sync + 'static) -> Arc<Clock> {
+    let last = AtomicU64::new(0);
+    Arc::new(move || {
+        let now = read();
         last.fetch_max(now, Ordering::Relaxed).max(now)
     })
 }
@@ -922,6 +929,34 @@ mod tests {
 
     fn guard(policy: PinPolicy) -> Guard {
         Guard::new(policy).expect("valid policy").with_clock(|| T0)
+    }
+
+    #[test]
+    fn only_a_suite_that_ran_is_measured() {
+        assert_eq!(SuiteReport::Ran(0x001d).measured(), Some(0x001d));
+        assert_eq!(SuiteReport::Missing.measured(), None);
+        assert_eq!(SuiteReport::Unobservable.measured(), None);
+    }
+
+    #[test]
+    fn a_log_line_for_each_peer_and_a_hundred_peers_in_ten_minutes() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let peer = PeerId::random();
+
+        let mut one_peer = LineLimit::new();
+        assert_eq!(one_peer.allow(peer, false, start), (0, true));
+        assert_eq!(one_peer.allow(peer, false, at(599)), (0, false));
+        assert_eq!(one_peer.allow(peer, false, at(600)), (1, true));
+        assert_eq!(one_peer.allow(peer, false, at(1200)), (0, true));
+
+        let mut many_peers = LineLimit::new();
+        for _ in 0..100 {
+            let other = PeerId::random();
+            assert_eq!(many_peers.allow(other, false, start), (0, true));
+        }
+        assert_eq!(many_peers.allow(peer, false, at(599)), (0, false));
+        assert_eq!(many_peers.allow(peer, false, at(600)), (1, true));
     }
 
     #[test]
@@ -1180,6 +1215,37 @@ mod tests {
             1,
             "the static pin survives a reset"
         );
+    }
+
+    #[test]
+    fn the_default_clock_is_the_system_time() {
+        let seconds = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("the clock is past 1970")
+                .as_secs()
+        };
+        let guard = Guard::new(PinPolicy::default()).expect("valid policy");
+        let peer = PeerId::random();
+        let before = seconds();
+        guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        let refreshed = guard.pin(&peer).expect("a new pin").last_refreshed;
+        assert!((before..=seconds()).contains(&refreshed), "{refreshed}");
+    }
+
+    #[test]
+    fn the_default_clock_never_goes_back() {
+        let reading = Arc::new(AtomicU64::new(0));
+        let system = Arc::clone(&reading);
+        let clock = monotonic_clock(move || system.load(Ordering::Relaxed));
+        for (now, want) in [
+            (1_100_000, 1_100_000),
+            (900_000, 1_100_000),
+            (1_100_005, 1_100_005),
+        ] {
+            reading.store(now, Ordering::Relaxed);
+            assert_eq!(clock(), want);
+        }
     }
 
     #[test]
@@ -2140,15 +2206,18 @@ mod tests {
             "a reset does not help: the policy refuses unknown suites"
         );
 
+        let weakened = Finding::SuiteWeakened {
+            pinned: 3,
+            actual: 0,
+        };
+        let (reason, advice) =
+            describe_refusal(&outcome(vec![event(finding(weakened, Action::Refuse))]));
+        assert_eq!(reason, "level 0 is below the learned pin 3");
+        assert_eq!(advice, "if the peer changed on purpose, call reset(peer)");
+
         let (reason, advice) = describe_refusal(&outcome(vec![
             event(finding(Finding::SuiteUnknown, Action::Log)),
-            event(finding(
-                Finding::SuiteWeakened {
-                    pinned: 3,
-                    actual: 0,
-                },
-                Action::Refuse,
-            )),
+            event(finding(weakened, Action::Refuse)),
         ]));
         assert_eq!(
             reason,
@@ -2158,6 +2227,25 @@ mod tests {
             advice,
             "add the suite to the registry if it is strong enough"
         );
+
+        // The advice about the floor stays.
+        let (reason, advice) = describe_refusal(&outcome(vec![
+            event(finding(Finding::SuiteUnknown, Action::Log)),
+            event(finding(
+                Finding::BelowGlobalFloor {
+                    floor: 1,
+                    actual: 0,
+                },
+                Action::Refuse,
+            )),
+            event(finding(weakened, Action::Refuse)),
+        ]));
+        assert_eq!(
+            reason,
+            "level 0 is below the global floor 1 (the suite is unknown); \
+             level 0 is below the learned pin 3 (the suite is unknown)"
+        );
+        assert_eq!(advice, "a reset does not help against the global floor");
 
         let (reason, advice) = describe_refusal(&outcome(vec![
             event(finding(

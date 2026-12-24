@@ -201,6 +201,29 @@ mod tests {
     }
 
     #[test]
+    fn a_guard_error_says_what_failed_and_its_source_says_why() {
+        let texts = |error: &dyn Error| {
+            let source = error.source().expect("a source").to_string();
+            (error.to_string(), source)
+        };
+        let refusal = refused(&[(WEAKENED, Action::Refuse)]);
+        assert_eq!(
+            texts(&GuardError::<io::Error>::Refused(refusal.clone())),
+            (
+                "the pin store refused the session".to_owned(),
+                refusal.to_string()
+            )
+        );
+        assert_eq!(
+            texts(&GuardError::Inner(io::Error::other("reset by peer"))),
+            (
+                "the connection failed".to_owned(),
+                "reset by peer".to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn find_looks_into_the_errors_that_hide_their_cause() {
         let refusal = refused(&[(WEAKENED, Action::Refuse)]);
         let boxed = || io::Error::other(GuardError::<io::Error>::Refused(refusal.clone()));

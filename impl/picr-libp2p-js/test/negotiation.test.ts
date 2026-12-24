@@ -117,6 +117,7 @@ async function assertRefused(
   await waitFor(() => local.errors.length === 1, "nothing was refused");
   const [error] = local.errors;
   assert.ok(error instanceof NegotiationError, error.stack);
+  assert.equal(error.name, "NegotiationError");
   assert.deepEqual([error.kind, error.ran, error.peer.toString()], [kind, ran, remote.node.peerId.toString()]);
   assert.equal(error.message, `picr negotiation check refused connection with ${remote.node.peerId}: ${message}`);
 }
@@ -346,6 +347,8 @@ test("broken peers are refused and disconnected", async (t) => {
       'malformed message: protocol "noise" does not start with a slash and a name',
     ],
     ["\x04GET ", false, "Unexpected", "unexpected answer: the frame does not end with a line feed"],
+    // Two bytes of a length that goes on: refused without waiting for a third.
+    ["\xff\xff", false, "Unexpected", "unexpected answer: the frame is too long"],
   ] as const) {
     const checked = await makePeer(t);
     const broken = await makePeer(t, { encrypters: () => [scripted(line)] });
@@ -389,6 +392,23 @@ test("a failed exchange aborts the connection", async () => {
   encrypters.set(NOISE, encrypter);
   await assert.rejects(encrypter.secureInbound(connection, { signal: AbortSignal.timeout(10) }), {
     message: "picr negotiation check with peer: The operation was aborted due to timeout",
+  });
+  assert.equal(connection.status, "aborted");
+});
+
+test("a failure that is not an Error keeps its text", async () => {
+  const [connection] = multiaddrConnectionPair();
+  const remotePeer = { toString: () => "peer" } as PeerId;
+  const secure = async () => ({ connection, remotePeer });
+  const getConnectionEncrypters = () => {
+    throw "no list of encrypters";
+  };
+  const components = { upgrader: { getConnectionEncrypters } } as unknown as SecurityComponents;
+  const [factory] = checkedWith(() => ({ protocol: NOISE, secureOutbound: secure, secureInbound: secure }))(
+    new Guard(defaultPinPolicy()),
+  );
+  await assert.rejects(factory(components).secureInbound(connection), {
+    message: "picr negotiation check with peer: no list of encrypters",
   });
   assert.equal(connection.status, "aborted");
 });

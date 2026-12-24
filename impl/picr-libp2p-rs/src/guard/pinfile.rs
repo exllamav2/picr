@@ -1450,6 +1450,27 @@ stderr:
         assert!(pins.contains_key(&peer.to_base58()));
     }
 
+    // "link/.." is the parent of the link's target, except on Windows.
+    #[test]
+    fn create_and_open_mean_the_same_file() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as symlink;
+
+        let dir = TestDir::new();
+        let root = dir.path();
+        fs::create_dir(root.join("app")).unwrap();
+        fs::create_dir_all(root.join("releases/5")).unwrap();
+        symlink(root.join("releases/5"), root.join("app/current")).unwrap();
+        let path = root.join("app/current/../pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = open_fast(&path);
+        learn(&guard, PeerId::random());
+        guard.close().unwrap();
+        assert_eq!(load_pins(&path, 100).unwrap().0.len(), 1);
+    }
+
     #[test]
     fn two_guards_do_not_overwrite_each_other_and_changed_is_sticky() {
         let dir = TestDir::new();

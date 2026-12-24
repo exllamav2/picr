@@ -327,6 +327,10 @@ test("one line per peer in ten minutes", (t) => {
   refuse(guard, "peer");
   assert.equal(lines.length, 2);
   assert.equal(lines[1].left_out, 2);
+  // What one line has told is not told again.
+  clock.now += TEN_MINUTES;
+  refuse(guard, "peer");
+  assert.equal(lines[2].left_out, 0);
 });
 
 test("a reset allows the next line", () => {

@@ -153,6 +153,14 @@ test("purge bound covers restored stale record", () => {
   assert.notEqual(store.pin("new", 20n), null);
 });
 
+test("a clock that goes back expires nothing, not even with the shortest age", () => {
+  const store = new PinStore(regressionPolicy(10, 1n));
+  assert.equal(store.restore("peer", { level: 3, binding: false, lastRefreshed: 100n, lastSuite: null }), true);
+  assert.equal(store.requiredPqLevel("peer", 50n), 3);
+  assert.equal(store.requiredPqLevel("peer", 100n), 3);
+  assert.equal(store.requiredPqLevel("peer", 101n), 0);
+});
+
 test("purge bound is recomputed after purge", () => {
   const registry = regressionRegistry();
   const store = newRegressionStore(regressionPolicy(2, 100n));

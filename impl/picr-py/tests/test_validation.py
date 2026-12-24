@@ -334,9 +334,18 @@ class OfferValidationTests(unittest.TestCase):
     def test_decode_accepts_bytes_like_input(self) -> None:
         offer = picr.Offer.new(0, [HYBRID])
         encoded = offer.encode()
-        for buf in (encoded, bytearray(encoded), memoryview(encoded)):
-            with self.subTest(kind=type(buf).__name__):
+        # The last two views have three elements of two bytes, and two rows.
+        views = (memoryview(encoded), memoryview(encoded).cast("H"),
+                 memoryview(encoded).cast("B", (2, 3)))
+        for buf in (encoded, bytearray(encoded), *views):
+            with self.subTest(kind=type(buf).__name__, length=len(buf)):
                 self.assertEqual(picr.Offer.decode(buf), offer)
+
+    def test_decode_refuses_a_large_view_with_gaps(self) -> None:
+        # Such a view can be read only with a copy of all of it.
+        view = memoryview(bytearray(4096)).cast("B", (64, 64))[::2]
+        with self.assertRaises(picr.OfferTrailingBytesError):
+            picr.Offer.decode(view)
 
 
 class SuiteRegistryValidationTests(unittest.TestCase):

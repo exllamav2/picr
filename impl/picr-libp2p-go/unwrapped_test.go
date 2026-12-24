@@ -83,6 +83,10 @@ func TestUnwrappedNoiseIsBelowATLSPin(t *testing.T) {
 	if pin, ok := guard.Pin(stranger.ID()); ok {
 		t.Fatalf("a classical session made the pin %+v", pin)
 	}
+	// Only a BP-T handshake can miss an offer.
+	if events := guard.DrainTransportEvents(); len(events) != 0 {
+		t.Fatalf("sessions without BP-T left the events %+v", events)
+	}
 }
 
 // copiedKey has the public key of another peer and cannot sign with it, like
@@ -245,6 +249,8 @@ func TestUnguardedSessionIsHeldAgainstThePins(t *testing.T) {
 		{"no pin", plain, nil, 0, GuardStats{Accepted: 1, SuiteUnknown: 1}, "", ""},
 		{"learned pin", plain, pin, 0, GuardStats{Refused: 1, SuiteUnknown: 1, SuiteWeakened: 1},
 			"level 0 is below the learned pin 3" + note, advice},
+		{"learned pin of level 1", plain, &picr.Pin{Level: 1, LastRefreshed: testTime - 1}, 0,
+			GuardStats{Refused: 1, SuiteUnknown: 1, SuiteWeakened: 1}, "level 0 is below the learned pin 1" + note, advice},
 		{"learned pin, report only", picr.ReportOnlyPolicy(), pin, 0, GuardStats{Accepted: 1, SuiteUnknown: 1, SuiteWeakened: 1},
 			"level 0 is below the learned pin 3" + note, "the default policy would refuse this session"},
 		{"static pin, report only", picr.ReportOnlyPolicy(), nil, 1, GuardStats{Refused: 1, SuiteUnknown: 1, BelowStaticPin: 1},
