@@ -462,10 +462,26 @@ test("a session that teaches nothing needs no save", async (t) => {
   assert.equal(observe(guard, "b", CLASSICAL), Verdict.Accept);
   guard.observeUnobservableConnection(pid("a"));
   assert.equal(guard.reset(pid("nobody")), null);
+  // A record that no session can have made is not taken.
+  assert.equal(guard.restorePin(pid("d"), { level: 0, binding: false, lastRefreshed: NOW, lastSuite: null }), false);
   guard.setStaticPin(pid("c"), 3);
   assert.equal(guard.pinFileStatus().unsaved, false);
   await guard.close();
   assert.deepEqual(fs.statSync(file, { bigint: true }), before);
+});
+
+test("a reset is saved one second later", async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  const guard = await open(file);
+  observe(guard, "a", HYBRID);
+  await guard.flush();
+
+  guard.reset(pid("a"));
+  tick(1_000);
+  await until(() => !guard.pinFileStatus().unsaved, "the save of the reset");
+  assert.deepEqual(pinsIn(file), []);
+  await guard.close();
 });
 
 test("removing an expired pin is a change, reporting it is none", async (t) => {
