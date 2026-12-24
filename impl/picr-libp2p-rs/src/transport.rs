@@ -1,16 +1,11 @@
-use std::convert::Infallible;
 use std::error::Error;
 use std::future::Future;
 
+use either::Either;
 use libp2p::PeerId;
 use libp2p::core::{ConnectedPoint, Transport};
-use picr_core::Verdict;
 
-use crate::{PicrError, PicrHandle};
-
-/// Either the underlying self-securing transport error or a PICR policy
-/// refusal.
-pub type SelfSecuringTransportError<E> = either::Either<E, PicrError<Infallible>>;
+use crate::{GuardError, PicrHandle};
 
 /// Apply the shared pin store to any transport that authenticates the peer in
 /// its own handshake but cannot report which key-exchange suite ran.
@@ -23,8 +18,8 @@ pub type SelfSecuringTransportError<E> = either::Either<E, PicrError<Infallible>
 /// A refusal is the transport upgrade error and drops the connection object.
 /// Disabling the setting is an explicit opt-out: the pin store is not called.
 ///
-/// `protocol_id` is only diagnostic text in the refusal error. Pass the
-/// transport's libp2p protocol id, for example `webrtc-direct`.
+/// `protocol_id` is the name of the transport in the refusal error and in the log,
+/// for example `webrtc-direct`.
 ///
 /// Wire bytes can reach the local transport stack before this policy decision.
 /// The guarantee is refusal before normal libp2p swarm registration and
@@ -36,13 +31,9 @@ pub fn self_securing_transport<T, C>(
     protocol_id: &'static str,
 ) -> impl Transport<
     Output = (PeerId, C),
-    Error = SelfSecuringTransportError<T::Error>,
-    Dial = impl Future<Output = Result<(PeerId, C), SelfSecuringTransportError<T::Error>>>
-           + Send
-           + 'static,
-    ListenerUpgrade = impl Future<Output = Result<(PeerId, C), SelfSecuringTransportError<T::Error>>>
-                      + Send
-                      + 'static,
+    Error = GuardError<T::Error>,
+    Dial = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
+    ListenerUpgrade = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
 > + Send
 + Unpin
 + 'static
@@ -63,13 +54,9 @@ pub(crate) fn self_securing_transport_with_protocol<T, C, P>(
     protocol_id: P,
 ) -> impl Transport<
     Output = (PeerId, C),
-    Error = SelfSecuringTransportError<T::Error>,
-    Dial = impl Future<Output = Result<(PeerId, C), SelfSecuringTransportError<T::Error>>>
-           + Send
-           + 'static,
-    ListenerUpgrade = impl Future<Output = Result<(PeerId, C), SelfSecuringTransportError<T::Error>>>
-                      + Send
-                      + 'static,
+    Error = GuardError<T::Error>,
+    Dial = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
+    ListenerUpgrade = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
 > + Send
 + Unpin
 + 'static
@@ -81,22 +68,20 @@ where
     C: Send + 'static,
     P: Fn(&ConnectedPoint) -> &'static str + Clone + Send + Sync + 'static,
 {
-    transport.and_then(move |(peer, connection), endpoint| {
-        let protocol = protocol_id(&endpoint).to_owned();
-        let handle = handle.clone();
-        async move {
-            if handle.observe_unguarded_transports() {
-                let outcome = handle.observe_unobservable(&peer);
-                if outcome.verdict == Verdict::Refuse {
-                    handle.log_refused_session(peer, &protocol, &outcome);
-                    return Err(PicrError::<Infallible>::Refused {
-                        peer,
-                        protocol,
-                        outcome,
-                    });
+    transport
+        .and_then(move |(peer, connection), endpoint| {
+            let protocol = protocol_id(&endpoint).to_owned();
+            let handle = handle.clone();
+            async move {
+                if handle.observe_unguarded_transports() {
+                    let outcome = handle.observe_unobservable(&peer);
+                    handle.check_verdict(peer, protocol, outcome)?;
                 }
+                Ok((peer, connection))
             }
-            Ok((peer, connection))
-        }
-    })
+        })
+        .map_err(|error| match error {
+            Either::Left(error) => GuardError::Inner(error),
+            Either::Right(refused) => GuardError::Refused(refused),
+        })
 }

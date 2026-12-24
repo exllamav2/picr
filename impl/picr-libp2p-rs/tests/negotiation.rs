@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::io;
+use std::iter::successors;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::task::Poll;
@@ -11,9 +12,7 @@ use std::time::Duration;
 
 use either::Either;
 use libp2p::core::muxing::{StreamMuxerBox, StreamMuxerExt};
-use libp2p::core::transport::{
-    Boxed, DialOpts, ListenerId, PortUse, Transport, TransportError, TransportEvent,
-};
+use libp2p::core::transport::{Boxed, DialOpts, ListenerId, PortUse, Transport, TransportEvent};
 use libp2p::core::upgrade::{
     InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo, Version,
 };
@@ -21,12 +20,12 @@ use libp2p::core::{Endpoint, multiaddr::Protocol};
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt};
 use libp2p::identity::Keypair;
-use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
+use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, noise, tcp, tls, yamux};
 use picr_core::PinPolicy;
 use picr_libp2p::{
     CheckedSecurity, CheckedSecurityError, GuardStats, NegotiationError, NegotiationErrorKind,
-    PicrHandle, PicrSecurity, SecurityPair, security_config,
+    PicrHandle, PicrSecurity, RefusedError, SecurityPair, security_config,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -287,18 +286,6 @@ async fn assert_echo(dialer: Connection, listener: Connection) {
     }
 }
 
-/// Look for an error of type `T` in the causes of a transport error.
-fn find<T: Error + 'static>(error: &io::Error) -> Option<&T> {
-    let mut next = error.get_ref().map(|error| error as &(dyn Error + 'static));
-    while let Some(error) = next {
-        if let Some(found) = error.downcast_ref() {
-            return Some(found);
-        }
-        next = error.source();
-    }
-    None
-}
-
 #[track_caller]
 fn assert_refused(
     result: io::Result<Connection>,
@@ -307,7 +294,7 @@ fn assert_refused(
     kind: NegotiationErrorKind,
 ) {
     let error = result.expect_err("the connection was accepted");
-    let refused: &NegotiationError = find(&error).unwrap_or_else(|| panic!("{error:?}"));
+    let refused = NegotiationError::find(&error).unwrap_or_else(|| panic!("{error:?}"));
     assert_eq!(
         (refused.peer, refused.ran.as_str(), &refused.kind),
         (peer, ran, &kind)
@@ -499,9 +486,16 @@ async fn learned_floor_still_refuses_a_peer_without_tls() {
     )
     .await;
     let error = outbound.expect_err("the connection was accepted");
-    assert!(find::<NegotiationError>(&error).is_none());
-    let text = format!("{error:?}");
-    assert!(text.contains("SuiteWeakened"), "{text}");
+    assert!(NegotiationError::find(&error).is_none());
+    let refused = RefusedError::find(&error).unwrap_or_else(|| panic!("{error:?}"));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "picr pin store refused session with {} negotiated as /noise: \
+             level 0 is below the learned pin 3 [SuiteWeakened]",
+            listener.id
+        )
+    );
     dialer.assert_stats(|stats| {
         stats.accepted = 1;
         stats.refused = 1;
@@ -671,9 +665,12 @@ async fn a_lost_connection_is_not_a_refusal() {
     let (_, inbound) = connect_directly(transport!(script()), transport!(checked.checked())).await;
     for result in [outbound, inbound] {
         let error = result.expect_err("the connection was accepted");
-        assert!(find::<NegotiationError>(&error).is_none(), "{error:?}");
-        let failed: &CheckedSecurityError<Either<tls::UpgradeError, noise::Error>> =
-            find(&error).unwrap_or_else(|| panic!("{error:?}"));
+        assert!(NegotiationError::find(&error).is_none(), "{error:?}");
+        type Failed = CheckedSecurityError<Either<tls::UpgradeError, noise::Error>>;
+        let inside = error.get_ref().map(|error| error as &(dyn Error + 'static));
+        let failed = successors(inside, |&error| error.source())
+            .find_map(|error| error.downcast_ref::<Failed>())
+            .unwrap_or_else(|| panic!("{error:?}"));
         // The system decides whether a lost connection ends or is reset.
         let text = failed.to_string();
         let start = format!("picr negotiation check with {}: ", lost.id);
@@ -769,22 +766,17 @@ async fn hosts_report_the_reason() {
         }
     };
     tokio::time::timeout(TIMEOUT, both).await.expect("refusals");
-    let Some(DialError::Transport(errors)) = outbound else {
-        panic!("{outbound:?}");
-    };
-    let [(_, TransportError::Other(error))] = &errors[..] else {
-        panic!("{errors:?}");
-    };
-    let refused: &NegotiationError = find(error).unwrap_or_else(|| panic!("{error:?}"));
-    assert_eq!(
-        (refused.peer, &refused.kind),
-        (listener.id, &tls_expected())
-    );
-    let Some(ListenError::Transport(TransportError::Other(error))) = &inbound else {
-        panic!("{inbound:?}");
-    };
-    let refused: &NegotiationError = find(error).unwrap_or_else(|| panic!("{error:?}"));
-    assert_eq!((refused.peer, &refused.kind), (dialer.id, &tls_expected()));
+    let (outbound, inbound) = (outbound.expect("outbound"), inbound.expect("inbound"));
+    let errors: [(&(dyn Error + 'static), PeerId); 2] =
+        [(&outbound, listener.id), (&inbound, dialer.id)];
+    for (error, peer) in errors {
+        let refused = NegotiationError::find(error).unwrap_or_else(|| panic!("{error:?}"));
+        assert_eq!((refused.peer, &refused.kind), (peer, &tls_expected()));
+    }
+    // The text of a dial error has the causes. Each of them is there once.
+    let text = outbound.to_string();
+    let start = "picr negotiation check refused connection";
+    assert_eq!(text.matches(start).count(), 1, "{text}");
 
     // The same hosts connect when the attacker is gone.
     dialer_host.dial(address).expect("dial");

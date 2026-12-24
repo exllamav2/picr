@@ -933,7 +933,11 @@ test("wrapper throws PicrRefusedError and aborts the secured stream on Refuse", 
   if (!(thrown instanceof PicrRefusedError)) {
     assert.fail("wrapper did not throw PicrRefusedError");
   }
-  assert.match(thrown.message, /SuiteWeakened/);
+  assert.equal(
+    thrown.message,
+    `picr pin store refused session with ${pid("peer")} negotiated as /noise: `
+      + "level 0 is below the learned pin 3 [SuiteWeakened]",
+  );
   assert.equal(thrown.peerKey, pid("peer"));
   assert.equal(thrown.protocol, "/noise");
   assert.equal(weakStream.aborts.length, 1);

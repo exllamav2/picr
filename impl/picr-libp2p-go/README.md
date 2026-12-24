@@ -85,11 +85,21 @@ worked. [Pin files](../../docs/design/pin-files.md) has the rules and limits.
 
 ## Refused connections
 
-- **The error.** A dial over TCP, WebSocket or a relay fails with an error that
-  `errors.Is(err, picrlibp2p.ErrRefused)` finds. `RefusedError` has the peer, the
-  protocol and the findings. Over QUIC, WebTransport and WebRTC the gater can only
-  say no, so the dial fails with `swarm.ErrGaterDisallowedConnection` from
-  go-libp2p.
+- **The error.** A dial over TCP, WebSocket or a relay fails with a `RefusedError`,
+  which has the peer, the protocol and the findings. go-libp2p wraps it, and
+  `errors.As` gets it back:
+
+  ```go
+  var refused *picrlibp2p.RefusedError
+  if errors.As(err, &refused) {
+  	// picr pin store refused session with 12D3KooW… negotiated as /noise:
+  	// level 0 is below the learned pin 3 [SuiteWeakened]
+  	fmt.Println(refused)
+  }
+  ```
+
+  Over QUIC, WebTransport and WebRTC the gater can only say no, so the dial fails
+  with `swarm.ErrGaterDisallowedConnection` from go-libp2p.
 - **The log.** The guard writes one warning, to `slog.Default()` or to the logger of
   `WithLogger`. A peer gets at most one line in 10 minutes, and `left_out` counts
   the refusals without a line:

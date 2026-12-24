@@ -3,7 +3,6 @@ package picrlibp2p
 import (
 	"crypto/tls"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
@@ -490,32 +489,37 @@ func TestAuditQueueKeepsNewestEventsInOrder(t *testing.T) {
 	}
 }
 
-func TestRefusedErrorNamesFindings(t *testing.T) {
+func TestRefusedErrorHasTheTextOfAllFourLanguages(t *testing.T) {
 	peerID := randomPeerID(t)
-	suite := picr.SuiteID(picr.GroupX25519)
-	outcome := picr.Outcome[peer.ID]{
-		Verdict: picr.VerdictRefuse,
-		Events: []picr.AuditEvent[peer.ID]{
-			{
-				Peer:            peerID,
-				Time:            10,
-				Suite:           &suite,
-				BindingVerified: false,
-				Kind: picr.FindingEvent{
-					Finding: picr.SuiteWeakened{Pinned: 3, Actual: 0},
-					Action:  picr.ActionRefuse,
-				},
-			},
-		},
-	}
-	err := &RefusedError{Peer: peerID, Protocol: plainNoiseProtocol, Outcome: outcome}
-	if !errors.Is(err, ErrRefused) {
-		t.Fatal("RefusedError does not match ErrRefused")
-	}
-	text := err.Error()
-	for _, part := range []string{"picr pin store refused session", "/noise", "SuiteWeakened", "Refuse"} {
-		if !strings.Contains(text, part) {
-			t.Fatalf("refusal error %q does not contain %q", text, part)
+	weakened := picr.SuiteWeakened{Pinned: 3, Actual: 0}
+	for _, test := range []struct {
+		findings []picr.FindingEvent
+		reason   string
+	}{
+		{[]picr.FindingEvent{{Finding: weakened, Action: picr.ActionRefuse}},
+			"level 0 is below the learned pin 3 [SuiteWeakened]"},
+		// A finding that the policy only logs did not refuse the session.
+		{[]picr.FindingEvent{
+			{Finding: picr.SuiteUnknown{}, Action: picr.ActionLog},
+			{Finding: picr.BelowGlobalFloor{Floor: 1, Actual: 0}, Action: picr.ActionRefuse},
+			{Finding: weakened, Action: picr.ActionRefuse},
+			{Finding: picr.BindingLost{}, Action: picr.ActionLog},
+		}, "level 0 is below the global floor 1 (the suite is unknown); " +
+			"level 0 is below the learned pin 3 (the suite is unknown) [BelowGlobalFloor, SuiteWeakened]"},
+		{[]picr.FindingEvent{{Finding: picr.SuiteUnknown{}, Action: picr.ActionRefuse}},
+			"the suite is unknown [SuiteUnknown]"},
+	} {
+		outcome := picr.Outcome[peer.ID]{Verdict: picr.VerdictRefuse}
+		for _, finding := range test.findings {
+			outcome.Events = append(outcome.Events, picr.AuditEvent[peer.ID]{Peer: peerID, Kind: finding})
+		}
+		err := &RefusedError{Peer: peerID, Protocol: plainNoiseProtocol, Outcome: outcome}
+		if !errors.Is(err, ErrRefused) {
+			t.Error("RefusedError does not match ErrRefused")
+		}
+		want := "picr pin store refused session with " + peerID.String() + " negotiated as /noise: " + test.reason
+		if got := err.Error(); got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 }

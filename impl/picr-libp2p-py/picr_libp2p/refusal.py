@@ -34,6 +34,15 @@ REFUSED_NEGOTIATION = "picr: refused negotiation check"
 # so that no value can start a new line in the log.
 _PLAIN = re.compile(r"[A-Za-z0-9/._+-]+")
 
+# A refusal names these transports, which secure themselves, without the slash.
+_TRANSPORT_KEYS = frozenset({"/quic-v1", "/quic", "/webtransport"})
+
+# The one reason that is no finding of the pin store. The host asked for it.
+CAPTURE_REASON = (
+    "require_group_capture is set and the connection cannot report its TLS "
+    "group"
+)
+
 # A level in a reason can have a note that explains it.
 _NOTE_UNOBSERVED = " (the transport cannot report its key exchange)"
 _NOTE_UNKNOWN_SUITE = " (the suite is unknown)"
@@ -124,6 +133,28 @@ def describe_refusal(
         (text for text in _ADVICE_ORDER if text in advices), _ADVICE_RESET
     )
     return "; ".join(reasons), advice
+
+
+def refusal_text(outcome: picr.Outcome[str]) -> str:
+    """The reason and the findings for the text of an error."""
+    names = [
+        type(event.kind.finding).__name__
+        for event in outcome.events
+        if isinstance(event.kind, picr.FindingEvent)
+        and event.kind.action is picr.Action.Refuse
+    ]
+    if not names:
+        return CAPTURE_REASON
+    reason, _ = describe_refusal(outcome)
+    return f"{reason} [{', '.join(names)}]"
+
+
+def protocol_name(protocol_id: Optional[str]) -> str:
+    """The protocol of a refused session: its security protocol, or the
+    name of a transport that secures itself."""
+    if protocol_id in _TRANSPORT_KEYS:
+        return protocol_id[1:]
+    return protocol_id or "native"
 
 
 def negotiation_advice(kind: NegotiationErrorKind) -> str:

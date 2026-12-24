@@ -166,8 +166,9 @@ test("a later Noise-only connection to the same peer is refused with SuiteWeaken
     assert.fail("plain Noise reconnect unexpectedly succeeded");
   }
   assert.equal(dialError.name, "EncryptionFailedError");
-  assert.match(dialError.message, /picr pin store refused session/);
-  assert.match(dialError.message, /SuiteWeakened/);
+  // js-libp2p keeps only the text, so its start is part of the interface.
+  assert.ok(dialError.message.startsWith("picr pin store refused session with "), dialError.message);
+  assert.match(dialError.message, / \[SuiteWeakened\]$/);
 
   const refusal = await drainEventsUntil(
     dialerGuard,
@@ -275,8 +276,9 @@ test("a refused Noise downgrade never reaches an application protocol handler", 
     assert.fail("application protocol dial unexpectedly succeeded without a stream result");
   }
   assert.equal(dialError.name, "EncryptionFailedError");
-  assert.match(dialError.message, /picr pin store refused session/);
-  assert.match(dialError.message, /SuiteWeakened/);
+  // js-libp2p keeps only the text, so its start is part of the interface.
+  assert.ok(dialError.message.startsWith("picr pin store refused session with "), dialError.message);
+  assert.match(dialError.message, / \[SuiteWeakened\]$/);
   assert.equal(handlerCalls, 0);
   assert.equal(dialerGuard.pin(noiseListener.peerId)?.level, 3);
 

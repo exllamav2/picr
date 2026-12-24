@@ -17,8 +17,8 @@ and before the muxer is negotiated, it
    `libp2p-tls` stream;
 4. makes an `AuthenticatedPeer` and gives the store a `Session::unbound`;
 5. puts the audit events in the queue of the handle; and
-6. returns `PicrError::Refused` on `Verdict::Refuse`. That closes the connection before the muxer
-   and before application data.
+6. returns a `RefusedError` in `GuardError::Refused` on `Verdict::Refuse`. That closes the
+   connection before the muxer and before application data.
 
 **`self_securing_transport`**, and `quic_transport` on top of it, judges transports that
 authenticate the peer and multiplex by themselves. It uses `Transport::and_then`: after the
@@ -28,6 +28,18 @@ is a transport error, and the connection object is dropped.
 **No session is judged twice.** The stream of a guarded upgrade is a `GuardedStream`. It says
 which guard has judged it, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with the
 same handle counts once. Two different handles both judge; do not nest them by accident.
+
+## What the caller sees of a refusal
+
+A dial that fails gives a `DialError::Transport`, a list with one error for each address, and
+its `source` is `None`. Below that are `TransportError`, two `io::Error` and the upgrade errors of
+libp2p. The `source` of an `io::Error` is the source of the error inside, so a loop over `source`
+passes the error itself. `RefusedError::find` and `NegotiationError::find` look into both.
+`tests/errors.rs` and `hosts_report_the_reason` check them with the errors of real swarms. A new
+version of libp2p can add another error that hides its cause, and then these tests fail.
+
+Like the errors of libp2p, `GuardError` and `CheckedSecurityError` say only what failed on their
+own level. So the text of the refusal is in the printed error of a dial once and not several times.
 
 ## Suite mapping
 
@@ -131,6 +143,8 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `handle::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
 | `handle::tests::*refusal_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception | Log lines are captured in process |
+| `error::tests::*` | The common text of a refusal, and `find` with every error type that hides its cause | The errors are built by hand |
+| `tests/errors.rs` | Two complete hosts from `SwarmBuilder`. The dialer and then the listener refuses a session, over TCP, WebSocket, QUIC and a DNS name, and `find` gets the refusal out of the swarm event | Nothing |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |

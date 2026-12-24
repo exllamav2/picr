@@ -197,9 +197,9 @@ class NegotiationIntegrationTest(HostTestCase):
                     'negotiation check"',
                     line,
                 )
-            # This is where an application finds the refusal.
-            [attempt] = failure.__cause__.errors
-            self.assertIs(attempt.__cause__, dialer.errors[0])
+            # This is how an application gets at the refusal.
+            self.assertIs(NegotiationError.find(failure), dialer.errors[0])
+            self.assertIsNone(RefusedError.find(failure))
             for local, remote in ((dialer, listener), (listener, dialer)):
                 await self.assert_refused(
                     local,
@@ -301,6 +301,25 @@ class NegotiationIntegrationTest(HostTestCase):
                 listener, refused=1, suite_weakened=1, negotiation_verified=1
             )
             await self.assert_disconnected(dialer, listener)
+
+    @trio_test
+    async def test_an_application_finds_the_refusal(self) -> None:
+        for listen in ("/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/tcp/0/ws"):
+            dialer = Peer(transports={NOISE: noise}, listen=listen)
+            listener = Peer(listen=listen)
+            peer = str(listener.id)
+            dialer.guard.set_static_pin(peer, 3)
+            async with running(dialer, listener):
+                with self.assertRaises(SwarmDialAllFailedError) as caught:
+                    await dialer.dial(listener)
+            refused = RefusedError.find(caught.exception)
+            self.assertIs(refused, dialer.errors[0])
+            self.assertEqual((refused.peer_id, refused.protocol), (peer, NOISE))
+            self.assertEqual(
+                str(refused),
+                f"picr pin store refused session with {peer} negotiated as "
+                "/noise: level 0 is below the static pin 3 [BelowStaticPin]",
+            )
 
     @trio_test
     async def test_broken_peers_are_refused(self) -> None:

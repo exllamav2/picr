@@ -14,51 +14,39 @@ import type {
   SecureConnectionOptions,
 } from "@libp2p/interface";
 import { Action, Verdict } from "picr-js";
-import type { Finding, Outcome } from "picr-js";
+import type { Outcome } from "picr-js";
 
 import { Guard, peerKey } from "./guard.ts";
+import { describeRefusal } from "./refusal.ts";
 
-function formatFinding(finding: Finding): string {
-  switch (finding.kind) {
-    case "BelowGlobalFloor":
-      return `BelowGlobalFloor floor=${finding.floor} actual=${finding.actual}`;
-    case "BelowStaticPin":
-      return `BelowStaticPin pinned=${finding.pinned} actual=${finding.actual}`;
-    case "SuiteWeakened":
-      return `SuiteWeakened pinned=${finding.pinned} actual=${finding.actual}`;
-    case "SuiteUnknown":
-      return "SuiteUnknown";
-    case "BindingLost":
-      return "BindingLost";
-    case "PostExpiryBelowPrior":
-      return `PostExpiryBelowPrior prior=${finding.prior} actual=${finding.actual}`;
-    case "PostExpiryBindingLost":
-      return "PostExpiryBindingLost";
-  }
-}
-
+/** The text of a refusal, the same in the guards of all four languages. */
 function refusalMessage(peer: string, protocol: string, outcome: Outcome): string {
-  const findings: string[] = [];
-  for (const event of outcome.events) {
-    if (event.kind.kind === "Finding") {
-      findings.push(`${formatFinding(event.kind.finding)} (${event.kind.action})`);
-    }
-  }
-  const detail = findings.length === 0 ? "policy refusal" : findings.join(", ");
-  return `picr pin store refused session with ${peer} negotiated as ${protocol}: ${detail}`;
+  const names = outcome.events.flatMap(({ kind }) =>
+    kind.kind === "Finding" && kind.action === Action.Refuse ? [kind.finding.kind] : []
+  );
+  const { reason } = describeRefusal(outcome);
+  return `picr pin store refused session with ${peer} negotiated as ${protocol}: ${reason} [${names.join(", ")}]`;
 }
 
 /**
- * Typed error thrown by the wrapper after the pin store returns Refuse. The
- * secured message stream has already been aborted. js-libp2p's stock upgrader
- * currently catches encrypter errors and wraps their text in an
- * EncryptionFailedError, so applications looking at node.dial failures may
- * only see this message text rather than this class.
+ * The pin store refused an authenticated session. The connection is closed,
+ * before js-libp2p sets up the muxer.
+ *
+ * js-libp2p replaces the error of a connection encrypter by its own
+ * EncryptionFailedError, which has only the text of this one. That text starts
+ * with "picr pin store refused session", and this will not change.
  */
 export class PicrRefusedError extends Error {
+  /** The authenticated remote peer. */
   readonly peer: PeerId;
+  /** The base58 text of the peer ID. */
   readonly peerKey: string;
+  /**
+   * The security protocol of the session. A transport that secures itself has
+   * its own name here, such as `quic-v1`.
+   */
   readonly protocol: string;
+  /** The findings and events of the session. */
   readonly outcome: Outcome;
 
   constructor(peer: PeerId, protocol: string, outcome: Outcome) {
