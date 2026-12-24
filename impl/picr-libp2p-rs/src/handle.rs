@@ -9,7 +9,7 @@ use picr_core::{
     SuiteRegistry, Time, group,
 };
 
-use crate::SessionEvidence;
+use crate::StreamEvidence;
 use crate::negotiation::{Exchange, ExchangeError, NegotiationError, NegotiationErrorKind};
 
 mod pinfile;
@@ -39,7 +39,7 @@ pub enum ProtocolSuite {
 pub enum SuiteReport {
     /// This suite was measured or fixed by the authenticated protocol. Even
     /// suite 0 or a suite outside the registry is evidence.
-    Measured(SuiteId),
+    Ran(SuiteId),
     /// No usable suite was measured for a transport that can in principle
     /// report one. This is level 0 evidence, not unobservability.
     Missing,
@@ -53,7 +53,7 @@ impl SuiteReport {
     /// The measured suite, if this report has one.
     pub fn measured(self) -> Option<SuiteId> {
         match self {
-            Self::Measured(suite) => Some(suite),
+            Self::Ran(suite) => Some(suite),
             Self::Missing | Self::Unobservable => None,
         }
     }
@@ -489,13 +489,13 @@ impl PicrHandle {
     /// Resolve the suite evidence for a protocol id and its secured stream.
     pub fn suite_for<E>(&self, protocol_id: &str, evidence: &E) -> SuiteReport
     where
-        E: SessionEvidence + ?Sized,
+        E: StreamEvidence + ?Sized,
     {
         match (self.protocol_mapper)(protocol_id) {
-            ProtocolSuite::Fixed(suite) => SuiteReport::Measured(suite),
+            ProtocolSuite::Fixed(suite) => SuiteReport::Ran(suite),
             ProtocolSuite::TlsNegotiatedGroup => evidence
                 .tls_group()
-                .map_or(SuiteReport::Missing, SuiteReport::Measured),
+                .map_or(SuiteReport::Missing, SuiteReport::Ran),
             ProtocolSuite::Unknown => SuiteReport::Missing,
             ProtocolSuite::Unobservable => SuiteReport::Unobservable,
         }
@@ -533,7 +533,7 @@ impl PicrHandle {
         evidence: &E,
     ) -> picr_core::Outcome<PeerId>
     where
-        E: SessionEvidence + ?Sized,
+        E: StreamEvidence + ?Sized,
     {
         self.observe_suite(peer, self.suite_for(protocol_id, evidence))
     }
@@ -550,7 +550,7 @@ impl PicrHandle {
         let mut shared = lock(&self.shared);
         let now = shared.apply_time(sampled);
         let session = match report {
-            SuiteReport::Measured(suite) => Session::unbound(now, Some(suite)),
+            SuiteReport::Ran(suite) => Session::unbound(now, Some(suite)),
             SuiteReport::Missing => Session::unbound(now, None),
             SuiteReport::Unobservable => Session::unobservable(now),
         };
@@ -799,7 +799,7 @@ mod tests {
     const NOISE: &str = "/noise";
 
     struct NoEvidence;
-    impl SessionEvidence for NoEvidence {}
+    impl StreamEvidence for NoEvidence {}
 
     fn handle(policy: PinPolicy) -> PicrHandle {
         PicrHandle::new(policy)

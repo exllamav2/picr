@@ -28,7 +28,7 @@ mod upgrade;
 
 pub use picr_core;
 
-pub use evidence::{GuardedStream, SessionEvidence};
+pub use evidence::{GuardedStream, StreamEvidence};
 pub use handle::{
     DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, PinFileCreateError,
     PinFileOpenError, PinFileStatus, ProtocolSuite, SuiteReport, create_pin_file,

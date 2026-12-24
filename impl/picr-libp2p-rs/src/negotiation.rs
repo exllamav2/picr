@@ -16,7 +16,7 @@ use libp2p::PeerId;
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use picr_core::SuiteId;
 
-use crate::{GuardId, SessionEvidence};
+use crate::{GuardId, StreamEvidence};
 
 /// Starts the message of every version.
 const FAMILY: &str = "/picr/negotiation/";
@@ -428,9 +428,9 @@ impl<S> CheckedStream<S> {
     }
 }
 
-impl<S> SessionEvidence for CheckedStream<S>
+impl<S> StreamEvidence for CheckedStream<S>
 where
-    S: SessionEvidence,
+    S: StreamEvidence,
 {
     fn tls_group(&self) -> Option<SuiteId> {
         self.inner.tls_group()
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn stream_keeps_the_tls_group_readable() {
         struct Tls;
-        impl SessionEvidence for Tls {
+        impl StreamEvidence for Tls {
             fn tls_group(&self) -> Option<SuiteId> {
                 Some(0x11ec)
             }

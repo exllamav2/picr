@@ -78,12 +78,20 @@
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
 - `GuardStats` in Go counts sessions of new peers that got no pin because the
   store was full (`StoreFull`).
-- Go and Rust suite mappers now distinguish measured suite evidence, a
-  missing suite, and a transport that can never tell. Go uses `SuiteReport`
-  (`SuiteRan`, `SuiteMissing`, `SuiteUnobservable`); Rust resolves to
-  `SuiteReport` and adds `ProtocolSuite::Unobservable`. A missing TLS group
-  remains level-0 evidence rather than unobservability. Rust's misleadingly
-  named `observe_unknown_suite` is now `observe_unobservable`.
+- **Breaking:** Go `SuiteMapper` and `QUICSuiteMapper` now return
+  `SuiteReport` instead of `(SuiteID, bool)`. Rust `suite_for` returns
+  `SuiteReport` instead of `Option<SuiteId>`, `SuiteReport::Measured` is
+  `SuiteReport::Ran`, and `observe_unknown_suite` is
+  `observe_unobservable`. Go uses `SuiteRan`, `SuiteMissing` and
+  `SuiteUnobservable`; Rust resolves to `SuiteReport` and adds
+  `ProtocolSuite::Unobservable`. A missing TLS group remains level-0
+  evidence rather than unobservability.
+- **Breaking:** Rust `PicrSecurity` upgrade output is
+  `(PeerId, GuardedStream<D>)` instead of `(PeerId, D)`, so nested wrappers
+  can see which guard already observed the session. The stream still
+  implements the usual asynchronous read and write traits.
+- **Breaking:** the Rust guard trait `SessionEvidence` is now
+  `StreamEvidence`, distinct from `picr_core::SessionEvidence`.
 - picr-libp2p-rs streams carry a guard observation mark through
   `SessionEvidence::observed_by`. Nested `PicrSecurity`/`CheckedSecurity`
   layers using the same handle count a real TLS session once. The crate also

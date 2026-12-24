@@ -656,7 +656,7 @@ mod tests {
     use picr_core::{Pin, PinPolicy, Verdict, load_pins, save_pins};
 
     use super::*;
-    use crate::SessionEvidence;
+    use crate::StreamEvidence;
     use crate::handle::testlog::capture;
 
     static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -697,7 +697,7 @@ mod tests {
     }
 
     struct NoEvidence;
-    impl SessionEvidence for NoEvidence {}
+    impl StreamEvidence for NoEvidence {}
 
     fn fast_delays(handle: &PicrHandle) {
         let mut shared = lock(&handle.shared);

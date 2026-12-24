@@ -16,7 +16,7 @@ use picr_core::Verdict;
 
 use crate::negotiation::{Exchange, ExchangeError, NegotiationCheck, Role};
 use crate::{
-    CheckedStream, NegotiationError, NegotiationErrorKind, PicrError, PicrHandle, SessionEvidence,
+    CheckedStream, NegotiationError, NegotiationErrorKind, PicrError, PicrHandle, StreamEvidence,
 };
 
 /// Two security upgrades that are offered together. The first one is
@@ -258,7 +258,7 @@ async fn finish<D, E>(
     handle: PicrHandle,
 ) -> Result<(PeerId, CheckedStream<D>), CheckedSecurityError<E>>
 where
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin,
 {
     let result = match check.exchange(&mut stream, role, &ran).await {
         Ok(Exchange::Absent { .. }) if required => {
@@ -302,7 +302,7 @@ where
     U: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, CheckedStream<D>);
@@ -337,7 +337,7 @@ where
     U: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, CheckedStream<D>);
