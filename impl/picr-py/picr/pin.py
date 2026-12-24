@@ -44,7 +44,16 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, replace
-from typing import Dict, Generic, Iterator, List, Optional, Tuple, TypeVar
+from typing import (
+    Dict,
+    Generic,
+    Iterator,
+    List,
+    NoReturn,
+    Optional,
+    Tuple,
+    TypeVar,
+)
 
 from ._validation import (
     U8_MAX,
@@ -56,6 +65,7 @@ from ._validation import (
     require_u16,
     require_u64,
 )
+from .nego import VerifiedBinding
 from .suite import MAX_PQ_LEVEL, SuiteId, SuiteRegistry
 
 # Seconds on the host's clock (Rust u64).
@@ -220,44 +230,130 @@ class PinPolicy:
             raise ZeroCapacity()
 
 
-@dataclass(frozen=True)
 class Session:
-    """What the transport reports about one completed handshake. Every
-    field is a security assertion by the host; see spec v0.2 section
-    7.6."""
+    """What a host observed about one completed handshake. It is one of
+    three kinds:
 
-    time: Time
-    # The transport proved the peer identity this session is keyed
-    # under (for libp2p: the peer ID). Set it from the transport's
-    # verification result, never from which peer was dialed.
-    identity_authenticated: bool
-    # The suite that actually ran, if the transport can report it.
-    suite: Optional[SuiteId]
-    # Both offers were carried in the authenticated transcript and
-    # verify() passed. Set it from the result of verify, never from the
-    # mere presence of an offer. A present but malformed or mismatched
-    # offer must abort the connection before this point.
-    binding_verified: bool
-    # The transport cannot report what ran for this class of session
-    # (spec v0.2 section 7.2). Such a session carries no suite and no
-    # binding claim. It counts as level 0 for floors and never reads or
-    # writes the peer's learned record. Set it only for transports that
-    # never expose the suite, not when a session simply reported none.
-    unobservable: bool = False
+    - Session.bound(): the offers of both peers were verified.
+    - Session.unbound(): the handshake ran without that proof.
+    - Session.unobservable(): this transport can never say which suite ran.
 
-    def __post_init__(self) -> None:
-        require_u64("time", self.time)
-        require_bool("identity_authenticated", self.identity_authenticated)
-        if self.suite is not None:
-            require_u16("suite", self.suite)
-        require_bool("binding_verified", self.binding_verified)
-        require_bool("unobservable", self.unobservable)
-        if self.unobservable and (
-            self.suite is not None or self.binding_verified
-        ):
-            raise ValueError(
-                "unobservable sessions carry no suite and no binding claim"
+    A session has no field for the peer. Pass it to PinStore.observe() when
+    the transport authenticated the peer, and to
+    PinStore.observe_unauthenticated() when it did not (spec v0.2 section
+    7.6). It cannot be changed.
+    """
+
+    __slots__ = ("_time", "_suite", "_binding_verified", "_unobservable")
+    _time: Time
+    _suite: Optional[SuiteId]
+    _binding_verified: bool
+    _unobservable: bool
+
+    def __init__(self, *arguments: object, **keywords: object) -> None:
+        raise TypeError(
+            "use Session.bound, Session.unbound or Session.unobservable"
+        )
+
+    @classmethod
+    def bound(cls, time: Time, binding: VerifiedBinding) -> Session:
+        """A session whose offers were verified on this connection. binding
+        names the suite. It comes from verify_binding() or
+        verify_binding_as()."""
+        if type(binding) is not VerifiedBinding:
+            raise TypeError(
+                "binding must come from verify_binding or verify_binding_as"
             )
+        return _session(time, binding.suite, True, False)
+
+    @classmethod
+    def unbound(cls, time: Time, suite: Optional[SuiteId]) -> Session:
+        """A session without a verified binding. suite is the suite that
+        ran, known to the registry or not. Use None when the transport can
+        report a suite but did not do so this time. That counts as level
+        0."""
+        if suite is not None:
+            require_u16("suite", suite)
+        return _session(time, suite, False, False)
+
+    @classmethod
+    def unobservable(cls, time: Time) -> Session:
+        """A session of a transport that can never say which suite ran, for
+        example a TLS stack that hides the group of inbound sessions. It
+        counts as level 0 for global floors and static pins. It neither
+        reads nor writes the learned record of the peer."""
+        return _session(time, None, False, True)
+
+    @property
+    def time(self) -> Time:
+        return self._time
+
+    @property
+    def suite(self) -> Optional[SuiteId]:
+        """The suite that ran, or None when the transport did not report
+        one."""
+        return self._suite
+
+    @property
+    def binding_verified(self) -> bool:
+        return self._binding_verified
+
+    @property
+    def is_unobservable(self) -> bool:
+        return self._unobservable
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("a Session cannot be changed")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("a Session cannot be changed")
+
+    def _fields(self) -> Tuple[Time, Optional[SuiteId], bool, bool]:
+        return (
+            self._time,
+            self._suite,
+            self._binding_verified,
+            self._unobservable,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not Session:
+            return NotImplemented
+        return self._fields() == other._fields()
+
+    def __hash__(self) -> int:
+        return hash((Session, self._fields()))
+
+    def __repr__(self) -> str:
+        if self._unobservable:
+            return f"Session.unobservable(time={self._time})"
+        kind = "bound" if self._binding_verified else "unbound"
+        suite = "None" if self._suite is None else f"0x{self._suite:04x}"
+        return f"Session.{kind}(time={self._time}, suite={suite})"
+
+    def __copy__(self) -> Session:
+        return self
+
+    def __deepcopy__(self, memo: object) -> Session:
+        return self
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("cannot pickle a Session")
+
+
+def _session(
+    time: Time,
+    suite: Optional[SuiteId],
+    binding_verified: bool,
+    unobservable: bool,
+) -> Session:
+    require_u64("time", time)
+    session = object.__new__(Session)
+    object.__setattr__(session, "_time", time)
+    object.__setattr__(session, "_suite", suite)
+    object.__setattr__(session, "_binding_verified", binding_verified)
+    object.__setattr__(session, "_unobservable", unobservable)
+    return session
 
 
 class Finding:
@@ -496,19 +592,41 @@ class PinStore(Generic[K]):
     def observe(
         self, peer: K, s: Session, reg: SuiteRegistry
     ) -> Outcome[K]:
-        """Process one completed handshake. Call before any application
-        data is sent or accepted, and close the connection on
-        Verdict.Refuse."""
-        # Use one validated snapshot even if the caller still holds a
-        # reference to the dataclass field dictionary.
-        s = Session(s.time, s.identity_authenticated, s.suite,
-                    s.binding_verified, s.unobservable)
+        """Process one completed handshake. The transport must have
+        authenticated peer, from its own verification result and never from
+        which peer was dialed. Call before any application data is sent or
+        accepted, and close the connection on Verdict.Refuse."""
+        return self._observe(peer, s, reg, True)
+
+    def observe_unauthenticated(
+        self, peer: K, s: Session, reg: SuiteRegistry
+    ) -> Outcome[K]:
+        """Process one completed handshake whose peer was not
+        authenticated. peer is only a label for the events. The global floor
+        and on_unknown_suite apply, and no state of any peer is read or
+        written."""
+        return self._observe(peer, s, reg, False)
+
+    def _observe(
+        self, peer: K, s: Session, reg: SuiteRegistry, authenticated: bool
+    ) -> Outcome[K]:
+        # A plain object with the same attributes, or a subclass that
+        # answers them differently, is no session.
+        if type(s) is not Session:
+            raise TypeError(
+                "session must come from Session.bound, Session.unbound or "
+                "Session.unobservable"
+            )
+        if s.is_unobservable and (s.suite is not None or s.binding_verified):
+            raise ValueError(
+                "unobservable sessions carry no suite and no binding claim"
+            )
         now = s.time
         out: Outcome[K] = Outcome(verdict=Verdict.Accept, events=[])
         known = reg.pq_level(s.suite) if s.suite is not None else None
         level = known if known is not None else 0
-        # verify() only succeeds on a suite the registry knows, so a
-        # claimed binding without one is a host bug; treat it as unbound.
+        # The proof can come from a registry that knows more suites than
+        # this one.
         bound = s.binding_verified and known is not None
 
         if known is None:
@@ -522,7 +640,7 @@ class PinStore(Generic[K]):
                 BelowGlobalFloor(floor=floor, actual=level),
                 Action.Refuse,
             )
-        if not s.identity_authenticated:
+        if not authenticated:
             out.events.append(_event(peer, s, Unauthenticated()))
             return out
 
@@ -543,7 +661,7 @@ class PinStore(Generic[K]):
         # measured, so the learned record is neither read nor written:
         # no weaken or binding-lost finding can be minted, no refresh
         # happens, and lazy expiry is not triggered.
-        if s.unobservable:
+        if s.is_unobservable:
             out.events.append(_event(peer, s, TransportUnobserved()))
             return out
 

@@ -22,6 +22,7 @@ from picr_libp2p.negotiation import (
 from picr_libp2p.quic import _transport_name
 from picr_libp2p.refusal import MAX_PEERS, PERIOD_SECONDS
 from peer_ids import pid
+from proofs import HYBRID_PROOF
 
 HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
@@ -46,7 +47,7 @@ class RefusalLineTest(unittest.TestCase):
         return [record.getMessage() for record in logs.records[1:]]
 
     def observe(self, guard: DowngradeGuard, peer: str, protocol: str):
-        return guard.after_handshake(peer, protocol, True, False, now=T0)
+        return guard.after_handshake(peer, protocol, True, None, now=T0)
 
     def refuse(self, guard: DowngradeGuard, peer: str) -> list:
         """One refused Noise session of a peer with a static pin."""
@@ -120,7 +121,7 @@ class RefusalLineTest(unittest.TestCase):
 
         strict = picr.PinPolicy(on_binding_lost=picr.Action.Refuse)
         guard = self.make_guard(policy=strict)
-        guard.after_handshake(pid("peer"), HYBRID, True, True, now=T0)
+        guard.after_handshake(pid("peer"), HYBRID, True, HYBRID_PROOF, now=T0)
         [line] = self.lines(lambda: self.observe(guard, pid("peer"), HYBRID))
         self.assert_says(
             line,

@@ -26,13 +26,13 @@ def registry() -> picr.SuiteRegistry:
     )
 
 
+def proof(suite: int = HYBRID) -> picr.VerifiedBinding:
+    offer = picr.Offer.new(0, [suite])
+    return picr.verify_binding(offer, offer, suite, picr.SuiteRegistry.standard())
+
+
 def session(time: int = 0, suite: int = HYBRID) -> picr.Session:
-    return picr.Session(
-        time=time,
-        identity_authenticated=True,
-        suite=suite,
-        binding_verified=True,
-    )
+    return picr.Session.bound(time, proof(suite))
 
 
 class PinPolicyValidationTests(unittest.TestCase):
@@ -432,72 +432,65 @@ class NegoValidationTests(unittest.TestCase):
 
 
 class SessionValidationTests(unittest.TestCase):
-    def valid_fields(self) -> dict:
-        return {
-            "time": 0,
-            "identity_authenticated": True,
-            "suite": HYBRID,
-            "binding_verified": True,
-        }
+    def constructors(self, time: object) -> tuple:
+        return (
+            lambda: picr.Session.bound(time, proof()),
+            lambda: picr.Session.unbound(time, HYBRID),
+            lambda: picr.Session.unobservable(time),
+        )
 
-    def test_security_flags_reject_non_bools(self) -> None:
-        for field in ("identity_authenticated", "binding_verified"):
-            for bad in ("false", "yes", 1, 0, None):
-                with self.subTest(field=field, value=bad):
-                    fields = self.valid_fields()
-                    fields[field] = bad
-                    with self.assertRaises(TypeError):
-                        picr.Session(**fields)
+    def test_a_binding_claim_is_no_proof(self) -> None:
+        for bad in (True, False, "yes", 1, 0, None, HYBRID):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    picr.Session.bound(0, bad)
 
-    def test_security_flags_accept_bool_values(self) -> None:
-        for value in (True, False):
+    def test_the_old_fields_are_refused(self) -> None:
+        with self.assertRaises(TypeError):
             picr.Session(
                 time=0,
-                identity_authenticated=value,
+                identity_authenticated=True,
                 suite=HYBRID,
-                binding_verified=value,
+                binding_verified=True,
             )
+        with self.assertRaises(TypeError):
+            picr.Session(0, True, HYBRID, False)
 
     def test_time_rejects_non_integers_and_bools(self) -> None:
         for bad in (1.5, "1", None, True, False):
-            with self.subTest(value=bad):
-                fields = self.valid_fields()
-                fields["time"] = bad
-                with self.assertRaises(TypeError):
-                    picr.Session(**fields)
+            for make in self.constructors(bad):
+                with self.subTest(value=bad):
+                    with self.assertRaises(TypeError):
+                        make()
 
     def test_time_rejects_values_outside_u64(self) -> None:
         for bad in (-1, U64_MAX + 1):
-            with self.subTest(value=bad):
-                fields = self.valid_fields()
-                fields["time"] = bad
-                with self.assertRaises(ValueError):
-                    picr.Session(**fields)
+            for make in self.constructors(bad):
+                with self.subTest(value=bad):
+                    with self.assertRaises(ValueError):
+                        make()
 
     def test_time_accepts_u64_boundaries(self) -> None:
-        picr.Session(0, True, HYBRID, False)
-        picr.Session(U64_MAX, True, HYBRID, False)
+        for time in (0, U64_MAX):
+            for make in self.constructors(time):
+                make()
 
     def test_suite_rejects_non_integers_and_bools(self) -> None:
         for bad in (1.5, "1", True, False):
             with self.subTest(value=bad):
-                fields = self.valid_fields()
-                fields["suite"] = bad
                 with self.assertRaises(TypeError):
-                    picr.Session(**fields)
+                    picr.Session.unbound(0, bad)
 
     def test_suite_rejects_values_outside_u16(self) -> None:
         for bad in (-1, U16_MAX + 1):
             with self.subTest(value=bad):
-                fields = self.valid_fields()
-                fields["suite"] = bad
                 with self.assertRaises(ValueError):
-                    picr.Session(**fields)
+                    picr.Session.unbound(0, bad)
 
     def test_suite_accepts_none_and_u16_boundaries(self) -> None:
-        picr.Session(0, True, None, False)
-        picr.Session(0, True, 0, False)
-        picr.Session(0, True, U16_MAX, False)
+        picr.Session.unbound(0, None)
+        picr.Session.unbound(0, 0)
+        picr.Session.unbound(0, U16_MAX)
 
 
 class RestoreValidationTests(unittest.TestCase):

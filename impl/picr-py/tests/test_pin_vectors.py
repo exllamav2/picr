@@ -9,6 +9,7 @@ exactly and in order.
 import sys
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,15 +19,58 @@ import picr
 
 
 
-def _session(spec) -> picr.Session:
-    suite = spec["suite"]
-    return picr.Session(
-        time=spec["time"],
-        identity_authenticated=spec["identity_authenticated"],
-        suite=None if suite is None else common.suite_id(suite),
-        binding_verified=spec["binding_verified"],
-        unobservable=spec.get("unobservable", False),
+class Recorded(NamedTuple):
+    """The session of a recorded observe step."""
+
+    session: picr.Session
+    authenticated: bool
+    # The record claims a verified binding that no check can confirm.
+    dropped_claim: bool
+
+
+def _recorded(spec, reg: picr.SuiteRegistry) -> Recorded:
+    """The JSON has separate fields, so it can claim a verified binding for
+    a missing suite or for one that reg does not know. No Session can say
+    that. Such a record becomes Session.unbound(), like in the Rust runner.
+    """
+    authenticated = spec["identity_authenticated"]
+    claimed = spec["binding_verified"]
+    unobservable = spec.get("unobservable", False)
+    for flag in (authenticated, claimed, unobservable):
+        if not isinstance(flag, bool):
+            raise TypeError(f"session flags must be booleans, not {flag!r}")
+    time = spec["time"]
+    suite = None if spec["suite"] is None else common.suite_id(spec["suite"])
+    if unobservable:
+        if suite is not None or claimed:
+            raise ValueError("an unobservable session has no suite or binding")
+        session = picr.Session.unobservable(time)
+    elif claimed and suite is not None and reg.pq_level(suite) is not None:
+        offer = picr.Offer.new(0, [suite])
+        binding = picr.verify_binding(offer, offer, suite, reg)
+        session = picr.Session.bound(time, binding)
+    else:
+        session = picr.Session.unbound(time, suite)
+        return Recorded(session, authenticated, claimed)
+    return Recorded(session, authenticated, False)
+
+
+def _observe(store, peer, recorded: Recorded, reg):
+    observe = (
+        store.observe
+        if recorded.authenticated
+        else store.observe_unauthenticated
     )
+    return observe(peer, recorded.session, reg)
+
+
+def _expected_events(tc, events, recorded: Recorded):
+    """The recorded events, without a dropped claim."""
+    if not recorded.dropped_claim:
+        return events
+    for event in events:
+        tc.assertIs(event["binding_verified"], True)
+    return [{**event, "binding_verified": False} for event in events]
 
 
 def _pin_from_json(spec) -> picr.Pin:
@@ -102,13 +146,16 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
             op = step["op"]
             expect = step.get("expect", {})
             if op == "observe":
-                outcome = store.observe(
-                    step["peer"], _session(step["session"]), reg
-                )
+                recorded = _recorded(step["session"], reg)
+                outcome = _observe(store, step["peer"], recorded, reg)
                 tc.assertEqual(
                     outcome.verdict.name, expect["verdict"]
                 )
-                common.check_events(tc, expect["events"], outcome.events)
+                common.check_events(
+                    tc,
+                    _expected_events(tc, expect["events"], recorded),
+                    outcome.events,
+                )
             elif op == "reset":
                 ev = store.reset(step["peer"], step["time"])
                 want = expect["events"]
@@ -150,13 +197,16 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                     restore_results.append({"peer": item["peer"], "ok": ok})
                 tc.assertEqual(restore_results, expect["restore"])
 
-                outcome = migrated.observe(
-                    step["probe_peer"], _session(step["probe"]), reg
-                )
+                probe = _recorded(step["probe"], reg)
+                outcome = _observe(migrated, step["probe_peer"], probe, reg)
                 tc.assertEqual(
                     outcome.verdict.name, expect["verdict"]
                 )
-                common.check_events(tc, expect["events"], outcome.events)
+                common.check_events(
+                    tc,
+                    _expected_events(tc, expect["events"], probe),
+                    outcome.events,
+                )
                 tc.assertEqual(_export_pins(migrated), expect["pins"])
                 store = migrated
             else:
