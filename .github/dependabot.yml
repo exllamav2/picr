@@ -24,6 +24,11 @@ updates:
     directory: /impl/picr-libp2p-go
     schedule:
       interval: weekly
+    ignore:
+      # The pre-modules v6.x tags on the go-libp2p repository root sort
+      # above the real v0.x line and would be proposed as v6.0.23+incompatible.
+      - dependency-name: "github.com/libp2p/go-libp2p"
+        versions: ["6.x"]
 
   - package-ecosystem: npm
     directory: /impl/picr-js
