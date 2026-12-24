@@ -103,11 +103,11 @@ def round_trips(
             running.callback(process.stop)
             return process
 
-        address = start(listener, "listener").wait_ready(20.0)["addr"]
+        address = start(listener, "listener").wait_ready()["addr"]
         [port] = re.findall(r"^/ip4/127\.0\.0\.1/tcp/(\d+)/p2p/", address)
         proxy_port, arrivals = start_proxy(int(port), delay)
         start(dialer, "dialer", address.replace(f"/tcp/{port}/", f"/tcp/{proxy_port}/"))
-        deadline = time.monotonic() + 12.0
+        deadline = time.monotonic() + interop.SESSION_TIMEOUT
         while markers[side].exists() == (side == "dialer"):
             interop.require(
                 time.monotonic() < deadline,

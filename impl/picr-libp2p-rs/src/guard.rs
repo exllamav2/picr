@@ -499,8 +499,14 @@ impl Guard {
     }
 
     /// Restore one persisted pin. Restoration trusts the storage it
-    /// reads from, as in spec section 7.5.
+    /// reads from, as in spec section 7.5. It returns false and changes
+    /// nothing for a pin that no store could have, and for a [`PeerId`]
+    /// that cannot be the ID of a key.
     pub fn restore_pin(&self, peer: PeerId, pin: Pin) -> bool {
+        // `Guard::open` would refuse the whole file because of such a record.
+        if !pinfile::is_peer_id(&peer) {
+            return false;
+        }
         let mut shared = lock(&self.shared);
         let restored = shared.store.restore(peer, pin);
         if restored {

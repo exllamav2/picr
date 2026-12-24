@@ -20,8 +20,12 @@ function parse(text: string): string | null {
   }
   try {
     const peer = peerIdFromString(text);
-    // The library also reads a URL as a peer ID, and writes it as a CID.
-    return peer.type === "url" ? null : peer.toString();
+    // The library also reads a URL as a peer ID, and writes it as a CID. It calls
+    // every SHA-256 multihash an RSA peer, whatever its length.
+    if (peer.type === "url" || (peer.type === "RSA" && peer.toMultihash().digest.length !== 32)) {
+      return null;
+    }
+    return peer.toString();
   } catch {
     return null;
   }

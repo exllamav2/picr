@@ -315,6 +315,13 @@ Gone without a new name:
   wrapper with a different guard or protocol set.
 - The Python `libp2p` extra now names py-libp2p and aioquic with the
   versions the tests have run against. Before, it accepted any version.
+- The Rust guard accepts every libp2p 0.57 release from 0.57.1 on, and the
+  JavaScript guard accepts newer releases of its five `@libp2p` packages
+  with the same major version. Before, both asked for one exact version.
+  An application could then not take a newer libp2p release with a
+  security fix before a new PICR release, and npm gave the guard its own
+  copy of each package when the application had another version. The lock
+  files keep the tests on the versions they had.
 - Refusing a connection in the Python and JavaScript guards keeps the
   original refusal when closing fails. Python limits the close to one
   second and completes it when the task is cancelled.
@@ -416,6 +423,14 @@ Gone without a new name:
 
 ### Tests and documentation
 
+- `tools/try_libp2p_version.py` runs the tests of one guard with other
+  versions of its libp2p packages, in a copy of the checkout.
+  `docs/add-picr-to-a-node.md` has a table of the versions that passed:
+  every go-libp2p release from v0.51.0 to v0.55.0, libp2p 0.57.0 and 0.57.1
+  for Rust, five sets of js-libp2p from 3.3.12 to 3.6.1, and py-libp2p
+  0.8.3 with aioquic 1.9.2, 1.9.3 and 1.10.0. `tools/check_docs.sh` now
+  compares the version table of the JavaScript guard with
+  `package-lock.json`, not with `package.json`.
 - `spec/requirements.md` lists every MUST, MUST NOT, SHOULD and SHOULD NOT
   of draft-v0.2, the Noise profile and the negotiation check, with the
   tests in each language that fail when the requirement is broken.

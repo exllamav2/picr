@@ -462,7 +462,7 @@ test("removing an expired pin is a change, reporting it is none", async (t) => {
   assert.deepEqual(pinsIn(file), []);
 });
 
-test("a slow save makes the next one wait, for one minute at most", async (t) => {
+test("a slow save makes the next one wait, for ten seconds at most", async (t) => {
   const file = await newPinFile(t);
   const tick = stopTime(t);
   const { fsync } = fs;
@@ -480,17 +480,17 @@ test("a slow save makes the next one wait, for one minute at most", async (t) =>
   tick(2_999);
   await settle();
   assert.equal(guard.pinFileStatus().unsaved, true, "100 times 30 ms are not over");
-  pause = 310;
+  pause = 60;
   tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save after a slow save");
 
   pause = 0;
   observe(guard, "c", HYBRID);
-  tick(59_999);
+  tick(9_999);
   await settle();
-  assert.equal(guard.pinFileStatus().unsaved, true, "before the limit of one minute");
+  assert.equal(guard.pinFileStatus().unsaved, true, "before the limit of ten seconds");
   tick(1);
-  await until(() => !guard.pinFileStatus().unsaved, "the save after one minute");
+  await until(() => !guard.pinFileStatus().unsaved, "the save after ten seconds");
   await guard.close();
 });
 
@@ -593,12 +593,12 @@ test("a change during a save waits after it as long as that save says", async (t
   observe(guard, "b", HYBRID);
   now += 5n;
   observe(guard, "a", HYBRID);
-  tick(400);
+  tick(40);
   goOn();
   await until(() => guard.pinFileStatus().lastSaved !== null, "the end of the save");
-  tick(39_999);
+  tick(3_999);
   await settle();
-  assert.equal(guard.pinFileStatus().unsaved, true, "100 times 400 ms are not over");
+  assert.equal(guard.pinFileStatus().unsaved, true, "100 times 40 ms are not over");
   assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("a")]);
   tick(1);
   await until(() => !guard.pinFileStatus().unsaved, "the save of the change");
@@ -641,15 +641,30 @@ test("a save replaces the file behind a link and not the link", async (t) => {
   assert.equal(pinsIn(file).length, 1);
 });
 
-test("a key that is not a peer ID in base58 is an error", async (t) => {
-  const file = await newPinFile(t);
+test("the key of a pin is a peer ID in base58 and nothing else", async (t) => {
+  const vectors: {
+    peers: Array<{ peerId: string; cids: string[] }>;
+    invalid: Array<{ text: string }>;
+  } = JSON.parse(fs.readFileSync(new URL("../../../tests/vectors/peer_ids.json", import.meta.url), "utf8"));
   const pin: Pin = { level: 3, binding: false, lastRefreshed: NOW, lastSuite: null };
-  await savePins(file, [["not a peer ID", pin]]);
-  await assert.rejects(open(file), (error) => {
-    assert.ok(error instanceof PinSnapshotCorruptError);
-    assert.match(error.message, /"not a peer ID" is not a peer ID in base58/);
-    return true;
-  });
+  const withKey = async (key: string) => {
+    const file = await newPinFile(t);
+    await savePins(file, [[key, pin]]);
+    return file;
+  };
+  for (const { peerId } of vectors.peers) {
+    const guard = await open(await withKey(peerId));
+    assert.equal(guard.pin(peerId)?.level, 3);
+  }
+  const others = [...vectors.peers.flatMap(({ cids }) => cids), ...vectors.invalid.map(({ text }) => text)];
+  for (const key of others) {
+    const file = await withKey(key);
+    await assert.rejects(open(file), (error) => {
+      assert.ok(error instanceof PinSnapshotCorruptError);
+      assert.ok(error.message.includes(`${JSON.stringify(key)} is not a peer ID in base58`), error.message);
+      return true;
+    }, key);
+  }
 });
 
 test("a closed guard still protects and saves only when asked", async (t) => {

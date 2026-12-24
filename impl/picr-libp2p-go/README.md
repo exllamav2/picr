@@ -8,7 +8,7 @@ and nothing changes on the wire.
 
 ## Use
 
-Go 1.26 or newer, tested with go-libp2p v0.52.0:
+Go 1.26 or newer, with go-libp2p v0.52.0 or newer ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
 
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha
@@ -100,6 +100,14 @@ worked. [Pin files](../../docs/design/pin-files.md) has the rules and limits.
 
   Over QUIC, WebTransport and WebRTC the gater can only say no, so the dial fails
   with `swarm.ErrGaterDisallowedConnection` from go-libp2p.
+- **Dialing again.** After a failed dial go-libp2p waits before it dials the same
+  address again: 5 seconds, longer after each failure, at most 5 minutes. This also
+  holds after `Reset`. To dial at once, clear the wait as well:
+
+  ```go
+  guard.Reset(id)
+  h.Network().(*swarm.Swarm).Backoff().Clear(id) // go-libp2p/p2p/net/swarm
+  ```
 - **The log.** The guard writes one warning, to `slog.Default()` or to the logger of
   `WithLogger`. A peer gets at most one line in 10 minutes, and `left_out` counts
   the refusals without a line:

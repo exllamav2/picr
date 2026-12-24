@@ -16,8 +16,9 @@ use picr_core::{
 
 use super::{Guard, Shared, lock};
 
-// slow_save_share keeps saving at about 1% of the time: the next save waits
-// this many times as long as the last one took.
+// This keeps saving at about 1% of the time: the next save waits this many times
+// as long as the last one took, but at most `slow`. A crash in that time loses
+// the change.
 const SLOW_SAVE_SHARE: u32 = 100;
 
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +35,7 @@ impl Default for PinFileDelays {
             save: Duration::from_secs(1),
             refresh: Duration::from_secs(60 * 60),
             retry: Duration::from_secs(10),
-            slow: Duration::from_secs(60),
+            slow: Duration::from_secs(10),
         }
     }
 }
@@ -95,6 +96,17 @@ impl Drop for PinFileShared {
         control.exit = true;
         drop(control);
         self.writer.wake.notify_one();
+    }
+}
+
+/// Whether the multihash is one of a public key: the whole key if it has at most 42
+/// bytes, or else its SHA-256 hash. `PeerId` allows an empty key, and a hash that is
+/// too short.
+pub(super) fn is_peer_id(peer: &PeerId) -> bool {
+    match peer.to_bytes()[..] {
+        [0x00, length, ..] => length != 0,
+        [0x12, length, ..] => length == 32,
+        _ => false,
     }
 }
 
@@ -371,7 +383,7 @@ impl Guard {
             for (key, pin) in pins {
                 let peer = PeerId::from_str(&key)
                     .ok()
-                    .filter(|peer| peer.to_base58() == key)
+                    .filter(|peer| peer.to_base58() == key && is_peer_id(peer))
                     .ok_or_else(|| PinFileOpenError::InvalidPeer {
                         path: path.clone(),
                         key: key.clone(),
@@ -1079,45 +1091,60 @@ mod tests {
     }
 
     #[test]
-    fn open_accepts_only_canonical_base58_peer_id_keys() {
+    fn the_key_of_a_pin_is_a_peer_id_in_base58_and_nothing_else() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/vectors/peer_ids.json"))
+                .expect("a JSON file");
+        let list = |value: &serde_json::Value| value.as_array().expect("a list").clone();
+        let text = |value: &serde_json::Value| value.as_str().expect("a text").to_owned();
         let pin = Pin {
             level: 3,
             binding: true,
             last_refreshed: 100,
             last_suite: None,
         };
-        let known = PeerId::random();
-        let open = |dir: &TestDir, key: &str| {
+        let dir = TestDir::new();
+        let open = |key: &str| {
             let path = dir.path().join(format!(
                 "{}.bin",
                 DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
-            let pins = BTreeMap::from([(key.to_owned(), pin), (known.to_base58(), pin)]);
-            save_pins(&path, &pins, None).unwrap();
+            save_pins(&path, &BTreeMap::from([(key.to_owned(), pin)]), None).unwrap();
             Guard::open(&path, PinPolicy::default())
         };
 
-        let dir = TestDir::new();
-        let valid_old = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N";
-        let guard = open(&dir, valid_old).expect("a canonical base58 peer ID");
-        assert_eq!(guard.export_pins().len(), 2);
-
-        for (name, key) in [
-            ("with a space", format!("{valid_old} ")),
-            ("empty", String::new()),
-            ("not an ID", "alice".to_owned()),
-            ("with a path", format!("/p2p/{}", known.to_base58())),
-        ] {
-            let dir = TestDir::new();
-            let error = match open(&dir, &key) {
-                Ok(_) => panic!("{name}: invalid key opened"),
+        let peers = list(&vectors["peers"]);
+        for peer in &peers {
+            let key = text(&peer["peerId"]);
+            let guard = open(&key).expect("a peer ID in base58");
+            assert_eq!(guard.export_pins(), [(key.parse().unwrap(), pin)]);
+        }
+        let cids = peers.iter().flat_map(|peer| list(&peer["cids"]));
+        let invalid = list(&vectors["invalid"]);
+        assert!(!invalid.is_empty());
+        for key in cids.chain(invalid.iter().map(|case| case["text"].clone())) {
+            let key = text(&key);
+            let error = match open(&key) {
+                Ok(_) => panic!("{key:?} opened"),
                 Err(error) => error,
             };
             assert!(
                 error.to_string().contains("canonical base58"),
-                "{name}: {error}"
+                "{key:?}: {error}"
             );
         }
+        // What `open` refuses must not get into the file. These are values of the
+        // type `PeerId`, but no peer IDs.
+        let guard = Guard::new(PinPolicy::default()).expect("a valid policy");
+        let mut odd = 0;
+        for case in &invalid {
+            if let Ok(peer) = text(&case["text"]).parse::<PeerId>() {
+                assert!(!guard.restore_pin(peer, pin), "{}", case["why"]);
+                odd += 1;
+            }
+        }
+        assert_eq!(odd, 2, "an empty key, and a hash of 31 bytes");
+        assert!(guard.export_pins().is_empty());
     }
 
     #[test]

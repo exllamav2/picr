@@ -14,7 +14,7 @@ publish = false
 picr-core = { path = "../picr-core", version = "0.2.0-alpha" }
 either = "1"
 tracing = "0.1"
-libp2p = { version = "=0.57.1", default-features = false, features = [
+libp2p = { version = "0.57.1", default-features = false, features = [
     "tcp",
     "noise",
     "tls",
@@ -24,7 +24,7 @@ libp2p = { version = "=0.57.1", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-libp2p = { version = "=0.57.1", default-features = false, features = [
+libp2p = { version = "0.57.1", default-features = false, features = [
     "tcp",
     "noise",
     "tls",

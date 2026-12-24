@@ -87,16 +87,17 @@ def connect(
         listener = start_helper(
             listener_impl, "listener", case.listener_mode, case.listener is not None
         )
-        address = listener.wait_ready(20.0)["addr"]
+        address = listener.wait_ready()["addr"]
         if case.attacked:
             [port] = re.findall(r"^/ip4/127\.0\.0\.1/tcp/(\d+)/p2p/", address)
             proxy = [sys.executable, str(PROXY), "--mode", "strip"]
-            proxy += ["--target-host", "127.0.0.1", "--target-port", port, "--timeout", "30"]
-            attacker = start("attacker", proxy).wait_ready(20.0)
+            proxy += ["--target-host", "127.0.0.1", "--target-port", port]
+            proxy += ["--timeout", str(interop.SESSION_TIMEOUT)]
+            attacker = start("attacker", proxy).wait_ready()
             address = address.replace(f"/tcp/{port}/", f"/tcp/{attacker['listen_port']}/")
         dialer = start_helper(dialer_impl, "dialer", "both", case.dialer is not None, address)
-        dialer.wait_exit(30.0)
-        listener.wait_exit(30.0)
+        dialer.wait_exit()
+        listener.wait_exit()
         return PairResult(
             case.name, interop.side_result(listener.finish()), interop.side_result(dialer.finish())
         )

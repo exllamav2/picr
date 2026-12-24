@@ -16,7 +16,8 @@ import (
 // in all four languages.
 
 // slowSaveShare keeps saving at about 1 % of the time: the next save waits this
-// many times as long as the last one took.
+// many times as long as the last one took, but at most delays.slow. A crash in
+// that time loses the change.
 const slowSaveShare = 100
 
 // pinFileDelays says how long a change waits for its save.
@@ -36,7 +37,7 @@ var defaultPinFileDelays = pinFileDelays{
 	save:    time.Second,
 	refresh: time.Hour,
 	retry:   10 * time.Second,
-	slow:    time.Minute,
+	slow:    10 * time.Second,
 }
 
 // pinFile keeps the learned pins of one guard in a file.
@@ -81,8 +82,8 @@ func CreatePinFile(path string) error {
 
 // OpenGuard is NewGuard with the learned pins of the file at path. The guard
 // saves every later change to that file by itself: a new or stronger pin and a
-// reset within about a second, a pin that only got newer within an hour. Call
-// Close when the node stops.
+// reset after about a second (up to ten seconds after a slow save), a pin that
+// only got newer within an hour. Call Close when the node stops.
 //
 // Open the guard before the host listens or dials. Do not go on with an empty
 // guard when OpenGuard fails: every peer would then be a first contact. The
@@ -144,7 +145,20 @@ func loadPinFile(path string, guard *Guard) (*pinFile, error) {
 // is the peer ID in base58 and nothing else.
 func peerOfRecord(key string) (peer.ID, bool) {
 	peerID, err := peer.Decode(key)
-	return peerID, err == nil && peerID.String() == key
+	return peerID, err == nil && peerID.String() == key && isPeerID(peerID)
+}
+
+// isPeerID reports whether a multihash that peer.Decode has read is one of a public
+// key: the whole key if it has at most 42 bytes, or else its SHA-256 hash.
+// peer.Decode does not check that.
+func isPeerID(id peer.ID) bool {
+	switch id[0] {
+	case 0x00:
+		return len(id) > 2 && len(id) <= 2+42
+	case 0x12:
+		return len(id) == 2+32
+	}
+	return false
 }
 
 // Flush saves all changes now and returns the error if that fails. Without a

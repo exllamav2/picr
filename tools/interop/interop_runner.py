@@ -21,6 +21,11 @@ SUITE_X25519MLKEM768 = 0x11EC
 SUITE_X25519 = 0x001D
 # The exit code of a helper whose guard refused the session.
 REFUSED = 2
+# Seconds. They only end a program that hangs, and leave time for Node and
+# Python to start on a busy machine.
+READY_TIMEOUT = 30.0
+SESSION_TIMEOUT = 30
+EXIT_TIMEOUT = 45.0
 
 
 class CheckFailure(Exception):
@@ -83,7 +88,7 @@ class Process:
             source = self.stdout_lines if label == "stdout" else self.stderr_lines
             return list(source)
 
-    def wait_ready(self, timeout: float) -> dict:
+    def wait_ready(self, timeout: float = READY_TIMEOUT) -> dict:
         deadline = time.monotonic() + timeout
         seen = 0
         while time.monotonic() < deadline:
@@ -105,7 +110,7 @@ class Process:
             + self.describe_output()
         )
 
-    def wait_exit(self, timeout: float) -> int:
+    def wait_exit(self, timeout: float = EXIT_TIMEOUT) -> int:
         try:
             return self.proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as error:
@@ -217,7 +222,7 @@ def command_for(
     static_pin_level: int | None = None,
     ping: bool = False,
 ) -> list[str]:
-    timeout = "12s" if implementation == "go" else "12"
+    timeout = f"{SESSION_TIMEOUT}s" if implementation == "go" else str(SESSION_TIMEOUT)
     command = [
         *prefix,
         "--role",
@@ -273,7 +278,7 @@ def run_pair(
     listener = Process(f"{label} listener", listener_command)
     dialer = None
     try:
-        ready = listener.wait_ready(5.0)
+        ready = listener.wait_ready()
         address = ready.get("addr", "")
         require(
             isinstance(address, str) and address.startswith("/ip4/127.0.0.1/tcp/"),
@@ -297,14 +302,14 @@ def run_pair(
             ping=coordinate_registration,
         )
         dialer = Process(f"{label} dialer", dialer_command)
-        dialer_rc = dialer.wait_exit(15.0)
+        dialer_rc = dialer.wait_exit()
 
         # A listener exits on its own after a session. When the dialer has
         # refused the session, it would wait for another one until its
         # --timeout. No check reads what it prints then, so stop it.
         if dialer_rc == REFUSED:
             listener.stop()
-        listener_rc = listener.wait_exit(15.0)
+        listener_rc = listener.wait_exit()
 
         listener_result = listener.finish()
         dialer_result = dialer.finish()
