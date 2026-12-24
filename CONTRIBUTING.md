@@ -18,8 +18,8 @@ welcome as code. Please report a suspected vulnerability
    negotiation check and the learned pin, but no proof of the whole protocol.
    Experience with Tamarin or ProVerif is very welcome.
 4. **Real networks.** All tests run on one computer, on Linux and partly on
-   macOS. Reports from real networks, other systems and other versions of libp2p
-   show what the tests cannot.
+   macOS and Windows. Reports from real networks, other systems and other
+   versions of libp2p show what the tests cannot.
 5. **Doubt the premise.** The [gap analysis](docs/research/gap-analysis.md) says
    why PICR exists. Tell us what it gets wrong.
 

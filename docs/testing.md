@@ -69,8 +69,9 @@ of audit events, their fields, what is deleted and what is saved all count.
   for ten minutes once a week.
 - **The disk is healthy.** The tests kill the process and fill the disk. They do
   not cut the power, and they do not use a network file system.
-- **Linux comes first.** On macOS only the tests of each package run. Windows is
-  not tested.
+- **Linux comes first.** On macOS and Windows only the tests of each package
+  run. As Windows programs they have passed under Wine 11. A real Windows has
+  not run them yet.
 - **Time is not measured.** No test looks for something that an attacker could
   learn from how long a refusal takes.
 - **Nobody from outside has looked.** The code and its tests come from the same

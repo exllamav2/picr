@@ -269,12 +269,14 @@ test("interop atomic writes use fresh 0600 staging files", async (t) => {
 
   assert.equal(result.dialer.code, 0, result.dialer.stderr);
   assert.equal(result.listener.code, 0, result.listener.stderr);
-  assert.equal(statSync(dialerKey).mode & 0o777, 0o600);
-  assert.equal(statSync(pinsFile).mode & 0o777, 0o600);
   assert.equal(readFileSync(keyStaging, "utf8"), "key staging\n");
   assert.equal(readFileSync(pinsStaging, "utf8"), "pins staging\n");
-  assert.equal(statSync(keyStaging).mode & 0o777, 0o644);
-  assert.equal(statSync(pinsStaging).mode & 0o777, 0o644);
+  if (process.platform !== "win32") {
+    assert.equal(statSync(dialerKey).mode & 0o777, 0o600);
+    assert.equal(statSync(pinsFile).mode & 0o777, 0o600);
+    assert.equal(statSync(keyStaging).mode & 0o777, 0o644);
+    assert.equal(statSync(pinsStaging).mode & 0o777, 0o644);
+  }
 });
 
 test("interop listener reports an inbound Noise refusal", async (t) => {

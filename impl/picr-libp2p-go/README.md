@@ -177,7 +177,14 @@ h, err := libp2p.New(
 - **`Security` must be the only security option.** The check needs the complete
   list, so the host does not start when another option adds a protocol.
   `WithSecurityProtocols` sets another list or order. The order of the dialer
-  decides, so put TLS first.
+  decides, so put TLS first:
+
+  ```go
+  picrlibp2p.Security(guard, picrlibp2p.WithSecurityProtocols(
+  	picrlibp2p.SecurityProtocol{ID: libp2ptls.ID, Constructor: picrlibp2p.TLSConstructor(guard)},
+  	picrlibp2p.SecurityProtocol{ID: noise.ID, Constructor: picrlibp2p.NoiseConstructor(guard)},
+  ))
+  ```
 - **It costs up to two round trips**, one for the check and one because the muxer is
   then chosen after the handshake. [`tools/interop`](../../tools/interop/README.md#cost)
   has measurements.

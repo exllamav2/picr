@@ -576,6 +576,9 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
     /// authenticated. `peer` is only a label for audit events, normally
     /// the identity the host tried to reach. This path applies global
     /// findings and neither reads nor writes per-peer state.
+    ///
+    /// [`Verdict::Accept`] says nothing about the pins of `peer`. Do not treat
+    /// the connection as this peer: an attacker can claim any peer.
     pub fn observe_unauthenticated(
         &mut self,
         peer: &K,

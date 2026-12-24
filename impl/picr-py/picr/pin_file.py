@@ -15,6 +15,7 @@ in memory and stops saving when it sees the changed file
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 import time
@@ -217,7 +218,13 @@ def _cmd_reset(args: argparse.Namespace) -> int:
     # save_pins replaces the file, so a run as root would leave it owned
     # by root with mode 0600. Keep the owner and the mode of the file.
     if hasattr(os, "chown") and os.geteuid() == 0:
-        os.chown(path, metadata.st_uid, metadata.st_gid)
+        try:
+            os.chown(path, metadata.st_uid, metadata.st_gid)
+        except OSError as error:
+            _fail(
+                f"{path}: the reset is done, but the file now belongs to "
+                f"root and the node cannot read it: {error}"
+            )
     try:
         os.chmod(path, metadata.st_mode & 0o7777)
     except OSError:
@@ -271,8 +278,13 @@ if __name__ == "__main__":
         code: int = main()
         sys.stdout.flush()
         sys.exit(code)
-    except BrokenPipeError:
-        # `show | head` closed the pipe; do not die with a traceback.
+    except OSError as error:
+        # `show | head` closed the pipe; do not die with a traceback. Windows
+        # can call this an invalid argument.
+        if error.errno != errno.EPIPE and not (
+            os.name == "nt" and error.errno == errno.EINVAL
+        ):
+            raise
         devnull: int = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         sys.exit(0)

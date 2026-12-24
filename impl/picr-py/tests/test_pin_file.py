@@ -1,5 +1,6 @@
 """The pin file command line tool, python -m picr.pin_file."""
 
+import errno
 import io
 import json
 import os
@@ -13,8 +14,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import picr
+from common import HAS_FILE_MODES, saves_fail
 from picr import pin_file
 
 VECTORS = json.loads(
@@ -52,10 +55,12 @@ class CreateTest(unittest.TestCase):
             code, out, _ = run("create", path)
             self.assertEqual(code, 0)
             self.assertIn("created", out)
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
             pins, _ = picr.load_pins(path, 10)
             self.assertEqual(pins, {})
 
+    @unittest.skipUnless(os.name == "posix", "file modes are for Unix")
     def test_create_keeps_the_file_private_under_any_umask(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -83,8 +88,9 @@ class CreateTest(unittest.TestCase):
             os.symlink(os.path.join(directory, "gone"), path)
             code, _, _ = run("create", path)
             self.assertEqual(code, 1)
-            self.assertFalse(os.path.exists(os.path.join(directory, "gone")))
+            self.assertEqual(os.listdir(directory), ["pins"])
 
+    @unittest.skipUnless(os.name == "posix", "Windows has no root")
     def test_create_as_root_warns_about_the_owner(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -300,6 +306,7 @@ class ResetTest(unittest.TestCase):
             pins, _ = picr.load_pins(path, 10)
             self.assertIn(PEER, pins)
 
+    @unittest.skipUnless(os.name == "posix", "file modes are for Unix")
     def test_reset_keeps_the_mode_of_the_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -309,6 +316,7 @@ class ResetTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
 
+    @unittest.skipUnless(os.name == "posix", "Windows has no root")
     def test_reset_as_root_keeps_the_owner(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -322,6 +330,20 @@ class ResetTest(unittest.TestCase):
                     code, _, _ = run("reset", path, PEER)
             self.assertEqual(code, 0)
             self.assertEqual(calls, [(path, *owner)])
+
+    @unittest.skipUnless(os.name == "posix", "Windows has no root")
+    def test_reset_as_root_says_when_the_owner_is_lost(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            failure = OSError(errno.EINVAL, "Invalid argument")
+            with unittest.mock.patch.object(os, "geteuid", lambda: 0):
+                with unittest.mock.patch.object(os, "chown", side_effect=failure):
+                    code, out, err = run("reset", path, PEER)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("the file now belongs to root", err)
+            self.assertIn("Invalid argument", err)
+            self.assertEqual(picr.load_pins(path, 10)[0], {})
 
     def test_reset_detects_a_concurrent_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -367,9 +389,7 @@ class RobustnessTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("100001 pins", out)
 
-    @unittest.skipIf(
-        hasattr(os, "geteuid") and os.geteuid() == 0, "root reads anything"
-    )
+    @unittest.skipUnless(HAS_FILE_MODES, "needs file modes that hold")
     def test_load_reports_permission_denied_not_a_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -385,18 +405,15 @@ class RobustnessTest(unittest.TestCase):
     )
     def test_reset_reports_save_error_not_a_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            ro = os.path.join(directory, "ro")
-            os.mkdir(ro)
-            path = os.path.join(ro, "pins")
+            path = os.path.join(directory, "pins")
             seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
-            os.chmod(ro, 0o500)
-            try:
-                code, _, err = run("reset", path, PEER)
-            finally:
-                os.chmod(ro, 0o700)
-            self.assertEqual(code, 1)
-            self.assertIn("Permission denied", err)
+            with saves_fail(path):
+                code, out, err = run("reset", path, PEER)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("[WinError " if os.name == "nt" else "Permission denied", err)
             self.assertNotIn("Traceback", err)
+            self.assertIn(PEER, picr.load_pins(path, 10)[0])
+            self.assertEqual(os.listdir(directory), ["pins"])
 
     def test_create_reports_a_missing_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -460,9 +477,7 @@ class RobustnessTest(unittest.TestCase):
                 )
             finally:
                 os.close(write_fd)
-            self.assertEqual(proc.returncode, 0)
-            self.assertNotIn("BrokenPipeError", proc.stderr.decode())
-            self.assertNotIn("Exception ignored", proc.stderr.decode())
+            self.assertEqual((proc.returncode, proc.stderr), (0, b""))
 
     def test_show_bare_number_when_date_overflows(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -299,20 +299,9 @@ class GuardedUpgrader:
             # The message of a listener is the longer one.
             encode_message("listener", own)
             for protocol, transport in transports.items():
-                if (
-                    protocol != "/tls/1.0.0"
-                    and protocol not in self._authenticating
-                ):
-                    raise ValueError(
-                        f"{protocol} is not known to authenticate the peer"
-                    )
-                # The certificate proves the peer ID, but AutoTLS also
-                # accepts sessions without it (_tls_peer_authenticated).
-                if getattr(transport, "enable_autotls", False):
-                    raise ValueError(
-                        f"{protocol} with AutoTLS does not always "
-                        "authenticate the peer"
-                    )
+                unproven = self._why_unproven(protocol, transport)
+                if unproven is not None:
+                    raise ValueError(unproven)
                 muxers = getattr(transport, "get_preferred_muxers", None)
                 if muxers is not None and muxers():
                     raise ValueError(
@@ -321,6 +310,34 @@ class GuardedUpgrader:
         except ValueError as error:
             raise ValueError(f"picr negotiation check: {error}") from error
         return own
+
+    def _why_unproven(self, protocol: str, transport: Any) -> Optional[str]:
+        """Why a session of this security protocol may not prove who the peer
+        is. None when it always does."""
+        if protocol != "/tls/1.0.0" and protocol not in self._authenticating:
+            return f"{protocol} is not known to authenticate the peer"
+        # The certificate proves the peer ID, but AutoTLS also accepts
+        # sessions without it (_tls_peer_authenticated).
+        if getattr(transport, "enable_autotls", False):
+            return (
+                f"{protocol} with AutoTLS does not always authenticate the peer"
+            )
+        return None
+
+    def _warn_about_unproven_peers(self) -> None:
+        """Write one line for each security protocol of the host that lets an
+        attacker connect as a peer that has no pin."""
+        multistream = getattr(self._upgrader, "security_multistream", None)
+        transports = getattr(multistream, "transports", {})
+        for protocol, transport in transports.items():
+            unproven = self._why_unproven(protocol, transport)
+            if unproven is not None:
+                logger.warning(
+                    "picr: %s, so a peer without a pin could be anybody. "
+                    "Give new_host() a security list (sec_opt) in which every "
+                    "protocol authenticates the peer.",
+                    unproven,
+                )
 
     async def _negotiate(
         self, secure_conn: Any, role: NegotiationRole, own: Tuple[str, ...]
@@ -680,6 +697,7 @@ def install(
         )
         # It forwards everything that a TransportUpgrader has.
         setattr(network, "upgrader", wrapped)
+        wrapped._warn_about_unproven_peers()
     wrapped.quic_transports = install_quic_add_conn_hook(
         network,
         guard,

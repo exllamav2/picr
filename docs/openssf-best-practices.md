@@ -21,7 +21,7 @@ analysis results before submission.
 | license_location | Met | `LICENSE` at the repository root. |
 | test | Met | Automated suites for every port. |
 | test_invocation | Met | Standard tool commands are documented. |
-| test_continuous_integration | Met | CI runs the suites on push and pull request to `main`, plus a macOS unit-test job. |
+| test_continuous_integration | Met | CI runs the suites on push and pull request to `main`, plus unit-test jobs on macOS and Windows. |
 | warnings | Partial | Rust, Go, Python and TypeScript are checked in CI (clippy -D warnings, go vet, ruff + mypy, tsc --strict); no JavaScript linter beyond tsc runs yet. |
 | dynamic_analysis | Met | Every fuzz target in `fuzz/` and the Go native fuzz tests runs in CI: 30 s per target on each pull request and ten minutes per target weekly. |
 

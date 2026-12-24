@@ -54,10 +54,11 @@ fn registry_from(entries: &Value) -> SuiteRegistry {
             let id = suite_id(&e["id"]);
             let pq_level =
                 u8::try_from(e["pq_level"].as_u64().unwrap()).expect("vector integer exceeds u8");
-            let info = if e["hybrid"].as_bool().unwrap() {
-                SuiteInfo::hybrid(pq_level)
-            } else {
-                SuiteInfo::pq_only(pq_level)
+            // Not with the functions that the standard registry uses, or a
+            // fault in one of them would be on both sides.
+            let info = SuiteInfo {
+                pq_level,
+                hybrid: e["hybrid"].as_bool().unwrap(),
             };
             (id, info)
         })

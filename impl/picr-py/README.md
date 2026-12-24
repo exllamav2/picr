@@ -60,9 +60,8 @@ transport that carries offers inside its handshake.
 | `Session.unobservable(time)` | This transport can never say which suite ran. |
 
 Call `observe` only when the transport authenticated the peer. In all other cases
-call `observe_unauthenticated`, which reads and writes no pins. Then close the
-connection, or hold it against the pins of the peer that it claims yourself
-(spec §7.6): an attacker can claim any peer. [Typed
+call `observe_unauthenticated`, which reads and writes no pins. Never treat such a
+connection as the peer that it claims to be: an attacker can claim any peer. [Typed
 session evidence](../../docs/design/typed-evidence.md#python) has the reasons and
 lists the old calls.
 

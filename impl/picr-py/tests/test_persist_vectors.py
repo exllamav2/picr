@@ -56,7 +56,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
         self.assertEqual(VECTORS["max_file_bytes"], picr.MAX_PIN_SNAPSHOT_BYTES)
         self.assertEqual(VECTORS["max_key_bytes"], picr.MAX_PIN_SNAPSHOT_KEY_BYTES)
         self.assertEqual(len(VECTORS["positive"]), 6)
-        self.assertEqual(len(VECTORS["negative"]), 29)
+        self.assertEqual(len(VECTORS["negative"]), 37)
         self.assertIn("unsorted", VECTORS["canonical_error_kinds"])
         self.assertIn("checksum_mismatch", VECTORS["canonical_error_kinds"])
 
@@ -174,6 +174,14 @@ class PinSnapshotVectorTests(unittest.TestCase):
                     "surrogate-utf8",
                     "reversed-unicode-keys",
                     "wide-key-length",
+                    "no-second-record",
+                    "half-key-length",
+                    "half-key",
+                    "no-level",
+                    "no-binding",
+                    "half-timestamp",
+                    "no-suite-tag",
+                    "no-suite",
                 ]
             ),
         )

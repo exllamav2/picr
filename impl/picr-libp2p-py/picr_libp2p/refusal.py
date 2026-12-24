@@ -48,6 +48,7 @@ CAPTURE_REASON = (
 # A level in a reason can have a note that explains it.
 _NOTE_UNOBSERVED = " (the transport cannot report its key exchange)"
 _NOTE_UNKNOWN_SUITE = " (the suite is unknown)"
+_NOTE_UNPROVEN = " (the connection does not prove who the peer is)"
 
 _ADVICE_STATIC_PIN = "a reset does not help against a static pin"
 _ADVICE_GLOBAL_FLOOR = "a reset does not help against the global floor"
@@ -57,6 +58,10 @@ _ADVICE_UNKNOWN_SUITE = (
 _ADVICE_CAPTURE = (
     "install the guard before the listeners start, or do not set "
     "require_group_capture"
+)
+_ADVICE_UNPROVEN = (
+    "leave out security protocols that do not prove who the peer is, such as "
+    "plaintext"
 )
 _ADVICE_REGISTRY = "add the suite to the registry if it is strong enough"
 _ADVICE_RESET = "if the peer changed on purpose, call reset(peer)"
@@ -68,6 +73,7 @@ _ADVICE_ORDER = (
     _ADVICE_GLOBAL_FLOOR,
     _ADVICE_UNKNOWN_SUITE,
     _ADVICE_CAPTURE,
+    _ADVICE_UNPROVEN,
     _ADVICE_REGISTRY,
     _ADVICE_RESET,
 )
@@ -84,16 +90,23 @@ def describe_refusal(
     finding of the pin store.
     """
     note = ""
+    unproven = False
     refusing = []
     for event in outcome.events:
         kind = event.kind
         if isinstance(kind, picr.TransportUnobserved):
             note = _NOTE_UNOBSERVED
+        elif isinstance(kind, picr.Unauthenticated):
+            unproven = True
         elif isinstance(kind, picr.FindingEvent):
             if kind.action is picr.Action.Refuse:
                 refusing.append(kind.finding)
             elif isinstance(kind.finding, picr.SuiteUnknown):
                 note = note or _NOTE_UNKNOWN_SUITE
+    # The guard holds a session that does not prove its peer against the pins
+    # of the peer that it claims. A reset would let an attacker in.
+    pin_note = _NOTE_UNPROVEN if unproven else note
+    changed = _ADVICE_UNPROVEN if unproven else _ADVICE_RESET
     reasons = []
     advices = set()
     for finding in refusing:
@@ -109,23 +122,23 @@ def describe_refusal(
         elif isinstance(finding, picr.BelowStaticPin):
             reasons.append(
                 f"level {finding.actual} is below the static pin "
-                f"{finding.pinned}{note}"
+                f"{finding.pinned}{pin_note}"
             )
             advices.add(_ADVICE_STATIC_PIN)
         elif isinstance(finding, picr.SuiteWeakened):
-            reasons.append(_below_learned_pin(finding, note))
+            reasons.append(_below_learned_pin(finding, pin_note))
             # A reset would give up the pin of a peer that has moved to a
             # suite which this registry does not have.
             advices.add(
                 _ADVICE_REGISTRY
-                if note == _NOTE_UNKNOWN_SUITE
-                else _ADVICE_RESET
+                if pin_note == _NOTE_UNKNOWN_SUITE
+                else changed
             )
         elif isinstance(finding, picr.BindingLost):
             reasons.append(
                 "the session has no binding, but earlier sessions had one"
             )
-            advices.add(_ADVICE_RESET)
+            advices.add(changed)
     if host_reason is not None:
         reasons.append(host_reason)
         advices.add(_ADVICE_CAPTURE)
@@ -143,6 +156,8 @@ def describe_weaker(outcome: picr.Outcome[str]) -> Optional[str]:
     """
     note = ""
     for event in outcome.events:
+        if isinstance(event.kind, picr.Unauthenticated):
+            note = _NOTE_UNPROVEN
         if not isinstance(event.kind, picr.FindingEvent):
             continue
         finding = event.kind.finding

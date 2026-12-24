@@ -79,9 +79,8 @@ transport that carries offers inside its handshake.
 | `SessionUnobservable(now)` | This transport can never say which suite ran. |
 
 Call `Observe` only when the transport authenticated the peer. In all other cases
-call `ObserveUnauthenticated`, which reads and writes no pins. Then close the
-connection, or hold it against the pins of the peer that it claims yourself
-(spec §7.6): an attacker can claim any peer. [Typed
+call `ObserveUnauthenticated`, which reads and writes no pins. Never treat such a
+connection as the peer that it claims to be: an attacker can claim any peer. [Typed
 session evidence](../../docs/design/typed-evidence.md#go) has the reasons and lists
 the old calls.
 

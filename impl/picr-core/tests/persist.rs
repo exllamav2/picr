@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use picr_core::{
-    Pin, PinPolicy, PinStore, PinStoreLoadError, PinStoreSaveError, create_pin_file, group,
-    load_pins, save_pins,
+    ConfigError, Pin, PinPolicy, PinStore, PinStoreEncodeError, PinStoreLoadError,
+    PinStoreSaveError, create_pin_file, group, load_pins, save_pins,
 };
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -205,18 +205,19 @@ fn create_makes_an_empty_file_and_replaces_nothing() {
     assert_eq!(fs::read(&path).unwrap(), before);
 
     #[cfg(unix)]
-    {
-        let gone = dir.path().join("gone");
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&gone, &link).unwrap();
-        let error = create_pin_file(&link).unwrap_err();
-        assert!(
-            matches!(error, PinStoreSaveError::AlreadyExists { .. }),
-            "{error:?}"
-        );
-        assert_eq!(fs::read_link(&link).unwrap(), gone);
-        assert!(!gone.exists());
-    }
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+    let gone = dir.path().join("gone");
+    let link = dir.path().join("link");
+    symlink(&gone, &link).unwrap();
+    let error = create_pin_file(&link).unwrap_err();
+    assert!(
+        matches!(error, PinStoreSaveError::AlreadyExists { .. }),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), gone);
+    assert!(!gone.exists());
     assert_no_temp_files(dir.path());
 }
 
@@ -413,25 +414,47 @@ fn wrong_snapshot_version_is_rejected() {
     }
 }
 
-#[cfg(unix)]
+/// Runs `action` while every save to `path` fails: on Unix its directory is
+/// read-only, and on Windows another program has the file open.
+fn while_saves_fail<T>(path: &Path, action: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = path.parent().unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = action();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        result
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let _reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap();
+        action()
+    }
+}
+
 #[test]
 fn failed_save_preserves_existing_snapshot_and_cleans_temp_file() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = TestDir::new();
     let path = dir.path().join("pins.bin");
     seed_store(100, 90).save_to_file(&path).unwrap();
     let before = fs::read(&path).unwrap();
 
-    let mut permissions = fs::metadata(dir.path()).unwrap().permissions();
-    permissions.set_mode(0o555);
-    fs::set_permissions(dir.path(), permissions).unwrap();
-    let result = seed_store(150, 140).save_to_file(&path);
-    let mut permissions = fs::metadata(dir.path()).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(dir.path(), permissions).unwrap();
+    let result = while_saves_fail(&path, || seed_store(150, 140).save_to_file(&path));
 
-    assert!(result.is_err());
+    let error = result.unwrap_err();
+    assert!(
+        cfg!(windows) || error.kind() == std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_no_temp_files(dir.path());
 }
@@ -606,6 +629,25 @@ fn overlong_key_is_rejected_on_encode() {
     assert!(!path.exists());
 }
 
+/// Windows does not let anybody replace a file that is open, or open a file
+/// that is being replaced. There this repeats `action` until it works.
+fn patiently<T>(action: impl Fn() -> std::io::Result<T>) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        match action() {
+            Ok(value) => return value,
+            Err(error)
+                if cfg!(windows)
+                    && error.raw_os_error().is_some()
+                    && start.elapsed().as_secs() < 30 =>
+            {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
 #[test]
 fn concurrent_save_and_load_reads_complete_snapshots() {
     let dir = TestDir::new();
@@ -633,7 +675,7 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
                 } else {
                     &second
                 };
-                store.save_to_file(path.as_ref()).unwrap();
+                patiently(|| store.save_to_file(path.as_ref()));
                 if round == 0
                     && let Some(rx) = &wait
                 {
@@ -649,7 +691,15 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
         thread::spawn(move || {
             let mut reads = 0;
             while !done.load(Ordering::Acquire) {
-                let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10)).unwrap();
+                let loaded = patiently(|| {
+                    PinStore::<String>::load_from_file(path.as_ref(), policy(10)).map_err(|error| {
+                        match error {
+                            PinStoreLoadError::Io { source, .. }
+                            | PinStoreLoadError::NotFound { source, .. } => source,
+                            other => panic!("{other}"),
+                        }
+                    })
+                });
                 let pins = pin_map(&loaded);
                 assert!(
                     pins == first_pins || pins == second_pins,
@@ -658,6 +708,10 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
                 reads += 1;
                 if reads == 1 {
                     read.send(()).unwrap();
+                }
+                if cfg!(windows) {
+                    // Let the writers have the file.
+                    thread::sleep(std::time::Duration::from_millis(2));
                 }
             }
             reads
@@ -810,4 +864,112 @@ fn pins_survive_a_start_in_1970() {
         Verdict::Refuse,
         "after one more restart"
     );
+}
+
+/// The log of a node shows these texts, and `source` leads to the cause.
+#[test]
+fn the_errors_name_the_file_and_the_cause() {
+    let path = PathBuf::from("pins.bin");
+    let source = || std::io::Error::other("no luck");
+    let errors: [(Box<dyn std::error::Error>, &str, Option<&str>); 14] = [
+        (
+            Box::new(PinStoreEncodeError::KeyTooLong { len: 5000 }),
+            "key_too_long: peer key is 5000 bytes, above the 1024 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreEncodeError::TooLarge { size: 67_108_865 }),
+            "too_large: encoded pin snapshot is 67108865 bytes, above the 67108864 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::NotFound {
+                path: path.clone(),
+                source: source(),
+            }),
+            "pin snapshot pins.bin not found",
+            Some("no luck"),
+        ),
+        (
+            Box::new(PinStoreLoadError::Io {
+                path: path.clone(),
+                source: source(),
+            }),
+            "could not read pin snapshot pins.bin",
+            Some("no luck"),
+        ),
+        (
+            Box::new(PinStoreLoadError::NotRegularFile { path: path.clone() }),
+            "pin snapshot pins.bin is not a regular file",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::TooLarge {
+                path: path.clone(),
+                size: 67_108_865,
+            }),
+            "pin snapshot pins.bin is 67108865 bytes, above the 67108864 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::Corrupt {
+                path: path.clone(),
+                reason: "checksum",
+            }),
+            "pin snapshot pins.bin is corrupt: checksum",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::UnsupportedVersion {
+                path: path.clone(),
+                version: 7,
+            }),
+            "pin snapshot pins.bin uses unsupported format version 7",
+            None,
+        ),
+        (
+            Box::new(PinStoreLoadError::InvalidPolicy(ConfigError::ZeroCapacity)),
+            "invalid pin policy: capacity must be above zero",
+            Some("capacity must be above zero"),
+        ),
+        (
+            Box::new(PinStoreSaveError::Changed { path: path.clone() }),
+            "pin snapshot pins.bin was changed by another program, so it was not overwritten",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::AlreadyExists { path: path.clone() }),
+            "pin snapshot pins.bin exists already, so it was not overwritten",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::InvalidRecord {
+                path: path.clone(),
+                reason: "level",
+            }),
+            "cannot save pin snapshot pins.bin: level",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::TooLarge {
+                path: path.clone(),
+                size: 67_108_865,
+            }),
+            "pin snapshot pins.bin is 67108865 bytes, above the 67108864 byte cap",
+            None,
+        ),
+        (
+            Box::new(PinStoreSaveError::Io {
+                path,
+                source: source(),
+            }),
+            "could not save pin snapshot pins.bin",
+            Some("no luck"),
+        ),
+    ];
+    for (error, text, cause) in errors {
+        assert_eq!(error.to_string(), text);
+        let found = error.source().map(ToString::to_string);
+        assert_eq!(found.as_deref(), cause, "{text}");
+    }
 }

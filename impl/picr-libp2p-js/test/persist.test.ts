@@ -152,6 +152,22 @@ function fillDisk(t: TestContext): () => void {
   });
 }
 
+/**
+ * From now on no save can replace the file, until the returned call. On Unix its
+ * directory is read-only, on Windows another program has the file open.
+ */
+function blockFile(file: string): () => void {
+  if (process.platform === "win32") {
+    // UV_FS_O_EXLOCK of libuv: nobody else can open the file. Node has no name
+    // for it, and its other flags let everybody replace the file.
+    const other = fs.openSync(file, 0x10000000);
+    return () => fs.closeSync(other);
+  }
+  const dir = path.dirname(file);
+  fs.chmodSync(dir, 0o500);
+  return () => fs.chmodSync(dir, 0o700);
+}
+
 test("a pin and a reset survive a restart", async (t) => {
   const file = await newPinFile(t);
   const first = await open(file);
@@ -523,6 +539,38 @@ test("a failed save is logged once and repeated every ten seconds until it works
   assert.deepEqual([guard.pinFileStatus().lastError, guard.pinFileStatus().failedSaves], [null, 3]);
   assert.deepEqual(fileLines(lines), [
     ["error", "picr: saving the pins failed", "ENOSPC"],
+    ["warn", "picr: saving the pins works again"],
+  ]);
+  await guard.close();
+});
+
+test("a file that cannot be replaced loses no pin", {
+  skip: process.geteuid?.() === 0 && "root can write in a read-only directory",
+}, async (t) => {
+  const file = await newPinFile(t);
+  const tick = stopTime(t);
+  const { lines, logger } = recorder();
+  const guard = await open(file, { logger });
+  const code = process.platform === "win32" ? "EBUSY" : "EACCES";
+  const release = blockFile(file);
+  try {
+    observe(guard, "a", HYBRID);
+    await assert.rejects(guard.flush(), { code });
+    tick(10_000);
+    await until(() => guard.pinFileStatus().failedSaves === 2, "the second try");
+    await setImmediate();
+    assert.equal(observe(guard, "a", CLASSICAL), Verdict.Refuse);
+  } finally {
+    release();
+  }
+  assert.deepEqual(pinsIn(file), []);
+
+  tick(10_000);
+  await until(() => !guard.pinFileStatus().unsaved, "the save that works");
+  assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("a")]);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["pins"]);
+  assert.deepEqual(fileLines(lines), [
+    ["error", "picr: saving the pins failed", code],
     ["warn", "picr: saving the pins works again"],
   ]);
   await guard.close();
