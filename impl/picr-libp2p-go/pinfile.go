@@ -81,7 +81,8 @@ func CreatePinFile(path string) error {
 
 // OpenGuard is NewGuard with the learned pins of the file at path. The guard
 // saves every later change to that file by itself: a new or stronger pin and a
-// reset within about a second, a pin that only got newer within an hour. Call
+// reset after about a second (up to a minute after a slow save), a pin that only
+// got newer within an hour. Call
 // Close when the node stops.
 //
 // Open the guard before the host listens or dials. Do not go on with an empty

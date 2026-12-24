@@ -88,9 +88,10 @@ await guard.close();
 
 - `openGuard` fails when the file is missing or damaged. Do not go on with a new
   `Guard` then.
-- A new pin is saved after one second. After a crash or `process.exit()` the changes
-  of the last second are missing. If the process just ends without `close`, a save
-  that is due still happens.
+- A new pin is saved after one second, and up to one minute later when saving is
+  slow, for example on a busy disk. After a crash or `process.exit()` the changes
+  that were not saved yet are missing. If the process just ends without `close`, a
+  save that is due still happens.
 - `pinFileStatus()` says how many pins there are and whether the last save worked.
 - In a browser there is no file. Use `exportPins` and `restorePin` with storage of
   your own.
