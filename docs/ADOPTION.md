@@ -230,10 +230,13 @@ and every session whose suite the transport cannot report:
 
 | Stack | Refused in step 2, whatever suite ran |
 |---|---|
-| go-libp2p | WebRTC |
+| go-libp2p | WebRTC, with `NewGater` |
 | rust-libp2p | QUIC, and WebRTC behind `self_securing_transport` |
-| js-libp2p | inbound TLS on Node.js, QUIC, WebTransport, WebRTC |
-| py-libp2p | TLS before Python 3.15, WebRTC |
+| js-libp2p | Inbound TLS on Node.js. With `guardedGater` also QUIC, WebTransport and WebRTC |
+| py-libp2p | TLS before Python 3.15, and WebRTC. QUIC and WebTransport too if the guard cannot read the group from aioquic |
+
+A connection that the guard never sees, such as WebRTC without the gater,
+is not refused: there step 1 is the only protection.
 
 With one of these in use, stop after step 1 or turn that transport off
 first. A js-libp2p node on Node.js that takes step 2 refuses every inbound
