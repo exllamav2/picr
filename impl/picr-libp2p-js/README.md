@@ -300,6 +300,14 @@ event must continuously drain the queue and choose a capacity that
 absorbs bursts. This prototype does not provide a lossless audit delivery
 guarantee.
 
+A refused session and a refused negotiation check each write one warning
+with `console.warn`, or with the `warn` function of the guard options. The
+line names the peer, the protocol, the reason and what to do. A peer gets
+at most one line in 10 minutes, and lines go to at most 100 peers in that
+time; each line says how many were left out. `reset` allows the next line
+for that peer. A reset helps only against a learned pin, and the line says
+so.
+
 `guard.stats()` returns a fresh `GuardStats` copy with `accepted` and
 `refused` session counts, one counter per finding kind,
 `transportUnobserved`, `storeFull` (sessions whose new peer got no pin

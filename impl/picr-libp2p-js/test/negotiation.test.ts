@@ -212,8 +212,15 @@ test("without the check, an attack on first contact succeeds", async (t) => {
 });
 
 test("both peers refuse an attack on first contact", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
   const [dialer, listener] = [await makePeer(t), await makePeer(t)];
   const failure = await assertFails(dialer, listener, await steer(t, listener.node, TLS, NOISE));
+  // Each side writes one line.
+  assert.equal(warn.mock.callCount(), 2);
+  for (const { arguments: [line] } of warn.mock.calls) {
+    assert.match(String(line), /^picr: refused negotiation check peer=\S+ protocol=\/noise reason="both peers support /);
+    assert.match(String(line), /advice="a reset does not help against a refused negotiation check"/);
+  }
   // This text is all that an application gets from js-libp2p.
   assert.equal(failure.name, "EncryptionFailedError");
   assert.ok(failure.message.endsWith(`${listener.node.peerId}: ${TLS_EXPECTED}`), failure.message);

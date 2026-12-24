@@ -17,6 +17,7 @@ import type { PeerId, SecuredConnection } from "@libp2p/interface";
 
 import { UNOBSERVABLE, defaultSuiteMapper } from "./mapping.ts";
 import { canonicalPeerId } from "./peer-id.ts";
+import { RefusalLog, describeRefusal } from "./refusal.ts";
 import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 
 export const DEFAULT_AUDIT_CAPACITY = 1024;
@@ -83,6 +84,11 @@ export interface GuardOptions {
   suiteMapper?: SuiteMapper;
   clock?: () => Time;
   auditCapacity?: number;
+  /**
+   * Gets the warning for each refused session and negotiation check, at most
+   * one per peer in 10 minutes. The default is `console.warn`.
+   */
+  warn?: (line: string) => void;
 }
 
 export type PeerKey = PeerId | string;
@@ -131,6 +137,7 @@ export class Guard {
   readonly #events: AuditEvent[] = [];
   readonly #stats: GuardStats = zeroGuardStats();
   readonly #observed = new WeakSet<PeerId>();
+  readonly #refusals: RefusalLog;
   #droppedEvents = 0;
 
   constructor(policy: PinPolicy, options: GuardOptions = {}) {
@@ -140,12 +147,15 @@ export class Guard {
     }
     const auditCapacity = options.auditCapacity ?? DEFAULT_AUDIT_CAPACITY;
     validateAuditCapacity(auditCapacity);
-    const { suiteMapper, clock } = options;
+    const { suiteMapper, clock, warn } = options;
     if (suiteMapper != null && typeof suiteMapper !== "function") {
       throw new TypeError("suiteMapper must be a function");
     }
     if (clock != null && typeof clock !== "function") {
       throw new TypeError("clock must be a function");
+    }
+    if (warn != null && typeof warn !== "function") {
+      throw new TypeError("warn must be a function");
     }
 
     this.#store = new PinStore(policy);
@@ -153,6 +163,7 @@ export class Guard {
     this.#suiteMapper = suiteMapper ?? defaultSuiteMapper;
     this.#clock = clock ?? monotonicSystemClock();
     this.#auditCapacity = auditCapacity;
+    this.#refusals = new RefusalLog(warn ?? undefined);
   }
 
   beforeDial(peer: PeerKey): DialAdvice {
@@ -180,8 +191,11 @@ export class Guard {
     this.#store.setStaticPin(peerKey(peer), level);
   }
 
+  /** Forget what was learned about the peer. Its next refusal is logged again. */
   reset(peer: PeerKey): AuditEvent | null {
-    const event = this.#store.reset(peerKey(peer), this.#clock());
+    const key = peerKey(peer);
+    this.#refusals.forget(key);
+    const event = this.#store.reset(key, this.#clock());
     if (event !== null) {
       this.#enqueue([event]);
     }
@@ -214,7 +228,7 @@ export class Guard {
   }
 
   observeSecuredConnection(protocol: string, secured: SecuredConnection<unknown>): Outcome {
-    const outcome = this.#observe(secured.remotePeer, this.#suiteMapper(protocol, secured));
+    const outcome = this.#observe(secured.remotePeer, protocol, this.#suiteMapper(protocol, secured));
     this.#observed.add(secured.remotePeer);
     return outcome;
   }
@@ -227,7 +241,7 @@ export class Guard {
    * section 7.2 rule 8). `guardedGater` calls this.
    */
   observeUnobservableConnection(peer: PeerKey): Outcome {
-    return this.#observe(peer, UNOBSERVABLE);
+    return this.#observe(peer, "native", UNOBSERVABLE);
   }
 
   /**
@@ -242,7 +256,7 @@ export class Guard {
     return this.#observed.delete(peer);
   }
 
-  #observe(peer: PeerKey, mapped: SuiteId | null | UnobservableSuite): Outcome {
+  #observe(peer: PeerKey, protocol: string, mapped: SuiteId | null | UnobservableSuite): Outcome {
     const unobservable = mapped === UNOBSERVABLE;
     const suite: SuiteId | null = mapped === UNOBSERVABLE ? null : mapped;
     const session: Session = {
@@ -252,10 +266,27 @@ export class Guard {
       bindingVerified: false,
       unobservable,
     };
-    const outcome = this.#store.observe(peerKey(peer), session, this.#registry);
+    const key = peerKey(peer);
+    const outcome = this.#store.observe(key, session, this.#registry);
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);
+    if (outcome.verdict === Verdict.Refuse) {
+      const { reason, advice } = describeRefusal(outcome);
+      this.#refusals.write("session", key, protocol, reason, advice);
+    }
     return outcome;
+  }
+
+  /** Count and log one refusal of the negotiation check. `checkedEncrypters` calls this. */
+  refusedNegotiation(peer: PeerKey, protocol: string, reason: string): void {
+    this.countNegotiation("refused");
+    this.#refusals.write(
+      "negotiation check",
+      String(peer),
+      protocol,
+      reason,
+      "a reset does not help against a refused negotiation check",
+    );
   }
 
   /** Count one result of the negotiation check. `checkedEncrypters` calls this. */
