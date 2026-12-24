@@ -23,7 +23,7 @@ pub struct SuiteInfo {
     pub pq_level: u8,
     /// Whether the suite also has a classical key exchange component
     /// (hybrid). Recorded for audit; floors do not depend on it (spec v0.2
-    /// §3 explains why, and lists it as an open question).
+    /// §11 Q1 explains why).
     pub hybrid: bool,
 }
 
@@ -132,8 +132,8 @@ pub mod group {
 }
 
 /// Version of [`SuiteRegistry::standard`]. Bumped whenever an entry is
-/// added. Entries are never changed or removed; reclassifying a suite
-/// after cryptanalysis is open question Q4 in the spec.
+/// added. Entries are never changed or removed. A host withdraws a suite
+/// in its own configuration, not here (spec v0.2 §11 Q4).
 pub const STANDARD_REGISTRY_VERSION: u16 = 2;
 
 impl SuiteRegistry {
