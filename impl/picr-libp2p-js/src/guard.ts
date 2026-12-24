@@ -74,11 +74,42 @@ function zeroGuardStats(): GuardStats {
   };
 }
 
+/**
+ * Where the guard writes its log lines. `message` is a fixed text, and `fields`
+ * has everything that varies. `console` is one.
+ */
+export interface GuardLogger {
+  warn(message: string, fields: Record<string, unknown>): void;
+  error(message: string, fields: Record<string, unknown>): void;
+}
+
 export interface GuardOptions {
   registry?: SuiteRegistry;
   suiteMapper?: SuiteMapper;
   clock?: () => Time;
   auditCapacity?: number;
+  /** Default: `console`. */
+  logger?: GuardLogger;
+}
+
+/** The learned pins in memory, and how the pin file is doing. */
+export interface PinFileStatus {
+  /** The real path, or null without a pin file. */
+  path: string | null;
+  /** Records in memory, and how many fit. */
+  pins: number;
+  capacity: number;
+  /** Records that are too old to protect. */
+  expired: number;
+  /** Records with a refresh time ahead of the clock. */
+  future: number;
+  /** Whether the file lacks a change. */
+  unsaved: boolean;
+  /** Time of the last save by this guard, or null. */
+  lastSaved: Date | null;
+  failedSaves: number;
+  /** Why the last save failed. Null after a save that worked. */
+  lastError: Error | null;
 }
 
 export type PeerKey = PeerId | string;
@@ -97,6 +128,11 @@ function monotonicSystemClock(): () => Time {
     }
     return last;
   };
+}
+
+// A refused session reports an expired pin too, but it leaves the pin in place.
+function removedExpiredPins(outcome: Outcome): boolean {
+  return outcome.verdict === Verdict.Accept && outcome.events.some(({ kind }) => kind.kind === "Expired");
 }
 
 function validateAuditCapacity(capacity: number): void {
@@ -176,6 +212,7 @@ export class Guard {
     const event = this.#store.reset(peerKey(peer), this.#clock());
     if (event !== null) {
       this.#enqueue([event]);
+      this.pinsChanged(true);
     }
     return event;
   }
@@ -185,8 +222,47 @@ export class Guard {
   }
 
   restorePin(peer: PeerKey, pin: Pin): boolean {
-    return this.#store.restore(peerKey(peer), pin);
+    const restored = this.#store.restore(peerKey(peer), pin);
+    if (restored) {
+      this.pinsChanged(true);
+    }
+    return restored;
   }
+
+  /**
+   * Save the pins to the pin file now. Does nothing without a pin file, see
+   * `openGuard` in `picr-libp2p-js/persist`.
+   */
+  async flush(): Promise<void> {}
+
+  /**
+   * Save the pins to the pin file and end the automatic saves. The guard still
+   * works in memory. Does nothing without a pin file.
+   */
+  async close(): Promise<void> {}
+
+  pinFileStatus(): PinFileStatus {
+    const now = this.#clock();
+    const { capacity, maxAge } = this.#store.policy();
+    const pins = this.#store.export();
+    return {
+      path: null,
+      pins: pins.length,
+      capacity,
+      expired: pins.filter(([, pin]) => now - pin.lastRefreshed >= maxAge).length,
+      future: pins.filter(([, pin]) => pin.lastRefreshed > now).length,
+      unsaved: false,
+      lastSaved: null,
+      failedSaves: 0,
+      lastError: null,
+    };
+  }
+
+  /**
+   * Runs after every change of the learned pins. `protection` is false when
+   * only the time or the suite of a pin changed.
+   */
+  protected pinsChanged(_protection: boolean): void {}
 
   drainEvents(): AuditEvent[] {
     return this.#events.splice(0, this.#events.length);
@@ -235,11 +311,19 @@ export class Guard {
   }
 
   #observe(peer: PeerKey, mapped: SuiteId | null | UnobservableSuite): Outcome {
+    const key = peerKey(peer);
     const now = this.#clock();
     const session = mapped === UNOBSERVABLE ? Session.unobservable(now) : Session.unbound(now, mapped);
-    const outcome = this.#store.observe(peerKey(peer), session, this.#registry);
+    const before = this.#store.pin(key, now);
+    const outcome = this.#store.observe(key, session, this.#registry);
+    const after = this.#store.pin(key, now);
     this.#recordStats(outcome);
     this.#enqueue(outcome.events);
+    if (removedExpiredPins(outcome) || before?.level !== after?.level || before?.binding !== after?.binding) {
+      this.pinsChanged(true);
+    } else if (before?.lastRefreshed !== after?.lastRefreshed || before?.lastSuite !== after?.lastSuite) {
+      this.pinsChanged(false);
+    }
     return outcome;
   }
 
