@@ -11,7 +11,9 @@ up a guarded node that listens on loopback and exits, and the Python
 one wraps the host and reports — py-libp2p listens only inside its
 async runner. These are the same programs CI runs against this tree,
 and `tools/check_docs.sh` verifies the page shows them word for word.
-Pins learned this way live in the process; a restart forgets them.
+They keep their pins in memory, and a restart forgets them:
+[keep the pins over a restart](#keep-the-pins-over-a-restart) says how to
+save them.
 Only connections that pass through the guard are judged: a transport
 the program did not wrap is unguarded, not merely unmeasured.
 
@@ -239,6 +241,36 @@ assert wrapped.guard is guard
 print("peer", host.get_id(), "guarded; stats:", guard.stats())
 ```
 
+## Keep the pins over a restart
+
+After a restart, a guard without a file treats every peer as a first
+contact. A node that runs for real should therefore keep its pins in a
+file. That takes three calls:
+
+| | Create, once | Open, at every start | Stop |
+| --- | --- | --- | --- |
+| Go | `picrlibp2p.CreatePinFile(path)` | `picrlibp2p.OpenGuard(path, policy)` | `guard.Close()` |
+| Rust | `picr_libp2p::create_pin_file(&path)` | `PicrHandle::open(&path, policy)` | `handle.close()` |
+| JavaScript | `await createPinFile(path)` | `await openGuard(path, policy)` | `await guard.close()` |
+| Python | `create_pin_file(path)` | `DowngradeGuard.open(path)` | `guard.close()` |
+
+- Create the file in the step that creates the identity key of the node. For
+  a node that already has its key, do it once by hand:
+  `python -m picr.pin_file create FILE`, as the user of the node.
+- Open takes the place of the constructor (`NewGuard`, `PicrHandle::new`,
+  `new Guard`, `DowngradeGuard()`). The rest of the program stays as it is. In
+  JavaScript both functions come from `picr-libp2p-js/persist`.
+- Open fails when the file is missing or damaged. Then stop the start. A node
+  that goes on with an empty guard, or that creates the file at every start,
+  gives up its protection when somebody deletes the file.
+- The guard saves a new pin after a second and writes in the background.
+  Close saves what is left.
+
+The file is the same in all four languages. `python -m picr.pin_file` lists,
+checks and resets the pins of a stopped node.
+[Pin files](design/pin-files.md) has the rules, the status call and what the
+guard does when a save fails.
+
 ## What the guard gives you
 
 Every completed security session is judged against what the peer did
@@ -286,9 +318,9 @@ pin and the next session is judged as a first contact. Without a new
 post-quantum session, a pin expires after the default `maxAge` of 180
 days.
 
-The exact log line, its fields and the matching advice are specified in
-the [What the guard logs](design/pin-files.md#what-the-guard-logs)
-table. A guard that keeps its pins in a [pin file](design/pin-files.md)
-can also be reset while it is stopped, with `python -m picr.pin_file
-reset FILE PEER`. The file format is shared, so the tool works with the
-pin file of every guard.
+The guard also writes one line to the log of the program, with the
+reason and what helps.
+[What the guard logs](design/pin-files.md#what-the-guard-logs) lists the
+lines. The pin of a stopped node can be reset in its
+[pin file](#keep-the-pins-over-a-restart) with `python -m picr.pin_file
+reset FILE PEER`.

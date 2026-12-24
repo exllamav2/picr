@@ -49,9 +49,17 @@ earlier protocol selection.
    connection, also on first contact.
 
 Learned pins cannot protect first contact. For a minimum that must hold
-even on first contact or on a bound session, set a static pin for the
-authenticated peer or a global floor. The [draft](spec/draft-v0.2.md)
-describes the pin store in §7, including expiry, reset and audit events.
+even then, set a static pin for the authenticated peer or a global floor.
+The [draft](spec/draft-v0.2.md) describes the pin store in §7, including
+expiry, reset and audit events.
+
+## Use it
+
+[Add PICR to a node you already have](docs/add-picr-to-a-node.md) has a
+complete program for Go, Rust, JavaScript and Python. CI runs all four. The
+page also says how the node keeps its pins over a restart and what to do when
+a session is refused. The packages are not on a registry yet, so a project
+depends on a checkout.
 
 ## Prerequisites
 
@@ -136,6 +144,7 @@ Nothing is published to crates.io, npm, or PyPI.
 | `docs/add-picr-to-a-node.md` | Complete, CI-verified programs that wrap an existing go-libp2p, rust-libp2p, js-libp2p or py-libp2p node with the guard, and what a refusal looks like. |
 | `docs/ADOPTION.md` | Quickstart adoption path for libp2p and CometBFT-style persistent-peer systems, including rollout order and current claims. |
 | `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
+| `docs/design/pin-files.md` | How the four libp2p guards keep their pins over a restart: the file, when they save, what they log, and the tool that shows or resets a pin. |
 | `docs/design/learned-pin-default-enforcement.md` | Decision, rationale, exact implementation behavior, and measurement opt-out for fail-closed learned-pin enforcement. |
 | `SECURITY.md` | Security status, reporting guidance, and scope. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |

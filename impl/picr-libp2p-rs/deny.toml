@@ -21,6 +21,10 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
+# webpki-roots is Mozilla's list of root certificates, under a permissive
+# licence for data. It comes in only through libp2p's websocket feature, which
+# only a test enables, so a host that uses picr-libp2p does not build it.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" }]
 
 [bans]
 multiple-versions = "warn"

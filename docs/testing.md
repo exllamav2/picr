@@ -44,6 +44,9 @@ effects, and persistence effects are all part of the oracle.
 - `python3 -m unittest tools/test_negotiation_check.py` runs the model of the
   negotiation check. `tools/interop/run.sh` runs the check between the real
   libp2p stacks, with and without an attacker.
+- `tools/mitm/run.sh` puts an attacker between real Go and Rust nodes. The
+  JavaScript guard also has a check
+  [in a browser](../tools/interop/README.md#browser-check).
 
 ## Pin-store persistence invariants
 
