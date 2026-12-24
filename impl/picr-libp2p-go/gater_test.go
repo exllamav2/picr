@@ -14,6 +14,7 @@ import (
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/control"
 	ic "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
@@ -448,4 +449,65 @@ func TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved(t *testing.T) 
 			}
 		})
 	}
+}
+
+func newGaterOnlyTCPHost(t *testing.T, guard *Guard) host.Host {
+	t.Helper()
+	gater, err := NewGater(guard, nil)
+	if err != nil {
+		t.Fatalf("new gater: %v", err)
+	}
+	h, err := libp2p.New(append(baseHostOptions(generateIdentity(t)),
+		libp2p.Security(libp2ptls.ID, libp2ptls.New),
+		libp2p.ConnectionGater(gater),
+	)...)
+	if err != nil {
+		t.Fatalf("new gater-only TCP host: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	return h
+}
+
+func TestGaterOnlyPlainTCPIsUnobservable(t *testing.T) {
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	listener := newGaterOnlyTCPHost(t, listenerGuard)
+	dialer := newGaterOnlyTCPHost(t, dialerGuard)
+	requireConnect(t, dialer, listener)
+
+	want := GuardStats{Accepted: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	requireGuardStatsEventually(t, dialerGuard, want)
+	requireGuardStatsEventually(t, listenerGuard, want)
+	if _, ok := dialerGuard.Pin(listener.ID()); ok {
+		t.Fatal("gater-only TCP session learned a pin")
+	}
+}
+
+func TestGaterOnlyPlainTCPStaticPinRefuses(t *testing.T) {
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	listener := newGaterOnlyTCPHost(t, listenerGuard)
+	dialer := newGaterOnlyTCPHost(t, dialerGuard)
+	if err := dialerGuard.SetStaticPin(listener.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	err = connectHosts(dialer, listener)
+	if err == nil {
+		t.Fatal("gater-only TCP connection succeeded despite the static pin")
+	}
+	want := GuardStats{Refused: 1, BelowStaticPin: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	requireGuardStatsEventually(t, dialerGuard, want)
 }
