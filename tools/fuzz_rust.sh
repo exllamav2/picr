@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (($# < 1)); then
-    echo "usage: $0 <offer|pin_snapshot|bp_t_noise> [libfuzzer arguments]" >&2
+    echo "usage: $0 <offer|pin_snapshot|bp_t_noise|negotiation> [libfuzzer arguments]" >&2
     exit 2
 fi
 
@@ -11,7 +11,7 @@ shift
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 case "$target" in
-    offer|pin_snapshot|bp_t_noise) ;;
+    offer|pin_snapshot|bp_t_noise|negotiation) ;;
     *)
         echo "unknown Rust fuzz target $target" >&2
         exit 2

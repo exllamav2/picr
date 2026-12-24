@@ -50,16 +50,20 @@ jobs:
           tools/fuzz_rust.sh offer -max_total_time=600
           tools/fuzz_rust.sh pin_snapshot -max_total_time=600
           tools/fuzz_rust.sh bp_t_noise -max_total_time=600
+          tools/fuzz_rust.sh negotiation -max_total_time=600
         env:
           PICR_FUZZ_RUN_ROOT: fuzz/run
       - name: Python coverage fuzz targets
         run: |
           python fuzz/python/coverage_fuzz.py offer --seconds 600 --run-root fuzz/run
           python fuzz/python/coverage_fuzz.py pin_snapshot --seconds 600 --run-root fuzz/run
+          python fuzz/python/coverage_fuzz.py negotiation --seconds 600 --run-root fuzz/run
       - name: JavaScript coverage fuzz targets
         run: |
+          npm --prefix impl/picr-libp2p-js ci --ignore-scripts
           node fuzz/node/coverage_fuzz.ts offer --seconds 600 --run-root fuzz/run
           node fuzz/node/coverage_fuzz.ts pin_snapshot --seconds 600 --run-root fuzz/run
+          node fuzz/node/coverage_fuzz.ts negotiation --seconds 600 --run-root fuzz/run
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
