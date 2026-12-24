@@ -235,6 +235,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc -p tsconfig.json --noEmit
       - run: node --test
+      - run: ../../tools/small_disk.sh node --test --test-name-pattern="full disk" test/persist.test.ts
       - run: ../../tools/release/npm_pack.sh
 
   interop:

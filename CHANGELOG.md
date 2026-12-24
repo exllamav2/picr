@@ -60,6 +60,10 @@
   throws a `TypeError` for the plain objects of 0.2.0-alpha.
   [The design note](docs/design/typed-evidence.md#typescript) lists the old
   and the new calls.
+- `picr-js/persist` has `savePins` and `loadPins` for plain records.
+  `savePins` does not block the event loop, and it can refuse to replace a
+  file that another program changed. `PinStore.export` is about three
+  times as fast.
 - Copies of a Go or Python pin store share their expiry bound, so a due
   capacity purge is no longer skipped. All copies still need one lock.
 
@@ -124,6 +128,11 @@
   negotiated group of `/tls/1.0.0`. A hybrid TLS session then teaches the
   learned floor, and a classical one is refused below it. Older versions
   cannot report the group, and these sessions stay unobservable.
+- The JavaScript guard can keep its pins in a file. `openGuard` from
+  `picr-libp2p-js/persist` loads them and saves every change, and
+  `createPinFile` makes the file once. Before, a restart ended the learned
+  protection unless the host saved the pins itself.
+  [Pin files](docs/design/pin-files.md) has the rules.
 - JavaScript has `guardedGater`, a connection gater that judges WebRTC,
   WebTransport and QUIC connections. js-libp2p runs no encrypter for them,
   so before, no floor and no static pin applied to them. These sessions are
