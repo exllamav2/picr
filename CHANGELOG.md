@@ -55,6 +55,8 @@ finding or event does.
 | `picr-js` | `enforce()` | `enforcePolicy()` |
 | `picr-js` | `reportOnly()` | `reportOnlyPolicy()` |
 | `picr-core` (Rust) | `Session::unobservable_evidence()` | `Session::is_unobservable()` |
+| `picr-libp2p` (Rust) | `PicrHandle::observe_unknown_suite()` | `PicrHandle::observe_unobservable()` |
+| `picr-libp2p` (Rust) | trait `SessionEvidence` | trait `StreamEvidence` |
 
 Gone without a new name:
 
@@ -207,16 +209,13 @@ Gone without a new name:
   suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
   `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
   `SuiteReport` instead of an `Option`, with `SuiteReport::Ran` for the suite
-  that ran, a mapper can answer `ProtocolSuite::Unobservable`, and
-  `observe_unknown_suite` is now called `observe_unobservable`. Before, the
-  QUIC mapper of a Go host could not say that the suite is missing, and no
-  mapper could name a private transport that cannot report one.
+  that ran, and a mapper can answer `ProtocolSuite::Unobservable`. Before,
+  the QUIC mapper of a Go host could not say that the suite is missing, and
+  no mapper could name a private transport that cannot report one.
 - **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
   around the stream of the inner upgrade. It says which guard has judged the
   session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
   the same handle counts a session once. Before, it counted each time.
-- **Breaking:** the Rust guard trait `SessionEvidence` is now
-  `StreamEvidence`, distinct from `picr_core::SessionEvidence`.
 - Rust has `self_securing_transport` for transports that authenticate the peer
   in their own handshake and cannot report the suite. `quic_transport` uses it.
   The crate also has permanent WebSocket, relay, simultaneous-role,
