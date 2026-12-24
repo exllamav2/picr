@@ -57,7 +57,10 @@ Revision note (24 December 2026). One pin store rule changed: a verified
 binding no longer exempts a session from the learned level (§6, §7.2
 rules 3 and 5). A binding covers only the choices its offers list, and
 the BP-T profile for Noise made a host accept classical Noise below a
-learned hybrid TLS level that it refused without the profile.
+learned hybrid TLS level that it refused without the profile. A binding
+claim for a missing or unknown suite, and a suite or binding on an
+unobservable session, must now be rejected; implementations may no
+longer discard them (§7, §7.2 rule 8).
 
 ## 1. Scope
 
@@ -494,20 +497,24 @@ Per peer the store keeps:
   the pin's level can be attacker influenced just like the level
   itself.
 
-A session is described to the store by a `Session` record with four
-fields: the time, the suite that actually ran (if the transport can
-report one), `identity_authenticated`, and `binding_verified`. A
-transport class that cannot report the suite at all produces an
-unobservable session instead (§7.2 rule 8). Every
-field is a host security assertion, not a transport claim: set
-`identity_authenticated` from the transport's verification result of
-the peer identity, and set `binding_verified` from the result of
-`verify`, never from the mere presence of an offer.
+A session is described to the store in one of three forms. An unbound
+session has the time and the suite that actually ran, if the transport
+can report one. A bound session has the time and the proof that
+`verify` returns, which names the suite that ran. An unobservable
+session has only the time; a transport class that cannot report the
+suite at all produces one (§7.2 rule 8). The host passes the session
+to `observe` when the transport authenticated the peer identity, and to
+`observe_unauthenticated` otherwise. Each of these is a host security
+assertion, not a transport claim: decide authentication from the
+transport's verification result of the peer identity, and make a bound
+session only from the result of `verify`, never from the mere presence
+of an offer.
 
-A session counts as bound only when `binding_verified` is true and
-the registry knows the suite that ran. `verify` cannot pass otherwise,
-so `binding_verified` with an unreported or unknown suite is a host
-bug and the session is treated as unbound.
+`verify` passes only for a suite that the registry knows, so a bound
+session always has a known suite. An interface SHOULD make any other
+binding claim impossible; otherwise the implementation MUST reject the
+input. Audit events and the shared vectors still record the binding as
+a flag, `binding_verified`.
 
 ### 7.1 Policy
 
@@ -572,9 +579,8 @@ handshake, before any application data, and returns `Accept` or
 2. **Evidence is what ran, and it takes effect immediately.** A
    session is evidence if its suite maps through the shared registry
    to a `pq_level` above 0, or if it is bound. An unreported or
-   unknown suite is level 0 and produces `SuiteUnknown`; a
-   `binding_verified` claim without a known suite is a host bug and
-   is treated as unbound. There is no confirmation delay; see below
+   unknown suite is level 0 and produces `SuiteUnknown`. There is no
+   confirmation delay; see below
    for why it was removed. The pin level is the highest level seen,
    and `binding` is set by any bound session, including one on a
    classical suite. That last case covers a peer that once bound its
@@ -671,12 +677,9 @@ handshake, before any application data, and returns `Accept` or
      time, `suite` null, and `binding_verified` false. It is an
      observation about the transport, not a finding about the peer.
 
-   An unobservable session that carries a non-null `suite` or a true
-   `binding_verified` is malformed. Implementations MUST NOT use such
-   a claim. They SHOULD reject the session input as malformed. Where
-   the API cannot report an error, they MAY instead discard the claim
-   and handle the session as unobservable, with `suite` null and
-   `binding_verified` false.
+   An unobservable session that names a suite or claims a binding is
+   malformed. An interface SHOULD make such a session impossible;
+   otherwise the implementation MUST reject the input.
 
    *Implementation note.* `Session::unobservable` in Rust,
    `Session.unobservable` in TypeScript and Python, and
@@ -737,13 +740,9 @@ A verified binding does not exempt a session from `SuiteWeakened` or
 
 Every audit event carries the peer, time, suite and binding flag.
 
-*Implementation note.* A session event copies the input flag. The
-boolean APIs can record `true` alongside `SuiteUnknown` for a bad host
-claim even though the session is treated as unbound for decisions
-(§7.2 rule 2). The Rust vector runner translates claims it cannot
-represent to unbound sessions before observation, so those events
-carry `false`. Purge and reset events use the affected peer, operation
-time, no suite and `false`.
+*Implementation note.* The binding flag of a session event is `true`
+exactly when the session is bound. Purge and reset events use the
+affected peer, operation time, no suite and `false`.
 
 The event kinds include a `Finding`,
 which also records the action applied to it (`Log` or `Refuse`);
@@ -771,7 +770,7 @@ host's job, not the store's.
 Before connecting, a dialer that wants prevention can ask:
 
 - `required_pq_level(peer, now)`: the lowest level an authenticated,
-  observable unbound session can run at without a level finding (`BelowGlobalFloor`,
+  observable session can run at without a level finding (`BelowGlobalFloor`,
   `BelowStaticPin` or `SuiteWeakened`), the maximum of the global floor, the live
   learned pin, and the static pin. Put it in the offer's
   `min_pq_level` to constrain a verified exchange. A legacy session
@@ -875,8 +874,9 @@ pins (see §9).
   If the transport class can never say which suite ran, pass the
   session as unobservable (§7.2 rule 8) instead; reporting `None` for
   such a class refuses honest pinned peers with `SuiteWeakened`.
-  Set `identity_authenticated` and `binding_verified` only from the
-  transport's and `verify`'s own results, never from offer contents.
+  Call `observe` only when the transport authenticated the peer
+  identity, and make a bound session only from the proof that `verify`
+  returns, never from offer contents.
 - Pass every authenticated session on every enabled transport to
   `observe`, as unobservable (§7.2 rule 8) when the transport class
   cannot say which one ran. A transport whose sessions never reach
@@ -974,8 +974,8 @@ What PICR does not claim:
   purposes, never positive evidence, and not a learned-pin weakening
   measurement.
 - **Downgrade within a PQ level is not a finding.** Floors are in
-  `pq_level`, not in fine-grained strength. An unbound, measured move from a live level 5
-  pin to a level 1 suite is caught; a move between two suites at
+  `pq_level`, not in fine-grained strength. A measured move from a live level 5
+  pin to a level 1 suite is caught, bound or not; a move between two suites at
   the same level, including hybrid to PQ-only at that level, is not
   refused or flagged as a weakening finding (Q1). On a qualifying
   refresh, `SuiteChanged` records a change between two recorded ids.
@@ -1147,7 +1147,7 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
   `rank_policy_id`; offer order is preference and any order is
   valid).
 - **Replaced by the pin store**: V5, V9 and V18 map to
-  `SuiteWeakened` for observable, unbound sessions below a live pin; V20 (classical first
+  `SuiteWeakened` for observable sessions below a live pin, bound or not; V20 (classical first
   contact) is accepted with no finding, since nothing is pinned yet;
   V21 maps to `PostExpiryBelowPrior`; V22 holds because the pin only
   moves on evidence, never with the clock;

@@ -25,7 +25,8 @@ mixed replicas makes an outage plausible even without interference.
 Only the fixed `/noise` suite X25519 (`0x001d`, level 0) is in scope.
 A narrow check of those offers cannot clear a prior choice between
 hybrid TLS and Noise. See [019 Q2](019-pin-policy-choices.md) for the
-bound-classical exception. An operator requiring cross-transport
+bound-classical exception, which ended on 24 December 2026 (draft v0.2
+§7.2 rule 3). An operator requiring cross-transport
 continuity needs an independent floor check on every route, including a
 verified Noise route. No stronger claim follows from the signature,
 the carrier or the number of implementations decoding it.

@@ -173,11 +173,37 @@ func requireBindingAbsentEvent(t *testing.T, guard *Guard, peerID peer.ID) Trans
 	return event
 }
 
-// The guard passes the proof on to the store. A proof does not explain a
-// suite below the learned pin, so the store refuses the session as it does
-// without a proof. The event shows the verified binding, and the refused
-// session sets no binding latch.
+// The guard passes the proof on to the store. Classical Noise at first
+// contact leaves no pin; the same suite with a proof pins the binding.
 func TestGuardPassesTheProofOn(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	peerID := randomPeerID(t)
+	requireVerdict(t, guard, peerID, plainNoiseProtocol, picr.VerdictAccept)
+	if pin, ok := guard.Pin(peerID); ok {
+		t.Fatalf("pin %+v; want none without a proof", pin)
+	}
+	guard.DrainEvents()
+
+	outcome := guard.observe(newBoundConn(t, peerID, picr.GroupX25519), noise.ID)
+	if outcome.Verdict != picr.VerdictAccept || len(outcome.Events) != 1 {
+		t.Fatalf("outcome %+v; want one event and no refusal", outcome)
+	}
+	event := outcome.Events[0]
+	if event.Kind != (picr.BindingPinned{}) || !event.BindingVerified || event.Time != testTime || event.Suite == nil || *event.Suite != picr.GroupX25519 {
+		t.Fatalf("event %+v; want BindingPinned for X25519", event)
+	}
+	if pin, ok := guard.Pin(peerID); !ok || pin.Level != 0 || !pin.Binding {
+		t.Fatalf("pin %+v; want level 0 with a binding", pin)
+	}
+	if events := guard.DrainTransportEvents(); len(events) != 0 {
+		t.Fatalf("transport events %+v; want none", events)
+	}
+}
+
+// A proof does not explain a suite below the learned pin, so the store
+// refuses the session as it does without a proof. The event shows the
+// verified binding, and the refused session sets no binding latch.
+func TestGuardRefusesABoundSessionBelowThePin(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
 	requireVerdict(t, guard, peerID, hybridNoiseProtocol, picr.VerdictAccept)

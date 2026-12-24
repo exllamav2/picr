@@ -161,7 +161,7 @@ type BelowStaticPin struct {
 func (BelowStaticPin) picrFinding() {}
 
 // SuiteWeakened means a live pin says the peer reached a higher level
-// and this unbound session is below it.
+// and this session, bound or not, is below it.
 type SuiteWeakened struct {
 	Pinned uint8
 	Actual uint8
@@ -181,8 +181,8 @@ type BindingLost struct{}
 
 func (BindingLost) picrFinding() {}
 
-// PostExpiryBelowPrior means the pin had expired and this unbound
-// session is below what it said. It is informational: always logged,
+// PostExpiryBelowPrior means the pin had expired and this session,
+// bound or not, is below what it said. It is informational: always logged,
 // never refused, and best effort.
 type PostExpiryBelowPrior struct {
 	Prior  uint8

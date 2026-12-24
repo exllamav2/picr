@@ -47,11 +47,11 @@
         {
           "op": "observe",
           "peer": "peer-a",
-          "session": { "time": 2, "identity_authenticated": false, "suite": null, "binding_verified": true },
+          "session": { "time": 2, "identity_authenticated": false, "suite": null, "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
-            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
-            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": true, "kind": "Unauthenticated" }
+            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BelowGlobalFloor", "floor": 1, "actual": 0, "action": "Refuse" },
+            { "peer": "peer-a", "time": 2, "suite": null, "binding_verified": false, "kind": "Unauthenticated" }
           ] }
         },
         { "op": "check_pins", "time": 3, "expect": { "pins": {} } }
@@ -622,8 +622,8 @@
       ]
     },
     {
-      "name": "unknown_suite_and_null_binding_claim_are_not_evidence",
-      "comment": "Unknown and unreported suites are level zero and a binding claim without a known suite is ignored.",
+      "name": "unknown_and_unreported_suites_are_not_evidence",
+      "comment": "Unknown and unreported suites are level zero and teach no pin.",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -637,17 +637,9 @@
         {
           "op": "observe",
           "peer": "peer-l",
-          "session": { "time": 0, "identity_authenticated": true, "suite": "0x9999", "binding_verified": true },
+          "session": { "time": 0, "identity_authenticated": true, "suite": "0x9999", "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-l", "time": 0, "suite": "0x9999", "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
-          ] }
-        },
-        {
-          "op": "observe",
-          "peer": "peer-m",
-          "session": { "time": 1, "identity_authenticated": true, "suite": null, "binding_verified": true },
-          "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-m", "time": 1, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
+            { "peer": "peer-l", "time": 0, "suite": "0x9999", "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" }
           ] }
         },
         {
@@ -686,11 +678,11 @@
         {
           "op": "observe",
           "peer": "peer-o",
-          "session": { "time": 5, "identity_authenticated": true, "suite": null, "binding_verified": true },
+          "session": { "time": 5, "identity_authenticated": true, "suite": null, "binding_verified": false },
           "expect": { "verdict": "Accept", "events": [
-            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
-            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" },
-            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": true, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
+            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Log" },
+            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" },
+            { "peer": "peer-o", "time": 5, "suite": null, "binding_verified": false, "kind": "Finding", "finding": "BindingLost", "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 5, "expect": { "pins": {
@@ -722,10 +714,10 @@
         {
           "op": "observe",
           "peer": "peer-p",
-          "session": { "time": 1, "identity_authenticated": true, "suite": "0x9999", "binding_verified": true },
+          "session": { "time": 1, "identity_authenticated": true, "suite": "0x9999", "binding_verified": false },
           "expect": { "verdict": "Refuse", "events": [
-            { "peer": "peer-p", "time": 1, "suite": "0x9999", "binding_verified": true, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse" },
-            { "peer": "peer-p", "time": 1, "suite": "0x9999", "binding_verified": true, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" }
+            { "peer": "peer-p", "time": 1, "suite": "0x9999", "binding_verified": false, "kind": "Finding", "finding": "SuiteUnknown", "action": "Refuse" },
+            { "peer": "peer-p", "time": 1, "suite": "0x9999", "binding_verified": false, "kind": "Finding", "finding": "SuiteWeakened", "pinned": 3, "actual": 0, "action": "Log" }
           ] }
         },
         { "op": "check_pins", "time": 1, "expect": { "pins": {

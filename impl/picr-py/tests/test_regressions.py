@@ -52,13 +52,14 @@ def registry() -> SuiteRegistry:
 
 def session(time: int, suite: Optional[int], binding: bool) -> Session:
     """A session of an observed suite. binding asks for a verified binding,
-    which exists only for a suite that the registry knows; without one the
-    claim is dropped, as the vector runner does it."""
+    which exists only for a suite that the registry knows."""
+    if not binding:
+        return Session.unbound(time, suite)
     reg = registry()
-    if binding and suite is not None and reg.pq_level(suite) is not None:
-        offer = Offer.new(0, [suite])
-        return Session.bound(time, picr.verify_binding(offer, offer, suite, reg))
-    return Session.unbound(time, suite)
+    if suite is None or reg.pq_level(suite) is None:
+        raise ValueError("a binding needs a suite that the registry knows")
+    offer = Offer.new(0, [suite])
+    return Session.bound(time, picr.verify_binding(offer, offer, suite, reg))
 
 
 def kinds(outcome: picr.Outcome) -> List[picr.EventKind]:

@@ -519,7 +519,7 @@ Two port details to keep in mind:
   trusts the storage: anyone who can write it can lower pins (spec
   §7.5, §9). Without persistence, protection ends at restart.
 - A single key per peer lets a pin learned over TLS cover a later
-  observable, unbound Noise session. It can also block a legitimate
+  observable Noise session, bound or not. It can also block a legitimate
   change of transport. A separate key per `(peer, transport)` avoids that
   lockout but stops the comparison across transports. Neither choice
   extends enforcement to a path that bypasses the guard.
@@ -615,8 +615,9 @@ the limits in [section 3](#3-filling-session-evidence-correctly).
 Stock guards do not carry offers. The experimental Go
 [BP-T Noise constructor](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
 can verify offers within Noise. It cannot bind a choice between Noise
-and TLS. A verified classical Noise session can therefore pass below a
-learned TLS level. Use a static pin or global floor if that must fail.
+and TLS. A verified classical Noise session below a learned TLS level is
+still refused by default, like an unbound one
+([draft v0.2 §7.2](../spec/draft-v0.2.md#72-rules) rule 3).
 The Rust codec alone supplies no handshake hook.
 
 The experimental [negotiation check](../spec/bp-c-libp2p.md) covers the

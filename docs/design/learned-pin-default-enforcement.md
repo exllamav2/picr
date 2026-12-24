@@ -50,7 +50,8 @@ This decision is intentionally narrow:
    availability failure. That is the correct default for a security
    control, but it is not cost-free: an honest software rollback,
    configuration rollback, or heterogeneous transport rollout also looks
-   like weakening because current stock libp2p sessions are unbound.
+   like weakening. A binding would not change that: it does not exempt a
+   session from the learned level.
 5. **The escape must be easy and deliberate.** Measurement and migration
    deployments can opt out back to log-only behavior. Operators can also
    reset a peer after a verified honest rollback. Those escapes are
@@ -139,8 +140,9 @@ audit log.
 
 This is a behavior-breaking security default, not a claim that every
 deployment should never use `Log`. The main residual risk is honest
-rollback or heterogeneous transport rollout appearing as an unbound
-weakening before offer binding exists in stock transports. That risk is
+rollback or heterogeneous transport rollout appearing as weakening.
+Offer binding in stock transports would not change that (draft v0.2
+§7.2 rule 3). That risk is
 accepted deliberately for the v0.2 prototype because the alternative is a
 default that detects yet permits the attack. Revisit the decision only
 with operational data from real deployments, not as a speculative

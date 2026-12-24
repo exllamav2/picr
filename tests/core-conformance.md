@@ -126,7 +126,7 @@ Names starting with `adv_` select the adversarial runner.
 | Rule and effect | Operations | Shared cases |
 | --- | --- | --- |
 | 1 · unauthenticated stops after global checks and Unauthenticated, skipping static pins, expiry and learning | Observe, Audit | `unauthenticated_sessions_apply_only_global_findings`, `unauthenticated_sessions_skip_static_pin`, `unauthenticated_session_ignores_existing_pin` |
-| 2 · unknown or absent suite gives level 0 and cannot prove binding | Lookup, Observe | `unknown_suite_and_null_binding_claim_are_not_evidence`, `unknown_suite_is_level_zero_below_live_pin` |
+| 2 · unknown or absent suite gives level 0 and is not evidence | Lookup, Observe | `unknown_and_unreported_suites_are_not_evidence`, `unknown_suite_is_level_zero_below_live_pin` |
 | 2 · immediate evidence for positive PQ or known bound suite, including bound classical | Observe, Learn | `level_zero_unbound_is_not_evidence`, `bound_classical_creates_binding_only_pin`, `raise_updates_watermark`, `pin_level_is_max_not_min` |
 | 3 · refresh needs evidence at least at the pin, and a bound session below it is weakening too | Observe, Learn | `refresh_requires_evidence_at_or_above_pin`, `bound_classical_below_pin_is_weakened`, `bound_classical_below_pin_leaves_last_suite` |
 | 3 · binding latches, unbound at-level evidence can refresh while reporting loss | Learn, Audit | `binding_latch_survives_unbound_sessions`, `adv_unbound_at_level_rewrites_last_suite`, `adv_unbound_accepted_below_pin_keeps_last_suite`, `adv_truncated_evidence_cannot_satisfy_binding_or_refresh` |
@@ -157,10 +157,8 @@ Names starting with `adv_` select the adversarial runner.
 
 [Vector conventions](vectors/README.md) allow different orders among
 victims of a single purge. The other events have sequence assertions.
-For a host claiming verified binding with an absent or unknown suite,
-Rust cannot construct the claimed verification token through its
-normal API. The raw audit flag can differ on this malformed host input.
-All four treat it as unbound for decisions and learning.
+No vector claims a verified binding for an absent or unknown suite. No
+core API can make that claim, and the runners reject such a step.
 
 Rust also checks the operation tree against an independent state model
 in [model_check.rs](../impl/picr-core/tests/model_check.rs).

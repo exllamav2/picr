@@ -24,14 +24,12 @@ class Recorded(NamedTuple):
 
     session: picr.Session
     authenticated: bool
-    # The record claims a verified binding that no check can confirm.
-    dropped_claim: bool
 
 
 def _recorded(spec, reg: picr.SuiteRegistry) -> Recorded:
-    """The JSON has separate fields, so it can claim a verified binding for
-    a missing suite or for one that reg does not know. No Session can say
-    that. Such a record becomes Session.unbound(), like in the Rust runner.
+    """A record claims a verified binding only for a suite that reg knows
+    (draft-v0.2 section 7). No Session can claim one for another suite, so
+    such a record is an error.
     """
     authenticated = spec["identity_authenticated"]
     claimed = spec["binding_verified"]
@@ -45,14 +43,17 @@ def _recorded(spec, reg: picr.SuiteRegistry) -> Recorded:
         if suite is not None or claimed:
             raise ValueError("an unobservable session has no suite or binding")
         session = picr.Session.unobservable(time)
-    elif claimed and suite is not None and reg.pq_level(suite) is not None:
+    elif claimed:
+        if suite is None or reg.pq_level(suite) is None:
+            raise ValueError(
+                "a binding claim needs a suite that the registry knows"
+            )
         offer = picr.Offer.new(0, [suite])
         binding = picr.verify_binding(offer, offer, suite, reg)
         session = picr.Session.bound(time, binding)
     else:
         session = picr.Session.unbound(time, suite)
-        return Recorded(session, authenticated, claimed)
-    return Recorded(session, authenticated, False)
+    return Recorded(session, authenticated)
 
 
 def _observe(store, peer, recorded: Recorded, reg):
@@ -62,15 +63,6 @@ def _observe(store, peer, recorded: Recorded, reg):
         else store.observe_unauthenticated
     )
     return observe(peer, recorded.session, reg)
-
-
-def _expected_events(tc, events, recorded: Recorded):
-    """The recorded events, without a dropped claim."""
-    if not recorded.dropped_claim:
-        return events
-    for event in events:
-        tc.assertIs(event["binding_verified"], True)
-    return [{**event, "binding_verified": False} for event in events]
 
 
 def _pin_from_json(spec) -> picr.Pin:
@@ -153,7 +145,7 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                 )
                 common.check_events(
                     tc,
-                    _expected_events(tc, expect["events"], recorded),
+                    expect["events"],
                     outcome.events,
                 )
             elif op == "reset":
@@ -204,7 +196,7 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                 )
                 common.check_events(
                     tc,
-                    _expected_events(tc, expect["events"], probe),
+                    expect["events"],
                     outcome.events,
                 )
                 tc.assertEqual(_export_pins(migrated), expect["pins"])
@@ -220,6 +212,21 @@ class PinVectors(unittest.TestCase):
         for case in data["cases"]:
             with self.subTest(name=case["name"]):
                 _run_case(self, reg, case)
+
+    def test_a_binding_claim_needs_a_suite_that_the_registry_knows(
+        self,
+    ) -> None:
+        reg = common.registry_from_json(common.load("pin.json")["registry"])
+        for suite in (None, "0x9999"):
+            spec = {
+                "time": 0,
+                "identity_authenticated": True,
+                "suite": suite,
+                "binding_verified": True,
+            }
+            with self.subTest(suite=suite):
+                with self.assertRaisesRegex(ValueError, "registry knows"):
+                    _recorded(spec, reg)
 
 
 if __name__ == "__main__":

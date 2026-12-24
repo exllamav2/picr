@@ -141,7 +141,8 @@ For a direct Go integration, `picr.NewPinStore[K]`,
 identity string. If a system has several transports with genuinely
 different cryptographic capabilities, consider including the transport in
 `K`; the libp2p prototypes intentionally key by peer alone so an attacker
-cannot escape a pin by moving to a weaker observable, unbound transport.
+cannot escape a pin by moving to a weaker observable transport, bound or
+not.
 
 If the transport is classical-only today, the integration is
 instrumentation, not downgrade protection: unbound level-0 sessions are
@@ -380,8 +381,8 @@ does not move backwards across restarts.
 For example, `GODEBUG=tlsmlkem=0` disables hybrid groups in Go's
 default TLS curve list on the tested Go 1.27.4 toolchain. The
 [loopback controls](../tools/mitm/README.md#cases) use this setting.
-A later unbound classical session with a live hybrid pin now looks
-like a downgrade. Under the default `on_weakened = Refuse`, each host whose store
+A later classical session with a live hybrid pin now looks like a
+downgrade, bound or not. Under the default `on_weakened = Refuse`, each host whose store
 holds such a pin refuses those sessions, and refused sessions do not refresh
 the pin. Without intervention the refusals last until each pin expires,
 which is up to `max_age` (180 days by default) after its last

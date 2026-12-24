@@ -889,8 +889,10 @@ fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
     );
 }
 
-// Second review: an honest preference order made the result depend on who
-// dialed, and the pin flagged (or refused) a peer with no attacker present.
+// Second review: with different preference orders the result depends on who
+// dials. A verified binding does not exempt the lower result (draft-v0.2 §7.2
+// rule 3), so it is refused below the pin. Offers ordered strongest first
+// avoid this.
 #[test]
 fn different_preference_orders_refuse_below_the_pin() {
     let reg = registry();

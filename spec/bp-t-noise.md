@@ -415,11 +415,11 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
     until one exists.
   - Go (`bindEDH.Send` and `bindEDH.Received` in `impl/picr-libp2p-go/bind_transport.go`) is the
     implementation in this repository that carries field 1561.
-- One Go test runs a BP-T initiator against a stock Noise responder
+- One Go test runs a BP-T peer against a stock Noise peer, once as
+  initiator and once as responder
   (`TestBindingAbsentFirstContactIsAudited` in
   `guard_regression_test.go`). The tests in `bind_transport_test.go`
   pair two peers of the same kind and compare only the muxer outcome.
-  No test runs a stock initiator against a BP-T responder.
 
 ## 9. Open questions
 
@@ -444,8 +444,9 @@ decoder rejects it with `NoSuites`, and the host aborts (§6).
   `noise-libp2p-static-key:` in go-libp2p v0.52.0
   (`p2p/security/noise/handshake.go:24`), libp2p-noise 0.47.0
   (`src/protocol.rs:34`) and py-libp2p 0.8.3
-  (`libp2p/security/noise/messages.py:19`). The JavaScript source was
-  not checked.
+  (`libp2p/security/noise/messages.py:19`). `@libp2p/noise` 17.0.13
+  has it at `dist/src/utils.js:44`, which
+  `docs/research/check_noise_js.mjs` checks.
 - **Q7. Resolved: only through the findings.** `BindingAbsent` does
   not refuse on its own. The offer travels inside the encrypted
   payload, so a network attacker cannot remove it (§6); absence means a
