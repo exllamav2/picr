@@ -251,10 +251,10 @@ def check_changes() -> None:
 def check_js_versions() -> None:
     package = root / "impl/picr-libp2p-js"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
-    readme = (package / "README.md").read_text(encoding="utf-8")
-    table = readme.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
+    page = (package / "INTERNALS.md").read_text(encoding="utf-8")
+    table = page.partition("| Package or runtime | Version |")[2].split("\n\n", 1)[0]
     versions = {}
-    label = "impl/picr-libp2p-js/README.md"
+    label = "impl/picr-libp2p-js/INTERNALS.md"
     for name, version in re.findall(r"^\| `([^`\n]+)` \| ([^|\n]+) \|$", table, re.M):
         if name in versions:
             problems.append(f"{label}: duplicate version row for {name}")
@@ -271,6 +271,32 @@ def check_js_versions() -> None:
                 problems.append(f"{label}: expected {name} {version} from package.json, found {actual}")
     for name in versions:
         problems.append(f"{label}: no dependency named {name} in package.json")
+
+
+def check_locked_versions(page: str, title: str, locked: dict[str, set[str]]) -> None:
+    """The version table of a guard names the versions that its tests use."""
+    table = (root / page).read_text(encoding="utf-8").partition(title)[2].split("\n\n", 1)[0]
+    rows = re.findall(r"^\| `([^`\n]+)`[^|\n]* \| ([^|\n]+) \|$", table, re.M)
+    if not rows:
+        problems.append(f"{page}: no version table")
+    for name, version in rows:
+        if version not in locked.get(name, set()):
+            found = ", ".join(sorted(locked.get(name, ()))) or "nothing"
+            problems.append(f"{page}: {name} {version}, but the lock file has {found}")
+
+
+def check_rust_and_go_versions() -> None:
+    crates: dict[str, set[str]] = {}
+    lock = (root / "impl/picr-libp2p-rs/Cargo.lock").read_text(encoding="utf-8")
+    for name, version in re.findall(r'^name = "(.+)"\nversion = "(.+)"$', lock, re.M):
+        crates.setdefault(name, set()).add(version)
+    check_locked_versions("impl/picr-libp2p-rs/INTERNALS.md", "| Crate | Version |", crates)
+    modules = (root / "impl/picr-libp2p-go/go.mod").read_text(encoding="utf-8")
+    check_locked_versions(
+        "impl/picr-libp2p-go/INTERNALS.md",
+        "| Module or toolchain | Version |",
+        {name: {version} for name, version in re.findall(r"^\t?(?:require )?(\S+/\S+) (v\S+)", modules, re.M)},
+    )
 
 
 SUFFIX = {"rust": "rs", "go": "go", "python": "py", "ts": "ts"}
@@ -337,6 +363,7 @@ def check_examples(programs: list[tuple[str, str, str]]) -> None:
 
 
 check_js_versions()
+check_rust_and_go_versions()
 check_snippets()
 check_changes()
 programs = marked_programs()

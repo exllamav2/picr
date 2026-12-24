@@ -404,9 +404,14 @@ Gone without a new name:
 - `tools/check_docs.sh` also checks links whose text goes over several lines.
   With `--examples` it runs every complete program in the guides and READMEs,
   and CI does that now.
-- The READMEs of the four cores are shorter and have the same parts. The notes
-  in `impl/picr-core/MIGRATION.md` are gone, because no release had the API
-  that they described as old.
+- The READMEs of the cores and guards are shorter, and in each group they have
+  the same parts. How a guard works inside, what its tests cover and which
+  versions they use is in its new `INTERNALS.md`. The notes in
+  `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
+  they described as old.
+- The Python example sets a security list with TLS first. The default list of
+  py-libp2p starts with Noise, so two hosts with that list never use TLS over
+  TCP, and the guard had nothing to learn there.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs

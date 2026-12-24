@@ -49,8 +49,8 @@ of audit events, their fields, what is deleted and what is saved all count.
   nothing about longer ones, and it covers the pin store, not the protocol.
 - **It is all one computer.** The connections run over loopback. No test has the
   delays and losses of a real network, or thousands of peers.
-- **Each guard is tested with one version of its libp2p.** Its README names the
-  versions. Another version can behave differently, above all in Python, where
+- **Each guard is tested with one version of its libp2p.** Its `INTERNALS.md` names
+  the versions. Another version can behave differently, above all in Python, where
   the guard reads the TLS group of a QUIC session from private parts of aioquic.
 - **WebRTC is only half tested.** The Go guard has tests with real WebRTC
   connections. The others use a stand-in, and real connections were tried by hand
