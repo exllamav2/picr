@@ -14,6 +14,9 @@ report at all is unobservable by default. It never creates or raises a
 pin. A positive global floor still refuses it, as does a positive static
 pin for an authenticated peer. See the QUIC capture options below.
 
+An optional [negotiation check](#experimental-negotiation-check) covers
+what the pins cannot: the first connection to a peer.
+
 The guard is pure picr plus a protocol-id mapping; it does not import
 libp2p. The py-libp2p wrappers live in `picr_libp2p/adapter.py` and
 `picr_libp2p/quic.py`. They duck-type the secure connection, QUIC
@@ -26,8 +29,9 @@ their own.
 |---|---|
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
+| `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only the `read()` and `write()` methods of a secure connection. The adapter runs it. |
 | `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so recognized QUIC connections are observed before swarm registration and application stream dispatch. |
-| `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, `test_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
+| `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, `test_negotiation.py`, and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, `test_integration.py`, `test_negotiation_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
 
 ## Running the tests
 
@@ -40,7 +44,7 @@ The tests import `picr` by `sys.path` from the sibling `impl/picr-py`
 directory, the same way `impl/picr-py/tests/common.py` does. That is a
 local-development arrangement only: the package metadata declares the
 exact `picr==0.2.0a0` alpha dependency needed by a published artifact.
-With only the stdlib, `test_integration.py` and `test_quic_integration.py` report
+With only the stdlib, the integration tests report
 `skipped 'py-libp2p not installed'` or the QUIC dependency skip. To run
 them, install the tested py-libp2p and aioquic releases into a venv
 and run with that python:
@@ -52,7 +56,7 @@ venv/bin/python -m unittest discover -s tests -v
 ```
 
 With Python 3.12 and cryptography 51.0.1, this runs the real
-in-process Noise and QUIC tests. The QUIC test skips if the
+in-process Noise, TLS and QUIC tests. The QUIC test skips if the
 cryptography backend lacks ML-KEM. The guard counts pin-store
 verdicts, so a separate adapter refusal after `Accept` can still
 contribute to `accepted`.
@@ -77,6 +81,79 @@ PY
 
 The counters start at zero. This checks installation without dialing.
 The integration tests above exercise the hooks with real connections.
+
+## Experimental negotiation check
+
+py-libp2p peers choose between TLS and Noise in plaintext. An attacker
+who is present on the first connection can remove TLS, and the learned
+floor has no history to compare with. The EXPERIMENTAL negotiation check
+of [spec/bp-c-libp2p.md](../../spec/bp-c-libp2p.md) closes this gap
+between two peers that both run it. After the security handshake, each
+peer sends the protocols it was willing to use through the secured
+channel. If the lists select another protocol than the one that ran,
+both close the connection before the muxer starts.
+
+The check is off by default. It needs a host with its own security list,
+because the default list of `new_host()` contains `/plaintext/2.0.0`:
+
+```sh
+PYTHONPATH=../picr-py venv/bin/python - <<'PY'
+from libp2p import new_host
+from libp2p.crypto.ed25519 import create_new_key_pair
+from libp2p.crypto.x25519 import create_new_key_pair as create_noise_key
+from libp2p.security.noise.transport import Transport as NoiseTransport
+from libp2p.security.tls.transport import TLSTransport
+from picr_libp2p import DowngradeGuard, install
+
+key_pair = create_new_key_pair()
+noise_key = create_noise_key().private_key
+host = new_host(
+    key_pair=key_pair,
+    # The order of preference. Only TLS can use a post-quantum group.
+    sec_opt={
+        "/tls/1.0.0": TLSTransport(key_pair),
+        "/noise": NoiseTransport(key_pair, noise_privkey=noise_key),
+    },
+)
+guard = DowngradeGuard()
+install(host.get_network(), guard, negotiation_check=True)
+PY
+```
+
+- **A refusal is a `NegotiationError`.** Its text names the protocol that
+  both peers support and the one that ran. py-libp2p retries a failed dial
+  and in the end raises `SwarmDialAllFailedError`, with the refusal in its
+  chain of causes. It does not report inbound failures to the application.
+  `guard.stats().negotiation_refused` counts the refusals of both sides,
+  one per attempt.
+- **Peers without the check still connect.** They are counted in
+  `guard.stats().negotiation_absent`. An attacker cannot fake this state,
+  because the answer comes through the secured channel. Against such a
+  peer, first contact stays unprotected. The option
+  `require_negotiation_check=True` refuses these peers instead. Use it
+  when every peer of the host runs the check.
+- **The learned floor works as before.** The check adds no evidence to the
+  pin store and lifts no pin. A peer that drops TLS on purpose passes the
+  check and is still refused below its pin.
+- **Every protocol in the list must authenticate the peer.** An attacker
+  could steer both peers to one that does not, and then forge the lists.
+  `install` raises `ValueError` for a list with `/plaintext/2.0.0`, with
+  AutoTLS (see [below](#tls-authentication-is-checked-not-assumed)) or with
+  a protocol that the adapter does not know, and for a TLS transport that
+  offers muxers inside the handshake. Wrap the upgrader in a
+  `GuardedUpgrader` with its own `authenticating` set to add a protocol
+  that does authenticate the peer.
+- **Put TLS first.** The dialer's order decides, and the check accepts the
+  result of any honest order. Whether TLS then runs a post-quantum group
+  depends on OpenSSL; version 3.5 prefers X25519MLKEM768. Python cannot
+  report the group, so the check says that TLS ran as intended, not which
+  group it used.
+- The exchange takes a dialer one more round trip. A peer that does not
+  answer ends it after the time that py-libp2p gives the muxer negotiation,
+  30 seconds by default. A listener stops earlier, because py-libp2p gives
+  the whole inbound upgrade 10 seconds.
+- It covers transports that use the upgrader. The tests run it over TCP.
+  QUIC does not choose its security protocol this way.
 
 ## How it hooks in
 
@@ -293,7 +370,10 @@ A live pinned peer that weakens is refused by default, including a reported
 unknown suite (level 0); measurement-first deployments can explicitly
 select `PinPolicy(on_weakened=Action.Log)`. Binding-loss findings remain
 log-only unless separately configured, and an unobservable session is not
-refused as weakened (see the top of this file). First contact is unprotected by construction. Pins live in
+refused as weakened (see the top of this file). The learned floor cannot
+protect first contact. Before history exists, only a static pin, a global
+floor or the [negotiation check](#experimental-negotiation-check) prevents
+a downgrade. Pins live in
 memory; persist them with `export_pins`/`restore_pin` or protection
 ends at restart. The default clock clamps backwards steps of the system
 clock within one process; a host that persists pins must also supply a
@@ -303,7 +383,9 @@ carries them, and the installed adapter only logs them at INFO, so a
 host that needs a durable audit trail must record them itself.
 `guard.stats()` returns a frozen `GuardStats` snapshot with `accepted` and
 `refused` session counts, one counter per finding kind, and
-`transport_unobserved`. Finding counters count finding events, so one
+`transport_unobserved`, and the results of the negotiation check
+(`negotiation_verified`, `negotiation_absent` and `negotiation_refused`).
+Finding counters count finding events, so one
 session can increase several fields. Stats never change verdicts and are
 aggregate observability, not a replacement for the detailed audit events.
 Keying by peer ID alone makes a proof on one
