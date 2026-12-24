@@ -169,4 +169,44 @@ mod tests {
         );
         assert_eq!(Either::<NoGroup, NoGroup>::Left(NoGroup).tls_group(), None);
     }
+
+    /// Counts how often it is closed.
+    struct Closing(u32);
+    impl AsyncWrite for Closing {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.0 += 1;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    // A second guard around the first one needs the group of the session.
+    #[test]
+    fn a_guarded_stream_passes_on_the_group_and_the_close() {
+        use libp2p::futures::{AsyncWriteExt, FutureExt};
+
+        let guard = crate::Guard::new(picr_core::PinPolicy::default()).expect("valid policy");
+        let stream = GuardedStream::new(Group(0x11ec), guard.guard_id());
+        assert_eq!(stream.tls_group(), Some(0x11ec));
+        assert_eq!(stream.observed_by(), Some(guard.guard_id()));
+
+        let mut stream = GuardedStream::new(Closing(0), guard.guard_id());
+        stream
+            .close()
+            .now_or_never()
+            .expect("nothing to wait for")
+            .expect("closed");
+        assert_eq!(stream.get_ref().0, 1);
+    }
 }
