@@ -10,6 +10,7 @@ analysis results before submission.
 | Criterion id | Status | Short reason |
 |---|---|---|
 | repo_public | Met | The GitHub repository is public at `https://github.com/exllamav2/picr`. |
+| vulnerability_report_process | Met | `SECURITY.md` says how to report, what a report needs and what is in scope. |
 | vulnerability_report_private | Met | GitHub private vulnerability reporting is enabled (owner confirmed); `SECURITY.md` links it. |
 | vulnerability_report_response | Met | `SECURITY.md` sets 14-day acknowledgement and 90-day response targets. |
 | static_analysis | Met | CI configures Clippy, go vet, cargo-deny, govulncheck and CodeQL. |
@@ -65,9 +66,9 @@ Status: **Met**.
 
 ## vulnerability_report_process
 
-Status: **Partial**. [SECURITY.md](../SECURITY.md) describes what a useful
-report contains and what is in and out of scope. Its channel depends on
-`vulnerability_report_private` above.
+Status: **Met**. [SECURITY.md](../SECURITY.md) names the private channel and
+the response targets, and describes what a useful report contains and what is
+in and out of scope.
 
 ## static_analysis
 
