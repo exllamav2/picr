@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
 import argparse
+import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import random
@@ -31,6 +33,15 @@ from picr.persist import (
 )
 from picr.pin import PinPolicy, PinStore
 from picr.suite import MAX_PQ_LEVEL
+
+# picr_libp2p.negotiation is stdlib only, so it loads without picr_libp2p's
+# package init and its libp2p dependency.
+_negotiation_spec = importlib.util.spec_from_file_location(
+    "picr_libp2p_negotiation",
+    ROOT / "impl" / "picr-libp2p-py" / "picr_libp2p" / "negotiation.py",
+)
+negotiation_module = importlib.util.module_from_spec(_negotiation_spec)
+_negotiation_spec.loader.exec_module(negotiation_module)
 
 
 class FuzzStepLimit(Exception):
@@ -247,7 +258,7 @@ def snapshot_target(data, context):
     for peer, pin in records:
         if not store.restore(peer, pin):
             raise AssertionError("validated snapshot record was rejected")
-    encoded = _encode_snapshot("fuzz", store)
+    encoded = _encode_snapshot("fuzz", store.iter())
     if encoded != snapshot:
         raise AssertionError("snapshot round trip changed bytes")
     if _decode_snapshot("fuzz", encoded, capacity) != records:
@@ -261,6 +272,42 @@ def snapshot_target(data, context):
             raise AssertionError("wrong count of future records")
         if list(report.store.iter()) != records:
             raise AssertionError("file reader records differ")
+
+
+def negotiation_target(data, context):
+    class Conn:
+        def __init__(self, buf):
+            self.buf = buf
+            self.pos = 0
+
+        async def read(self, count=None):
+            if count is None:
+                count = len(self.buf) - self.pos
+            chunk = self.buf[self.pos : self.pos + count]
+            self.pos += len(chunk)
+            return chunk
+
+    conn = Conn(data)
+    try:
+        line = asyncio.run(
+            negotiation_module.read_frame(conn, context["session"])
+        )
+    except (EOFError, negotiation_module.NegotiationError):
+        return
+    if not line.startswith(negotiation_module._PREFIX):
+        return
+    for role in ("dialer", "listener"):
+        try:
+            protocols = negotiation_module.decode_message(line, role)
+        except ValueError:
+            continue
+        # A decoded message has exactly one encoding: its own.
+        encoded = negotiation_module.encode_message(role, protocols)
+        if encoded != data[: conn.pos]:
+            raise AssertionError("message round trip changed bytes")
+        negotiation_module.check_protocols(
+            protocols, protocols, context["self_session"](protocols)
+        )
 
 
 def write_current(fd, data, max_len):
@@ -418,13 +465,24 @@ class CoverageFuzzer:
 def target_parts(name, run_root):
     if name == "offer":
         return offer_target, {}, [offer_module, validation_module]
+    if name == "negotiation":
+        session = negotiation_module.NegotiationSession(
+            peer_id="peer", role="dialer", own=("/a",), ran="/a"
+        )
+        context = {
+            "session": session,
+            "self_session": lambda protocols: session.__class__(
+                peer_id="peer", role="dialer", own=protocols, ran=protocols[0]
+            ),
+        }
+        return negotiation_target, context, [negotiation_module]
     context = {"snapshot_path": run_root / "current" / "pin-snapshot-input.bin"}
     return snapshot_target, context, [persist_module, pin_module, validation_module]
 
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("target", choices=("offer", "pin_snapshot"))
+    parser.add_argument("target", choices=("offer", "pin_snapshot", "negotiation"))
     parser.add_argument("--seconds", type=float, default=60.0)
     parser.add_argument("--seed", type=int, default=20261222)
     parser.add_argument("--max-len", type=int, default=2048)

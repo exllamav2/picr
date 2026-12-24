@@ -153,7 +153,7 @@ binding.
 
 | Stack | Covered paths in the prototype | Important gaps |
 |---|---|---|
-| rust-libp2p | TCP-style Noise/TLS through `PicrSecurity`; for TLS the rustls negotiated group is evidence. | QUIC does not use the security wrapper. With `quic_transport`, observation is on by default and unobservable. The explicit opt-out bypasses all checks. With observation on, global floors, static pins, and the unknown-suite action apply, but there is no positive suite evidence and the learned record is neither read nor written. rust-libp2p WebRTC is unguarded. |
+| rust-libp2p | TCP-style Noise/TLS through `PicrSecurity`; for TLS the rustls negotiated group is evidence. | QUIC does not use the security wrapper. With `quic_transport`, observation is on by default and unobservable. The explicit opt-out bypasses all checks. With observation on, global floors, static pins, and the unknown-suite action apply, but there is no positive suite evidence and the learned record is neither read nor written. WebRTC is unguarded unless the host wraps its transport with `self_securing_transport`, which observes it in the same way. |
 | go-libp2p | TCP-style Noise/TLS through the wrapped `SecureTransport`; TLS uses the negotiated group from `crypto/tls`. When the host installs `NewGater`, QUIC v1 and WebTransport report the negotiated outer QUIC TLS group, and WebRTC and every other connection that no wrapper has seen are unobservable. | The default QUIC mapper needs `Conn.As` to measure the group; without it QUIC-family sessions are unobservable. WebRTC gives no positive suite evidence because go-libp2p does not expose its DTLS group. Without the gater, QUIC, WebTransport, WebRTC and unwrapped connections are unguarded. |
 | js-libp2p | TCP-style Noise/TLS through the wrapped `ConnectionEncrypter`. WebRTC, WebTransport and QUIC when the host installs `guardedGater`; these sessions are unobservable. On Node 26 the outbound TLS side reports the negotiated group and can read X25519MLKEM768; a reported finite-field or non-ephemeral group is level 0, not unobservable. The inbound TLS side cannot report the group (Node 26 returns no ephemeral key info on server sockets), so it is unobservable: it emits `SuiteUnknown`/`TransportUnobserved` without reading or writing the learned pin. | Without `guardedGater`, WebRTC, WebTransport and QUIC are unguarded. With it they still give no suite evidence, so a learned pin does not refuse them. Setting unknown-suite refusal on Node 26 still refuses honest inbound TLS because unobservable sessions emit `SuiteUnknown`. |
 | py-libp2p | Security sessions passing through `GuardedUpgrader`, and all other connections through the prototype `add_conn` hook. QUIC and WebTransport report their group through private aioquic group capture. TLS reports it from Python 3.15 on. | Before Python 3.15, TLS over the upgrader is unobservable and never positive evidence. WebRTC is always unobservable, so a learned pin does not refuse it. QUIC capture is prototype-grade and can disappear if private aioquic internals change; then QUIC sessions are unobservable. If capture is installed but a connection records no group, the session is unobservable by default (logged); with `require_group_capture=True` it is an unknown suite (level 0), refused under a live pin, and sessions without capture are refused. |
@@ -216,8 +216,10 @@ current design or deployment state:
   evidence only.
 - **PICR version rollback.** A future v3 peer forced back to v2 looks
   like an honest v2 peer. No version watermark is implemented.
-- **Persistence tampering.** `export`/`restore` are data movement helpers.
-  Anyone who can write the host's pin storage can lower or forge pins.
+- **Persistence tampering.** Anyone who can write the host's pin storage can
+  lower or forge pins, in a [pin file](design/pin-files.md) or through
+  `restore`. The checksum of the file only finds damage, and an older copy
+  of the file is valid too.
 - **Clock attacks.** The store needs a clock that does not go backwards.
   A forward jump expires pins early; a far-future refresh keeps them
   alive too long; backwards movement is treated as no time passing. The
@@ -258,7 +260,8 @@ A host using these prototypes must:
 6. use a monotone clock across process restarts when pins are persisted;
 7. persist pins if protection must survive restart, protect that storage
    as security-sensitive state, and treat restore input as trusted host
-   state;
+   state. A guard that the host opens with a
+   [pin file](design/pin-files.md) saves its pins by itself;
 8. process events before acting on a verdict and monitor queue loss;
 9. close the connection on `Refuse`; and
 10. choose `Log` versus `Refuse` deliberately. The default blocks a live

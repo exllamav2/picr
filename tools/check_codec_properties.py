@@ -214,9 +214,98 @@ def run_noise(path):
     )
 
 
+def negotiation_expectation(data, role, model):
+    """What the independent model of tools/test_negotiation_check.py does with
+    one frame read followed by a message decode."""
+    reader = model.read_frame()
+    want = next(reader)
+    pos = 0
+    try:
+        while True:
+            if pos + want > len(data):
+                return {"result": "closed"}
+            chunk = data[pos : pos + want]
+            pos += want
+            want = reader.send(chunk)
+    except StopIteration as done:
+        raw, line = done.value
+    except model.Refused as refused:
+        return {"result": "refused", "kind": refused.kind}
+    try:
+        protocols = model.decode(line, role)
+    except model.Refused as refused:
+        return {"result": "refused", "kind": refused.kind, "raw_hex": raw.hex()}
+    return {"result": "message", "protocols": protocols, "raw_hex": raw.hex()}
+
+
+def negotiation(rng, cases):
+    """Random and damaged negotiation frames; the model decides the outcome."""
+    tools = Path(__file__).resolve().parent
+    sys.path.insert(0, str(tools))
+    import test_negotiation_check as model
+    sys.path.remove(str(tools))
+
+    universe = ["/tls/1.0.0", "/noise", "/noise-pq", "/yamux/1.0.0", "/x" + "y" * 40]
+    decode = []
+    for index in range(cases):
+        role = rng.choice(["dialer", "listener"])
+        protocols = rng.sample(universe, rng.randrange(1, len(universe) + 1))
+        base = model.encode(role, protocols)
+        line = f"/picr/negotiation/0.1.0:{role}:{','.join(protocols)}\n".encode()
+
+        def add(label, payload):
+            decode.append({
+                "name": f"generated-{index}-{label}",
+                "frame_hex": payload.hex(),
+                "role": role,
+                "expect": negotiation_expectation(payload, role, model),
+            })
+
+        add("clean", base)
+        flipped = bytearray(base)
+        flipped[rng.randrange(len(flipped))] ^= 1 << rng.randrange(8)
+        add("flip", bytes(flipped))
+        add("truncate", base[: rng.randrange(len(base))])
+        add("trailing", base + rng.randbytes(rng.randrange(1, 12)))
+        # Length-prefix damages reach the frame reader before the message.
+        if len(line) < 128:
+            add("nonminimal", bytes([0x80 | len(line), 0]) + line)
+        add("three-byte", b"\x82\x80" + line)
+        add("over-limit", b"\x87\x08" + line[:1031])
+        add("zero-length", b"\x00" + base)
+        add("empty", b"")
+        add("no-newline", model.frame(line[:-1] + rng.randbytes(1)))
+        # A well-formed frame around a broken message.
+        add("other-role", model.encode("listener" if role == "dialer" else "dialer", protocols))
+        add("other-version", model.frame(b"/picr/negotiation/9.9.9:" + role.encode() + b":" + b",".join(p.encode() for p in protocols) + b"\n"))
+        add("empty-list", model.frame(f"/picr/negotiation/0.1.0:{role}:\n".encode()))
+        add("duplicate", model.frame(f"/picr/negotiation/0.1.0:{role}:{protocols[0]},{protocols[0]}\n".encode()))
+        add("no-slash", model.frame(f"/picr/negotiation/0.1.0:{role}:plain\n".encode()))
+        add("bad-char", model.frame(f"/picr/negotiation/0.1.0:{role}:/has space\n".encode()))
+        add("not-text", model.frame(bytes([0x2f, 0xff, 0xfe]) + line[3:]))
+        add("trailing-nul", model.frame(line[:-1] + b"\x00\n"))
+    return {"decode": decode}
+
+
+def run_negotiation(path):
+    env = dict(os.environ, PICR_NEGOTIATION_CASES=str(path))
+    commands = [
+        ("picr-libp2p-go",
+         ["go", "test", "-count=1", "-run", "^TestSharedNegotiationDecodeConformance$", "."]),
+        ("picr-libp2p-rs",
+         ["cargo", "test", "--lib", "negotiation::tests::generated_decode_cases_match_the_model"]),
+        ("picr-libp2p-js",
+         ["node", "--test", "test/negotiation_generated.test.ts"]),
+        ("picr-libp2p-py",
+         [env.get("PICR_PY", sys.executable), "tests/test_negotiation.py"]),
+    ]
+    for directory, command in commands:
+        subprocess.run(command, cwd=IMPL / directory, env=env, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("codec", choices=["snapshots", "noise"])
+    parser.add_argument("codec", choices=["snapshots", "noise", "negotiation"])
     parser.add_argument("--seed", type=int, default=20261222)
     parser.add_argument("--cases", type=int, default=64)
     args = parser.parse_args()
@@ -225,6 +314,7 @@ def main():
     generate, run = {
         "snapshots": (snapshots, run_snapshots),
         "noise": (noise, run_noise),
+        "negotiation": (negotiation, run_negotiation),
     }[args.codec]
     data = generate(random.Random(args.seed), args.cases)
     counts = ", ".join(f"{len(group)} {key}" for key, group in data.items())

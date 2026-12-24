@@ -8,7 +8,7 @@ use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
 use libp2p::{PeerId, noise, tls};
 use picr_core::{EventKind, Outcome, Verdict};
 
-use crate::{GuardedStream, PicrHandle, SessionEvidence};
+use crate::{GuardedStream, PicrHandle, StreamEvidence};
 
 /// Error returned by a PICR-wrapped security upgrade.
 #[derive(Debug)]
@@ -79,7 +79,7 @@ where
 /// application protocol receives the connection.
 ///
 /// The returned stream carries a mark for `handle`. A nested wrapper using
-/// the same handle sees the mark through `SessionEvidence::observed_by` and
+/// the same handle sees the mark through `StreamEvidence::observed_by` and
 /// does not count the same handshake again. Nesting different handles is not
 /// idempotent and remains an expert configuration.
 #[derive(Clone)]
@@ -122,12 +122,13 @@ fn finish<D, E>(
     handle: PicrHandle,
 ) -> Result<(PeerId, GuardedStream<D>), PicrError<E>>
 where
-    D: SessionEvidence,
+    D: StreamEvidence,
 {
     let id = handle.guard_id();
     if stream.observed_by() != Some(id) {
         let outcome = handle.observe(&peer, &protocol, &stream);
         if outcome.verdict == Verdict::Refuse {
+            handle.log_refused_session(peer, &protocol, &outcome);
             return Err(PicrError::Refused {
                 peer,
                 protocol,
@@ -144,7 +145,7 @@ where
     U: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, GuardedStream<D>);
@@ -172,7 +173,7 @@ where
     U: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, GuardedStream<D>);
