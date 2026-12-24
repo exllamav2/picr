@@ -752,7 +752,7 @@ fn restore_keeps_a_refresh_ahead_of_the_clock() {
         last_refreshed: 1000,
         last_suite: Some(HYBRID3),
     };
-    assert!(store.restore("peer", pin, 10));
+    assert!(store.restore("peer", pin));
 
     for time in [10, 1000, 1059] {
         assert_eq!(store.pin(&"peer", time), Some(pin));
@@ -780,7 +780,6 @@ fn restore_rejects_empty_evidence() {
             last_refreshed: 0,
             last_suite: None,
         },
-        0,
     ));
     assert!(store.is_empty());
     assert!(store.restore(
@@ -791,7 +790,6 @@ fn restore_rejects_empty_evidence() {
             last_refreshed: 0,
             last_suite: Some(CLASSICAL),
         },
-        0,
     ));
 }
 
@@ -1090,7 +1088,7 @@ fn purge_bound_covers_restored_stale_record() {
         last_refreshed: 0,
         last_suite: Some(HYBRID5),
     };
-    assert!(store.restore("old", old, 20));
+    assert!(store.restore("old", old));
     let out = store.observe(
         &auth_peer("new"),
         &session(&reg, 20, Some(HYBRID5), true),
@@ -1337,7 +1335,7 @@ fn pin_restore_getter_and_iter_do_not_alias_store_state() {
     };
 
     let mut input = original;
-    assert!(store.restore("peer", input, 0));
+    assert!(store.restore("peer", input));
     corrupt(&mut input);
     assert_eq!(store.pin(&"peer", 0), Some(original));
 

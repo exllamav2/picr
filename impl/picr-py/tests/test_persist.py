@@ -58,7 +58,6 @@ def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
             last_refreshed=refreshed_a,
             last_suite=picr.group.X25519_MLKEM768,
         ),
-        200,
     ):
         raise AssertionError("seed restore failed for peer-a")
     if not store.restore(
@@ -69,7 +68,6 @@ def seed_store(refreshed_a: int, refreshed_b: int) -> picr.PinStore[str]:
             last_refreshed=refreshed_b,
             last_suite=None,
         ),
-        200,
     ):
         raise AssertionError("seed restore failed for peer-b")
     return store
@@ -157,6 +155,17 @@ class PinSnapshotTests(unittest.TestCase):
         self.assertEqual(store.required_pq_level("peer-a", 110), 0)
         self.assertFalse(store.binding_expected("peer-a", 110))
 
+    def test_report_rejects_a_clock_that_is_not_u64(self) -> None:
+        path = Path(self.tempdir()) / "pins"
+        policy = picr.PinPolicy(capacity=10)
+        picr.save_pin_store(path, picr.PinStore(policy))
+        for bad in (1.5, "1", None, True, False):
+            with self.subTest(value=bad), self.assertRaises(TypeError):
+                picr.load_pin_store_with_report(path, policy, bad)
+        for bad in (-1, 1 << 64):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                picr.load_pin_store_with_report(path, policy, bad)
+
     def test_pins_survive_a_start_in_1970(self) -> None:
         """A board without a battery clock can start in 1970 and get the
         right time later. Its pins must work before and after, and a save in
@@ -176,7 +185,7 @@ class PinSnapshotTests(unittest.TestCase):
         )
         picr.save_pin_store(path, store)
 
-        store = picr.load_pin_store(path, policy, 60)
+        store = picr.load_pin_store(path, policy)
         self.assertEqual(verdict(store, picr.group.X25519, 60), picr.Verdict.Refuse)
         self.assertEqual(
             verdict(store, picr.group.X25519_MLKEM768, 61), picr.Verdict.Accept
@@ -186,7 +195,7 @@ class PinSnapshotTests(unittest.TestCase):
             verdict(store, picr.group.X25519, right + 300), picr.Verdict.Refuse
         )
 
-        store = picr.load_pin_store(path, policy, right + 400)
+        store = picr.load_pin_store(path, policy)
         self.assertEqual(
             verdict(store, picr.group.X25519, right + 400), picr.Verdict.Refuse
         )
@@ -198,10 +207,10 @@ class PinSnapshotTests(unittest.TestCase):
 
         path = Path(self.tempdir()) / "pins"
         store = picr.PinStore(snapshot_policy(2))
-        self.assertTrue(store.restore(Peer("Peer"), picr.Pin(3, False, 7), 7))
-        self.assertTrue(store.restore("peer", picr.Pin(1, False, 7), 7))
+        self.assertTrue(store.restore(Peer("Peer"), picr.Pin(3, False, 7)))
+        self.assertTrue(store.restore("peer", picr.Pin(1, False, 7)))
         picr.save_pin_store(path, store)
-        loaded = picr.load_pin_store(path, snapshot_policy(2), 7)
+        loaded = picr.load_pin_store(path, snapshot_policy(2))
         self.assertEqual(loaded.pin("Peer", 7).level, 3)
         self.assertEqual(loaded.pin("peer", 7).level, 1)
 
@@ -216,7 +225,7 @@ class PinSnapshotTests(unittest.TestCase):
         path.write_bytes(REFERENCE_SNAPSHOT)
         store = picr.PinStore(snapshot_policy(2))
         for level in (3, 1):
-            self.assertTrue(store.restore(IdentityKey("peer"), picr.Pin(level, False, 7), 7))
+            self.assertTrue(store.restore(IdentityKey("peer"), picr.Pin(level, False, 7)))
         self.assertEqual(len(store), 2)
         with self.assertRaises(picr.PinSnapshotEncodeError):
             picr.save_pin_store(path, store)
@@ -237,7 +246,7 @@ class PinSnapshotTests(unittest.TestCase):
 
     def corrupt_error(self, path: Path, capacity: int = 10) -> Exception:
         with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
-            picr.load_pin_store(path, snapshot_policy(capacity), 200)
+            picr.load_pin_store(path, snapshot_policy(capacity))
         return caught.exception
 
     def test_load_uses_one_policy_even_if_caller_changes_it_during_read(self) -> None:
@@ -250,7 +259,7 @@ class PinSnapshotTests(unittest.TestCase):
 
         with patch("picr.persist._read_capped_regular_file", read):
             with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
-                picr.load_pin_store(path, policy, 200)
+                picr.load_pin_store(path, policy)
         self.assertEqual(caught.exception.reason, "count_over_capacity")
 
     def test_round_trip_matches_shared_binary_schema(self) -> None:
@@ -261,7 +270,7 @@ class PinSnapshotTests(unittest.TestCase):
         picr.save_pin_store(path, store)
         self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
 
-        loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+        loaded = picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(exported(loaded), exported(store))
         require_no_temp_files(self, directory)
 
@@ -294,7 +303,7 @@ class PinSnapshotTests(unittest.TestCase):
         path = Path(directory) / "pins.bin"
         path.mkdir()
         with self.assertRaises(picr.PinSnapshotNotRegularFileError) as caught:
-            picr.load_pin_store(path, snapshot_policy(10), 200)
+            picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(caught.exception.reason, "not_regular_file")
         self.assertEqual(caught.exception.path, str(path))
 
@@ -306,7 +315,7 @@ class PinSnapshotTests(unittest.TestCase):
 
         def load() -> None:
             try:
-                picr.load_pin_store(path, snapshot_policy(10), 200)
+                picr.load_pin_store(path, snapshot_policy(10))
             except Exception as exc:  # noqa: BLE001 - reported below
                 errors.append(exc)
 
@@ -325,7 +334,7 @@ class PinSnapshotTests(unittest.TestCase):
         with path.open("wb") as file:
             file.truncate(picr.MAX_SNAPSHOT_BYTES + 1)
         with self.assertRaises(picr.PinSnapshotTooLargeError) as caught:
-            picr.load_pin_store(path, snapshot_policy(10), 200)
+            picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(caught.exception.reason, "too_large")
         self.assertEqual(caught.exception.path, str(path))
 
@@ -340,19 +349,19 @@ class PinSnapshotTests(unittest.TestCase):
         store = picr.PinStore(policy)
         pin = picr.Pin(level=3, binding=False, last_refreshed=100)
         for i in range(full):
-            self.assertTrue(store.restore(str(i).zfill(width), pin, 100))
-        self.assertTrue(store.restore(tail, pin, 100))
+            self.assertTrue(store.restore(str(i).zfill(width), pin))
+        self.assertTrue(store.restore(tail, pin))
         picr.save_pin_store(path, store)
         self.assertEqual(path.stat().st_size, picr.MAX_SNAPSHOT_BYTES)
 
         # Adding the suite fits the body, but puts the CRC two bytes over.
         larger = replace(pin, last_suite=picr.group.X25519_MLKEM768)
-        self.assertTrue(store.restore(tail, larger, 100))
+        self.assertTrue(store.restore(tail, larger))
         with self.assertRaises(picr.PinSnapshotEncodeError) as caught:
             picr.save_pin_store(path, store)
         self.assertEqual(caught.exception.reason, "too_large")
         del store
-        loaded = picr.load_pin_store(path, policy, 100)
+        loaded = picr.load_pin_store(path, policy)
         self.assertEqual(len(loaded), full + 1)
         self.assertEqual(loaded.pin(tail, 100), pin)
 
@@ -364,7 +373,6 @@ class PinSnapshotTests(unittest.TestCase):
             store.restore(
                 "x" * (picr.MAX_KEY_BYTES + 1),
                 picr.Pin(level=1, binding=False, last_refreshed=100),
-                200,
             )
         )
         with self.assertRaises(picr.PinSnapshotEncodeError) as caught:
@@ -376,7 +384,7 @@ class PinSnapshotTests(unittest.TestCase):
     def test_missing_snapshot_is_file_not_found(self) -> None:
         path = Path(self.tempdir()) / "missing.bin"
         with self.assertRaises(FileNotFoundError):
-            picr.load_pin_store(path, snapshot_policy(10), 200)
+            picr.load_pin_store(path, snapshot_policy(10))
 
     def test_corrupt_truncated_malformed_and_adversarial_rejected(self) -> None:
         directory = self.tempdir()
@@ -459,7 +467,7 @@ class PinSnapshotTests(unittest.TestCase):
         write_snapshot(path, rewrite_checksum(bytes(invalid)))
 
         with self.assertRaises(picr.PinSnapshotUnsupportedVersionError) as caught:
-            picr.load_pin_store(path, snapshot_policy(10), 200)
+            picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(caught.exception.version, 99)
         self.assertEqual(caught.exception.path, str(path))
 
@@ -474,7 +482,6 @@ class PinSnapshotTests(unittest.TestCase):
             invalid.restore(
                 "\ud800",
                 picr.Pin(level=1, binding=False, last_refreshed=95),
-                200,
             )
         )
         with self.assertRaises(picr.PinSnapshotEncodeError):
@@ -551,7 +558,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
                     cwd=Path(__file__).resolve().parents[1], timeout=15,
                 )
                 self.assertEqual(child.returncode, 42)
-                loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+                loaded = picr.load_pin_store(path, snapshot_policy(10))
                 self.assertEqual(len(loaded), 2 if when == "before" else 0)
                 temps = list(directory.glob(".pins.bin.tmp-*"))
                 self.assertEqual(len(temps), 1 if when == "before" else 0)
@@ -592,7 +599,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         newer = seed_store(150, 140)
         picr.save_pin_store(path, newer)
 
-        loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+        loaded = picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(exported(loaded), exported(newer))
         require_no_temp_files(self, directory)
 
@@ -605,13 +612,12 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
                 store.restore(
                     peer,
                     picr.Pin(level=1, binding=False, last_refreshed=90),
-                    200,
                 )
             )
         picr.save_pin_store(path, store)
         data = path.read_bytes()
         self.assertLess(data.index("\uffff".encode()), data.index("😀".encode()))
-        loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+        loaded = picr.load_pin_store(path, snapshot_policy(10))
         self.assertEqual(exported(loaded), exported(store))
 
     def test_serialized_observe_and_save_share_one_capacity_slot(self) -> None:
@@ -620,7 +626,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         store = picr.PinStore(policy)
         seed = seed_store(9, 0)
         for peer, pin in seed.iter():
-            self.assertTrue(store.restore(peer, pin, 10))
+            self.assertTrue(store.restore(peer, pin))
         ready = threading.Barrier(2, timeout=10)
         lock = threading.Lock()
         registry = picr.SuiteRegistry.standard()
@@ -640,7 +646,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         self.assertEqual(won[0].peer, "peer-b")
         self.assertEqual([ev.kind for ev in won], [picr.Expired(1, False), picr.Raised(0, 5)])
         self.assertEqual([ev.kind for ev in lost], [picr.StoreFull()])
-        saved = picr.load_pin_store(path, policy, 10)
+        saved = picr.load_pin_store(path, policy)
         self.assertEqual(exported(saved), exported(store))
         self.assertEqual(len(saved), 2)
         self.assertEqual(saved.pin("peer-a", 10), seed.pin("peer-a", 10))
@@ -673,7 +679,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         iterations = 0
         try:
             while any(thread.is_alive() for thread in writers) or iterations == 0:
-                loaded = picr.load_pin_store(path, snapshot_policy(10), 200)
+                loaded = picr.load_pin_store(path, snapshot_policy(10))
                 self.assertIn(exported(loaded), (first_export, second_export))
                 iterations += 1
         finally:

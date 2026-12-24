@@ -651,7 +651,7 @@ func (s *PinStore[K]) Pins() map[K]Pin {
 // clock. A host can start before its clock is right, and it must not lose
 // its pins then. Such a pin lasts until the clock has passed that time by
 // MaxAge. Reset removes it earlier.
-func (s *PinStore[K]) Restore(peer K, pin Pin, now Time) bool {
+func (s *PinStore[K]) Restore(peer K, pin Pin) bool {
 	pin = clonePin(pin)
 	impossible := pin.Level > MaxPQLevel || (pin.Level == 0 && !pin.Binding)
 	if impossible {

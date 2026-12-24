@@ -517,7 +517,7 @@ Two port details to keep in mind:
   full store just stops pinning new peers (`StoreFull`, spec §7.2
   rule 6).
 - Persistence: `pins.iter()` yields every `(&peer, &Pin)` record and
-  `pins.restore(peer, pin, now)` loads them back. `restore` rejects
+  `pins.restore(peer, pin)` loads them back. `restore` rejects
   records the store could never produce (level above 5, level 0 with
   no binding) and new peers over the capacity. It keeps a
   `last_refreshed` that is ahead of the clock as stored. Otherwise it

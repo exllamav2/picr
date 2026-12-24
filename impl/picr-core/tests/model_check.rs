@@ -1439,7 +1439,7 @@ impl Harness {
 
     fn apply_restore(&mut self, peer: u8, choice: RestoreChoice) -> Result<(), CheckFailure> {
         let pin = choice.pin(self.now, self.scenario.policy.max_age);
-        let actual = self.store.restore(peer, pin, self.now);
+        let actual = self.store.restore(peer, pin);
         let expected = self.model.restore(peer, pin);
         check!(
             actual == expected,

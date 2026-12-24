@@ -66,7 +66,7 @@ class PinSnapshotVectorTests(unittest.TestCase):
                     policy = picr.PinPolicy(capacity=case["capacity"])
                     original = picr.PinStore(policy)
                     for record in reversed(case["records"]):
-                        self.assertTrue(original.restore(record["peer"], expected_pin(record), now))
+                        self.assertTrue(original.restore(record["peer"], expected_pin(record)))
                     path = Path(directory) / "original.bin"
                     picr.save_pin_store(path, original)
                     self.assertEqual(path.read_bytes(), bytes.fromhex(case["hex"]))
@@ -96,11 +96,11 @@ class PinSnapshotVectorTests(unittest.TestCase):
                         with self.assertRaises(
                             picr.PinSnapshotUnsupportedVersionError
                         ) as caught:
-                            picr.load_pin_store(path, policy, 200)
+                            picr.load_pin_store(path, policy)
                         self.assertEqual(caught.exception.reason, case["error"])
                     else:
                         with self.assertRaises(picr.PinSnapshotCorruptError) as caught:
-                            picr.load_pin_store(path, policy, 200)
+                            picr.load_pin_store(path, policy)
                         self.assertEqual(caught.exception.reason, case["error"])
 
     def test_future_vector(self) -> None:

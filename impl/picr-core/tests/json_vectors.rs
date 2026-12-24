@@ -577,9 +577,8 @@ fn json_pin_store_cases() {
                 }
                 "restore" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
-                    let time = step["time"].as_u64().unwrap();
                     let pin = pin_record(&step["pin"]);
-                    let ok = store.restore(peer, pin, time);
+                    let ok = store.restore(peer, pin);
                     assert_eq!(
                         ok,
                         step["expect"]["ok"].as_bool().unwrap(),

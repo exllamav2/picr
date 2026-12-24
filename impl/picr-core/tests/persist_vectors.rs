@@ -124,7 +124,7 @@ fn pin_snapshot_positive_vectors_round_trip_exactly() {
         for record in records.iter().rev() {
             let peer = record["peer"].as_str().unwrap().to_string();
             assert!(
-                written.restore(peer, vector_pin(record), now),
+                written.restore(peer, vector_pin(record)),
                 "{name}: expected vector record was rejected"
             );
         }
@@ -157,7 +157,7 @@ fn pin_snapshot_negative_vectors_have_canonical_error_kinds() {
         fs::write(&path, hex_bytes(case["hex"].as_str().unwrap())).unwrap();
         let capacity = usize::try_from(case["capacity"].as_u64().unwrap_or(100_000))
             .expect("vector integer exceeds usize");
-        let err = match PinStore::<String>::load_from_file(&path, policy(capacity), 200) {
+        let err = match PinStore::<String>::load_from_file(&path, policy(capacity)) {
             Ok(_) => panic!("{name}: negative vector unexpectedly loaded"),
             Err(err) => err,
         };

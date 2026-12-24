@@ -22,7 +22,7 @@ class PinModel:
             return pin
         return None
 
-    def restore(self, peer, pin, now):
+    def restore(self, peer, pin):
         if (
             pin["level"] > 5
             or (not pin["level"] and not pin["binding"])
@@ -86,7 +86,7 @@ class PinModel:
             self.pins.pop(step["peer"], None)
             return {}
         if op == "restore":
-            return {"ok": self.restore(step["peer"], step["pin"], now)}
+            return {"ok": self.restore(step["peer"], step["pin"])}
         if op == "query":
             peer = step["peer"]
             live = self.live(peer, now)
@@ -102,7 +102,7 @@ class PinModel:
             entries = sorted(exported.items())
             entries.extend((item["peer"], item["pin"]) for item in step["extra_pins"])
             restored = [
-                {"peer": peer, "ok": self.restore(peer, pin, now)}
+                {"peer": peer, "ok": self.restore(peer, pin)}
                 for peer, pin in entries
             ]
             verdict = self.observe(step["probe_peer"], step["probe"])

@@ -119,7 +119,7 @@ def absence():
             Action.Refuse if strict else Action.Log
         )))
         if pin is not None:
-            assert store.restore("p", pin, 0)
+            assert store.restore("p", pin)
         store.set_static_pin("p", static)
         result = store.observe("p", Session(t, True, C, False), REG)
         findings = [type(e.kind.finding) for e in result.events if isinstance(e.kind, FindingEvent)]

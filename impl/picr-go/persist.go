@@ -407,26 +407,14 @@ type PinStoreLoadReport struct {
 }
 
 // LoadPinStore loads a learned-pin snapshot from path into a fresh store.
-// It is the convenience form of LoadPinStoreWithReport that discards load
-// metadata.
-func LoadPinStore(path string, policy PinPolicy, now Time) (*PinStore[string], error) {
-	report, err := LoadPinStoreWithReport(path, policy, now)
-	if err != nil {
-		return nil, err
-	}
-	return report.Store, nil
-}
-
-// LoadPinStoreWithReport loads a learned-pin snapshot from path into a
-// fresh store and returns validation metadata. The checksum is verified
-// before the complete file is parsed and validated, so corrupt, truncated,
-// malformed, wrong-version, over-capacity, unsorted, or impossible records
-// reject the load without producing a partially restored store. Every
-// timestamp is kept as stored, and the report counts those after now. A
-// missing file is reported by the underlying filesystem error and matches
-// errors.Is(err, fs.ErrNotExist). Static pins are configuration and are not
-// restored.
-func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreLoadReport, error) {
+// The checksum is verified before the complete file is parsed and
+// validated, so corrupt, truncated, malformed, wrong-version,
+// over-capacity, unsorted, or impossible records reject the load without
+// producing a partially restored store. Every timestamp is kept as stored,
+// also when it is ahead of the host's clock. A missing file is reported by
+// the underlying filesystem error and matches errors.Is(err,
+// fs.ErrNotExist). Static pins are configuration and are not restored.
+func LoadPinStore(path string, policy PinPolicy) (*PinStore[string], error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
@@ -442,14 +430,26 @@ func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreL
 	if err != nil {
 		return nil, err
 	}
-	futureRecords := 0
 	for peer, pin := range pins {
-		if pin.LastRefreshed > now {
-			futureRecords++
-		}
-		if !store.Restore(peer, pin, now) {
+		if !store.Restore(peer, pin) {
 			return nil, pinSnapshotCorrupt(path, "validated_rejected")
 		}
 	}
-	return &PinStoreLoadReport{Store: store, FutureRecords: futureRecords}, nil
+	return store, nil
+}
+
+// LoadPinStoreWithReport loads a snapshot like LoadPinStore and counts the
+// records dated after now, see PinStoreLoadReport.
+func LoadPinStoreWithReport(path string, policy PinPolicy, now Time) (*PinStoreLoadReport, error) {
+	store, err := LoadPinStore(path, policy)
+	if err != nil {
+		return nil, err
+	}
+	report := &PinStoreLoadReport{Store: store}
+	for _, pin := range store.pins {
+		if pin.LastRefreshed > now {
+			report.FutureRecords++
+		}
+	}
+	return report, nil
 }

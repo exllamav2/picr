@@ -19,7 +19,7 @@ func TestPinSnapshotFIFORejectedWithoutBlocking(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := LoadPinStore(path, snapshotTestPolicy(10), 200)
+		_, err := LoadPinStore(path, snapshotTestPolicy(10))
 		done <- err
 	}()
 	select {

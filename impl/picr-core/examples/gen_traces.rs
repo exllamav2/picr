@@ -659,8 +659,8 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
                     events: canonical_events(&events),
                 });
             }
-            StepSpec::Restore { peer, time, pin } => {
-                let ok = store.restore(peer.clone(), *pin, *time);
+            StepSpec::Restore { peer, pin, .. } => {
+                let ok = store.restore(peer.clone(), *pin);
                 outcomes.push(StepOutcome::Restore { ok });
             }
             StepSpec::Query { peer, time } => {
@@ -675,10 +675,10 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
                 });
             }
             StepSpec::ExportRestore {
-                time,
                 probe_peer,
                 probe,
                 extra_pins,
+                ..
             } => {
                 let exported = sorted_store_pins(&store);
                 let mut migrated = PinStore::<String>::new(spec.policy.clone())
@@ -691,11 +691,11 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
 
                 let mut restore_results = Vec::new();
                 for (peer, pin) in &exported {
-                    let ok = migrated.restore(peer.clone(), *pin, *time);
+                    let ok = migrated.restore(peer.clone(), *pin);
                     restore_results.push((peer.clone(), ok));
                 }
                 for (peer, pin) in extra_pins {
-                    let ok = migrated.restore(peer.clone(), *pin, *time);
+                    let ok = migrated.restore(peer.clone(), *pin);
                     restore_results.push((peer.clone(), ok));
                 }
 

@@ -199,8 +199,8 @@ that can be exercised independently in all four ports.
 ## Snapshot and file tests
 
 The portable snapshot contains learned pins only. File loading keeps a
-timestamp ahead of the supplied time as stored and reports the count, then
-restores with the caller's policy.
+timestamp ahead of the clock as stored and restores with the caller's
+policy. The report form takes the time and counts such records.
 
 | Operation in `persist` | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |

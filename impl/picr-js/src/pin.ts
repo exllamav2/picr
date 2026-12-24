@@ -562,12 +562,11 @@ export class PinStore {
    * its pins then. Such a pin lasts until the clock has passed that time by
    * `maxAge`. `reset` removes it earlier.
    */
-  restore(peer: string, pin: Pin, now: Time): boolean {
+  restore(peer: string, pin: Pin): boolean {
     requirePeer(peer);
     requireObject("pin", pin);
     const stored = copyPin(pin);
     validatePinRecord(stored);
-    requireU64("now", now);
     const impossible = stored.level > MAX_PQ_LEVEL ||
       (stored.level === 0 && !stored.binding);
     if (impossible) {

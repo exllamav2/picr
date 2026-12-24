@@ -458,27 +458,7 @@ export function savePinStore(targetPath: string, store: PinStore): void {
   writeAtomic(targetPath, encodeSnapshot(targetPath, store));
 }
 
-/**
- * Load a learned-pin snapshot and count the records dated in the future.
- *
- * The checksum is verified before structural parsing. The complete file is
- * then validated before the store is constructed, so corrupt, truncated,
- * malformed, wrong-version, unsorted, duplicate-key, over-capacity, or
- * impossible records reject the load without producing a partially restored
- * store. A missing file raises `PinSnapshotNotFoundError` with `code` equal
- * to `ENOENT`. Every timestamp is kept as stored, and
- * `PinStoreLoadReport.futureRecords` counts those after `now`. Static pins
- * are configuration and are not restored.
- */
-export function loadPinStoreWithReport(
-  targetPath: string,
-  policy: PinPolicy,
-  now: Time,
-): PinStoreLoadReport {
-  requireSnapshotPath(targetPath);
-  const fixedPolicy = copyPolicy(policy);
-  validatePinPolicy(fixedPolicy);
-  requireU64("now", now);
+function loadSnapshot(targetPath: string, policy: PinPolicy): Array<[string, Pin]> {
   let input: Buffer;
   try {
     input = readCappedRegularFile(targetPath);
@@ -489,9 +469,8 @@ export function loadPinStoreWithReport(
     throw error;
   }
 
-  let records: Array<[string, Pin]>;
   try {
-    records = decodeSnapshot(input, fixedPolicy.capacity);
+    return decodeSnapshot(input, policy.capacity);
   } catch (error) {
     if (error instanceof ValidationFailure) {
       if (error.version !== null) {
@@ -501,25 +480,48 @@ export function loadPinStoreWithReport(
     }
     throw error;
   }
+}
 
+function load(targetPath: string, policy: PinPolicy): [PinStore, Array<[string, Pin]>] {
+  requireSnapshotPath(targetPath);
+  const fixedPolicy = copyPolicy(policy);
+  validatePinPolicy(fixedPolicy);
+  const records = loadSnapshot(targetPath, fixedPolicy);
   const store = new PinStore(fixedPolicy);
-  let futureRecords = 0;
   for (const [peer, pin] of records) {
-    if (pin.lastRefreshed > now) {
-      futureRecords += 1;
-    }
-    if (!store.restore(peer, pin, now)) {
+    if (!store.restore(peer, pin)) {
       throw new PinSnapshotCorruptError(targetPath, "validated snapshot record was rejected");
     }
   }
-  return { store, futureRecords };
+  return [store, records];
 }
 
 /**
  * Load a learned-pin snapshot from `targetPath` into a fresh store.
  *
- * Use `loadPinStoreWithReport` for the count of records dated in the future.
+ * The checksum is verified before structural parsing. The complete file is
+ * then validated before the store is constructed, so corrupt, truncated,
+ * malformed, wrong-version, unsorted, duplicate-key, over-capacity, or
+ * impossible records reject the load without producing a partially restored
+ * store. Every timestamp is kept as stored, also when it is ahead of the
+ * host's clock. A missing file raises `PinSnapshotNotFoundError` with `code`
+ * equal to `ENOENT`. Static pins are configuration and are not restored.
  */
-export function loadPinStore(targetPath: string, policy: PinPolicy, now: Time): PinStore {
-  return loadPinStoreWithReport(targetPath, policy, now).store;
+export function loadPinStore(targetPath: string, policy: PinPolicy): PinStore {
+  return load(targetPath, policy)[0];
+}
+
+/**
+ * Load a snapshot like `loadPinStore` and count the records dated after
+ * `now`, see `PinStoreLoadReport.futureRecords`.
+ */
+export function loadPinStoreWithReport(
+  targetPath: string,
+  policy: PinPolicy,
+  now: Time,
+): PinStoreLoadReport {
+  requireU64("now", now);
+  const [store, records] = load(targetPath, policy);
+  const futureRecords = records.filter(([, pin]) => pin.lastRefreshed > now).length;
+  return { store, futureRecords };
 }

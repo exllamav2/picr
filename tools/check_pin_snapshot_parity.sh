@@ -40,7 +40,7 @@ fn seed() -> PinStore<String> {
         ("a", Pin { level: 1, binding: true, last_refreshed: 7, last_suite: Some(1) }),
     ];
     for (peer, pin) in records {
-        assert!(store.restore(peer.to_string(), pin, u64::MAX));
+        assert!(store.restore(peer.to_string(), pin));
     }
     store
 }
@@ -50,10 +50,10 @@ fn main() {
     match args[1].as_str() {
         "write" => seed().save_to_file(&args[2]).unwrap(),
         "copy" | "extend" => {
-            let mut store = PinStore::<String>::load_from_file(&args[2], policy(), u64::MAX).unwrap();
+            let mut store = PinStore::<String>::load_from_file(&args[2], policy()).unwrap();
             if args[1] == "extend" {
                 let pin = Pin { level: 1, binding: false, last_refreshed: 1, last_suite: None };
-                assert!(store.restore("z".to_owned(), pin, u64::MAX));
+                assert!(store.restore("z".to_owned(), pin));
             }
             store.save_to_file(&args[3]).unwrap();
         }
@@ -97,7 +97,6 @@ func seed() *picr.PinStore[string] {
 		suite := picr.SuiteID(value)
 		return &suite
 	}
-	now := picr.Time(^uint64(0))
 	records := []struct {
 		peer string
 		pin  picr.Pin
@@ -111,7 +110,7 @@ func seed() *picr.PinStore[string] {
 		{"a", picr.Pin{Level: 1, Binding: true, LastRefreshed: 7, LastSuite: suite(1)}},
 	}
 	for _, record := range records {
-		if !store.Restore(record.peer, record.pin, now) {
+		if !store.Restore(record.peer, record.pin) {
 			panic(fmt.Sprintf("restore %q", record.peer))
 		}
 	}
@@ -125,11 +124,11 @@ func main() {
 			panic(err)
 		}
 	case "copy", "extend":
-		store, err := picr.LoadPinStore(os.Args[2], policy(), picr.Time(^uint64(0)))
+		store, err := picr.LoadPinStore(os.Args[2], policy())
 		if err != nil {
 			panic(err)
 		}
-		if os.Args[1] == "extend" && !store.Restore("z", picr.Pin{Level: 1, LastRefreshed: 1}, 1) {
+		if os.Args[1] == "extend" && !store.Restore("z", picr.Pin{Level: 1, LastRefreshed: 1}) {
 			panic("restore z")
 		}
 		if err := picr.SavePinStore(os.Args[3], store); err != nil {
@@ -162,7 +161,7 @@ function seed() {
     ['a', { level: 1, binding: true, lastRefreshed: 7n, lastSuite: 1 }],
   ];
   for (const [peer, pin] of records) {
-    if (!store.restore(peer, pin, now)) throw new Error("restore " + peer);
+    if (!store.restore(peer, pin)) throw new Error("restore " + peer);
   }
   return store;
 }
@@ -170,8 +169,8 @@ function seed() {
 if (process.argv[2] === 'write') {
   savePinStore(process.argv[3], seed());
 } else if (['copy', 'extend'].includes(process.argv[2])) {
-  const store = loadPinStore(process.argv[3], policy(), (1n << 64n) - 1n);
-  if (process.argv[2] === 'extend' && !store.restore('z', { level: 1, binding: false, lastRefreshed: 1n }, 1n)) {
+  const store = loadPinStore(process.argv[3], policy());
+  if (process.argv[2] === 'extend' && !store.restore('z', { level: 1, binding: false, lastRefreshed: 1n })) {
     throw new Error('restore z');
   }
   savePinStore(process.argv[4], store);
@@ -203,15 +202,15 @@ def seed():
         ('a', picr.Pin(level=1, binding=True, last_refreshed=7, last_suite=1)),
     ]
     for peer, pin in records:
-        if not store.restore(peer, pin, now):
+        if not store.restore(peer, pin):
             raise AssertionError(peer)
     return store
 
 if sys.argv[1] == 'write':
     picr.save_pin_store(sys.argv[2], seed())
 elif sys.argv[1] in ('copy', 'extend'):
-    store = picr.load_pin_store(sys.argv[2], policy(), (1 << 64) - 1)
-    if sys.argv[1] == 'extend' and not store.restore('z', picr.Pin(1, False, 1), 1):
+    store = picr.load_pin_store(sys.argv[2], policy())
+    if sys.argv[1] == 'extend' and not store.restore('z', picr.Pin(1, False, 1)):
         raise RuntimeError('restore z')
     picr.save_pin_store(sys.argv[3], store)
 else:

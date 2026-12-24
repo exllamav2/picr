@@ -732,7 +732,7 @@ class PinStore(Generic[K]):
         """All records, for persistence."""
         return ((peer, replace(pin)) for peer, pin in self._pins.items())
 
-    def restore(self, peer: K, pin: Pin, now: Time) -> bool:
+    def restore(self, peer: K, pin: Pin) -> bool:
         """Load a persisted record. Refuses a record observe() could
         never have produced (level above the maximum, neither level nor
         binding) or one that would exceed capacity. Beyond that, restoring
@@ -752,7 +752,6 @@ class PinStore(Generic[K]):
         require_u64("pin.last_refreshed", pin.last_refreshed)
         if pin.last_suite is not None:
             require_u16("pin.last_suite", pin.last_suite)
-        require_u64("now", now)
         impossible = pin.level > MAX_PQ_LEVEL or (
             pin.level == 0 and not pin.binding
         )

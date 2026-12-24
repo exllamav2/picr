@@ -129,7 +129,7 @@ func TestPinSnapshotPositiveVectorsRoundTripExactly(t *testing.T) {
 			records := slices.Clone(testCase.Records)
 			slices.Reverse(records)
 			for _, record := range records {
-				if !store.Restore(record.Peer, vectorPin(t, record), now) {
+				if !store.Restore(record.Peer, vectorPin(t, record)) {
 					t.Fatalf("expected vector record for %q was rejected", record.Peer)
 				}
 			}
@@ -166,7 +166,7 @@ func TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds(t *testing.T) {
 			if capacity == 0 {
 				capacity = 100000
 			}
-			_, err := LoadPinStore(path, snapshotTestPolicy(capacity), 200)
+			_, err := LoadPinStore(path, snapshotTestPolicy(capacity))
 			if err == nil {
 				t.Fatal("negative vector unexpectedly loaded")
 			}

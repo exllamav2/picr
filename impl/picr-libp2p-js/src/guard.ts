@@ -185,7 +185,7 @@ export class Guard {
   }
 
   restorePin(peer: PeerKey, pin: Pin): boolean {
-    return this.#store.restore(peerKey(peer), pin, this.#clock());
+    return this.#store.restore(peerKey(peer), pin);
   }
 
   drainEvents(): AuditEvent[] {

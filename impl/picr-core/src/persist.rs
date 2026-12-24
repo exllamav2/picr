@@ -625,31 +625,17 @@ impl PinStore<String> {
 
     /// Load a learned-pin snapshot from `path` into a fresh store.
     ///
-    /// This is the convenience form of [`PinStore::load_from_file_with_report`]
-    /// that discards load metadata.
-    pub fn load_from_file(
-        path: impl AsRef<Path>,
-        policy: PinPolicy,
-        now: Time,
-    ) -> Result<Self, PinStoreLoadError> {
-        Ok(Self::load_from_file_with_report(path, policy, now)?.store)
-    }
-
-    /// Load a learned-pin snapshot from `path` into a fresh store and
-    /// return validation metadata.
-    ///
     /// The checksum is verified before the complete file is parsed and
     /// validated, so corrupt, truncated, malformed, wrong-version,
     /// over-capacity, unsorted, or impossible records reject the load
-    /// without producing a partially restored store. Every timestamp is kept
-    /// as stored. [`PinStoreLoadReport::future_records`] counts those after
-    /// `now`. A missing file returns [`PinStoreLoadError::NotFound`]. Static pins
-    /// are configuration and are not restored.
-    pub fn load_from_file_with_report(
+    /// without producing a partially restored store. Every timestamp is
+    /// kept as stored, also when it is ahead of the host's clock. A missing
+    /// file returns [`PinStoreLoadError::NotFound`]. Static pins are
+    /// configuration and are not restored.
+    pub fn load_from_file(
         path: impl AsRef<Path>,
         policy: PinPolicy,
-        now: Time,
-    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
+    ) -> Result<Self, PinStoreLoadError> {
         policy
             .validate()
             .map_err(PinStoreLoadError::InvalidPolicy)?;
@@ -665,15 +651,26 @@ impl PinStore<String> {
                 version,
             },
         })?;
-        let future_records = records
+        let mut store = PinStore::new(policy).map_err(PinStoreLoadError::InvalidPolicy)?;
+        for (peer, pin) in records {
+            let restored = store.restore(peer, pin);
+            debug_assert!(restored, "validated snapshot record was rejected");
+        }
+        Ok(store)
+    }
+
+    /// Load a snapshot like [`PinStore::load_from_file`] and count the
+    /// records dated after `now`, see [`PinStoreLoadReport::future_records`].
+    pub fn load_from_file_with_report(
+        path: impl AsRef<Path>,
+        policy: PinPolicy,
+        now: Time,
+    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
+        let store = Self::load_from_file(path, policy)?;
+        let future_records = store
             .iter()
             .filter(|(_, pin)| pin.last_refreshed > now)
             .count();
-        let mut store = PinStore::new(policy).map_err(PinStoreLoadError::InvalidPolicy)?;
-        for (peer, pin) in records {
-            let restored = store.restore(peer, pin, now);
-            debug_assert!(restored, "validated snapshot record was rejected");
-        }
         Ok(PinStoreLoadReport {
             store,
             future_records,

@@ -115,7 +115,7 @@ test("positive pin snapshot vectors load and re-encode exactly", (t) => {
     const now = BigInt(vector.now);
     const original = new PinStore(policy);
     for (const record of vector.records.toReversed()) {
-      assert.ok(original.restore(record.peer, expectedPin(record), now), vector.name);
+      assert.ok(original.restore(record.peer, expectedPin(record)), vector.name);
     }
     const pathName = path.join(dir, "original.bin");
     savePinStore(pathName, original);
@@ -135,7 +135,7 @@ test("negative pin snapshot vectors produce canonical error kinds", (t) => {
   for (const vector of [...vectors.negative, ...extra.negative]) {
     const pathName = writeVector(dir, vector);
     try {
-      loadPinStore(pathName, { ...defaultPinPolicy(), capacity: vector.capacity ?? 16 }, 200n);
+      loadPinStore(pathName, { ...defaultPinPolicy(), capacity: vector.capacity ?? 16 });
     } catch (error) {
       if (vector.error === "unsupported_version") {
         assert.equal(error instanceof PinSnapshotUnsupportedVersionError, true, vector.name);

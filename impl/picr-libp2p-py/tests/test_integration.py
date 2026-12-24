@@ -115,12 +115,10 @@ class TwoHostIntegrationTest(unittest.TestCase):
             guard_a.store.restore(
                 str(host_b.get_id()),
                 picr.Pin(level=3, binding=True, last_refreshed=now),
-                now,
             )
             guard_b.store.restore(
                 str(host_a.get_id()),
                 picr.Pin(level=3, binding=True, last_refreshed=now),
-                now,
             )
 
             await host_b.disconnect(host_a.get_id())

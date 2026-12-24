@@ -252,7 +252,7 @@ class PinStoreTests(unittest.TestCase):
             with self.subTest(access=access):
                 store = new_store(policy())
                 source = Pin(level=3, binding=False, last_refreshed=1)
-                self.assertTrue(store.restore("peer", source, 1))
+                self.assertTrue(store.restore("peer", source))
                 exposed = {"restore": source, "pin": store.pin("peer", 1),
                            "iter": dict(store.iter())["peer"]}[access]
                 # Frozen dataclasses still expose a writable field dictionary.
@@ -871,27 +871,27 @@ class PinStoreTests(unittest.TestCase):
         valid = Pin(level=3, binding=True, last_refreshed=0)
 
         store = new_store(policy())
-        self.assertFalse(store.restore("bad-level", Pin(level=6, binding=True, last_refreshed=0), 0))
+        self.assertFalse(store.restore("bad-level", Pin(level=6, binding=True, last_refreshed=0)))
         self.assertTrue(store.is_empty())
-        self.assertTrue(store.restore("good", valid, 0))
+        self.assertTrue(store.restore("good", valid))
         self.assertEqual(store.pin("good", 0), valid)
 
         capped = new_store(policy(capacity=1))
-        self.assertTrue(capped.restore("first", valid, 0))
-        self.assertFalse(capped.restore("second", valid, 0))
+        self.assertTrue(capped.restore("first", valid))
+        self.assertFalse(capped.restore("second", valid))
         replacement = Pin(level=2, binding=True, last_refreshed=0)
-        self.assertTrue(capped.restore("first", replacement, 0))
+        self.assertTrue(capped.restore("first", replacement))
         self.assertEqual(capped.len(), 1)
         self.assertEqual(capped.pin("first", 0), replacement)
 
     def test_restore_rejects_inconsistent_records(self) -> None:
         store = new_store(policy())
-        self.assertFalse(store.restore("no-evidence", Pin(level=0, binding=False, last_refreshed=0), 0))
-        self.assertFalse(store.restore("high-level", Pin(level=6, binding=True, last_refreshed=0), 0))
+        self.assertFalse(store.restore("no-evidence", Pin(level=0, binding=False, last_refreshed=0)))
+        self.assertFalse(store.restore("high-level", Pin(level=6, binding=True, last_refreshed=0)))
         self.assertTrue(store.is_empty())
 
-        self.assertTrue(store.restore("binding-only", Pin(level=0, binding=True, last_refreshed=0), 0))
-        self.assertTrue(store.restore("pq-only", Pin(level=3, binding=False, last_refreshed=0), 0))
+        self.assertTrue(store.restore("binding-only", Pin(level=0, binding=True, last_refreshed=0)))
+        self.assertTrue(store.restore("pq-only", Pin(level=3, binding=False, last_refreshed=0)))
         self.assertEqual(store.len(), 2)
 
     def test_reset_leftover_state_is_gone(self) -> None:
@@ -961,7 +961,7 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy())
         source = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
         want = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
-        self.assertTrue(store.restore("peer", source, 0))
+        self.assertTrue(store.restore("peer", source))
 
         def assert_frozen(pin: Pin) -> None:
             for field, bad in [
@@ -984,7 +984,7 @@ class PinStoreTests(unittest.TestCase):
     def test_shallow_copy_shares_purge_bound(self) -> None:
         store = new_store(policy(capacity=1, max_age=1))
         alias = copy(store)
-        self.assertTrue(alias.restore("old", Pin(3, False, 1), 1))
+        self.assertTrue(alias.restore("old", Pin(3, False, 1)))
         out = store.observe("new", session(2, HYBRID5, True, False), registry())
         self.assertIn(picr.Expired(level=3, binding=False), kinds(out))
         self.assertIsNotNone(alias.pin("new", 2))
@@ -994,7 +994,7 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(capacity=1, max_age=10))
         old = Pin(level=5, binding=True, last_refreshed=0)
-        self.assertTrue(store.restore("old", old, 20))
+        self.assertTrue(store.restore("old", old))
 
         out = store.observe("new", session(20, HYBRID5, True, True), reg)
         self.assertIn(picr.Expired(level=5, binding=True), kinds(out))
@@ -1032,7 +1032,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(store.pin("peer", 1).level, 5)
 
         lower = Pin(level=3, binding=False, last_refreshed=1, last_suite=HYBRID3)
-        self.assertTrue(store.restore("peer", lower, 1))
+        self.assertTrue(store.restore("peer", lower))
         self.assertEqual(store.pin("peer", 1), lower)
         self.assertEqual(store.required_pq_level("peer", 1), 3)
         self.assertFalse(store.binding_expected("peer", 1))
@@ -1049,7 +1049,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(store.pin("peer", 12).last_refreshed, 8)
 
         stale = Pin(level=3, binding=False, last_refreshed=0, last_suite=HYBRID3)
-        self.assertTrue(store.restore("peer", stale, 12))
+        self.assertTrue(store.restore("peer", stale))
         self.assertIsNone(store.pin("peer", 12))
         self.assertEqual(store.required_pq_level("peer", 12), 0)
 

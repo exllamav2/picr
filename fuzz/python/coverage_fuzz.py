@@ -245,7 +245,7 @@ def snapshot_target(data, context):
     policy = PinPolicy(capacity=capacity)
     store = PinStore(policy)
     for peer, pin in records:
-        if not store.restore(peer, pin, now):
+        if not store.restore(peer, pin):
             raise AssertionError("validated snapshot record was rejected")
     encoded = _encode_snapshot("fuzz", store)
     if encoded != snapshot:

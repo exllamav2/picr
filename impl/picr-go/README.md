@@ -45,8 +45,8 @@ before parsing, requires strictly sorted keys of at most 1024 bytes, and
 validates the complete file before constructing a fresh store. A missing
 path matches `errors.Is(err, fs.ErrNotExist)`; corrupt, truncated,
 malformed, wrong-version, over-capacity, or impossible records are rejected
-with typed snapshot errors. A `LastRefreshed` ahead of `now` is kept as
-stored; the report form counts such records.
+with typed snapshot errors. A `LastRefreshed` ahead of the clock is kept as
+stored; `LoadPinStoreWithReport` takes the time and counts such records.
 
 Use this fragment inside a function returning `error`, importing `errors`,
 `io/fs` and `github.com/exllamav2/picr/impl/picr-go` as `picr`.
@@ -56,9 +56,8 @@ may not be valid UTF-8.
 ```go
 policy := picr.DefaultPinPolicy()
 path := "picr-pins.bin"
-now := uint64(1_764_000_000)
 
-store, err := picr.LoadPinStore(path, policy, now)
+store, err := picr.LoadPinStore(path, policy)
 if errors.Is(err, fs.ErrNotExist) {
 	store, err = picr.NewPinStore[string](policy)
 }

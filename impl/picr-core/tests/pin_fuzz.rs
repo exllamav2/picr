@@ -510,7 +510,7 @@ proptest! {
                     let spec_accept = !(level > MAX_PQ_LEVEL
                         || (level == 0 && !binding)
                         || (absent && before.len() >= policy.capacity));
-                    let ok = store.restore(peer, pin, time);
+                    let ok = store.restore(peer, pin);
                     prop_assert_eq!(
                         ok, spec_accept,
                         "{}: restore acceptance diverges from spec 7.5", ctx
@@ -594,7 +594,7 @@ proptest! {
                     let mut fresh = PinStore::<u8>::new(policy.clone()).expect("valid policy");
                     for (peer, pin) in &exported {
                         prop_assert!(
-                            fresh.restore(*peer, *pin, time),
+                            fresh.restore(*peer, *pin),
                             "{}: round-trip restore refused a live export for peer {}: {:?}",
                             ctx, peer, pin
                         );

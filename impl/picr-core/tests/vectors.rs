@@ -1098,21 +1098,21 @@ fn pin_restore_validates_levels_and_capacity() {
         level: MAX_PQ_LEVEL + 1,
         ..valid
     };
-    assert!(!validation_store.restore("bad-level", high_level, 0));
+    assert!(!validation_store.restore("bad-level", high_level));
     assert!(validation_store.is_empty());
 
-    assert!(validation_store.restore("good", valid, 0));
+    assert!(validation_store.restore("good", valid));
     assert_eq!(validation_store.pin(&"good", 0), Some(valid));
 
     let mut capped = new_store(PinPolicy {
         capacity: 1,
         ..PinPolicy::default()
     });
-    assert!(capped.restore("first", valid, 0));
-    assert!(!capped.restore("second", valid, 0));
+    assert!(capped.restore("first", valid));
+    assert!(!capped.restore("second", valid));
 
     let replacement = Pin { level: 2, ..valid };
-    assert!(capped.restore("first", replacement, 0));
+    assert!(capped.restore("first", replacement));
     assert_eq!(capped.len(), 1);
     assert_eq!(capped.pin(&"first", 0), Some(replacement));
 }
@@ -1141,7 +1141,6 @@ fn pin_restore_rejects_inconsistent_records() {
             last_refreshed: 0,
             last_suite: None,
         },
-        0,
     ));
     assert!(!store.restore(
         "high-level",
@@ -1151,12 +1150,11 @@ fn pin_restore_rejects_inconsistent_records() {
             last_refreshed: 0,
             last_suite: None,
         },
-        0,
     ));
     assert!(store.is_empty());
 
-    assert!(store.restore("binding-only", valid_binding_only, 0));
-    assert!(store.restore("pq-only", valid_pq_only, 0));
+    assert!(store.restore("binding-only", valid_binding_only));
+    assert!(store.restore("pq-only", valid_pq_only));
     assert_eq!(store.len(), 2);
 }
 

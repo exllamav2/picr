@@ -756,7 +756,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
     /// host's clock. A host can start before its clock is right, and it must
     /// not lose its pins then. Such a pin lasts until the clock has passed
     /// that time by `max_age`. `reset` removes it earlier.
-    pub fn restore(&mut self, peer: K, pin: Pin, _now: Time) -> bool {
+    pub fn restore(&mut self, peer: K, pin: Pin) -> bool {
         let impossible = pin.level > MAX_PQ_LEVEL || (pin.level == 0 && !pin.binding);
         if impossible {
             return false;

@@ -393,19 +393,17 @@ def _read_capped_regular_file(target: str) -> bytes:
         os.close(fd)
 
 
-def load_pin_store_with_report(
-    path: Pathish, policy: PinPolicy, now: Time
-) -> PinStoreLoadReport:
-    """Load a snapshot and count the records dated in the future.
+def load_pin_store(path: Pathish, policy: PinPolicy) -> PinStore[str]:
+    """Load a learned-pin snapshot from ``path`` into a fresh store.
 
     The checksum is verified before structural parsing. The complete file
     is then validated before the store is constructed, so corrupt,
     truncated, malformed, wrong-version, unsorted, duplicate-key,
     over-capacity, or impossible records reject the load without producing
-    a partially restored store. A missing file raises the usual
-    ``FileNotFoundError``. Every timestamp is kept as stored, and
-    ``PinStoreLoadReport.future_records`` counts those after ``now``. Static
-    pins are configuration and are not restored.
+    a partially restored store. Every timestamp is kept as stored, also
+    when it is ahead of the host's clock. A missing file raises the usual
+    ``FileNotFoundError``. Static pins are configuration and are not
+    restored.
     """
     target = _path_string(path)
     if not isinstance(policy, PinPolicy):
@@ -414,25 +412,22 @@ def load_pin_store_with_report(
         )
     policy = replace(policy)
     policy.validate()
-    require_u64("now", now)
     data = _read_capped_regular_file(target)
-    records = _decode_snapshot(target, data, policy.capacity)
     store: PinStore[str] = PinStore(policy)
-    for peer, pin in records:
-        if not store.restore(peer, pin, now):
+    for peer, pin in _decode_snapshot(target, data, policy.capacity):
+        if not store.restore(peer, pin):
             raise PinSnapshotCorruptError(
                 target, "validated snapshot record was rejected"
             )
-    future_records = sum(pin.last_refreshed > now for _, pin in records)
-    return PinStoreLoadReport(store=store, future_records=future_records)
+    return store
 
 
-def load_pin_store(
+def load_pin_store_with_report(
     path: Pathish, policy: PinPolicy, now: Time
-) -> PinStore[str]:
-    """Load a learned-pin snapshot from ``path`` into a fresh store.
-
-    Use ``load_pin_store_with_report`` for the count of records dated in the
-    future.
-    """
-    return load_pin_store_with_report(path, policy, now).store
+) -> PinStoreLoadReport:
+    """Load a snapshot like ``load_pin_store`` and count the records dated
+    after ``now``, see ``PinStoreLoadReport.future_records``."""
+    require_u64("now", now)
+    store = load_pin_store(path, policy)
+    future_records = sum(pin.last_refreshed > now for _, pin in store.iter())
+    return PinStoreLoadReport(store=store, future_records=future_records)
