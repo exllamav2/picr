@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 from picr_libp2p import (
     AUTHENTICATING_PROTOCOLS,
     DowngradeGuard,

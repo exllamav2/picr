@@ -54,6 +54,10 @@ cd impl/picr-libp2p-py
 python3 -m unittest discover -s tests -v
 ```
 
+A test that takes more than 60 seconds ends the run and prints the stack
+of every thread. So does a run that does not exit after its last test.
+`PICR_TEST_TIME_LIMIT` sets another number of seconds.
+
 The tests import `picr` by `sys.path` from the sibling `impl/picr-py`
 directory, the same way `impl/picr-py/tests/common.py` does. That is a
 local-development arrangement only: the package metadata declares the

@@ -159,6 +159,8 @@
   across the four cores and against an independent model. New
   coverage-guided fuzz targets cover the decoders. The shared snapshot
   file now has 6 valid and 29 invalid cases.
+- A test of the Python libp2p guard that hangs ends the run after 60
+  seconds, and so does a run that does not exit.
 - CI now type-checks `picr-js`, lints and type-checks both Python
   packages with pinned `ruff` and `mypy`, runs every fuzz target for 30
   seconds on each pull request plus a longer weekly run, and repeats the

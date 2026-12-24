@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 from picr_libp2p import DowngradeGuard, DowngradeRefused, GuardedUpgrader
 from picr_libp2p.tls_group import TLS_GROUP_NAME_TO_SUITE, negotiated_tls_group
 from peer_ids import pid

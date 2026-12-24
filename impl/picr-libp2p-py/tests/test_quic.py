@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import logging
 import sys
 import threading
 import types
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 import picr
 from picr_libp2p import DowngradeGuard, DowngradeRefused
 from picr_libp2p import adapter as adapter_module
@@ -1228,9 +1230,11 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
         conn = FakeWebTransportConnection()
         del conn._remote_peer_id
         conn._quic.tls.picr_capture_participated = True
-        # The group is there and not used, so no "recorded no TLS group".
-        with self.assertNoLogs("picr_libp2p.quic", "WARNING"):
+        with self.assertLogs("picr_libp2p.quic", "DEBUG") as logs:
+            logging.getLogger("picr_libp2p.quic").debug("start")
             self.assert_refused(conn, picr.BelowStaticPin)
+        # The group is there and not used, so it did record one.
+        self.assertNotIn("recorded no TLS group", " ".join(logs.output))
         self.assertEqual(guard.export_pins(), ())
 
     def test_other_transports_are_unobservable(self) -> None:
