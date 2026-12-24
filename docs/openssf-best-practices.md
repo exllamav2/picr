@@ -160,8 +160,8 @@ Status: **Met**.
   them for ten minutes every week and can be started by hand:
   - the Go native fuzz targets in `impl/picr-go` and
     `impl/picr-libp2p-go` (`-fuzztime`),
-  - the three libFuzzer targets `offer`, `pin_snapshot` and
-    `bp_t_noise` under `fuzz/rust/` via `tools/fuzz_rust.sh`,
+  - the four libFuzzer targets `offer`, `pin_snapshot`, `bp_t_noise`
+    and `negotiation` under `fuzz/rust/` via `tools/fuzz_rust.sh`,
   - the coverage-guided Python and JavaScript fuzzers under
     `fuzz/python/` and `fuzz/node/`.
 - Crash artifacts are uploaded when a run fails.

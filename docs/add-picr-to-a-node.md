@@ -176,7 +176,9 @@ on it from a checkout with `"picr-js":
 "file:<checkout>/impl/picr-libp2p-js"` in your `package.json`, after
 running `npm ci --ignore-scripts` in
 `<checkout>/impl/picr-libp2p-js` — npm links a `file:` package but
-does not install what it depends on.
+does not install what it depends on. The program also imports
+`libp2p`, `@libp2p/tcp` and `@libp2p/yamux` itself; declare them as
+your project's own dependencies.
 
 In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters` needs the same choice:

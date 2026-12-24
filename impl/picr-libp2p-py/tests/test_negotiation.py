@@ -4,6 +4,7 @@ of the adapter with fake transports."""
 
 import asyncio
 import json
+import os
 import sys
 import unittest
 from collections import OrderedDict
@@ -335,6 +336,47 @@ class ConfigurationTest(unittest.TestCase):
             GuardedUpgrader(wrapped, guard, require_negotiation_check=True)
         self.assertFalse(wrapped._negotiation_check)
         self.assertFalse(wrapped._require_negotiation_check)
+
+
+class GeneratedCasesTest(unittest.TestCase):
+    """Replay the decode cases that tools/check_codec_properties.py
+    negotiation writes into PICR_NEGOTIATION_CASES; the expected outcome
+    comes from the independent model in tools/test_negotiation_check.py."""
+
+    def test_generated_decode_cases(self) -> None:
+        path = os.environ.get("PICR_NEGOTIATION_CASES")
+        if not path:
+            self.skipTest("PICR_NEGOTIATION_CASES is not set")
+        cases = json.loads(Path(path).read_text())["decode"]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case["name"]):
+                wire = bytes.fromhex(case["frame_hex"])
+                conn = FakeConn(wire, 1)
+                expect = case["expect"]
+                try:
+                    line = run(read_frame(conn, session()))
+                except Exception as error:
+                    if expect["result"] == "closed":
+                        self.assertIsInstance(error, EOFError)
+                    else:
+                        self.assertEqual(expect["kind"], "Unexpected")
+                        self.assertIsInstance(error, NegotiationError)
+                        self.assertEqual(
+                            error.kind, NegotiationErrorKind.Unexpected
+                        )
+                    continue
+                raw = wire[: len(wire) - len(conn.received)]
+                self.assertEqual(raw.hex(), expect["raw_hex"])
+                if expect["result"] == "refused":
+                    self.assertEqual(expect["kind"], "Malformed")
+                    with self.assertRaises(ValueError):
+                        decode_message(line, case["role"])
+                    continue
+                self.assertEqual(expect["result"], "message")
+                protocols = decode_message(line, case["role"])
+                self.assertEqual(list(protocols), expect["protocols"])
+                self.assertEqual(encode_message(case["role"], protocols), raw)
 
 
 if __name__ == "__main__":
