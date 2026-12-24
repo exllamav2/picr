@@ -26,7 +26,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 
@@ -463,6 +463,33 @@ function discardTempFile(file: number | null, temp: string): void {
   }
 }
 
+/**
+ * Replaces `target` with `temp`. Yields the milliseconds to wait before the
+ * next try: Windows refuses the rename while another program has one of the two
+ * files open, and a virus scanner may open every new file for a moment. So
+ * there this tries again for about a second.
+ */
+function* renameSteps(
+  temp: string,
+  target: string,
+  last: PinSnapshotStamp | undefined,
+): Generator<number, void> {
+  for (let pause = 10; ; pause *= 2) {
+    // Synchronous, so that nothing else in this process runs in between. Before
+    // every try, because the file can change in the meantime.
+    requireUnchanged(target, last);
+    try {
+      fs.renameSync(temp, target);
+      return;
+    } catch (error) {
+      if (process.platform !== "win32" || pause > 1000) {
+        throw error;
+      }
+    }
+    yield pause;
+  }
+}
+
 function writeAtomic(target: string, data: Buffer): void {
   requireFileName(target);
   const { file, temp } = createTempFile(target);
@@ -473,7 +500,9 @@ function writeAtomic(target: string, data: Buffer): void {
     fs.fsyncSync(file);
     openFile = null;
     fs.closeSync(file);
-    fs.renameSync(temp, target);
+    for (const pause of renameSteps(temp, target, undefined)) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
+    }
   } catch (error) {
     discardTempFile(openFile, temp);
     throw error;
@@ -498,9 +527,9 @@ async function writeAtomicAsync(
     await promisify(fs.fsync)(file);
     openFile = null;
     fs.closeSync(file);
-    // Synchronous, so that nothing else in this process runs in between.
-    requireUnchanged(target, last);
-    fs.renameSync(temp, target);
+    for (const pause of renameSteps(temp, target, last)) {
+      await setTimeout(pause);
+    }
   } catch (error) {
     discardTempFile(openFile, temp);
     throw error;
