@@ -1,11 +1,20 @@
-"""QUIC observation hooks for the py-libp2p downgrade guard.
+"""Observation of the connections that do not use the upgrader.
 
-QUIC does not pass through TransportUpgrader.upgrade_security in
-py-libp2p: the transport is already authenticated and multiplexed. Both
-QUIC paths instead converge in Swarm.add_conn after py-libp2p has
-verified the peer identity on the QUIC certificate. This module wraps
-that single point, before SwarmConn starts the stream accept loop that
-dispatches application streams.
+QUIC, WebTransport and WebRTC do not pass through
+TransportUpgrader.upgrade_security in py-libp2p: these transports
+authenticate the peer and carry streams themselves. Like every other
+connection, theirs converge in Swarm.add_conn, after py-libp2p has
+verified the peer identity. This module wraps that single point, before
+SwarmConn starts the stream accept loop that dispatches application
+streams. It judges each connection that the wrapped upgrader has not
+already reported to the guard, so no connection stays unjudged:
+
+- QUIC and WebTransport run TLS 1.3 in aioquic. The capture below reads
+  the negotiated group.
+- Everything else, WebRTC for example, cannot report a group here. The
+  session is unobservable (spec section 7.2 rule 8): the global floor,
+  static pins and on_unknown_suite apply, and the learned record stays as
+  it is.
 
 aioquic 1.9.3 computes the negotiated TLS group but does not retain it
 in public post-handshake state. The capture below is prototype surgery:
@@ -34,7 +43,7 @@ import math
 import operator
 import threading
 import weakref
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from picr import Outcome, Verdict
 from picr._validation import require_bool, require_u64
@@ -46,12 +55,14 @@ logger = logging.getLogger(__name__)
 
 QUIC_V1_PROTOCOL_ID = "/quic-v1"
 QUIC_DRAFT29_PROTOCOL_ID = "/quic"
+WEBTRANSPORT_PROTOCOL_ID = "/webtransport"
 QUIC_PROTOCOL_NAMES = frozenset(
     {"quic-v1", "quic", QUIC_V1_PROTOCOL_ID, QUIC_DRAFT29_PROTOCOL_ID}
 )
 
 _GROUP_ATTRIBUTE = "picr_negotiated_group"
 _CAPTURE_PARTICIPATED_ATTRIBUTE = "picr_capture_participated"
+_REPORTED_ATTRIBUTE = "picr_reported_to"
 _capture_lock = threading.Lock()
 _capture_local = threading.local()
 _capture_installed = False
@@ -112,6 +123,23 @@ class _IdentityWeakKeyDict:
 
 _observed_outcomes = _IdentityWeakKeyDict()
 _observed_lock = threading.Lock()
+
+
+def mark_reported(connection: Any, guard: DowngradeGuard) -> None:
+    """Remember on the connection that guard has judged its session.
+
+    The add_conn hook judges a connection without this mark, so a type that
+    does not take new attributes is judged twice, never missed.
+    """
+    try:
+        setattr(connection, _REPORTED_ATTRIBUTE, guard)
+    except AttributeError:
+        pass
+
+
+def is_reported(connection: Any, guard: DowngradeGuard) -> bool:
+    """Whether mark_reported() was called for this connection and guard."""
+    return getattr(connection, _REPORTED_ATTRIBUTE, None) is guard
 
 
 def _group_value(value: Any) -> Optional[int]:
@@ -288,9 +316,35 @@ def remote_peer_id(connection: Any) -> Any:
     return getattr(connection, "peer_id", None)
 
 
-def _connection_facts(
-    connection: Any,
-) -> tuple[str, str, bool, Optional[int]]:
+# Peer, protocol id, whether the peer is authenticated, and TLS group. The
+# protocol id is None for a connection that cannot report a group.
+_Facts = Tuple[str, Optional[str], bool, Optional[int]]
+
+
+def _connection_facts(connection: Any) -> _Facts:
+    if is_webtransport_connection(connection):
+        # py-libp2p sets this when the Noise handshake inside the session is
+        # complete, and passes only such a session to the swarm.
+        peer = getattr(connection, "_remote_peer_id", None)
+        return (
+            str(peer) if peer is not None else "unknown",
+            WEBTRANSPORT_PROTOCOL_ID,
+            peer is not None,
+            negotiated_group(connection),
+        )
+    if not is_quic_connection(connection):
+        # The swarm files the connection under this peer, so the static pin of
+        # this peer has to hold. An unobservable session writes no learned
+        # state, whoever the peer is.
+        peer = getattr(connection, "peer_id", None)
+        if peer is None:
+            peer = verified_remote_peer_id(connection)
+        return (
+            str(peer) if peer is not None else "unknown",
+            None,
+            peer is not None,
+            None,
+        )
     authenticated_peer = verified_remote_peer_id(connection)
     peer = authenticated_peer
     if peer is None:
@@ -312,26 +366,38 @@ def observe_connection(
     *,
     group_capture: bool = False,
 ) -> Outcome[str]:
-    """Feed one post-verification QUIC connection into the pin store.
+    """Feed one connection that did not use the upgrader into the pin store.
 
-    identity_authenticated is true only when py-libp2p's QUIC connection
-    reports that certificate peer verification succeeded and a remote
-    peer ID exists. QUIC carries no PICR offer binding in py-libp2p, so
-    binding_verified is always false. group_capture is the fail-closed
-    switch: when True, a connection with no recorded group is a reported
-    unknown suite (level 0). The default False judges it unobservable.
-    enforce_connection passes True only with require_group_capture and
-    capture participation in this handshake.
+    On QUIC, identity_authenticated is true only when py-libp2p's QUIC
+    connection reports that certificate peer verification succeeded and a
+    remote peer ID exists. None of these transports carries a PICR offer
+    in py-libp2p, so binding_verified is always false. group_capture is the
+    fail-closed switch: when True, a connection with no recorded group is a
+    reported unknown suite (level 0). The default False judges it
+    unobservable. enforce_connection passes True only with
+    require_group_capture and capture participation in this handshake.
     """
     require_bool("group_capture", group_capture)
-    peer_str, protocol_id, authenticated, group = _connection_facts(
-        connection
-    )
+    return _report(_connection_facts(connection), guard, None, group_capture)
+
+
+def _report(
+    facts: _Facts,
+    guard: DowngradeGuard,
+    now: Optional[int],
+    group_capture: bool,
+) -> Outcome[str]:
+    peer_str, protocol_id, authenticated, group = facts
+    if protocol_id is None:
+        return guard.after_unobservable_handshake(
+            peer_str, authenticated, now=now
+        )
     return guard.after_handshake(
         peer_str,
         protocol_id,
         authenticated,
         False,
+        now=now,
         tls_group=group,
         group_capture=group_capture,
     )
@@ -372,7 +438,7 @@ class _CachedObservation:
         self,
         *,
         peer_id: str,
-        protocol_id: str,
+        protocol_id: Optional[str],
         authenticated: bool,
         tls_group: Optional[int],
         capture_at_handshake: bool,
@@ -401,7 +467,8 @@ async def enforce_connection(
     *,
     require_group_capture: bool = False,
 ) -> Outcome[str]:
-    """Observe and close a QUIC connection when the verdict is Refuse.
+    """Judge a connection that did not use the upgrader, and close it when
+    the verdict is Refuse.
 
     With require_group_capture, a connection whose handshake ran without
     the aioquic group capture installed is also closed, whatever the pin
@@ -411,9 +478,8 @@ async def enforce_connection(
     unobservable (spec rule 8); the second case is logged as a warning.
     """
     require_bool("require_group_capture", require_group_capture)
-    peer_str, protocol_id, authenticated, group = _connection_facts(
-        connection
-    )
+    facts = _connection_facts(connection)
+    peer_str, protocol_id, authenticated, group = facts
     capture_at_handshake = _capture_participated(connection)
     log_observation = False
 
@@ -496,16 +562,11 @@ async def enforce_connection(
                                 "to fail closed)",
                                 peer_str,
                             )
-                        fresh = guard.after_handshake(
-                            peer_str,
-                            protocol_id,
-                            authenticated,
-                            False,
-                            now=sampled,
-                            tls_group=group,
-                            group_capture=(
-                                capture_at_handshake and require_group_capture
-                            ),
+                        fresh = _report(
+                            facts,
+                            guard,
+                            sampled,
+                            capture_at_handshake and require_group_capture,
                         )
                     log_observation = True
                     memo = _CachedObservation(
@@ -558,6 +619,13 @@ def is_quic_connection(connection: Any) -> bool:
     if getattr(connection, "_quic", None) is None:
         return False
     return is_quic_transport(getattr(connection, "_transport", None))
+
+
+def is_webtransport_connection(connection: Any) -> bool:
+    """Whether a muxed connection is py-libp2p's WebTransport connection."""
+    if getattr(connection, "_quic", None) is None:
+        return False
+    return "webtransport" in _connection_type_name(connection).lower()
 
 
 def _registered_quic_transports(network: Any) -> int:
@@ -631,40 +699,22 @@ def _connection_type_name(connection: Any) -> str:
 def _looks_like_unrecognised_quic(connection: Any) -> bool:
     """A connection whose type name says QUIC but has no QUIC shape.
 
-    Such a connection is not observed by the guard: is_quic_connection
-    cannot see the attributes it needs. Warned about once per type.
+    is_quic_connection cannot see the attributes that the group is read
+    from, so the session is unobservable. Warned about once per type.
     """
-    if is_quic_connection(connection):
-        return False
-    return "quic" in _connection_type_name(connection).lower()
-
-
-async def _handle_unrecognised_quic(
-    connection: Any,
-    require_group_capture: bool,
-    refused_error: type,
-) -> None:
     type_name = _connection_type_name(connection)
+    if "quic" not in type_name.lower():
+        return False
     with _unrecognised_lock:
         first_sighting = type_name not in _unrecognised_warned
         _unrecognised_warned.add(type_name)
     if first_sighting:
         logger.warning(
             "connection type %s looks like QUIC but lacks the expected "
-            "transport attributes; the PICR guard does not observe it",
+            "transport attributes; its sessions are unobservable",
             type_name,
         )
-    if not require_group_capture:
-        return
-    peer = remote_peer_id(connection)
-    peer_str = str(peer) if peer is not None else "unknown"
-    logger.warning(
-        "refusing unrecognised QUIC-shaped session with %s: cannot observe "
-        "it and require_group_capture is set",
-        peer_str,
-    )
-    await close_connection(connection)
-    raise refused_error(peer_str, Outcome(verdict=Verdict.Refuse, events=[]))
+    return True
 
 
 def install_add_conn_hook(
@@ -674,29 +724,29 @@ def install_add_conn_hook(
     *,
     require_group_capture: bool = False,
 ) -> int:
-    """Wrap Swarm.add_conn as the single QUIC observation point.
+    """Wrap Swarm.add_conn, which every connection of the swarm passes.
 
-    py-libp2p verifies the QUIC certificate peer identity before either
-    dial returns or the listener invokes the swarm inbound handler. Both
-    paths then converge in add_conn, before SwarmConn starts accepting
-    application streams.
+    py-libp2p verifies the peer identity before either dial returns or the
+    listener invokes the swarm inbound handler. Both paths then converge in
+    add_conn, before SwarmConn starts accepting application streams. The
+    hook judges a connection unless GuardedUpgrader has already reported it
+    to the same guard (mark_reported).
 
-    add_conn is wrapped whatever is registered at install time, so a QUIC
-    transport registered later is still observed. Only non-QUIC
-    connections pass through unobserved. The aioquic capture is process-wide
-    and acts only on aioquic handshakes, so it is installed now whenever
-    aioquic is importable, regardless of registered transports. Only when
-    aioquic is not importable at install time is it attempted on the first
-    QUIC connection seen. That connection's handshake has already run
-    without the capture, so it is judged as unobservable. Later
-    handshakes report a group.
+    add_conn is wrapped whatever is registered at install time, so a
+    transport registered later is still observed. The aioquic capture is
+    process-wide and acts only on aioquic handshakes, so it is installed now
+    whenever aioquic is importable, regardless of registered transports.
+    Only when aioquic is not importable at install time is it attempted on
+    the first QUIC or WebTransport connection seen. That connection's
+    handshake has already run without the capture, so it is judged as
+    unobservable. Later handshakes report a group.
 
     A repeat call on the same network with the same guard keeps the
     strictest setting: require_group_capture becomes the OR of every call.
     A repeat call with a different guard raises ValueError (see
-    check_repeat_install). Connections whose type name contains "quic" but
-    lack the QUIC shape are warned about once per type; with
-    require_group_capture they are refused, since they cannot be observed.
+    check_repeat_install). require_group_capture applies to QUIC and
+    WebTransport, and to connections whose type name contains "quic" but
+    that lack the QUIC shape. The latter are warned about once per type.
 
     Returns the number of registered transports that look like QUIC.
     """
@@ -722,7 +772,9 @@ def install_add_conn_hook(
     async def guarded_add_conn(
         muxed_conn: Any, direction: str = "unknown"
     ) -> Any:
-        if is_quic_connection(muxed_conn):
+        if is_quic_connection(muxed_conn) or is_webtransport_connection(
+            muxed_conn
+        ):
             try:
                 await enforce_connection(
                     muxed_conn,
@@ -735,9 +787,15 @@ def install_add_conn_hook(
                 # after enforce_connection, which already judged this one.
                 if not _capture_installed:
                     _install_capture_or_warn()
-        elif _looks_like_unrecognised_quic(muxed_conn):
-            await _handle_unrecognised_quic(
-                muxed_conn, state.require_group_capture, refused_error
+        elif not is_reported(muxed_conn, state.guard):
+            await enforce_connection(
+                muxed_conn,
+                state.guard,
+                refused_error,
+                require_group_capture=(
+                    _looks_like_unrecognised_quic(muxed_conn)
+                    and state.require_group_capture
+                ),
             )
         return await original_add_conn(muxed_conn, direction)
 

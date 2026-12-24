@@ -39,8 +39,9 @@ What the secure connection reports, and where it comes from:
   with no defined binding profile is ignored: nothing there can have
   run a spec verify.
 - ``picr_tls_group`` (optional attribute): the negotiated TLS group as
-  an IANA codepoint, for /tls/1.0.0. Python's ssl module cannot report
-  it today.
+  an IANA codepoint, for /tls/1.0.0. Without it the adapter asks Python's
+  ssl module, which can report the group from Python 3.15 on
+  (picr_libp2p.tls_group).
 - ``picr_identity_authenticated`` (optional attribute): explicit
   boolean override for the identity assertion. Without it the adapter
   assumes the transports in AUTHENTICATING_PROTOCOLS authenticate the
@@ -57,9 +58,9 @@ them, so no libp2p import is needed for the wrapper itself. The one
 place a real libp2p symbol is wanted, install() checking for a Swarm,
 imports it lazily.
 
-QUIC bypasses this upgrader path entirely. install() delegates that
-transport-specific work to picr_libp2p.quic, which wraps Swarm.add_conn
-after certificate peer verification and before swarm registration.
+QUIC, WebTransport and WebRTC bypass this upgrader path entirely.
+install() delegates them to picr_libp2p.quic, which wraps Swarm.add_conn
+after peer verification and before swarm registration.
 """
 
 from __future__ import annotations
@@ -83,6 +84,8 @@ from .negotiation import (
 )
 from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
+from .quic import is_reported, mark_reported
+from .tls_group import negotiated_tls_group
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +182,9 @@ class GuardedUpgrader:
     one, because it contains /plaintext/2.0.0.
     """
 
+    # Set by install(): registered transports that looked like QUIC then.
+    quic_transports: int = 0
+
     def __new__(
         cls,
         upgrader: Any,
@@ -257,10 +263,15 @@ class GuardedUpgrader:
         except BaseException:
             await close_best_effort(secure_conn)
             raise
+        mark_reported(secure_conn, self.guard)
         return secure_conn
 
     async def upgrade_connection(self, conn: Any, peer_id: Any) -> Any:
-        return await self._upgrader.upgrade_connection(conn, peer_id)
+        muxed_conn = await self._upgrader.upgrade_connection(conn, peer_id)
+        if is_reported(conn, self.guard):
+            # The add_conn hook judges every connection without this mark.
+            mark_reported(muxed_conn, self.guard)
+        return muxed_conn
 
     def _tighten_negotiation_check(self, check: bool, required: bool) -> None:
         """Apply the settings of one more call. The strictest one stays."""
@@ -361,6 +372,8 @@ class GuardedUpgrader:
 
         tls_group = getattr(secure_conn, "picr_tls_group", None)
         group_reported = tls_group is not None
+        if not group_reported and protocol_id == "/tls/1.0.0":
+            group_reported, tls_group = negotiated_tls_group(secure_conn)
         if tls_group is not None and not (
             isinstance(tls_group, int)
             and not isinstance(tls_group, bool)

@@ -111,6 +111,34 @@ class FakeQuicConnection:
         self.closed = True
 
 
+class FakeWebTransportConnection:
+    """The parts of py-libp2p's WebTransportConnection that the hook reads."""
+
+    def __init__(self, peer="peer-wt", group=X25519_MLKEM768):
+        self._quic = FakeNativeQuic(group)
+        self._remote_peer_id = peer
+        # py-libp2p falls back to its own peer ID here.
+        self.peer_id = peer or "local-peer"
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
+
+
+class FakeWebRtcConnection:
+    """A connection that skips the upgrader and reports no group."""
+
+    # Module name without "quic", so the type is not a QUIC lookalike.
+    __module__ = "webrtc_transport"
+
+    def __init__(self, peer="peer-webrtc"):
+        self.peer_id = peer
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
+
+
 class FakeTransportManager:
     def __init__(self, transports):
         self._transports = transports
@@ -659,18 +687,6 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.calls, 1)
         self.assertEqual(len(network.added), 2)
 
-    def test_non_quic_passes_through_unobserved(self) -> None:
-        network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
-        install_add_conn_hook(network, guard, DowngradeRefused)
-        other = object()
-
-        async def scenario():
-            return await network.add_conn(other, direction="inbound")
-
-        self.assertEqual(run(scenario()), "swarm-conn")
-        self.assertEqual(network.added, [(other, "inbound")])
-
     def test_late_registered_quic_transport_is_refused_at_add_conn(
         self,
     ) -> None:
@@ -1004,6 +1020,7 @@ class QuicObservationTest(unittest.TestCase):
             run(scenario())
         self.assertEqual(warning.call_count, 1)
         self.assertIn("QuicLookalike", warning.call_args.args[1])
+        self.assertEqual(guard.stats().transport_unobserved, 2)
         self.assertEqual(
             network.added, [(mystery, "inbound"), (other, "inbound")]
         )
@@ -1027,6 +1044,7 @@ class QuicObservationTest(unittest.TestCase):
             run(scenario())
         self.assertTrue(mystery.closed)
         self.assertEqual(network.added, [])
+        self.assertEqual(guard.stats().refused, 1)
         self.assertIsNone(guard.pin("peer-quic", now=T0))
 
     def test_non_quic_type_name_is_not_flagged(self) -> None:
@@ -1100,6 +1118,203 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(first.calls, 1)
         self.assertEqual(second.calls, 1)
         self.assertEqual(second.pin("peer-quic", now=T0).level, 3)
+
+
+class ConnectionWithoutUpgraderTest(unittest.TestCase):
+    """WebTransport, WebRTC and whatever a later transport brings."""
+
+    def setUp(self) -> None:
+        self.network = FakeSwarm()
+
+    def install(self, policy=None, **options) -> DowngradeGuard:
+        guard = DowngradeGuard(policy=policy, clock=lambda: T0)
+        install_add_conn_hook(
+            self.network, guard, DowngradeRefused, **options
+        )
+        return guard
+
+    def add(self, conn):
+        return run(self.network.add_conn(conn, direction="inbound"))
+
+    def assert_refused(self, conn, finding) -> None:
+        added = list(self.network.added)
+        with self.assertRaises(DowngradeRefused) as refused:
+            self.add(conn)
+        self.assertIn(
+            finding, {type(f) for f in findings(refused.exception.outcome)}
+        )
+        self.assertTrue(conn.closed)
+        self.assertEqual(self.network.added, added)
+
+    def test_webtransport_reports_its_group(self) -> None:
+        guard = self.install()
+        self.assertEqual(self.add(FakeWebTransportConnection()), "swarm-conn")
+        self.assertEqual(guard.pin("peer-wt", now=T0).level, 3)
+        self.assertEqual(guard.stats().transport_unobserved, 0)
+
+        self.assert_refused(
+            FakeWebTransportConnection(group=X25519), picr.SuiteWeakened
+        )
+        self.assertEqual(guard.pin("peer-wt", now=T0).level, 3)
+
+    def test_webtransport_without_a_group_is_unobservable(self) -> None:
+        guard = self.install()
+        self.add(FakeWebTransportConnection())
+        self.add(FakeWebTransportConnection(group=None))
+        self.assertEqual(guard.stats().transport_unobserved, 1)
+        self.assertEqual(guard.pin("peer-wt", now=T0).level, 3)
+
+    def test_webtransport_obeys_require_group_capture(self) -> None:
+        guard = self.install(require_group_capture=True)
+        conn = FakeWebTransportConnection(group=None)
+        self.assert_refused(conn, picr.SuiteUnknown)
+        self.assertEqual(guard.stats().refused, 1)
+
+    def test_webtransport_before_authentication_writes_no_pin(self) -> None:
+        guard = self.install()
+        self.add(FakeWebTransportConnection(peer=None))
+        self.assertEqual(guard.export_pins(), ())
+        self.assertEqual(guard.stats().accepted, 1)
+
+    def test_other_transports_are_unobservable(self) -> None:
+        guard = self.install()
+        guard.restore_pin(
+            "peer-webrtc",
+            picr.Pin(level=3, binding=True, last_refreshed=T0),
+            now=T0,
+        )
+        pins = guard.export_pins()
+        conn = FakeWebRtcConnection()
+        self.assertEqual(self.add(conn), "swarm-conn")
+        self.assertEqual(self.network.added, [(conn, "inbound")])
+        # The learned record is neither read nor written.
+        self.assertEqual(guard.export_pins(), pins)
+        stats = guard.stats()
+        self.assertEqual(stats.accepted, 1)
+        self.assertEqual(stats.transport_unobserved, 1)
+        self.assertEqual(stats.suite_weakened, 0)
+
+    def test_floors_hold_on_other_transports(self) -> None:
+        guard = self.install(picr.PinPolicy(global_min_pq_level=1))
+        self.assert_refused(FakeWebRtcConnection(), picr.BelowGlobalFloor)
+        self.assertEqual(guard.stats().refused, 1)
+
+    def test_static_pins_hold_on_other_transports(self) -> None:
+        guard = self.install()
+        guard.set_static_pin("peer-webrtc", 1)
+        self.assert_refused(FakeWebRtcConnection(), picr.BelowStaticPin)
+        self.assertEqual(self.add(FakeWebRtcConnection("other")), "swarm-conn")
+
+    def test_the_peer_that_the_swarm_uses_is_the_one_judged(self) -> None:
+        guard = self.install()
+        guard.set_static_pin("peer-webrtc", 1)
+        conn = FakeWebRtcConnection()
+        conn.remote_peer_id = lambda: "other"
+        self.assert_refused(conn, picr.BelowStaticPin)
+
+    def test_policy_can_refuse_every_unknown_suite(self) -> None:
+        self.install(picr.PinPolicy(on_unknown_suite=picr.Action.Refuse))
+        self.assert_refused(FakeWebRtcConnection(), picr.SuiteUnknown)
+
+    def test_a_connection_without_a_peer_obeys_the_global_floor(self) -> None:
+        guard = self.install()
+        self.add(FakeWebRtcConnection(peer=None))
+        self.assertEqual(guard.stats().transport_unobserved, 0)
+        self.assertEqual(guard.stats().accepted, 1)
+
+        self.network = FakeSwarm()
+        self.install(picr.PinPolicy(global_min_pq_level=1))
+        self.assert_refused(
+            FakeWebRtcConnection(peer=None), picr.BelowGlobalFloor
+        )
+
+    def test_group_capture_is_only_required_where_it_exists(self) -> None:
+        self.install(require_group_capture=True)
+        with patch("picr_libp2p.quic._capture_installed", False), patch(
+            "picr_libp2p.quic._install_aioquic_group_capture"
+        ) as capture:
+            self.assertEqual(self.add(FakeWebRtcConnection()), "swarm-conn")
+            capture.assert_not_called()
+            self.assert_refused(
+                FakeWebTransportConnection(group=None), picr.SuiteUnknown
+            )
+            capture.assert_called_once_with()
+
+    def test_the_same_connection_is_judged_once(self) -> None:
+        guard = self.install(picr.PinPolicy(global_min_pq_level=1))
+        refused = FakeWebRtcConnection()
+        for _ in range(2):
+            self.assert_refused(refused, picr.BelowGlobalFloor)
+        self.assertEqual(guard.stats().refused, 1)
+
+        self.network = FakeSwarm()
+        guard = self.install()
+        accepted = FakeWebRtcConnection()
+        for _ in range(2):
+            self.add(accepted)
+        self.assertEqual(guard.stats().accepted, 1)
+        self.assertEqual(len(self.network.added), 2)
+
+    def test_upgraded_connections_are_not_judged_again(self) -> None:
+        # A floor that the hook would enforce a second time, at level 0.
+        policy = picr.PinPolicy(global_min_pq_level=3)
+        guard = self.install(policy)
+        muxed = self.upgrade(guard)
+        self.assertEqual(self.add(muxed), "swarm-conn")
+        self.assertEqual(guard.stats().accepted, 1)
+        self.assertEqual(guard.stats().refused, 0)
+
+    def test_connections_of_another_upgrader_are_judged(self) -> None:
+        guard = self.install(picr.PinPolicy(global_min_pq_level=3))
+        # Reported to another guard, which has its own policy.
+        other = DowngradeGuard(clock=lambda: T0)
+        self.assert_refused(self.upgrade(other), picr.BelowGlobalFloor)
+        self.assertEqual(guard.stats().refused, 1)
+        # Secured without upgrade_security of a GuardedUpgrader.
+        self.assert_refused(
+            self.upgrade(guard, observed=False), picr.BelowGlobalFloor
+        )
+        self.assertEqual(guard.stats().refused, 2)
+
+    def test_a_connection_that_takes_no_mark_is_judged_twice(self) -> None:
+        class Muxed:
+            __slots__ = ("peer_id",)
+
+            async def close(self):
+                pass
+
+        muxed = Muxed()
+        muxed.peer_id = "peer-noise"
+        guard = self.install()
+        self.add(self.upgrade(guard, muxed))
+        self.assertEqual(guard.stats().accepted, 2)
+        self.assertEqual(guard.stats().transport_unobserved, 1)
+
+    def upgrade(self, guard, muxed=None, *, observed=True):
+        """Take a hybrid Noise session through a GuardedUpgrader."""
+        secure = SimpleNamespace(
+            negotiated_security_protocol="/noise-mlkem768-hfs/0.1.0",
+            get_remote_peer=lambda: "peer-noise",
+        )
+
+        class Upgrader:
+            async def upgrade_security(self, raw_conn, is_initiator, peer=None):
+                return secure
+
+            async def upgrade_connection(self, conn, peer_id):
+                return muxed or FakeWebRtcConnection("peer-noise")
+
+        upgrader = adapter_module.GuardedUpgrader(Upgrader(), guard)
+
+        async def scenario():
+            conn = secure
+            if observed:
+                conn = await upgrader.upgrade_security(
+                    object(), True, "peer-noise"
+                )
+            return await upgrader.upgrade_connection(conn, "peer-noise")
+
+        return run(scenario())
 
 
 class QuicLookalike:

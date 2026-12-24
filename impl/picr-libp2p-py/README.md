@@ -23,6 +23,18 @@ libp2p. The py-libp2p wrappers live in `picr_libp2p/adapter.py` and
 transport, and QUIC connection, so they also need no libp2p import of
 their own.
 
+`install()` puts every connection of the host in front of the guard:
+
+| Transport | What the guard learns about the key exchange |
+|---|---|
+| TCP, WebSocket or relay with Noise | The suite, from the protocol id. |
+| TCP, WebSocket or relay with TLS | The negotiated group from Python 3.15 on. Older versions cannot report it, so the session is unobservable. |
+| QUIC and WebTransport | The negotiated group, read from private aioquic state. |
+| WebRTC and any other transport | Nothing. The session is unobservable. |
+
+The global floor, static pins and `on_unknown_suite` apply to an
+unobservable session. It neither reads nor changes the learned pin.
+
 ## Layout
 
 | Path | What |
@@ -30,9 +42,10 @@ their own.
 | `picr_libp2p/guard.py` | `DowngradeGuard`: owns a `picr.PinStore[str]` keyed by peer ID string, plus the libp2p protocol id to PICR suite id mapping. `before_dial()` returns a `DialAdvice` with `required_pq_level` and `binding_expected`; `after_handshake()` feeds a completed session to `PinStore.observe` and returns the picr `Outcome` (verdict plus audit events). `check_offers()` runs `verify_as()` when a transport carries both offers; `has_binding_profile()` says which transports that predicate is defined for. |
 | `picr_libp2p/adapter.py` | `GuardedUpgrader`: wraps a `TransportUpgrader`, observes every upgraded security session, closes the conn and raises `DowngradeRefused` on `Verdict.Refuse`, and raises `OfferVerificationFailed` when carried offers fail `verify`. `install(swarm, guard)` puts it in place. |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only the `read()` and `write()` methods of a secure connection. The adapter runs it. |
-| `picr_libp2p/quic.py` | QUIC observation and aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so recognized QUIC connections are observed before swarm registration and application stream dispatch. |
+| `picr_libp2p/quic.py` | Every connection that does not use the upgrader, and the aioquic negotiated-group capture. `install(swarm, guard)` always wraps `Swarm.add_conn`, whatever is registered at install time, so these connections are judged before swarm registration and application stream dispatch. |
+| `picr_libp2p/tls_group.py` | Reads the negotiated group of a TLS connection from Python's `ssl` module, where that module can report it. |
 | `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md), which connects this guard with the other three. |
-| `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, `test_negotiation.py`, and most of `test_adapter.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, `test_integration.py`, `test_negotiation_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
+| `tests/` | `unittest`, stdlib only. `test_guard.py`, `test_quic.py`, `test_negotiation.py`, and most of `test_adapter.py` and `test_tls_group.py` need nothing but `picr`. The `test_adapter.py` cases that need a real verifiable TLS certificate, the two-host test in `test_tls_group.py`, `test_integration.py`, `test_negotiation_integration.py`, and `test_quic_integration.py` (real in-process py-libp2p hosts) are skipped when libp2p cannot be imported. |
 
 ## Running the tests
 
@@ -57,10 +70,19 @@ venv/bin/python -m unittest discover -s tests -v
 ```
 
 With Python 3.12 and cryptography 51.0.1, this runs the real
-in-process Noise, TLS and QUIC tests. The QUIC test skips if the
-cryptography backend lacks ML-KEM. The guard counts pin-store
-verdicts, so a separate adapter refusal after `Accept` can still
-contribute to `accepted`.
+in-process Noise, TLS, QUIC and WebTransport tests. The QUIC and
+WebTransport tests skip if the cryptography backend lacks ML-KEM. The
+guard counts pin-store verdicts, so a separate adapter refusal after
+`Accept` can still contribute to `accepted`. Use `--python 3.15` to test
+the TLS group as well.
+
+The tests hand py-libp2p's WebRTC connection class to a real swarm, but
+make no WebRTC connection, because that needs the `webrtc` extra of
+py-libp2p. A manual run on 24 December 2026 with that extra (aiortc
+1.15.0, cryptography 48.0.1) connected two hosts over `/webrtc-direct`
+without a floor, and refused the connection on both sides with
+`global_min_pq_level=3`. With cryptography 49 or newer, aiortc 1.15.0 did
+not finish its handshake here.
 
 ## Install on a local host
 
@@ -146,9 +168,9 @@ PY
   that does authenticate the peer.
 - **Put TLS first.** The dialer's order decides, and the check accepts the
   result of any honest order. Whether TLS then runs a post-quantum group
-  depends on OpenSSL; version 3.5 prefers X25519MLKEM768. Python cannot
-  report the group, so the check says that TLS ran as intended, not which
-  group it used.
+  depends on OpenSSL; version 3.5 prefers X25519MLKEM768. The check says
+  that TLS ran as intended, not which group it used. Python reports the
+  group [from version 3.15 on](#the-group-of-a-tls-connection).
 - **The exchange takes one round trip.** Towards a Python or Go listener it
   costs no extra time. py-libp2p waits for the listener's multistream-select
   header before it proposes a muxer, and these listeners send that header
@@ -158,7 +180,8 @@ PY
   gives the muxer negotiation, 30 seconds by default. A listener stops
   earlier, because py-libp2p gives the whole inbound upgrade 10 seconds.
 - It covers transports that use the upgrader. The tests run it over TCP.
-  QUIC does not choose its security protocol this way.
+  QUIC, WebTransport and WebRTC do not choose their security protocol this
+  way.
 
 ## How it hooks in
 
@@ -169,18 +192,39 @@ the muxer upgrade (and so all application data) has not happened yet;
 that is the window spec section 5 requires `verify` and `observe` to
 run in.
 
-### QUIC hook
+### The group of a TLS connection
 
-QUIC does not pass through `TransportUpgrader.upgrade_security`: it is
-already authenticated and multiplexed when the swarm sees it. py-libp2p
-verifies the libp2p peer identity on the QUIC certificate inside
-`QUICConnection.connect()`, before outbound dial returns and before the
-inbound listener invokes the swarm handler. Both paths then converge in
-`Swarm.add_conn`. `install()` always wraps that single point, so a QUIC
-transport registered after `install()` is observed too; only non-QUIC
-connections pass through unobserved. A refusal closes the QUIC connection
-before the original `add_conn` creates and starts a `SwarmConn`, so no
-application stream is dispatched.
+Python 3.15 added `ssl.SSLObject.group()`, which names the group that the
+handshake used. Python must be built with OpenSSL 3.2 or newer. On such a
+version the guard reads the name for each `/tls/1.0.0` connection, and a
+hybrid TLS session teaches the learned floor. Two hosts with Python 3.15.2
+and OpenSSL 3.5.10 report X25519MLKEM768 on both sides.
+
+A name that the guard does not know, or no group at all, is an unknown
+suite, level 0. Python that cannot report the group makes the session
+unobservable. The guard finds the `SSLObject` through one private attribute
+of py-libp2p 0.8.3. If a later version moves it, TLS sessions are
+unobservable again.
+
+### Connections that bypass the upgrader
+
+QUIC, WebTransport and WebRTC do not pass through
+`TransportUpgrader.upgrade_security`: their connections are already
+authenticated and multiplexed when the swarm sees them. py-libp2p verifies
+the peer identity before an outbound dial returns and before an inbound
+listener invokes the swarm handler. All paths then converge in
+`Swarm.add_conn`. `install()` wraps that single point, so a transport
+registered after `install()` is covered too. The hook judges every
+connection that the wrapped upgrader has not already reported to the same
+guard. A refusal closes the connection before the original `add_conn`
+creates and starts a `SwarmConn`, so no application stream is dispatched.
+
+QUIC and WebTransport run TLS 1.3 in aioquic, and the capture described
+below reads their group. WebTransport adds a Noise handshake inside the
+session. That handshake proves the peer identity and does not protect the
+data, so the TLS group is the suite. WebRTC runs DTLS in aiortc, and the
+guard does not know its group. Such a session is unobservable, like one
+from a transport that the guard has never seen.
 
 aioquic 1.9.3 supports X25519MLKEM768 (`0x11ec`) and prefers it by
 default when the cryptography backend has ML-KEM. It does not expose the
@@ -215,20 +259,21 @@ is not a stable upstream API. The missing-group behavior depends on configuratio
 Other changes to their behavior are unsupported prototype risk. See
 `../../docs/research/016-py-libp2p-quic.md` for exact source citations.
 
-QUIC sessions are reported under the prototype-local guard protocol ids
-`/quic-v1` and `/quic`; spec draft v0.2 does not define QUIC mapping
-rows yet. `identity_authenticated` is true only when py-libp2p's
-`is_peer_verified` is true and a remote peer ID exists.
-`binding_verified` is always false because py-libp2p QUIC has no PICR
-offer carriage and no binding profile.
+The sessions are reported under the prototype-local guard protocol ids
+`/quic-v1`, `/quic` and `/webtransport`; spec draft v0.2 does not define
+mapping rows for them yet. On QUIC, `identity_authenticated` is true only
+when py-libp2p's `is_peer_verified` is true and a remote peer ID exists.
+On WebTransport it is true when the Noise handshake inside the session has
+set the remote peer ID. `binding_verified` is always false because these
+transports have no PICR offer carriage and no binding profile in py-libp2p.
 
 ### Suite mapping
 
 `DEFAULT_PROTOCOL_SUITES` maps `/noise` to X25519 (`0x001d`) and only
 `/noise-mlkem768-hfs/0.1.0` to X25519MLKEM768 (`0x11ec`), because 0.1.0
-is the hybrid Noise id named by the spec draft. `/tls/1.0.0`, `/quic-v1`
-and `/quic` use the per-session negotiated TLS group when the runtime or
-prototype capture reports one. `/noise-mlkem768-hfs/0.2.0` and
+is the hybrid Noise id named by the spec draft. `/tls/1.0.0`, `/quic-v1`,
+`/quic` and `/webtransport` use the per-session negotiated TLS group when
+the runtime or prototype capture reports one. `/noise-mlkem768-hfs/0.2.0` and
 `/noise-mlkem768-hfs/0.3.0` are deliberately absent and therefore unknown:
 those implementation draft ids still authenticate peer identity in the
 adapter where the transport does so, but they receive no suite credit
@@ -237,8 +282,8 @@ unknown, level 0, and never positive evidence.
 
 From `05bde0f` a malformed `picr_tls_group` report, such as an integer
 above 65535, counts as an unknown suite on the TLS path. It can cause
-`SuiteWeakened` under a live positive pin. An unavailable group on
-stock TLS remains unobservable.
+`SuiteWeakened` under a live positive pin. A TLS group that Python cannot
+report remains unobservable.
 
 The shared conformance oracle is `../../tests/vectors/guard_mapping.json`.
 `tests/test_mapping_conformance.py` checks vector rows against the
@@ -254,7 +299,7 @@ connection:
 | `get_remote_peer()` | Authenticated peer ID on Noise and secio. On TLS only when the peer certificate carried the libp2p extension; see the TLS note below. |
 | `picr_offers` | Exactly `(role, local_offer, remote_offer)` with role a `picr.Role` or `"initiator"`/`"responder"` and both offers `picr.Offer`. Does not exist upstream. The adapter runs `verify_as` on it when present. Anything malformed aborts with `OfferVerificationFailed`; on a transport with no defined binding profile (today: `/tls/1.0.0`) the offers cannot be verified and the session is recorded unbound. |
 | `picr_binding_verified` | Direct boolean for a transport that ran `verify` itself. Does not exist upstream. Ignored when no binding profile is defined for the negotiated protocol, since nothing there can have run a spec `verify`. |
-| `picr_tls_group` | Negotiated TLS group as an IANA codepoint. Unavailable on the tested stdlib `ssl` path. |
+| `picr_tls_group` | Negotiated TLS group as an IANA codepoint. Does not exist upstream. Without it the adapter asks Python's `ssl` module, see [above](#the-group-of-a-tls-connection). |
 | `picr_identity_authenticated` | Explicit boolean override. Without it the adapter assumes the transport authenticates identity iff its protocol id is in `AUTHENTICATING_PROTOCOLS` (`/noise`, the hybrid ids, `/secio/1.0.0`; not `/plaintext/2.0.0`, which only checks that the announced key matches the announced peer id). `/tls/1.0.0` is deliberately absent; see below. |
 
 ### TLS authentication is checked, not assumed
@@ -352,10 +397,11 @@ statements are checked against the installed libp2p 0.8.3 and aioquic
   offer in which to send it. Removing `/noise` from `sec_opt` still
   allows any other configured protocols, including classical ones.
   Restrict the whole list and apply the intended floors.
-- The tested Python `ssl` API provides no negotiated TLS group. The
-  guard treats the stock TLS path as unobservable. QUIC bypasses the
-  upgrader. It needs the separate `Swarm.add_conn` hook and private
-  aioquic methods described above.
+- Before Python 3.15 the `ssl` module provides no negotiated TLS group, so
+  the guard treats a TLS session as unobservable. A public accessor for the
+  `SSLObject` would replace the private attribute that the guard reads now.
+  QUIC and WebTransport need private aioquic methods, and WebRTC reports
+  no group.
 
 ### How PR 1310 fits
 
@@ -420,11 +466,14 @@ Repeated installation with the same guard keeps the stricter setting.
 From `05bde0f` it also reuses the security wrapper, so a single
 handshake increments the counters once.
 Installing another guard on the same swarm raises `ValueError`.
-Unrecognized QUIC-shaped connections produce a warning and bypass
-observation unless strict capture is requested, which closes them. QUIC
+Unrecognized QUIC-shaped connections produce a warning and are
+unobservable unless strict capture is requested, which closes them. QUIC
 background tasks can receive stream bytes before the guard runs;
 refusal prevents those streams from reaching application handlers, but
 cannot unsend bytes already received. An inbound QUIC refusal is
 reported by py-libp2p as a warning about an `add_conn` failure because
 the swarm has no typed refusal result.
-WebTransport and WebRTC are still not covered.
+
+A host that relies on the learned floor should not enable WebRTC: such a
+session cannot show that it is weaker than the pin. Set a static pin or a
+global floor to refuse it.

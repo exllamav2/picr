@@ -105,7 +105,8 @@ class GuardMappingConformanceTest(unittest.TestCase):
         expected_python_support = {
             "/quic-v1": "observed",
             "/quic": "observed",
-            "/webtransport": "unguarded",
+            "/webtransport": "observed",
+            "/webrtc-direct": "unobservable",
         }
         self.assertLessEqual(
             set(expected_python_support),
