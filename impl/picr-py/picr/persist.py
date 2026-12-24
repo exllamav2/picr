@@ -29,6 +29,7 @@ import os
 import stat
 import struct
 import tempfile
+import time
 import zlib
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
@@ -347,6 +348,27 @@ def _check_unchanged(target: str, last: PinSnapshotStamp) -> None:
         raise PinSnapshotChangedError(target)
 
 
+def _rename(temp: str, target: str, check: Callable[[], None]) -> None:
+    """Replace target with temp, unless check raises.
+
+    Windows refuses that while another program has one of the two files open,
+    and a virus scanner may open every new file for a moment. So there this
+    tries again for about a second. It checks before every try, because target
+    can change in the meantime.
+    """
+    pause = 0.01
+    while True:
+        check()
+        try:
+            os.replace(temp, target)
+            return
+        except OSError:
+            if os.name != "nt" or pause > 1:
+                raise
+        time.sleep(pause)
+        pause *= 2
+
+
 def _write_atomic(
     target: str, data: bytes, check: Callable[[], None] = lambda: None
 ) -> None:
@@ -374,8 +396,7 @@ def _write_atomic(
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        check()
-        os.replace(temp, target)
+        _rename(temp, target, check)
     except BaseException:
         if fd >= 0:
             try:

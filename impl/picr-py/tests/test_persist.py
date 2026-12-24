@@ -838,6 +838,70 @@ class PinRecordTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), other)
         require_no_temp_files(self, str(path.parent))
 
+    def test_a_save_waits_for_a_virus_scanner(self) -> None:
+        # It may open every new file for a moment. Windows does not let
+        # anybody rename or replace the file then.
+        path = self.path()
+        picr.save_pins(path, records())
+        data = path.read_bytes()
+        for scanned in ("pins", ".pins.tmp-*"):
+            checks = 0
+
+            def check() -> None:
+                nonlocal checks
+                checks += 1
+                if checks == 2:  # The rename comes next.
+                    (found,) = path.parent.glob(scanned)
+                    timer = threading.Timer(0.1, found.open("rb").close)
+                    self.addCleanup(timer.join)
+                    timer.start()
+
+            with self.subTest(scanned=scanned):
+                path.write_bytes(b"previous")
+                picr.persist._write_atomic(str(path), data, check)
+                self.assertEqual(path.read_bytes(), data)
+                if os.name == "nt":
+                    # One before the write, and one before every try.
+                    self.assertGreater(checks, 2)
+        require_no_temp_files(self, str(path.parent))
+
+    def test_a_save_tries_again_only_on_windows_and_not_for_ever(self) -> None:
+        path = str(self.path())
+        picr.save_pins(path, records())
+        before = Path(path).read_bytes()
+        pauses = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64]
+        for name, expected in (("nt", pauses), ("posix", [])):
+            in_use = PermissionError(errno.EACCES, "in use")
+            with (
+                self.subTest(name=name),
+                patch("time.sleep") as sleep,
+                patch("os.replace", side_effect=in_use),
+                patch("os.name", name),
+                self.assertRaises(PermissionError) as raised,
+            ):
+                picr.save_pins(path, records(200))
+            self.assertIs(raised.exception, in_use)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], expected)
+        self.assertEqual(Path(path).read_bytes(), before)
+        require_no_temp_files(self, os.path.dirname(path))
+
+    def test_a_file_that_changes_while_a_save_waits_is_not_replaced(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+
+        def in_use(*_paths: str) -> None:
+            path.write_bytes(b"other")
+            raise PermissionError(errno.EACCES, "in use")
+
+        with (
+            patch("os.replace", in_use),
+            patch("os.name", "nt"),
+            self.assertRaises(picr.PinSnapshotChangedError),
+        ):
+            picr.save_pins(str(path), records(200), stamp)
+        self.assertEqual(path.read_bytes(), b"other")
+        require_no_temp_files(self, str(path.parent))
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
     def test_save_does_not_open_a_fifo(self) -> None:
         path = self.path()

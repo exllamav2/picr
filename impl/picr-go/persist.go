@@ -11,7 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"time"
 	"unicode/utf8"
 )
 
@@ -347,6 +349,23 @@ func checkPinSnapshotStamp(path string, last PinSnapshotStamp) error {
 	return nil
 }
 
+// renamePinSnapshot replaces path with temp unless check fails. Windows refuses
+// that while another program has one of the two files open, and a virus scanner
+// may open every new file for a moment. So there it tries again for about a
+// second. It checks before every try, because path can change in the meantime.
+func renamePinSnapshot(temp, path string, check func() error) error {
+	for pause := 10 * time.Millisecond; ; pause *= 2 {
+		if err := check(); err != nil {
+			return err
+		}
+		err := os.Rename(temp, path)
+		if err == nil || runtime.GOOS != "windows" || pause > time.Second {
+			return err
+		}
+		time.Sleep(pause)
+	}
+}
+
 // writePinSnapshotAtomic replaces path with data unless check fails. It checks
 // before it writes anything, and again right before the rename, because
 // writing and syncing can take a while.
@@ -383,10 +402,7 @@ func writePinSnapshotAtomic(path string, data []byte, check func() error) error 
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := check(); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, path); err != nil {
+	if err := renamePinSnapshot(temp, path, check); err != nil {
 		return err
 	}
 

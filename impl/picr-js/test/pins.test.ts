@@ -253,6 +253,59 @@ test("the file and then its directory reach the disk", async (t) => {
   assert.deepEqual(steps, [fs.statSync(file).size, "rename", ...directory]);
 });
 
+test("a save waits for a virus scanner on Windows", async (t) => {
+  // It may open every new file for a moment. Windows does not let anybody rename
+  // or replace the file then.
+  const dir = tempDir(t);
+  const file = path.join(dir, "pins");
+  let stamp = await savePins(file, []);
+  const { renameSync } = fs;
+  const { platform } = process;
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  const failure = Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+  let tries = 0;
+  let failures = 2;
+  replaceMethod(t, "renameSync", (from: string, to: string) => {
+    tries += 1;
+    if (tries <= failures) throw failure;
+    renameSync(from, to);
+  });
+
+  Object.defineProperty(process, "platform", { value: "win32" });
+  stamp = await savePins(file, [["a", PIN]], stamp);
+  assert.equal(tries, 3);
+  assert.deepEqual(loadPins(file, CAPACITY), { pins: [["a", PIN]], stamp });
+  tries = 0;
+  savePinStore(file, new PinStore(defaultPinPolicy()));
+  assert.equal(tries, 3);
+  assert.deepEqual(loadPins(file, CAPACITY).pins, []);
+
+  // Not for ever, and not elsewhere.
+  failures = Infinity;
+  for (const [name, most] of [["win32", 8], ["linux", 1]] as const) {
+    Object.defineProperty(process, "platform", { value: name });
+    tries = 0;
+    await assert.rejects(savePins(file, [["a", PIN]]), (error) => error === failure);
+    assert.equal(tries, most);
+  }
+  assert.deepEqual(loadPins(file, CAPACITY).pins, []);
+  assert.deepEqual(fs.readdirSync(dir), ["pins"]);
+});
+
+test("a file that changes while a save waits is not replaced", async (t) => {
+  const file = path.join(tempDir(t), "pins");
+  const stamp = await savePins(file, [["a", PIN]]);
+  const { platform } = process;
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  Object.defineProperty(process, "platform", { value: "win32" });
+  replaceMethod(t, "renameSync", () => {
+    fs.writeFileSync(file, "other");
+    throw new Error("busy");
+  });
+  await assert.rejects(savePins(file, [["b", PIN]], stamp), PinSnapshotChangedError);
+  assert.equal(fs.readFileSync(file, "utf8"), "other");
+});
+
 test("no file stays open", async (t) => {
   const list = "/proc/self/fd";
   if (process.platform === "win32" || !fs.existsSync(list)) {

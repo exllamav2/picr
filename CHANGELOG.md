@@ -158,6 +158,8 @@ Gone without a new name:
   or the close of the temporary file fails. On Unix, Rust now reports that
   close error. Rust and Go stop on a failed file type check before opening
   a path that could block.
+- On Windows a save tries again for about a second while another program, such
+  as a virus scanner, has one of its two files open.
 - Snapshot loads report `count_over_remaining` for a record count the file
   cannot hold and `count_over_capacity` for a valid count above the policy
   capacity. Go saves reject an uninitialized store and classify invalid
