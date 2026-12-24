@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DEFAULT_PROTOCOL_SUITES, DowngradeGuard
+from picr_libp2p import DEFAULT_PROTOCOL_SUITES, Guard
 
 VECTOR_PATH = ROOT.parent.parent / "tests" / "vectors" / "guard_mapping.json"
 T0 = 1_000_000
@@ -32,7 +32,7 @@ class GuardMappingConformanceTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         with VECTOR_PATH.open(encoding="utf-8") as handle:
             cls.vector = json.load(handle)
-        cls.guard = DowngradeGuard(clock=lambda: T0)
+        cls.guard = Guard(clock=lambda: T0)
 
     def test_security_protocol_rows_match_production_mapping(self) -> None:
         vector = self.vector

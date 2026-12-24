@@ -163,7 +163,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libp2p::PeerId;
 use picr_libp2p::picr_core::{Pin, PinPolicy};
-use picr_libp2p::{PicrHandle, create_pin_file};
+use picr_libp2p::{Guard, create_pin_file};
 
 fn main() -> Result<(), String> {
     let path = "guard.pins";
@@ -171,8 +171,8 @@ fn main() -> Result<(), String> {
     let peer: PeerId = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV"
         .parse()
         .map_err(|error| format!("{error}"))?;
-    let handle = PicrHandle::open(path, PinPolicy::default()).map_err(|error| error.to_string())?;
-    if !handle.restore_pin(peer, Pin {
+    let guard = Guard::open(path, PinPolicy::default()).map_err(|error| error.to_string())?;
+    if !guard.restore_pin(peer, Pin {
         level: 3,
         binding: false,
         last_refreshed: SystemTime::now()
@@ -183,8 +183,8 @@ fn main() -> Result<(), String> {
     }) {
         return Err("restore refused the pin".to_owned());
     }
-    handle.close().map_err(|error| error.to_string())?;
-    let again = PicrHandle::open(path, PinPolicy::default()).map_err(|error| error.to_string())?;
+    guard.close().map_err(|error| error.to_string())?;
+    let again = Guard::open(path, PinPolicy::default()).map_err(|error| error.to_string())?;
     if again.pin_file_status().pins != 1 {
         return Err("the reopened guard forgot the pin".to_owned());
     }
@@ -285,10 +285,10 @@ import picr_libp2p
 path = "guard.pins"
 peer = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV"
 picr_libp2p.create_pin_file(path)
-guard = picr_libp2p.DowngradeGuard.open(path)
+guard = picr_libp2p.Guard.open(path)
 assert guard.restore_pin(peer, picr.Pin(level=3, binding=False, last_refreshed=int(time.time())))
 guard.close()
-again = picr_libp2p.DowngradeGuard.open(path)
+again = picr_libp2p.Guard.open(path)
 assert again.pin_file_status().pins == 1
 again.close()
 print("pin file kept the learned pin over a restart")

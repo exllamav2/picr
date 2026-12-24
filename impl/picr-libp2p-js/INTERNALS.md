@@ -7,7 +7,7 @@ js-libp2p.
 
 ## Two places that judge a session
 
-**`PicrConnectionEncrypter`** wraps one connection encrypter. It leaves the protocol id
+**`GuardedEncrypter`** wraps one connection encrypter. It leaves the protocol id
 and the handshake to the inner Noise or TLS encrypter. After the inner `secureInbound`
 or `secureOutbound` returns, and before js-libp2p makes or uses a muxer, it
 
@@ -18,7 +18,7 @@ or `secureOutbound` returns, and before js-libp2p makes or uses a muxer, it
    Node can report it;
 4. gives the store an unbound session through `PinStore.observe`;
 5. puts the audit events in the queue of the guard; and
-6. aborts the message stream and throws a `PicrRefusedError` when the verdict is
+6. aborts the message stream and throws a `RefusedError` when the verdict is
    `Refuse`.
 
 **`guardedGater`** judges QUIC, WebTransport and WebRTC. They authenticate the peer in
@@ -33,7 +33,7 @@ has only the new field `RTCTransportStats.tlsGroup`; Firefox did not have it whe
 ## What the caller sees of a refusal
 
 libp2p 3.5.6 catches errors of a connection encrypter and puts their text into an
-`EncryptionFailedError`. A caller of `node.dial` gets no `PicrRefusedError` there, only
+`EncryptionFailedError`. A caller of `node.dial` gets no `RefusedError` there, only
 its text. So the first words, `picr pin store refused session`, are part of the public
 interface and must not change. An error of the gater reaches the caller unchanged.
 

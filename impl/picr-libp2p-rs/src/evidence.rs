@@ -36,7 +36,7 @@ pub trait StreamEvidence {
 /// A secured stream marked with the guard that observed its session.
 ///
 /// The wrapper forwards I/O and suite evidence to `inner`. It exists so a
-/// nested `PicrSecurity` or `CheckedSecurity` with the same handle can skip a
+/// nested `GuardedSecurity` or `CheckedSecurity` with the same guard can skip a
 /// duplicate pin-store observation while preserving the original stream.
 pub struct GuardedStream<D> {
     inner: D,

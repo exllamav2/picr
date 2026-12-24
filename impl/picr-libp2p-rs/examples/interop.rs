@@ -17,7 +17,7 @@ use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
 use picr_libp2p::{
-    CheckedSecurity, NegotiationError, PicrHandle, RefusedError, SecurityPair, StreamEvidence,
+    CheckedSecurity, Guard, NegotiationError, RefusedError, SecurityPair, StreamEvidence,
     create_pin_file, noise_config, tls_config,
 };
 
@@ -89,15 +89,15 @@ impl SecurityProtocols {
 struct RecordingSecurity<S> {
     inner: S,
     protocols: SecurityProtocols,
-    handle: PicrHandle,
+    guard: Guard,
 }
 
 impl<S> RecordingSecurity<S> {
-    fn new(inner: S, protocols: SecurityProtocols, handle: PicrHandle) -> Self {
+    fn new(inner: S, protocols: SecurityProtocols, guard: Guard) -> Self {
         Self {
             inner,
             protocols,
-            handle,
+            guard,
         }
     }
 }
@@ -130,12 +130,12 @@ where
     fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
         let negotiated = info.as_ref().to_owned();
         let protocols = self.protocols;
-        let handle = self.handle;
+        let guard = self.guard;
         let inner = self.inner;
         async move {
             match inner.upgrade_inbound(socket, info).await {
                 Ok((peer, stream)) => {
-                    let suite = handle.suite_for(&negotiated, &stream).measured();
+                    let suite = guard.suite_for(&negotiated, &stream).measured();
                     protocols.insert(
                         peer,
                         RecordedSession {
@@ -172,12 +172,12 @@ where
     fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
         let negotiated = info.as_ref().to_owned();
         let protocols = self.protocols;
-        let handle = self.handle;
+        let guard = self.guard;
         let inner = self.inner;
         async move {
             match inner.upgrade_outbound(socket, info).await {
                 Ok((peer, stream)) => {
-                    let suite = handle.suite_for(&negotiated, &stream).measured();
+                    let suite = guard.suite_for(&negotiated, &stream).measured();
                     protocols.insert(
                         peer,
                         RecordedSession {
@@ -232,7 +232,7 @@ async fn run() -> Result<(), RunFailure> {
         on_weakened,
         ..PinPolicy::default()
     };
-    let handle = new_handle(args.pins_file.as_deref(), policy)?;
+    let guard = new_guard(args.pins_file.as_deref(), policy)?;
     if args.static_pin_level != 0 {
         let dial = args
             .dial
@@ -243,7 +243,7 @@ async fn run() -> Result<(), RunFailure> {
             .map_err(|error| format!("parse dial multiaddr for static pin: {error}"))?;
         let target = peer_from_addr(&address)
             .ok_or_else(|| "dial multiaddr does not end in a /p2p peer id".to_owned())?;
-        handle
+        guard
             .set_static_pin(target, args.static_pin_level)
             .map_err(|error| format!("set static pin: {error}"))?;
     }
@@ -257,7 +257,7 @@ async fn run() -> Result<(), RunFailure> {
     let mut swarm = build(
         &args.mode,
         keypair,
-        handle.clone(),
+        guard.clone(),
         security_protocols.clone(),
     )?;
     let local_peer = *swarm.local_peer_id();
@@ -304,9 +304,9 @@ async fn run() -> Result<(), RunFailure> {
         }
         outcome
     };
-    print_outcome(&handle, &args, &local_peer, &outcome);
+    print_outcome(&guard, &args, &local_peer, &outcome);
     drop(swarm);
-    handle
+    guard
         .close()
         .map_err(|error| format!("close guard: {error}"))?;
     if outcome.refused {
@@ -493,32 +493,32 @@ fn write_file_atomic(path: &str, bytes: &[u8]) -> io::Result<()> {
 
 /// The guard, with the pin file if there is one. A missing file is created, so
 /// that a check needs no extra step for the first start.
-fn new_handle(pins_file: Option<&str>, policy: PinPolicy) -> Result<PicrHandle, String> {
+fn new_guard(pins_file: Option<&str>, policy: PinPolicy) -> Result<Guard, String> {
     let Some(path) = pins_file else {
-        return PicrHandle::new(policy).map_err(|error| format!("new guard: {error}"));
+        return Guard::new(policy).map_err(|error| format!("new guard: {error}"));
     };
     if !FsPath::new(path).exists() {
         create_pin_file(path).map_err(|error| format!("create pin file: {error}"))?;
     }
-    PicrHandle::open(path, policy).map_err(|error| format!("open guard: {error}"))
+    Guard::open(path, policy).map_err(|error| format!("open guard: {error}"))
 }
 
 fn build_swarm(
     mode: &str,
     keypair: identity::Keypair,
-    handle: PicrHandle,
+    guard: Guard,
     protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
     match mode {
-        "tls" => tls_swarm(keypair, handle, protocols),
-        "noise" => noise_swarm(keypair, handle, protocols),
-        _ => combined_swarm(keypair, handle, protocols),
+        "tls" => tls_swarm(keypair, guard, protocols),
+        "noise" => noise_swarm(keypair, guard, protocols),
+        _ => combined_swarm(keypair, guard, protocols),
     }
 }
 
 fn tls_swarm(
     keypair: identity::Keypair,
-    handle: PicrHandle,
+    guard: Guard,
     protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
@@ -526,8 +526,8 @@ fn tls_swarm(
         .with_tcp(
             tcp::Config::default(),
             move |keypair: &identity::Keypair| {
-                tls_config(keypair, handle.clone()).map(|security| {
-                    RecordingSecurity::new(security, protocols.clone(), handle.clone())
+                tls_config(keypair, guard.clone()).map(|security| {
+                    RecordingSecurity::new(security, protocols.clone(), guard.clone())
                 })
             },
             yamux::Config::default,
@@ -540,10 +540,10 @@ fn tls_swarm(
 
 fn combined_swarm(
     keypair: identity::Keypair,
-    handle: PicrHandle,
+    guard: Guard,
     protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
-    let tls_handle = handle.clone();
+    let tls_guard = guard.clone();
     let tls_protocols = protocols.clone();
     let noise_protocols = protocols;
     Ok(SwarmBuilder::with_existing_identity(keypair)
@@ -552,13 +552,13 @@ fn combined_swarm(
             tcp::Config::default(),
             (
                 move |keypair: &identity::Keypair| {
-                    tls_config(keypair, tls_handle.clone()).map(|security| {
-                        RecordingSecurity::new(security, tls_protocols.clone(), tls_handle.clone())
+                    tls_config(keypair, tls_guard.clone()).map(|security| {
+                        RecordingSecurity::new(security, tls_protocols.clone(), tls_guard.clone())
                     })
                 },
                 move |keypair: &identity::Keypair| {
-                    noise_config(keypair, handle.clone()).map(|security| {
-                        RecordingSecurity::new(security, noise_protocols.clone(), handle.clone())
+                    noise_config(keypair, guard.clone()).map(|security| {
+                        RecordingSecurity::new(security, noise_protocols.clone(), guard.clone())
                     })
                 },
             ),
@@ -572,7 +572,7 @@ fn combined_swarm(
 
 fn noise_swarm(
     keypair: identity::Keypair,
-    handle: PicrHandle,
+    guard: Guard,
     protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
@@ -580,8 +580,8 @@ fn noise_swarm(
         .with_tcp(
             tcp::Config::default(),
             move |keypair: &identity::Keypair| {
-                noise_config(keypair, handle.clone()).map(|security| {
-                    RecordingSecurity::new(security, protocols.clone(), handle.clone())
+                noise_config(keypair, guard.clone()).map(|security| {
+                    RecordingSecurity::new(security, protocols.clone(), guard.clone())
                 })
             },
             yamux::Config::default,
@@ -596,7 +596,7 @@ fn noise_swarm(
 fn checked_swarm(
     mode: &str,
     keypair: identity::Keypair,
-    handle: PicrHandle,
+    guard: Guard,
     protocols: SecurityProtocols,
 ) -> Result<InteropSwarm, String> {
     let tls = tls::Config::new(&keypair).map_err(|error| format!("tls config: {error}"))?;
@@ -604,9 +604,9 @@ fn checked_swarm(
     // Every mode has another type.
     macro_rules! swarm {
         ($security:expr) => {{
-            let checked = CheckedSecurity::new($security, handle.clone())
+            let checked = CheckedSecurity::new($security, guard.clone())
                 .map_err(|error| error.to_string())?;
-            let recording = RecordingSecurity::new(checked, protocols, handle);
+            let recording = RecordingSecurity::new(checked, protocols, guard);
             let Ok(builder) = SwarmBuilder::with_existing_identity(keypair)
                 .with_tokio()
                 .with_tcp(
@@ -848,8 +848,8 @@ fn find_refusal(error: &(dyn Error + 'static)) -> Option<(PeerId, String)> {
     Some((peer, protocol.clone()))
 }
 
-fn print_outcome(handle: &PicrHandle, args: &Args, local_peer: &PeerId, outcome: &SessionOutcome) {
-    let events = handle.drain_events();
+fn print_outcome(guard: &Guard, args: &Args, local_peer: &PeerId, outcome: &SessionOutcome) {
+    let events = guard.drain_events();
     let mut observed_suite = None;
     for event in &events {
         if Some(event.peer) == outcome.remote
@@ -862,7 +862,7 @@ fn print_outcome(handle: &PicrHandle, args: &Args, local_peer: &PeerId, outcome:
     if observed_suite.is_none() {
         observed_suite = outcome.recorded_suite;
     }
-    let pin = outcome.remote.and_then(|peer| handle.pin(&peer));
+    let pin = outcome.remote.and_then(|peer| guard.pin(&peer));
     let pin_json = match pin {
         Some(pin) => format!(
             "{{\"level\":{},\"binding\":{},\"last_refreshed\":{}}}",
@@ -879,7 +879,7 @@ fn print_outcome(handle: &PicrHandle, args: &Args, local_peer: &PeerId, outcome:
         .as_deref()
         .map(|text| format!(",\"error\":{}", quote(text)))
         .unwrap_or_default();
-    let stats = handle.stats();
+    let stats = guard.stats();
     let negotiation = format!(
         "{{\"verified\":{},\"absent\":{},\"refused\":{}}}",
         stats.negotiation_verified, stats.negotiation_absent, stats.negotiation_refused
@@ -1041,12 +1041,12 @@ mod tests {
         let listener_key = identity::Keypair::generate_ed25519();
         let dialer_key = identity::Keypair::generate_ed25519();
         let dialer_peer = dialer_key.public().to_peer_id();
-        let listener_handle = PicrHandle::new(PinPolicy::default()).expect("listener handle");
-        listener_handle
+        let listener_guard = Guard::new(PinPolicy::default()).expect("listener guard");
+        listener_guard
             .set_static_pin(dialer_peer, 3)
             .expect("static pin");
         let listener_protocols = SecurityProtocols::new();
-        let mut listener = noise_swarm(listener_key, listener_handle, listener_protocols.clone())
+        let mut listener = noise_swarm(listener_key, listener_guard, listener_protocols.clone())
             .expect("listener swarm");
         let listen = listen_addr(&mut listener, Duration::from_secs(10))
             .await
@@ -1054,10 +1054,10 @@ mod tests {
         let listener_peer = *listener.local_peer_id();
         let dial = listen.with(Protocol::P2p(listener_peer)).to_string();
 
-        let dialer_handle = PicrHandle::new(PinPolicy::default()).expect("dialer handle");
+        let dialer_guard = Guard::new(PinPolicy::default()).expect("dialer guard");
         let dialer_protocols = SecurityProtocols::new();
         let mut dialer =
-            noise_swarm(dialer_key, dialer_handle, dialer_protocols.clone()).expect("dialer swarm");
+            noise_swarm(dialer_key, dialer_guard, dialer_protocols.clone()).expect("dialer swarm");
         let listener_result_future =
             listener_outcome(&mut listener, Duration::from_secs(10), &listener_protocols);
         let dialer_result_future = dial_outcome(

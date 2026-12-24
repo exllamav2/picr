@@ -1,8 +1,8 @@
 """Rules for the public names of this package.
 
 Every exception ends with Error, and nothing else does, so a finding or an
-event cannot be taken for an exception. Every class, function and method has a
-docstring.
+event cannot be taken for an exception. No name repeats the name of the package.
+Every class, function and method has a docstring.
 """
 
 import inspect
@@ -38,6 +38,10 @@ class PublicNamesTest(unittest.TestCase):
                 self.assertEqual(
                     name.endswith("Error"), issubclass(value, Exception), name
                 )
+
+    def test_no_name_repeats_the_package(self) -> None:
+        for name in picr_libp2p.__all__:
+            self.assertFalse(name.lower().startswith("picr"), name)
 
     def test_everything_has_a_docstring(self) -> None:
         for name in picr_libp2p.__all__:

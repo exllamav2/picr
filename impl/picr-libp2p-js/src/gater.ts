@@ -1,7 +1,7 @@
 import { Verdict } from "picr-js";
 import type { ConnectionGater, MultiaddrConnection, PeerId } from "@libp2p/interface";
 
-import { PicrRefusedError } from "./encrypter.ts";
+import { RefusedError } from "./encrypter.ts";
 import { Guard, takeObserved } from "./guard.ts";
 
 /** What `connection.encryption` says for a transport that secures itself. */
@@ -24,7 +24,7 @@ function transportName(connection: MultiaddrConnection): string {
  * js-libp2p cannot say which key exchange these transports used. The sessions
  * are unobservable (spec section 7.2 rule 8): the global floor, the static pin
  * of the peer and `onUnknownSuite` apply, and the learned pin is neither read
- * nor written. A refusal is a `PicrRefusedError`, thrown before js-libp2p sets
+ * nor written. A refusal is a `RefusedError`, thrown before js-libp2p sets
  * up the muxer.
  *
  * js-libp2p takes one gater. Pass the gater of the application as `gater`. It
@@ -46,7 +46,7 @@ export function guardedGater(guard: Guard, gater: ConnectionGater = {}): Connect
     const protocol = transportName(connection);
     const outcome = guard.observeUnobservableConnection(peer, protocol);
     if (outcome.verdict === Verdict.Refuse) {
-      throw new PicrRefusedError(peer, protocol, outcome);
+      throw new RefusedError(peer, protocol, outcome);
     }
   };
   const judged: ConnectionGater = {

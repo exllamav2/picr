@@ -8,7 +8,7 @@ from libp2p.security.noise.transport import Transport as NoiseTransport
 from libp2p.security.tls.transport import PROTOCOL_ID as TLS
 from libp2p.security.tls.transport import TLSTransport
 
-from picr_libp2p import DowngradeGuard, install
+from picr_libp2p import Guard, install
 
 key_pair = create_new_key_pair()
 noise_key = create_noise_key().private_key
@@ -24,7 +24,7 @@ host = new_host(
 # The default refuses a live pinned peer that weakens. Pass
 # policy=picr.PinPolicy(on_weakened=picr.Action.Log) explicitly for a
 # measurement-only migration.
-guard = DowngradeGuard()
+guard = Guard()
 wrapped = install(host.get_network(), guard)
 assert wrapped.guard is guard
 print("peer", host.get_id(), "guarded; stats:", guard.stats())

@@ -14,16 +14,16 @@ use libp2p::futures::{FutureExt, StreamExt};
 use libp2p::identity::Keypair;
 use libp2p::{Multiaddr, PeerId, noise, tcp, tls, websocket, yamux};
 use picr_core::PinPolicy;
-use picr_libp2p::{CheckedSecurity, GuardStats, PicrHandle, SecurityPair, security_config};
+use picr_libp2p::{CheckedSecurity, Guard, GuardStats, SecurityPair, security_config};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 type Connection = (PeerId, StreamMuxerBox);
 
 fn checked(
     key: &Keypair,
-    handle: &PicrHandle,
+    guard: &Guard,
 ) -> CheckedSecurity<SecurityPair<tls::Config, noise::Config>> {
-    security_config(key, handle.clone()).expect("security config")
+    security_config(key, guard.clone()).expect("security config")
 }
 
 macro_rules! transport {
@@ -102,10 +102,10 @@ async fn websocket_security_upgrade_runs_the_negotiation_check() {
     let listener_key = Keypair::generate_ed25519();
     let dialer_peer = dialer_key.public().to_peer_id();
     let listener_peer = listener_key.public().to_peer_id();
-    let dialer_handle = PicrHandle::new(PinPolicy::default()).expect("policy");
-    let listener_handle = PicrHandle::new(PinPolicy::default()).expect("policy");
-    let mut dialer = transport!(checked(&dialer_key, &dialer_handle));
-    let mut listener = transport!(checked(&listener_key, &listener_handle));
+    let dialer_guard = Guard::new(PinPolicy::default()).expect("policy");
+    let listener_guard = Guard::new(PinPolicy::default()).expect("policy");
+    let mut dialer = transport!(checked(&dialer_key, &dialer_guard));
+    let mut listener = transport!(checked(&listener_key, &listener_guard));
 
     let address = listen(&mut listener).await;
     let (outbound, inbound) = connect(&mut dialer, &mut listener, address).await;
@@ -115,17 +115,17 @@ async fn websocket_security_upgrade_runs_the_negotiation_check() {
     let mut want = GuardStats::default();
     want.accepted = 1;
     want.negotiation_verified = 1;
-    assert_eq!(dialer_handle.stats(), want);
-    assert_eq!(listener_handle.stats(), want);
+    assert_eq!(dialer_guard.stats(), want);
+    assert_eq!(listener_guard.stats(), want);
     assert_eq!(
-        dialer_handle
+        dialer_guard
             .pin(&listener_peer)
             .expect("TLS evidence is pinned")
             .level,
         3
     );
     assert_eq!(
-        listener_handle
+        listener_guard
             .pin(&dialer_peer)
             .expect("TLS evidence is pinned")
             .level,

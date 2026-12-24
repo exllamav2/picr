@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import common  # noqa: F401
 import picr
 from picr_libp2p import (
-    DowngradeGuard,
+    Guard,
     RefusedError,
     GuardedUpgrader,
     OfferVerificationError,
@@ -153,8 +153,8 @@ class FakeTlsIo:
         return self._cert
 
 
-class RecordingGuard(DowngradeGuard):
-    """DowngradeGuard that records every pin-store observation call."""
+class RecordingGuard(Guard):
+    """Guard that records every pin-store observation call."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -191,7 +191,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_nested_same_guard_returns_existing_wrapper(self) -> None:
         conn = FakeSecureConn(NOISE, pid("peer-nested"))
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         inner = GuardedUpgrader(FakeUpgrader(conn), guard)
 
         outer = GuardedUpgrader(inner, guard)
@@ -202,14 +202,14 @@ class AdapterTest(unittest.TestCase):
 
     def test_nested_different_guard_rejected(self) -> None:
         conn = FakeSecureConn(NOISE, pid("peer-nested"))
-        inner = GuardedUpgrader(FakeUpgrader(conn), DowngradeGuard())
+        inner = GuardedUpgrader(FakeUpgrader(conn), Guard())
 
         with self.assertRaises(ValueError):
-            GuardedUpgrader(inner, DowngradeGuard())
+            GuardedUpgrader(inner, Guard())
 
     def test_nested_different_authenticating_set_rejected(self) -> None:
         conn = FakeSecureConn(NOISE, pid("peer-nested"))
-        guard = DowngradeGuard()
+        guard = Guard()
         inner = GuardedUpgrader(FakeUpgrader(conn), guard)
 
         with self.assertRaises(ValueError):
@@ -219,7 +219,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_accept_returns_conn(self) -> None:
         conn = FakeSecureConn(NOISE, pid("peer-ok"))
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         out = run(wrapped.upgrade_security(object(), True, pid("peer-ok")))
         self.assertIs(out, conn)
@@ -227,7 +227,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_refuse_closes_and_raises(self) -> None:
         conn = FakeSecureConn(NOISE, pid("peer-ref"))
-        guard = DowngradeGuard(
+        guard = Guard(
             policy=picr.PinPolicy(on_weakened=picr.Action.Refuse),
             clock=lambda: T0,
         )
@@ -244,7 +244,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_missing_remote_peer_rejected_and_closed(self) -> None:
         conn = FakeSecureConn(HYBRID, None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
 
         with self.assertRaises(ValueError):
@@ -259,7 +259,7 @@ class AdapterTest(unittest.TestCase):
                 raise OSError("already disconnected")
 
         conn = BrokenClose(NOISE, pid("peer"))
-        guard = DowngradeGuard(
+        guard = Guard(
             policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
         )
         wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
@@ -282,7 +282,7 @@ class AdapterTest(unittest.TestCase):
                     raise
 
         conn = HangingClose(NOISE, pid("peer"))
-        guard = DowngradeGuard(
+        guard = Guard(
             policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
         )
         wrapped = GuardedUpgrader(FakeUpgrader(conn), guard)
@@ -301,7 +301,7 @@ class AdapterTest(unittest.TestCase):
     def test_cancelled_close_cleanup_still_finishes(self) -> None:
         async def scenario():
             conn = FakeSecureConn(NOISE, pid("peer"))
-            guard = DowngradeGuard(
+            guard = Guard(
                 policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
             )
             entered = asyncio.Event()
@@ -329,7 +329,7 @@ class AdapterTest(unittest.TestCase):
         """/plaintext/2.0.0 does not prove the peer identity, so the
         session touches no per-peer state."""
         conn = FakeSecureConn("/plaintext/2.0.0", pid("peer-plain"))
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -345,7 +345,7 @@ class AdapterTest(unittest.TestCase):
             pid("peer-offers"),
             picr_offers=(picr.Role.Initiator, initiator, responder),
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), True, pid("peer-offers")))
         self.assertFalse(conn.closed)
@@ -364,7 +364,7 @@ class AdapterTest(unittest.TestCase):
             pid("peer-mismatch"),
             picr_offers=(picr.Role.Initiator, initiator, responder),
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         with self.assertRaises(OfferVerificationError):
             run(wrapped.upgrade_security(object(), True, pid("peer-mismatch")))
@@ -409,7 +409,7 @@ class AdapterTest(unittest.TestCase):
     def test_binding_attribute(self) -> None:
         """A transport that ran verify itself hands over the proof."""
         conn = FakeSecureConn(NOISE, pid("peer-bv"), picr_binding=NOISE_PROOF)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         pin = guard.pin(pid("peer-bv"), now=T0)
@@ -424,7 +424,7 @@ class AdapterTest(unittest.TestCase):
         ):
             with self.subTest(name=name, value=value):
                 conn = FakeSecureConn(HYBRID, pid("peer-claim"), **{name: value})
-                guard = DowngradeGuard(clock=lambda: T0)
+                guard = Guard(clock=lambda: T0)
                 wrapped, _ = self.wrap(conn, guard)
                 with self.assertLogs("picr_libp2p.adapter", "WARNING") as logs:
                     run(wrapped.upgrade_security(object(), False))
@@ -436,7 +436,7 @@ class AdapterTest(unittest.TestCase):
         conn = FakeSecureConn(
             NOISE, pid("peer-other"), picr_binding=HYBRID_PROOF
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         with self.assertRaises(ValueError):
             run(wrapped.upgrade_security(object(), False))
@@ -454,7 +454,7 @@ class AdapterTest(unittest.TestCase):
             conn=FakeTlsIo(cert),
             picr_tls_group=X25519_MLKEM768,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         pin = guard.pin(peer, now=T0)
@@ -471,7 +471,7 @@ class AdapterTest(unittest.TestCase):
             conn=FakeTlsIo(None),
             picr_tls_group=X25519_MLKEM768,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -486,7 +486,7 @@ class AdapterTest(unittest.TestCase):
             conn=FakeTlsIo(FakeCertificate(["2.5.29.17"])),
             picr_tls_group=X25519_MLKEM768,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -506,7 +506,7 @@ class AdapterTest(unittest.TestCase):
             ),
             picr_tls_group=X25519_MLKEM768,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -525,7 +525,7 @@ class AdapterTest(unittest.TestCase):
             conn=FakeTlsIo(cert_a),
             picr_tls_group=X25519_MLKEM768,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -557,7 +557,7 @@ class AdapterTest(unittest.TestCase):
                 return certified_peer
 
         conn = ChangingPeerConn()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -578,7 +578,7 @@ class AdapterTest(unittest.TestCase):
             conn=FakeTlsIo(cert),
             picr_tls_group=X25519_MLKEM768,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -590,7 +590,7 @@ class AdapterTest(unittest.TestCase):
         conn = FakeSecureConn(
             TLS, pid("peer-tls-unknown"), picr_tls_group=X25519_MLKEM768
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -604,7 +604,7 @@ class AdapterTest(unittest.TestCase):
             picr_tls_group=X25519_MLKEM768,
             picr_identity_authenticated=True,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         pin = guard.pin(pid("peer-tls-ovr"), now=T0)
@@ -619,7 +619,7 @@ class AdapterTest(unittest.TestCase):
             picr_tls_group=0x10000,
             picr_identity_authenticated=True,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         pin = picr.Pin(level=3, binding=False, last_refreshed=T0)
         self.assertTrue(guard.restore_pin(peer, pin))
         wrapped, _ = self.wrap(conn, guard)
@@ -650,7 +650,7 @@ class AdapterTest(unittest.TestCase):
             picr_identity_authenticated=True,
             picr_offers=(picr.Role.Initiator, empty, valid),
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         with self.assertRaises(OfferVerificationError):
             run(wrapped.upgrade_security(object(), True, peer))
@@ -675,7 +675,7 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(offers=offers):
                 peer = pid(f"peer-malformed-{i}")
                 conn = FakeSecureConn(NOISE, peer, picr_offers=offers)
-                guard = DowngradeGuard(clock=lambda: T0)
+                guard = Guard(clock=lambda: T0)
                 wrapped, _ = self.wrap(conn, guard)
                 with self.assertRaises(OfferVerificationError):
                     run(wrapped.upgrade_security(object(), False))
@@ -698,7 +698,7 @@ class AdapterTest(unittest.TestCase):
             picr_tls_group=X25519_MLKEM768,
             picr_offers=(picr.Role.Initiator, initiator, responder),
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         run(wrapped.upgrade_security(object(), False))
         self.assertFalse(conn.closed)
@@ -719,7 +719,7 @@ class AdapterTest(unittest.TestCase):
             picr_tls_group=X25519_MLKEM768,
             picr_binding=HYBRID_PROOF,
         )
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         wrapped, _ = self.wrap(conn, guard)
         with self.assertLogs("picr_libp2p.adapter", "WARNING") as logs:
             run(wrapped.upgrade_security(object(), False))
@@ -738,7 +738,7 @@ class AdapterTest(unittest.TestCase):
         conn = FakeSecureConn(NOISE, pid("peer-fwd"))
         upgrader = FakeUpgrader(conn)
         upgrader.marker = "inner"
-        wrapped = GuardedUpgrader(upgrader, DowngradeGuard())
+        wrapped = GuardedUpgrader(upgrader, Guard())
         self.assertEqual(wrapped.marker, "inner")
         self.assertEqual(
             run(wrapped.upgrade_connection(conn, pid("peer-fwd"))), "muxed"

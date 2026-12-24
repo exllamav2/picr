@@ -6,7 +6,7 @@ import functools
 import ssl
 import unittest
 
-from picr_libp2p import DowngradeGuard, GuardStats, install
+from picr_libp2p import Guard, GuardStats, install
 
 try:
     import trio
@@ -96,7 +96,7 @@ class Peer:
         self.network = self.host.get_network()
         # The tests count single attempts.
         self.network.retry_config.max_retries = 0
-        self.guard = DowngradeGuard() if guard else None
+        self.guard = Guard() if guard else None
         if guard:
             install(self.network, self.guard, **options)
         self.errors = []

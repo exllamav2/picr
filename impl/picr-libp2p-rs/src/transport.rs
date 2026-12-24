@@ -5,7 +5,7 @@ use either::Either;
 use libp2p::PeerId;
 use libp2p::core::{ConnectedPoint, Transport};
 
-use crate::{GuardError, PicrHandle};
+use crate::{Guard, GuardError};
 
 /// Apply the shared pin store to any transport that authenticates the peer in
 /// its own handshake but cannot report which key-exchange suite ran.
@@ -13,7 +13,7 @@ use crate::{GuardError, PicrHandle};
 /// The wrapped transport output must be `(PeerId, connection)`. Observation
 /// happens inside the transport upgrade, after authentication and before the
 /// swarm can register the connection. Every session is observed exactly once
-/// as unobservable when the handle's `observe_unguarded_transports` setting is
+/// as unobservable when the guard's `observe_unguarded_transports` setting is
 /// enabled (the default), so floors, static pins and `on_unknown_suite` apply.
 /// A refusal is the transport upgrade error and drops the connection object.
 /// Disabling the setting is an explicit opt-out: the pin store is not called.
@@ -27,7 +27,7 @@ use crate::{GuardError, PicrHandle};
 #[allow(clippy::type_complexity)]
 pub fn self_securing_transport<T, C>(
     transport: T,
-    handle: PicrHandle,
+    guard: Guard,
     protocol_id: &'static str,
 ) -> impl Transport<
     Output = (PeerId, C),
@@ -44,13 +44,13 @@ where
     T::Error: Error + Send + Sync + 'static,
     C: Send + 'static,
 {
-    self_securing_transport_with_protocol(transport, handle, move |_| protocol_id)
+    self_securing_transport_with_protocol(transport, guard, move |_| protocol_id)
 }
 
 #[allow(clippy::type_complexity)]
 pub(crate) fn self_securing_transport_with_protocol<T, C, P>(
     transport: T,
-    handle: PicrHandle,
+    guard: Guard,
     protocol_id: P,
 ) -> impl Transport<
     Output = (PeerId, C),
@@ -71,11 +71,11 @@ where
     transport
         .and_then(move |(peer, connection), endpoint| {
             let protocol = protocol_id(&endpoint).to_owned();
-            let handle = handle.clone();
+            let guard = guard.clone();
             async move {
-                if handle.observe_unguarded_transports() {
-                    let outcome = handle.observe_unobservable(&peer);
-                    handle.check_verdict(peer, protocol, outcome)?;
+                if guard.observe_unguarded_transports() {
+                    let outcome = guard.observe_unobservable(&peer);
+                    guard.check_verdict(peer, protocol, outcome)?;
                 }
                 Ok((peer, connection))
             }

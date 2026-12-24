@@ -18,22 +18,22 @@ One guard judges all connections of the host. Its clones share the same pins:
 
 ```rust
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{PicrHandle, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
 
-let handle = PicrHandle::new(PinPolicy::default())?;
-let (tls_handle, noise_handle, quic_handle) = (handle.clone(), handle.clone(), handle.clone());
+let guard = Guard::new(PinPolicy::default())?;
+let (tls_guard, noise_guard, quic_guard) = (guard.clone(), guard.clone(), guard.clone());
 
 let swarm = SwarmBuilder::with_existing_identity(keypair)
     .with_tokio()
     .with_tcp(
         tcp::Config::default(),
         (
-            move |key: &identity::Keypair| tls_config(key, tls_handle.clone()),
-            move |key: &identity::Keypair| noise_config(key, noise_handle.clone()),
+            move |key: &identity::Keypair| tls_config(key, tls_guard.clone()),
+            move |key: &identity::Keypair| noise_config(key, noise_guard.clone()),
         ),
         yamux::Config::default,
     )?
-    .with_other_transport(move |key| quic_transport(quic::Config::new(key), quic_handle))?
+    .with_other_transport(move |key| quic_transport(quic::Config::new(key), quic_guard))?
     .with_behaviour(|_| my_behaviour)?
     .build();
 ```
@@ -76,18 +76,18 @@ which CI runs.
 
 ## Keep the pins over a restart
 
-`PicrHandle::new` forgets its pins when the process ends. A guard with a pin file loads
+`Guard::new` forgets its pins when the process ends. A guard with a pin file loads
 them again and saves every change by itself:
 
 ```rust
 // Once, in the step that creates the identity key of the node:
 picr_libp2p::create_pin_file(&path)?;
 
-// At every start, in place of PicrHandle::new:
-let handle = PicrHandle::open(&path, PinPolicy::default())?;
+// At every start, in place of Guard::new:
+let guard = Guard::open(&path, PinPolicy::default())?;
 
 // At the end, when the swarm has stopped:
-handle.close()?;
+guard.close()?;
 ```
 
 - `open` fails when the file is missing or damaged. Do not go on with an empty guard
@@ -119,9 +119,9 @@ handle.close()?;
 - **The log.** The guard writes one `tracing` warning, `picr: refused session`, with the
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
   line in 10 minutes, and `left_out` counts the refusals without a line.
-- **The counters.** `handle.stats()` counts accepted and refused sessions, every kind of
+- **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
-- **The audit events.** `handle.drain_events()` returns them and empties the queue. The
+- **The audit events.** `guard.drain_events()` returns them and empties the queue. The
   queue holds 1024 events unless `with_audit_capacity` changes that. When it is full, the
   oldest event is dropped and `dropped_events()` goes up.
 
@@ -137,7 +137,7 @@ says what each finding means and what to do.
 | `reset(&peer)` | Forget the learned pin of a peer that changed on purpose |
 | `pin(&peer)`, `required_pq_level(&peer)`, `binding_expected(&peer)` | Look at one peer |
 | `export_pins()`, `restore_pin(peer, pin)` | Keep the pins in your own storage |
-| `PicrSecurity::new(inner, handle)` | Wrap another security upgrade that authenticates the peer |
+| `GuardedSecurity::new(inner, guard)` | Wrap another security upgrade that authenticates the peer |
 | `with_protocol_mapper` | Name the suites of a private protocol. A mapper must report what ran, never what was configured or offered. |
 | `with_registry`, `with_clock` | Your own suite table or clock |
 | `with_observe_unguarded_transports(false)` | Do not judge QUIC and other transports that secure themselves. They are then unprotected. |
@@ -159,7 +159,7 @@ use picr_libp2p::security_config;
     .with_tcp(
         tcp::Config::default(),
         // TLS and then Noise, both judged by the guard, with the check.
-        move |key: &identity::Keypair| security_config(key, security_handle.clone()),
+        move |key: &identity::Keypair| security_config(key, security_guard.clone()),
         yamux::Config::default,
     )?
 ```

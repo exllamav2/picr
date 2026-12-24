@@ -19,8 +19,8 @@ import {
 
 import {
   Guard,
-  PicrConnectionEncrypter,
-  PicrRefusedError,
+  GuardedEncrypter,
+  RefusedError,
   TLS_GROUP_NAME_TO_SUITE,
   UNOBSERVABLE,
   defaultSuiteMapper,
@@ -897,7 +897,7 @@ test("wrapper aborts the secured stream when session observation fails", async (
   assert.equal(stream.aborts[0], failure);
 });
 
-test("wrapper throws PicrRefusedError and aborts the secured stream on Refuse", async () => {
+test("wrapper throws RefusedError and aborts the secured stream on Refuse", async () => {
   const peer = fakePeer("peer");
   const policy = { ...defaultPinPolicy(), onWeakened: Action.Refuse };
   const guard = new Guard(policy, { clock: () => 1_000n });
@@ -930,8 +930,8 @@ test("wrapper throws PicrRefusedError and aborts the secured stream on Refuse", 
   } catch (error) {
     thrown = error;
   }
-  if (!(thrown instanceof PicrRefusedError)) {
-    assert.fail("wrapper did not throw PicrRefusedError");
+  if (!(thrown instanceof RefusedError)) {
+    assert.fail("wrapper did not throw RefusedError");
   }
   assert.equal(
     thrown.message,
@@ -977,7 +977,7 @@ test("refusal uses the observed peer key even if peer conversion only works once
   const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", peer, stream), guard);
 
   await assert.rejects(wrapped.secureInbound({} as MessageStream), (error) => {
-    assert.ok(error instanceof PicrRefusedError);
+    assert.ok(error instanceof RefusedError);
     assert.equal(error.peerKey, pid("peer"));
     assert.deepEqual(aborts, [error]);
     return true;
@@ -996,7 +996,7 @@ test("a custom async abort rejection does not escape a handled refusal", async (
     },
   } as unknown as MessageStream;
   const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", fakePeer("peer"), stream), guard);
-  await assert.rejects(wrapped.secureInbound({} as MessageStream), PicrRefusedError);
+  await assert.rejects(wrapped.secureInbound({} as MessageStream), RefusedError);
   assert.equal(aborts, 1);
   // Allow an unhandled rejection from abort to reach the test runner.
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1019,7 +1019,7 @@ test("nested encrypters observe each distinct guard once", async () => {
   const stream = {} as MessageStream;
   const inner = wrapConnectionEncrypter(fakeEncrypter("/noise", fakePeer("peer"), stream), first);
   const middle = wrapConnectionEncrypter(inner, second);
-  const outer = new PicrConnectionEncrypter(middle, first);
+  const outer = new GuardedEncrypter(middle, first);
 
   await outer.secureInbound(stream);
   assert.equal(first.stats().accepted, 1);

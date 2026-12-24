@@ -1,7 +1,7 @@
 """The learned pins of a guard in a file.
 
 The rules are in docs/design/pin-files.md. They are the same in all four
-languages. DowngradeGuard.open() loads the file, and the guard saves every
+languages. Guard.open() loads the file, and the guard saves every
 change of its pins by itself.
 """
 
@@ -21,7 +21,7 @@ from picr.peer_id import canonical_peer_id
 from .refusal import log_field
 
 if TYPE_CHECKING:
-    from .guard import DowngradeGuard
+    from .guard import Guard
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ class PinFileStatus:
 
 
 def create_pin_file(path: Union[str, os.PathLike[str]]) -> None:
-    """Create an empty pin file for DowngradeGuard.open().
+    """Create an empty pin file for Guard.open().
 
     Call it once, in the step that creates the identity key of the node, and
     not at every start: a node whose file got lost must not go on as if it
@@ -113,7 +113,7 @@ class PinFile:
     """Keeps the pins of one guard in its file. The guard uses it."""
 
     def __init__(
-        self, guard: DowngradeGuard, path: str, stamp: picr.PinSnapshotStamp
+        self, guard: Guard, path: str, stamp: picr.PinSnapshotStamp
     ) -> None:
         self.path = path
         self.delays: _Delays = _Delays()
@@ -144,7 +144,7 @@ class PinFile:
 
     @classmethod
     def load(
-        cls, guard: DowngradeGuard, path: Union[str, os.PathLike[str]]
+        cls, guard: Guard, path: Union[str, os.PathLike[str]]
     ) -> PinFile:
         """Read the file at path into the store of guard, which nothing else
         uses yet."""

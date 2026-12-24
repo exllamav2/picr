@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, canonical_peer_id
+from picr_libp2p import Guard, canonical_peer_id
 
 VECTORS = json.loads(
     (ROOT.parents[1] / "tests" / "vectors" / "peer_ids.json").read_text()
@@ -62,7 +62,7 @@ class GuardPeerIdTest(unittest.TestCase):
         for peer in VECTORS["peers"]:
             for cid in peer["cids"]:
                 with self.subTest(cid):
-                    guard = DowngradeGuard(clock=lambda: T0)
+                    guard = Guard(clock=lambda: T0)
                     guard.set_static_pin(cid, 3)
                     outcome = guard.after_handshake(
                         peer["peerId"], NOISE, authenticated=True, binding=None
@@ -72,7 +72,7 @@ class GuardPeerIdTest(unittest.TestCase):
     def test_every_method_keys_the_base58_form(self) -> None:
         peer = VECTORS["peers"][0]
         name, cid = peer["peerId"], peer["cids"][0]
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         guard.after_handshake(cid, HYBRID, authenticated=True, binding=None)
         self.assertEqual([key for key, _ in guard.export_pins()], [name])
         self.assertEqual(guard.pin(cid).level, 3)
@@ -87,7 +87,7 @@ class GuardPeerIdTest(unittest.TestCase):
         self.assertEqual(guard.pin(name).level, 3)
 
     def test_other_text_is_refused_everywhere(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         pin = picr.Pin(level=3, binding=False, last_refreshed=T0)
         calls = (
             lambda text: guard.set_static_pin(text, 1),
@@ -106,7 +106,7 @@ class GuardPeerIdTest(unittest.TestCase):
         self.assertEqual(guard.export_pins(), ())
 
     def test_a_session_without_identity_may_have_any_name(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         outcome = guard.after_unobservable_handshake("unknown", authenticated=False)
         self.assertIs(outcome.verdict, picr.Verdict.Accept)
         self.assertEqual(guard.export_pins(), ())

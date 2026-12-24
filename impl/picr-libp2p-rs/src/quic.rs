@@ -4,7 +4,7 @@ use libp2p::multiaddr::Protocol;
 use libp2p::{PeerId, quic as libp2p_quic};
 
 use crate::transport::self_securing_transport_with_protocol;
-use crate::{GuardError, PicrHandle};
+use crate::{Guard, GuardError};
 
 /// The authenticated peer and multiplexed QUIC connection produced by the
 /// guarded QUIC transport.
@@ -16,7 +16,7 @@ pub type QuicOutput = (PeerId, libp2p_quic::Connection);
 /// quinn does not expose the negotiated TLS key-exchange group through a
 /// stable public API, and libp2p-quic does not expose the inner quinn
 /// connection. This transport therefore never guesses a suite. When the
-/// handle's `observe_unguarded_transports` setting is enabled, which is the
+/// guard's `observe_unguarded_transports` setting is enabled, which is the
 /// default, each session is observed exactly once with `suite: None`, so
 /// floors, static pins and `on_unknown_suite` apply. A `Refuse` verdict is
 /// the transport upgrade error, so the connection object is dropped before
@@ -28,7 +28,7 @@ pub type QuicOutput = (PeerId, libp2p_quic::Connection);
 /// registration and protocol-handler dispatch, not prevention of wire input.
 pub fn quic_transport(
     config: libp2p_quic::Config,
-    handle: PicrHandle,
+    guard: Guard,
 ) -> impl Transport<
     Output = QuicOutput,
     Error = GuardError<libp2p_quic::Error>,
@@ -44,7 +44,7 @@ pub fn quic_transport(
 + 'static {
     self_securing_transport_with_protocol(
         libp2p_quic::tokio::Transport::new(config),
-        handle,
+        guard,
         quic_protocol_id,
     )
 }
