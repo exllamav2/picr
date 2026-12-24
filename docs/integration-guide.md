@@ -495,10 +495,11 @@ Two port details to keep in mind:
   transports differ in binding support unless you key by
   `(peer, transport)`; see below.
 - `on_unknown_suite`: `Log` by default. Setting it to `Refuse` refuses
-  unknown-suite and unobservable sessions. On stacks where some
-  transports cannot report a suite (Rust QUIC, stdlib-ssl TLS in
-  py-libp2p, inbound Node TLS on v26), this refuses those paths even
-  though they did not weaken a learned pin.
+  unknown-suite and unobservable sessions. Where a transport cannot
+  report its suite, this refuses all of its sessions, even though they
+  did not weaken a learned pin. [Withdrawing a
+  suite](ADOPTION.md#withdrawing-a-suite) lists these transports for each
+  stack.
 - `global_min_pq_level` applies to every observation. A positive value
   refuses classical, unknown and unobservable sessions.
 - `set_static_pin(peer, level)` applies from first contact with an

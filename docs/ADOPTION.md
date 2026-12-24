@@ -215,17 +215,30 @@ To stop using a suite, for example because it was broken:
 
 1. Remove it from the transport configuration and from the offer. This
    node then neither proposes it nor accepts it.
-2. Give the guard a registry without the suite (`WithRegistry` in Go,
+2. If every transport in use reports its suite, let the guard check it
+   too. Give it a registry without the suite (`WithRegistry` in Go,
    `with_registry` in Rust, the option `registry` in Python and
    JavaScript) and set `on_unknown_suite` to `Refuse`. The guard then
    refuses a session that still ran it, also on first contact and with a
    verified binding. The method `without` (`Without` in Go) makes such a
    registry from the one you use now.
 
-The setting in step 2 refuses more than the withdrawn suite: every suite
-that the registry does not have, and every session whose suite the
-transport cannot report. [The integration
-guide](integration-guide.md#4-policy-choices) lists such transports.
+Step 1 is what stops the suite: it cannot run without this node. Step 2
+finds a transport that step 1 missed, but it refuses more than the
+withdrawn suite. It refuses every suite that the registry does not have,
+and every session whose suite the transport cannot report:
+
+| Stack | Refused in step 2, whatever suite ran |
+|---|---|
+| go-libp2p | WebRTC |
+| rust-libp2p | QUIC, and WebRTC behind `self_securing_transport` |
+| js-libp2p | inbound TLS on Node.js, QUIC, WebTransport, WebRTC |
+| py-libp2p | TLS before Python 3.15, WebRTC |
+
+With one of these in use, stop after step 1 or turn that transport off
+first. A js-libp2p node on Node.js that takes step 2 refuses every inbound
+TLS session. The peer that dialed it does not try Noise instead, so a peer
+that prefers TLS can no longer reach the node over TCP.
 
 Keep the pins. They record what ran and do not allow anything. The
 [specification](../spec/draft-v0.2.md#11-open-questions) (Q4) gives the
