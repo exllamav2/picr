@@ -131,6 +131,8 @@ async def serve(host, listen_addrs):
 - **The log.** The guard writes one warning to the logger `picr_libp2p.refusal`, `picr:
   refused session`, with the fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A
   peer gets at most one line in 10 minutes, and `left_out` counts the refusals without a line.
+  If the policy only logs weaker sessions, they get the line `picr: weaker session accepted`
+  instead.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** There is no queue. The result of `after_handshake` and of `reset` has
@@ -151,7 +153,7 @@ raises `ValueError`.
 | `reset(peer)` | Forget the learned pin of a peer that changed on purpose |
 | `pin(peer)` | Look at one peer |
 | `export_pins()`, `restore_pin(peer, pin)` | Keep the pins in your own storage |
-| `install(…, require_group_capture=True)` | Refuse a QUIC session whose group the guard could not read |
+| `install(…, require_group_capture=True)` | Refuse a QUIC session when the guard cannot read groups at all, and count one without a group as level 0 |
 | `Guard(protocol_suites=…)` | Name the suites of a private protocol. Name what runs, never what is only offered. |
 
 ## Experimental negotiation check

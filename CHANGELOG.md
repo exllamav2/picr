@@ -212,6 +212,12 @@ Gone without a new name:
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
+- With a policy that only logs weaker sessions (`on_weakened = Log`), the guards
+  of all four languages write the warning `picr: weaker session accepted` for a
+  session below the learned pin, with the peer and the reason. The limits are
+  the ones for refusals, but counted apart, so these lines never use up the line
+  of a refusal. Before, only the counters and the audit events had such a
+  session.
 - **Breaking:** a refused session gives a `RefusedError` in all four languages.
   It has the peer, the protocol and the outcome, and its text is `picr pin
   store refused session with <peer> negotiated as <protocol>: level 0 is below
@@ -470,7 +476,8 @@ Gone without a new name:
   the same parts. How a guard works inside, what its tests cover and which
   versions they use is in its new `INTERNALS.md`. The notes in
   `impl/picr-core/MIGRATION.md` are gone, because no release had the API that
-  they described as old.
+  they described as old. The page of `tools/mitm` is shorter too: how to run the
+  attack, what has to happen in each case, and what that shows.
 - The Python example sets a security list with TLS first. The default list of
   py-libp2p starts with Noise, so two hosts with that list never use TLS over
   TCP, and the guard had nothing to learn there.

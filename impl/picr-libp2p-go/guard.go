@@ -196,8 +196,10 @@ type Guard struct {
 	observed map[any]struct{}
 
 	// logger is nil for slog.Default().
-	logger   *slog.Logger
-	refusals refusalLog
+	logger *slog.Logger
+	// Lines about accepted weaker sessions have a limit of their own, so they
+	// never use up the line of a refusal.
+	refusals, weaker lineLimit
 
 	// file is nil without a pin file. It is set before the guard is shared.
 	file *pinFile
@@ -296,7 +298,8 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
 		observed:        make(map[any]struct{}),
-		refusals:        refusalLog{lines: make(map[peer.ID]time.Time)},
+		refusals:        lineLimit{lines: make(map[peer.ID]time.Time)},
+		weaker:          lineLimit{lines: make(map[peer.ID]time.Time)},
 	}
 	for _, option := range options {
 		if option == nil {
@@ -435,8 +438,9 @@ func (g *Guard) Reset(peerID peer.ID) (picr.AuditEvent[peer.ID], bool) {
 		g.enqueueLocked([]picr.AuditEvent[peer.ID]{event})
 		g.pinsChangedLocked(true)
 	}
-	// The next refusal of this peer is news.
+	// The next refusal or weaker session of this peer is news.
 	delete(g.refusals.lines, peerID)
+	delete(g.weaker.lines, peerID)
 	return event, ok
 }
 
@@ -630,7 +634,9 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, at sessio
 	outcome := g.judgeSession(peerID, protocolID, at, bindingAbsent)
 	if outcome.Verdict == picr.VerdictRefuse {
 		reason, advice := describeRefusal(outcome.Events)
-		g.logRefusal(refusedSession, peerID, protocolID, reason, advice)
+		g.logLine(&g.refusals, refusedSession, peerID, protocolID, reason, advice)
+	} else if reason := describeWeaker(outcome.Events); reason != "" {
+		g.logLine(&g.weaker, weakerSession, peerID, protocolID, reason, adviceAccepted)
 	}
 	return outcome
 }
@@ -673,7 +679,7 @@ func (g *Guard) recordNegotiation(peerID peer.ID, protocolID protocol.ID, verifi
 		if refused.Kind == NegotiationAbsent {
 			advice = adviceCheckAbsent
 		}
-		defer g.logRefusal(refusedNegotiation, peerID, protocolID, refused.reason(), advice)
+		defer g.logLine(&g.refusals, refusedNegotiation, peerID, protocolID, refused.reason(), advice)
 	}
 	event := TransportAuditEvent{Peer: peerID, Protocol: protocolID}
 	g.mu.Lock()

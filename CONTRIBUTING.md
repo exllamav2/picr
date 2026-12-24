@@ -14,8 +14,9 @@ welcome as code. Please report a suspected vulnerability
 2. **Say what your protocol needs.** You maintain or use Noise, libp2p, QUIC,
    DTN/BPSec or an RPC of your own? Tell us what would have to change before you
    could use PICR.
-3. **Formal methods.** The protocol has no proof. Experience with Tamarin or
-   ProVerif is very welcome.
+3. **Formal methods.** There is a [small model](tools/formal/README.md) of the
+   negotiation check and the learned pin, but no proof of the whole protocol.
+   Experience with Tamarin or ProVerif is very welcome.
 4. **Real networks.** All tests run on one computer, on Linux and partly on
    macOS. Reports from real networks, other systems and other versions of libp2p
    show what the tests cannot.

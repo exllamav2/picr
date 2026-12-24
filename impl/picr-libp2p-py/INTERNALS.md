@@ -15,7 +15,7 @@ For maintainers of `picr-libp2p-py`. The [README](README.md) is for users. The g
 | `picr_libp2p/tls_group.py` | Reads the group of a TLS connection from Python's `ssl` module |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only `read()` and `write()` of a secure connection. |
 | `picr_libp2p/pinfile.py` | The pin file behind `Guard.open()` |
-| `picr_libp2p/refusal.py` | The log line of a refusal |
+| `picr_libp2p/refusal.py` | The log lines of a refusal and of an accepted weaker session |
 | `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md) |
 
 A transport adapter of your own calls `after_handshake()` once for each finished handshake, or
@@ -187,11 +187,11 @@ run and prints the stack of every thread, and so does a run that does not exit a
 
 | Tests | What they need |
 |---|---|
-| `test_guard.py`, `test_quic.py`, `test_negotiation.py`, most of `test_adapter.py` and `test_tls_group.py` | Only `picr`, which they import from `impl/picr-py` |
 | `test_integration.py`, `test_negotiation_integration.py`, `test_relay.py`, the rest of `test_adapter.py` | py-libp2p. Real hosts in one process |
 | `test_quic_integration.py` | py-libp2p, aioquic and a cryptography backend with ML-KEM. Real QUIC and WebTransport hosts |
 | The two-host test in `test_tls_group.py` | Python 3.15 for the group |
 | `test_pinfile.py` | Real files. `tools/small_disk.sh` for the full disk |
+| Everything else | Only `picr`, which they import from `impl/picr-py` |
 
 The guard counts verdicts of the pin store. When the adapter refuses for another reason after `Accept`, the session is
 still in `accepted`.

@@ -13,11 +13,11 @@ import (
 )
 
 const (
-	// A peer gets a line about a refusal at most once in this time.
-	refusalLogInterval = 10 * time.Minute
+	// A peer gets a line of one kind at most once in this time.
+	logInterval = 10 * time.Minute
 	// Only so many peers get a line in that time. New identities are free, so
 	// without a limit an attacker could fill the log.
-	refusalLogPeers = 100
+	logPeers = 100
 )
 
 // WithLogger sends the log lines of the guard to logger. Without it they go to
@@ -25,8 +25,11 @@ const (
 //
 // The guard writes a warning for a refused session, at most one per peer in 10
 // minutes and for at most 100 peers in that time. Peers below their static pin
-// do not count for the second limit. The guard also writes about problems with
-// its pin file. Audit events and GuardStats have every refusal.
+// do not count for the second limit. If the policy only logs weaker sessions,
+// each accepted session below the learned pin gets a warning too, with the same
+// limits but counted apart. Audit events and GuardStats also have the sessions
+// that these limits leave out. The guard also writes about problems with its pin
+// file.
 func WithLogger(logger *slog.Logger) GuardOption {
 	return func(guard *Guard) error {
 		if logger == nil {
@@ -46,28 +49,28 @@ func (g *Guard) log() *slog.Logger {
 	return slog.Default()
 }
 
-// refusalLog limits the lines about refused sessions. It belongs to Guard.mu.
-type refusalLog struct {
+// lineLimit limits the lines of one kind: about refusals, or about weaker
+// sessions that were accepted. It belongs to Guard.mu.
+type lineLimit struct {
 	// lines has the time of the last line of each peer.
 	lines map[peer.ID]time.Time
-	// leftOut counts the refusals without a line since the last line.
+	// leftOut counts the lines that were left out since the last line.
 	leftOut uint64
 }
 
-// allow reports whether a refusal of this peer gets a line now, and how many
-// refusals got none since the last line. The number of peers does not count for
-// a named peer.
-func (l *refusalLog) allow(peerID peer.ID, named bool, now time.Time) (leftOut uint64, ok bool) {
-	if len(l.lines) >= refusalLogPeers {
+// allow reports whether this peer gets a line now, and how many lines were left
+// out since the last one. The number of peers does not count for a named peer.
+func (l *lineLimit) allow(peerID peer.ID, named bool, now time.Time) (leftOut uint64, ok bool) {
+	if len(l.lines) >= logPeers {
 		for other, last := range l.lines {
-			if now.Sub(last) >= refusalLogInterval {
+			if now.Sub(last) >= logInterval {
 				delete(l.lines, other)
 			}
 		}
 	}
 	last, seen := l.lines[peerID]
-	recent := seen && now.Sub(last) < refusalLogInterval
-	if recent || (!seen && !named && len(l.lines) >= refusalLogPeers) {
+	recent := seen && now.Sub(last) < logInterval
+	if recent || (!seen && !named && len(l.lines) >= logPeers) {
 		l.leftOut++
 		return 0, false
 	}
@@ -76,15 +79,16 @@ func (l *refusalLog) allow(peerID peer.ID, named bool, now time.Time) (leftOut u
 	return leftOut, true
 }
 
-// logRefusal writes the line about a refused session or negotiation check. The
-// caller must not hold Guard.mu, so a slow log does not hold up other handshakes.
-func (g *Guard) logRefusal(message string, peerID peer.ID, protocolID protocol.ID, reason, advice string) {
+// logLine writes the line about a session or a negotiation check, unless the
+// limit leaves it out. The caller must not hold Guard.mu, so a slow log does not
+// hold up other handshakes.
+func (g *Guard) logLine(limit *lineLimit, message string, peerID peer.ID, protocolID protocol.ID, reason, advice string) {
 	// The operator has named the peers with a static pin. They always get their
 	// line. Otherwise strangers could use up the lines and hide the one that
 	// matters.
 	named := advice == adviceStaticPin
 	g.mu.Lock()
-	leftOut, ok := g.refusals.allow(peerID, named, time.Now())
+	leftOut, ok := limit.allow(peerID, named, time.Now())
 	g.mu.Unlock()
 	if !ok {
 		return
@@ -101,6 +105,7 @@ func (g *Guard) logRefusal(message string, peerID peer.ID, protocolID protocol.I
 const (
 	refusedSession     = "picr: refused session"
 	refusedNegotiation = "picr: refused negotiation check"
+	weakerSession      = "picr: weaker session accepted"
 
 	noteUnobserved   = " (the transport cannot report its key exchange)"
 	noteUnknownSuite = " (the suite is unknown)"
@@ -112,6 +117,7 @@ const (
 	adviceUnknownSuite = "a reset does not help: the policy refuses unknown suites"
 	adviceNegotiation  = "a reset does not help against a refused negotiation check"
 	adviceCheckAbsent  = "update the peer or do not require the check"
+	adviceAccepted     = "the default policy would refuse this session"
 )
 
 // describeRefusal gives the reason and the advice for a session that the pin
@@ -148,7 +154,7 @@ func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) 
 			reasons = append(reasons, fmt.Sprintf("level %d is below the static pin %d%s", finding.Actual, finding.Pinned, note))
 			advice = adviceStaticPin
 		case picr.SuiteWeakened:
-			reasons = append(reasons, fmt.Sprintf("level %d is below the learned pin %d%s", finding.Actual, finding.Pinned, note))
+			reasons = append(reasons, belowLearnedPin(finding, note))
 			if note == noteUnknownSuite && advice == adviceReset {
 				advice = adviceRegistry
 			}
@@ -157,4 +163,28 @@ func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) 
 		}
 	}
 	return strings.Join(reasons, "; "), advice
+}
+
+// describeWeaker gives the reason for the line about a session that the pin
+// store accepted although it is below the learned pin. It is empty for any other
+// session. The counters and the audit events have the findings of other kinds.
+func describeWeaker(events []picr.AuditEvent[peer.ID]) (reason string) {
+	note := ""
+	for _, event := range events {
+		kind, ok := event.Kind.(picr.FindingEvent)
+		if !ok {
+			continue
+		}
+		switch finding := kind.Finding.(type) {
+		case picr.SuiteUnknown:
+			note = noteUnknownSuite
+		case picr.SuiteWeakened:
+			reason = belowLearnedPin(finding, note)
+		}
+	}
+	return reason
+}
+
+func belowLearnedPin(finding picr.SuiteWeakened, note string) string {
+	return fmt.Sprintf("level %d is below the learned pin %d%s", finding.Actual, finding.Pinned, note)
 }

@@ -40,9 +40,12 @@ Four rules hold for every node:
 2. **Only log first.** Start with the policy that logs weaker sessions instead
    of refusing them: `ReportOnlyPolicy()` in Go, `PinPolicy::report_only()` in
    Rust, `reportOnlyPolicy()` in TypeScript and `PinPolicy.report_only()` in
-   Python. Floors and static pins still refuse. The counters then show how many
-   sessions were weaker than their pin, how many ran a suite that the registry
-   does not know, and how many could not report their suite.
+   Python. Floors and static pins still refuse. For a session that is weaker
+   than its pin the guard writes the warning `picr: weaker session accepted`,
+   with the peer and the reason, at most once per peer in 10 minutes. The
+   counters show how many sessions were weaker than their pin, how many ran a
+   suite that the registry does not know, and how many could not report their
+   suite.
 3. **Keep the pins, and practise a reset.** Open the guard from a pin file that
    only the node can write, because the guard trusts it. On a stopped node,
    `python -m picr.pin_file reset FILE PEER` removes one pin. On a running one,
@@ -55,6 +58,9 @@ Four rules hold for every node:
 5. **Ask for a minimum where you can.** Set a static pin for each persistent
    peer that you operate. Set a global floor only when the whole network has
    changed to post-quantum suites, because it refuses every peer that has not.
+   Both also refuse every session whose suite the transport cannot report, such
+   as inbound TLS in js-libp2p, whatever suite ran. [Withdrawing a
+   suite](#withdrawing-a-suite) lists these transports.
 6. **Turn on the [negotiation check](#negotiation-check-experimental)** if
    first contact matters to you and you can accept an experimental protocol.
 

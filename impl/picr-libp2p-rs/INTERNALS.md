@@ -142,7 +142,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `guard::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
-| `guard::tests::*refusal_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception | Log lines are captured in process |
+| `guard::tests::*refusal_log*`, `guard::tests::weaker_session_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception, and that both kinds of lines have limits of their own | Log lines are captured in process |
 | `error::tests::*` | The common text of a refusal, and `find` with every error type that hides its cause | The errors are built by hand |
 | `tests/errors.rs` | Two complete hosts from `SwarmBuilder`. The dialer and then the listener refuses a session, over TCP, WebSocket, QUIC and a DNS name, and `find` gets the refusal out of the swarm event | Nothing |
 | `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
@@ -154,7 +154,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `stock_peers_still_connect`, `required_check_refuses_stock_peers` | A checked peer and an unmodified libp2p-tls or libp2p-noise peer, in both directions | Nothing |
 | `learned_floor_still_refuses_a_peer_without_tls` | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
 | `broken_peers_are_refused_and_disconnected`, `stalled_peers_end_with_the_transport_timeout`, `a_lost_connection_is_not_a_refusal` | A real Noise handshake over loopback TCP, then a peer that sends invalid data, stops or hangs up | Nothing |
-| `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in this README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
+| `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in the README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
 | `unusable_protocol_lists_are_rejected` | Configuration errors | No network I/O |
 | `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
