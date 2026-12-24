@@ -61,7 +61,6 @@ fn seed_store(refreshed_a: u64, refreshed_b: u64) -> PinStore<String> {
             last_refreshed: refreshed_a,
             last_suite: Some(group::X25519_MLKEM768),
         },
-        200,
     ));
     assert!(store.restore(
         "peer-b".to_string(),
@@ -71,7 +70,6 @@ fn seed_store(refreshed_a: u64, refreshed_b: u64) -> PinStore<String> {
             last_refreshed: refreshed_b,
             last_suite: None,
         },
-        200,
     ));
     store
 }
@@ -118,7 +116,7 @@ fn replace_crc(bytes: &mut [u8]) {
 type CorruptionCase = (&'static str, Box<dyn Fn(&mut [u8])>);
 
 fn load_error(path: &Path, capacity: usize) -> PinStoreLoadError {
-    match PinStore::<String>::load_from_file(path, policy(capacity), 200) {
+    match PinStore::<String>::load_from_file(path, policy(capacity)) {
         Ok(_) => panic!("snapshot unexpectedly loaded"),
         Err(err) => err,
     }
@@ -131,7 +129,7 @@ fn file_snapshot_round_trip() {
     let store = seed_store(100, 90);
 
     store.save_to_file(&path).unwrap();
-    let loaded = PinStore::<String>::load_from_file(&path, policy(10), 200).unwrap();
+    let loaded = PinStore::<String>::load_from_file(&path, policy(10)).unwrap();
 
     assert_eq!(pin_map(&loaded), pin_map(&store));
     assert_no_temp_files(dir.path());
@@ -279,7 +277,7 @@ fn successful_overwrite_replaces_snapshot() {
     let newer = seed_store(150, 140);
     newer.save_to_file(&path).unwrap();
 
-    let loaded = PinStore::<String>::load_from_file(&path, policy(10), 200).unwrap();
+    let loaded = PinStore::<String>::load_from_file(&path, policy(10)).unwrap();
     assert_eq!(pin_map(&loaded), pin_map(&newer));
     assert_no_temp_files(dir.path());
 }
@@ -378,9 +376,9 @@ fn snapshot_size_limit_includes_checksum_and_allows_exact_fit() {
     };
     let mut store = PinStore::new(policy(full + 1)).unwrap();
     for i in 0..full {
-        assert!(store.restore(format!("{i:0width$}"), pin, 100));
+        assert!(store.restore(format!("{i:0width$}"), pin));
     }
-    assert!(store.restore(tail.clone(), pin, 100));
+    assert!(store.restore(tail.clone(), pin));
     store.save_to_file(&path).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), MAX_SNAPSHOT_BYTES);
 
@@ -389,7 +387,7 @@ fn snapshot_size_limit_includes_checksum_and_allows_exact_fit() {
         last_suite: Some(group::X25519_MLKEM768),
         ..pin
     };
-    assert!(store.restore(tail.clone(), larger, 100));
+    assert!(store.restore(tail.clone(), larger));
     let err = store.save_to_file(&path).unwrap_err();
     assert_eq!(
         err.get_ref()
@@ -399,7 +397,7 @@ fn snapshot_size_limit_includes_checksum_and_allows_exact_fit() {
         })
     );
     drop(store);
-    let loaded = PinStore::load_from_file(&path, policy(full + 1), 100).unwrap();
+    let loaded = PinStore::load_from_file(&path, policy(full + 1)).unwrap();
     assert_eq!(loaded.len(), full + 1);
     assert_eq!(loaded.pin(&tail, 100), Some(pin));
 }
@@ -417,7 +415,6 @@ fn overlong_key_is_rejected_on_encode() {
             last_refreshed: 100,
             last_suite: None,
         },
-        200,
     ));
 
     let err = store.save_to_file(&path).unwrap_err();
@@ -473,8 +470,7 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
         thread::spawn(move || {
             let mut reads = 0;
             while !done.load(Ordering::Acquire) {
-                let loaded =
-                    PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
+                let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10)).unwrap();
                 let pins = pin_map(&loaded);
                 assert!(
                     pins == first_pins || pins == second_pins,
@@ -495,7 +491,7 @@ fn concurrent_save_and_load_reads_complete_snapshots() {
     done.store(true, Ordering::Release);
     assert!(reader.join().unwrap() > 0);
 
-    let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10), 200).unwrap();
+    let loaded = PinStore::<String>::load_from_file(path.as_ref(), policy(10)).unwrap();
     assert!(pin_map(&loaded) == pin_map(&first) || pin_map(&loaded) == pin_map(&second));
     assert_no_temp_files(dir.path());
 }
@@ -513,7 +509,7 @@ fn serialized_observe_and_save_share_one_capacity_slot() {
     };
     let mut store = PinStore::new(config.clone()).unwrap();
     for (peer, pin) in seed_store(9, 0).iter() {
-        assert!(store.restore(peer.clone(), *pin, 10));
+        assert!(store.restore(peer.clone(), *pin));
     }
 
     // Host serialization covers both the cross-peer purge and the save.
@@ -552,7 +548,7 @@ fn serialized_observe_and_save_share_one_capacity_slot() {
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].kind, EventKind::StoreFull);
 
-    let saved = PinStore::<String>::load_from_file(&path, config, 10).unwrap();
+    let saved = PinStore::<String>::load_from_file(&path, config).unwrap();
     let pins = pin_map(&saved);
     assert_eq!(pins, pin_map(&store.into_inner().unwrap()));
     assert_eq!(pins.len(), 2);
@@ -561,7 +557,7 @@ fn serialized_observe_and_save_share_one_capacity_slot() {
 }
 
 #[test]
-fn reload_enforces_clamped_pin_under_current_policy() {
+fn reload_enforces_future_pin_under_current_policy() {
     use picr_core::{AuthenticatedPeer, Session, SuiteRegistry, Verdict};
     let dir = TestDir::new();
     let path = dir.path().join("pins");
@@ -576,17 +572,63 @@ fn reload_enforces_clamped_pin_under_current_policy() {
         ..policy(10)
     };
     let report = PinStore::load_from_file_with_report(path, config, 50).unwrap();
-    assert_eq!(report.clamped_records, 2);
+    assert_eq!(report.future_records, 2);
     let mut store = report.store;
-    assert_eq!(store.required_pq_level(&name, 59), 3);
-    assert!(store.binding_expected(&name, 59));
-    let before = store.pin(&name, 59).unwrap();
-    assert_eq!(before.last_refreshed, 50);
+    let before = store.pin(&name, 50).unwrap();
+    assert_eq!(before.last_refreshed, 100);
     let peer = AuthenticatedPeer::authenticate_with(&name, |_| true).unwrap();
-    let session = Session::unbound(59, Some(group::X25519));
-    let out = store.observe(&peer, &session, &SuiteRegistry::standard());
-    assert_eq!(out.verdict, Verdict::Refuse);
-    assert_eq!(store.pin(&name, 59), Some(before));
-    assert_eq!(store.required_pq_level(&name, 60), 0);
-    assert!(!store.binding_expected(&name, 60));
+    // The policy's max_age of 10 counts from the stored time, not from 50.
+    for time in [50, 109] {
+        assert_eq!(store.required_pq_level(&name, time), 3);
+        assert!(store.binding_expected(&name, time));
+        let session = Session::unbound(time, Some(group::X25519));
+        let out = store.observe(&peer, &session, &SuiteRegistry::standard());
+        assert_eq!(out.verdict, Verdict::Refuse, "at {time}");
+        assert_eq!(store.pin(&name, time), Some(before));
+    }
+    assert_eq!(store.required_pq_level(&name, 110), 0);
+    assert!(!store.binding_expected(&name, 110));
+}
+
+/// A board without a battery clock can start in 1970 and get the right time
+/// later. Its pins must work before and after, and a save in between must not
+/// damage them.
+#[test]
+fn pins_survive_a_start_in_1970() {
+    use picr_core::{AuthenticatedPeer, Session, SuiteRegistry, Verdict};
+    const RIGHT: u64 = 1_798_100_000;
+    let dir = TestDir::new();
+    let path = dir.path().join("pins");
+    let name = "peer-a".to_owned();
+    let peer = AuthenticatedPeer::authenticate_with(&name, |_| true).unwrap();
+    let registry = SuiteRegistry::standard();
+    let classical = |store: &mut PinStore<String>, time| {
+        let session = Session::unbound(time, Some(group::X25519));
+        store.observe(&peer, &session, &registry).verdict
+    };
+    let hybrid = |store: &mut PinStore<String>, time| {
+        let session = Session::unbound(time, Some(group::X25519_MLKEM768));
+        store.observe(&peer, &session, &registry).verdict
+    };
+
+    let mut store = PinStore::new(policy(10)).unwrap();
+    assert_eq!(hybrid(&mut store, RIGHT), Verdict::Accept);
+    store.save_to_file(&path).unwrap();
+
+    let mut store = PinStore::load_from_file(&path, policy(10)).unwrap();
+    assert_eq!(classical(&mut store, 60), Verdict::Refuse, "in 1970");
+    assert_eq!(hybrid(&mut store, 61), Verdict::Accept);
+    store.save_to_file(&path).unwrap();
+    assert_eq!(
+        classical(&mut store, RIGHT + 300),
+        Verdict::Refuse,
+        "after the time was set"
+    );
+
+    let mut store = PinStore::load_from_file(&path, policy(10)).unwrap();
+    assert_eq!(
+        classical(&mut store, RIGHT + 400),
+        Verdict::Refuse,
+        "after one more restart"
+    );
 }

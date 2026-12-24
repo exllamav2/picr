@@ -87,7 +87,7 @@ input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-fa
 
 `savePinStore` and `loadPinStore`, exported from `picr-js/persist`, persist the learned records of a string-keyed `PinStore`. The format is the PICRPINS v1 deterministic binary snapshot shared byte-for-byte with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. On Unix the new file replaces any wider old mode.
 
-Loading inspects the open file handle, rejects non-regular files and inputs over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly ascending in byte order. Loading validates the complete file before constructing a fresh store. Truncated, corrupt, malformed, wrong-version, unsorted, over-capacity, or impossible records are rejected with typed `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption errors expose the shared canonical lowercase `reason` strings such as `checksum_mismatch` and `unsorted`. A missing path raises `PinSnapshotNotFoundError` with `code` equal to `ENOENT`. Records refreshed in the future are clamped to `now`; use `loadPinStoreWithReport` when the `clampedRecords` count is needed.
+Loading inspects the open file handle, rejects non-regular files and inputs over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly ascending in byte order. Loading validates the complete file before constructing a fresh store. Truncated, corrupt, malformed, wrong-version, unsorted, over-capacity, or impossible records are rejected with typed `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption errors expose the shared canonical lowercase `reason` strings such as `checksum_mismatch` and `unsorted`. A missing path raises `PinSnapshotNotFoundError` with `code` equal to `ENOENT`. A `lastRefreshed` ahead of the clock is kept as stored; `loadPinStoreWithReport` takes the time and counts such records in `futureRecords`.
 
 ```ts
 import { PinStore, defaultPinPolicy } from "picr-js";
@@ -102,8 +102,8 @@ const now = 1_700_000_000n;
 let store: PinStore;
 try {
   const report = loadPinStoreWithReport(path, defaultPinPolicy(), now);
-  if (report.clampedRecords !== 0) {
-    console.warn(`clamped ${report.clampedRecords} future pin timestamps`);
+  if (report.futureRecords !== 0) {
+    console.warn(`${report.futureRecords} pins are dated in the future, check the clock`);
   }
   store = report.store;
 } catch (error) {

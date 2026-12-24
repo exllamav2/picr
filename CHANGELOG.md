@@ -13,13 +13,21 @@
   file cap, a 1024-byte key cap, and canonical strictly sorted keys.
   Corrupt, truncated, malformed, wrong-version, unsorted, over-capacity,
   and impossible records are rejected without producing a partially
-  restored store; future refresh timestamps are clamped and counted in
-  load reports. All four implementations consume the shared
-  `tests/vectors/pin_snapshot.json` positive, negative, and clamp cases,
+  restored store. All four implementations consume the shared
+  `tests/vectors/pin_snapshot.json` positive, negative, and future cases,
   and `tools/check_pin_snapshot_parity.sh` verifies byte-identical output
   across all writer/reader pairs. Static pins remain operator configuration
   and are not serialized. The TypeScript helpers are exported from
   `picr-js/persist`, so the main `picr-js` entry imports no Node modules.
+- **Changed rule:** a pin with a refresh time ahead of the clock is kept as
+  stored. `restore` rejected such a record until now, so a host that started
+  before its clock was right lost the pin. File loads keep it too and count
+  such records in their report (`future_records`). The specification
+  (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** `restore` has no time argument any more, because the store
+  does not need the clock to accept a record. The same goes for
+  `restore_pin` of the Python guard. File loads take the time only in the
+  form that reports `future_records`.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that

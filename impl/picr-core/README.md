@@ -62,8 +62,8 @@ before parsing, requires strictly sorted keys of at most 1024 bytes, and
 validates the complete file before constructing a fresh store. A missing
 path returns `PinStoreLoadError::NotFound`, while corrupt, truncated,
 malformed, wrong-version, over-capacity, or impossible records are
-rejected. Future `last_refreshed` timestamps are clamped to `now`; the
-report form returns the clamped record count.
+rejected. A `last_refreshed` ahead of the clock is kept as stored;
+`load_from_file_with_report` takes the time and counts such records.
 
 Inside a function returning `Result<(), Box<dyn std::error::Error>>`:
 
@@ -71,10 +71,9 @@ Inside a function returning `Result<(), Box<dyn std::error::Error>>`:
 use picr_core::{PinPolicy, PinStore, PinStoreLoadError};
 
 let path = "picr-pins.bin";
-let now = 1_764_000_000; // host clock, seconds
 let policy = PinPolicy::default();
 
-let restored = match PinStore::<String>::load_from_file(path, policy.clone(), now) {
+let restored = match PinStore::<String>::load_from_file(path, policy.clone()) {
     Ok(pins) => pins,
     Err(PinStoreLoadError::NotFound { .. }) => PinStore::<String>::new(policy)?,
     Err(err) => return Err(err.into()),

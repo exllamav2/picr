@@ -120,7 +120,7 @@ const registry = standardRegistry();
 const store = new PinStore(defaultPinPolicy());
 assert.equal(store.observe("peer", session(100n, GROUP.X25519_MLKEM768), registry).verdict, Verdict.Accept);
 savePinStore("pins.bin", store);
-const loaded = loadPinStore("pins.bin", defaultPinPolicy(), 101n);
+const loaded = loadPinStore("pins.bin", defaultPinPolicy());
 assert.equal(loaded.observe("peer", session(102n, GROUP.X25519), registry).verdict, Verdict.Refuse);
 assert.equal(new Guard(defaultPinPolicy()).stats().refused, 0);
 console.log("installed packages refuse a downgrade after a restart");

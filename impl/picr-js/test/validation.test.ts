@@ -85,7 +85,7 @@ test("unsigned integer domains reject negative zero", () => {
   );
   assert.throws(() => store.observe("peer", { ...valid, suite: -0 }, reg), RangeError);
   assert.throws(() => store.setStaticPin("peer", -0), RangeError);
-  assert.throws(() => store.restore("peer", { level: -0, binding: true, lastRefreshed: 0n }, 0n), RangeError);
+  assert.throws(() => store.restore("peer", { level: -0, binding: true, lastRefreshed: 0n }), RangeError);
   assert.throws(() => validatePinPolicy({ ...validPolicy(), globalMinPqLevel: -0 }), RangeError);
   assert.throws(() => validatePinPolicy({ ...validPolicy(), capacity: -0 }), RangeError);
   assert.throws(() => reg.pqLevel(-0), RangeError);
@@ -239,14 +239,14 @@ test("session and restore inputs are strictly validated", () => {
   assert.equal(reads, 1);
 
   const validPin: Pin = { level: 1, binding: true, lastRefreshed: 0n };
-  assert.equal(store.restore("restored", validPin, 0n), true);
-  assert.equal(store.restore("bad-semantic", { level: 6, binding: true, lastRefreshed: 0n }, 0n), false);
-  assert.equal(store.restore("bad-empty", { level: 0, binding: false, lastRefreshed: 0n }, 0n), false);
-  assert.equal(store.restore("bad-future", { level: 1, binding: true, lastRefreshed: 1n }, 0n), false);
-  assert.throws(() => store.restore("bad-type", { ...validPin, level: true as unknown as number }, 0n), TypeError);
-  assert.throws(() => store.restore("bad-range", { ...validPin, level: 0x100 }, 0n), RangeError);
-  assert.throws(() => store.restore("bad-binding", { ...validPin, binding: 1 as unknown as boolean }, 0n), TypeError);
-  assert.throws(() => store.restore("bad-time", { ...validPin, lastRefreshed: 0 as unknown as bigint }, 0n), TypeError);
+  assert.equal(store.restore("restored", validPin), true);
+  assert.equal(store.restore("bad-semantic", { level: 6, binding: true, lastRefreshed: 0n }), false);
+  assert.equal(store.restore("bad-empty", { level: 0, binding: false, lastRefreshed: 0n }), false);
+  assert.equal(store.restore("future", { level: 1, binding: true, lastRefreshed: 1n }), true);
+  assert.throws(() => store.restore("bad-type", { ...validPin, level: true as unknown as number }), TypeError);
+  assert.throws(() => store.restore("bad-range", { ...validPin, level: 0x100 }), RangeError);
+  assert.throws(() => store.restore("bad-binding", { ...validPin, binding: 1 as unknown as boolean }), TypeError);
+  assert.throws(() => store.restore("bad-time", { ...validPin, lastRefreshed: 0 as unknown as bigint }), TypeError);
 });
 
 test("offers outside the fixed width domains are not wrapped as malformed negotiation offers", () => {

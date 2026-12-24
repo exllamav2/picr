@@ -790,7 +790,7 @@
     },
     {
       "name": "adv_restore_boundaries_and_duplicate_last_wins",
-      "comment": "restore edge cases: level 5 accepted and level 6 rejected; level 0 without binding rejected; last_refreshed equal to now accepted and now+1 rejected; a second restore for the same peer silently replaces the first (last wins).",
+      "comment": "restore edge cases: level 5 accepted and level 6 rejected; level 0 without binding rejected; last_refreshed equal to now and one second ahead of now accepted as stored; a second restore for the same peer silently replaces the first (last wins).",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -882,7 +882,7 @@
             "last_suite": "0x0201"
           },
           "expect": {
-            "ok": false
+            "ok": true
           }
         },
         {
@@ -923,6 +923,12 @@
                 "binding": false,
                 "last_refreshed": 0,
                 "last_suite": "0x0200"
+              },
+              "peer-j4": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 10,
+                "last_suite": "0x0201"
               },
               "peer-j5": {
                 "level": 3,

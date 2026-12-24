@@ -69,7 +69,7 @@ func TestPinLastSuiteAlias(t *testing.T) {
 	t.Run("restore_aliased_suite_id", func(t *testing.T) {
 		store := newAliasTestStore(t)
 		suite := SuiteID(0x11ec)
-		if !store.Restore("peer", Pin{Level: 3, LastRefreshed: 0, LastSuite: &suite}, 0) {
+		if !store.Restore("peer", Pin{Level: 3, LastRefreshed: 0, LastSuite: &suite}) {
 			t.Fatal("restore refused a valid record")
 		}
 		suite = 0x0201 // caller reuses/mutates its SuiteID variable
@@ -79,7 +79,7 @@ func TestPinLastSuiteAlias(t *testing.T) {
 	t.Run("pin_getter_aliased_suite_id", func(t *testing.T) {
 		store := newAliasTestStore(t)
 		suite := SuiteID(0x11ec)
-		if !store.Restore("peer", Pin{Level: 3, LastRefreshed: 0, LastSuite: &suite}, 0) {
+		if !store.Restore("peer", Pin{Level: 3, LastRefreshed: 0, LastSuite: &suite}) {
 			t.Fatal("restore refused a valid record")
 		}
 		pin, ok := store.Pin("peer", 1)
@@ -93,7 +93,7 @@ func TestPinLastSuiteAlias(t *testing.T) {
 	t.Run("pins_export_aliased_suite_id", func(t *testing.T) {
 		store := newAliasTestStore(t)
 		suite := SuiteID(0x11ec)
-		if !store.Restore("peer", Pin{Level: 3, LastRefreshed: 0, LastSuite: &suite}, 0) {
+		if !store.Restore("peer", Pin{Level: 3, LastRefreshed: 0, LastSuite: &suite}) {
 			t.Fatal("restore refused a valid record")
 		}
 		exported := store.Pins()

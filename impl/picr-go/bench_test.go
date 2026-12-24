@@ -53,7 +53,7 @@ func benchFill[K comparable](st *PinStore[K], n int, live bool, key func(int) K)
 		pin.LastRefreshed = 1
 	}
 	for i := 0; i < n; i++ {
-		if !st.Restore(key(i), pin, benchNow) {
+		if !st.Restore(key(i), pin) {
 			panic("benchmark restore failed")
 		}
 	}

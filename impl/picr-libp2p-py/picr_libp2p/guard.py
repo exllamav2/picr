@@ -629,10 +629,8 @@ class DowngradeGuard:
         with self._lock:
             return tuple(self.store.iter())
 
-    def restore_pin(self, peer_id: str, pin: Pin, now: Optional[int] = None) -> bool:
+    def restore_pin(self, peer_id: str, pin: Pin) -> bool:
         """Load a persisted pin (spec section 7.5)."""
         peer_id = canonical_peer_id(peer_id)
-        sampled = self._clock() if now is None else now
         with self._lock:
-            t = self._apply_time("now", sampled)
-            return self.store.restore(peer_id, pin, t)
+            return self.store.restore(peer_id, pin)
