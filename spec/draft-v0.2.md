@@ -657,9 +657,8 @@ handshake, before any application data, and returns `Accept` or
    `binding_verified` false.
 
    *Implementation note.* `Session::unobservable` in Rust,
-   `Session.unobservable` in TypeScript and `SessionUnobservable` in Go
-   have no suite or binding argument. Python's `Session` raises
-   `ValueError` for a conflicting claim.
+   `Session.unobservable` in TypeScript and Python, and
+   `SessionUnobservable` in Go have no suite or binding argument.
 
    The verdict is `Refuse` exactly when a finding refused: a global
    floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or

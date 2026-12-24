@@ -29,6 +29,17 @@
   before its clock was right lost the pin. File loads keep it too and count
   such records in their report (`future_records`). The specification
   (§7.5, §7.6, §9) and the shared vectors changed with it.
+- **Breaking:** Python takes typed session evidence, like the other ports.
+  `Session.bound` needs the `VerifiedBinding` that only `verify_binding` and
+  `verify_binding_as` return, so a host cannot claim by mistake that a check
+  ran. `Session.unbound` and `Session.unobservable` are for all other
+  handshakes. `observe` is for authenticated peers, and
+  `observe_unauthenticated` for the rest. The old `Session(...)` call and
+  plain objects raise `TypeError`. In the guard, `after_handshake` takes the
+  proof or `None` instead of a boolean, `check_offers` returns it, and a
+  transport reports `picr_binding` instead of `picr_binding_verified`.
+  [The README](impl/picr-py/README.md#sessions) lists the old and the new
+  calls.
 - **Breaking:** `restore` has no time argument any more, because the store
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the

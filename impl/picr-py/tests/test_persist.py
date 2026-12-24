@@ -148,7 +148,7 @@ class PinSnapshotTests(unittest.TestCase):
             with self.subTest(now=now):
                 self.assertEqual(store.required_pq_level("peer-a", now), 3)
                 self.assertTrue(store.binding_expected("peer-a", now))
-                session = picr.Session(now, True, picr.group.X25519, False)
+                session = picr.Session.unbound(now, picr.group.X25519)
                 out = store.observe("peer-a", session, picr.SuiteRegistry.standard())
                 self.assertEqual(out.verdict, picr.Verdict.Refuse)
                 self.assertEqual(store.pin("peer-a", now), before)
@@ -176,7 +176,7 @@ class PinSnapshotTests(unittest.TestCase):
         registry = picr.SuiteRegistry.standard()
 
         def verdict(store: picr.PinStore[str], suite: int, now: int) -> picr.Verdict:
-            session = picr.Session(now, True, suite, False)
+            session = picr.Session.unbound(now, suite)
             return store.observe("peer-a", session, registry).verdict
 
         store: picr.PinStore[str] = picr.PinStore(policy)
@@ -635,7 +635,7 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
             ready.wait()
             # The host holds one lock across both the purge and the save.
             with lock:
-                session = picr.Session(10, True, picr.group.MLKEM1024, False)
+                session = picr.Session.unbound(10, picr.group.MLKEM1024)
                 out = store.observe(peer, session, registry)
                 self.assertEqual(out.verdict, picr.Verdict.Accept)
                 picr.save_pin_store(path, store)

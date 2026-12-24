@@ -111,6 +111,43 @@ deliberately not stored in the snapshot. `PinStore` remains unsynchronized.
 Restoring trusts the storage, so keep the snapshot in host-protected state
 and use a clock that does not move backwards.
 
+## Sessions
+
+The pin store takes a `Session`, and there are three kinds:
+
+| Session | Use it when |
+|---|---|
+| `Session.bound(time, binding)` | `verify_binding` or `verify_binding_as` passed on this connection. Pass its result as `binding`. |
+| `Session.unbound(time, suite)` | The handshake ran without that check. Use `None` when the transport can report a suite but did not do so this time. |
+| `Session.unobservable(time)` | This transport can never say which suite ran. |
+
+Call `observe` only when the transport authenticated the peer. In all other
+cases call `observe_unauthenticated`. It applies the global floor and
+`on_unknown_suite`, and it reads and writes no pins.
+
+```python
+binding = picr.verify_binding_as(
+    picr.Role.Initiator, local_offer, remote_offer, actual, registry
+)  # raises picr.NegoError when the check fails
+out = pins.observe(peer_id, picr.Session.bound(now, binding), registry)
+```
+
+Only those two functions make a `VerifiedBinding`, so a host cannot claim by
+mistake that a check ran. The store raises `TypeError` for anything else. The
+proof does not name the connection it was made for, so make it on the
+connection that you report. A host that wants to lie can still get around a
+Python class.
+
+Version 0.2 passed the same facts as booleans:
+
+| Before | Now |
+|---|---|
+| `verify_as(...)`, then `binding_verified=True` | `Session.bound(time, verify_binding_as(...))` |
+| `binding_verified=False` | `Session.unbound(time, suite)` |
+| `unobservable=True` | `Session.unobservable(time)` |
+| `observe` with `identity_authenticated=True` | `observe` |
+| `observe` with `identity_authenticated=False` | `observe_unauthenticated` |
+
 ## Layout
 
 Module by module, mirroring `impl/picr-core/src`:
@@ -124,10 +161,11 @@ Module by module, mirroring `impl/picr-core/src`:
   canonical big-endian encoding (`encode`, `decode`, `validate`),
   `OfferError`, `PICR_VERSION`, `MAX_SUITES`.
 - `picr/nego.py` vs `impl/picr-core/src/nego.rs`: `expected`,
-  `verify`, `verify_as`, `Role`, `NegoError`.
+  `verify`, `verify_as`, `verify_binding`, `verify_binding_as`,
+  `VerifiedBinding`, `Role`, `NegoError`.
 - `picr/pin.py` vs `impl/picr-core/src/pin.rs`: `PinPolicy`,
   `Session`, `Finding`, `EventKind`, `AuditEvent`, `Outcome`, `Pin`,
-  `PinStore` (`observe`, `reset`, `restore`, `pin`,
+  `PinStore` (`observe`, `observe_unauthenticated`, `reset`, `restore`, `pin`,
   `required_pq_level`, `binding_expected`, `set_static_pin`,
   `clear_static_pin`, `iter`, `pins`), `Action`, `Verdict`,
   `ConfigError`.
@@ -152,6 +190,8 @@ Module by module, mirroring `impl/picr-core/src`:
   here because `Finding` is already the findings base class, and
   `Raised { from, to }` uses the fields `from_` and `to` because
   `from` is a Python keyword.
+- Rust `AuthenticatedPeer` has no counterpart. As in Go and TypeScript,
+  the host chooses between `observe` and `observe_unauthenticated`.
 - `SuiteInfo.hybrid(level)` is the hybrid constructor; the field is
   `is_hybrid` so the two do not collide.
 - `u64` saturating subtraction becomes `max(0, a - b)`; Python ints
