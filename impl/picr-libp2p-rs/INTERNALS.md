@@ -154,7 +154,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `stock_peers_still_connect`, `required_check_refuses_stock_peers` | A checked peer and an unmodified libp2p-tls or libp2p-noise peer, in both directions | Nothing |
 | `learned_floor_still_refuses_a_peer_without_tls` | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
 | `broken_peers_are_refused_and_disconnected`, `stalled_peers_end_with_the_transport_timeout`, `a_lost_connection_is_not_a_refusal` | A real Noise handshake over loopback TCP, then a peer that sends invalid data, stops or hangs up | Nothing |
-| `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in this README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
+| `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in the README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
 | `unusable_protocol_lists_are_rejected` | Configuration errors | No network I/O |
 | `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |

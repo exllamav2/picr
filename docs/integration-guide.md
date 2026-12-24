@@ -13,8 +13,8 @@ and `impl/picr-js` (TypeScript). If ports disagree, check the draft and shared v
 and report the conflicting case.
 
 All four cores use typed session evidence: a host can claim a verified
-binding only with the result of the check. The spec text still uses plain
-session fields, including the unobservable marker of the shared vectors.
+binding only with the result of the check. The shared vectors and the audit
+events record the binding as a plain flag.
 [Typed session evidence](design/typed-evidence.md) records the design and the
 change for TypeScript, Go and Python hosts. The APIs differ, but the wire
 protocol is the same.

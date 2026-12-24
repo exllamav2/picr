@@ -58,6 +58,9 @@ Four rules hold for every node:
 5. **Ask for a minimum where you can.** Set a static pin for each persistent
    peer that you operate. Set a global floor only when the whole network has
    changed to post-quantum suites, because it refuses every peer that has not.
+   Both also refuse every session whose suite the transport cannot report, such
+   as inbound TLS in js-libp2p, whatever suite ran. [Withdrawing a
+   suite](#withdrawing-a-suite) lists these transports.
 6. **Turn on the [negotiation check](#negotiation-check-experimental)** if
    first contact matters to you and you can accept an experimental protocol.
 

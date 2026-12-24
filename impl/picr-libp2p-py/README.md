@@ -153,7 +153,7 @@ raises `ValueError`.
 | `reset(peer)` | Forget the learned pin of a peer that changed on purpose |
 | `pin(peer)` | Look at one peer |
 | `export_pins()`, `restore_pin(peer, pin)` | Keep the pins in your own storage |
-| `install(…, require_group_capture=True)` | Refuse a QUIC session whose group the guard could not read |
+| `install(…, require_group_capture=True)` | Refuse a QUIC session when the guard cannot read groups at all, and count one without a group as level 0 |
 | `Guard(protocol_suites=…)` | Name the suites of a private protocol. Name what runs, never what is only offered. |
 
 ## Experimental negotiation check

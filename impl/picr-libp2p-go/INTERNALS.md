@@ -237,16 +237,11 @@ released version.
 | `TestTLSOverTCPIsNotObservedByQUICGater` | A real TCP plus TLS connection with the gater installed is observed exactly once by the security wrapper and zero times by the QUIC mapper | Nothing |
 | `TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero`, `TestWebRTCDirectStaticPinRefuses` | Two real WebRTC-direct hosts; every session is unobservable, floor zero accepts it and a static pin refuses it | Nothing |
 | `TestGaterOnlyPlainTCPIsUnobservable`, `TestGaterOnlyPlainTCPStaticPinRefuses` | Real TCP hosts with stock TLS and only the PICR gater; the otherwise invisible session is unobservable evidence and static-pin enforcement applies | Nothing |
-| `TestRelayOverQUICObservesEndToEndExactlyOnce` | A real circuit-relay connection over a QUIC relay with a nonzero floor; the end-to-end TLS session is observed once and is not credited with the relay hop's QUIC group | Nothing |
+| `TestRelayOverQUICIsObservedOnce`, `TestRelayOverQUICWithoutWrapperIsUnobservable` | A real circuit-relay connection over a QUIC relay. With a nonzero floor the end-to-end TLS session is observed once. With only the gater it is unobservable and never gets the QUIC group of the relay | Nothing |
 | `TestSimultaneousOpenUsesAssignedRoles` | Real simultaneous-open TCP sockets where both sides are active dials, with the negotiation check in both logical role assignments | Raw transport sockets rather than a full hole-punching host |
 | `TestConcurrentQueryMethods` | Concurrent guard queries and mutations, with the race detector as the oracle | Fake sessions, no network |
 | `TestGaterComposesUserUpgradedDenial` | A real QUIC connection reaches a composed application gater, which denies it, while PICR evidence is still observed | Nothing |
 | `TestQUICStreamBytesCanArriveBeforeUpgradedGateReturns` | A real QUIC connection, a raw dialer stream, exact application bytes, and the real swarm gating order | Nothing. The test deliberately reads the underlying quic-go connection as a diagnostic |
-
-The real TCP TLS, QUIC v1, and WebTransport tests observed negotiated group
-`0x11ec` (X25519MLKEM768), and the dialer pin rose to level 3. The QUIC
-refusal test then observed classical group `0x001d` (X25519) for the refused
-second handshake.
 
 The TLS, QUIC and WebTransport tests saw the group `0x11ec` (X25519MLKEM768), and the
 pin of the dialer rose to level 3. The QUIC refusal test then saw `0x001d` (X25519) for
