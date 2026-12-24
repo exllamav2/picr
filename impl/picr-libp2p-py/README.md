@@ -39,7 +39,8 @@ its imports, and CI runs it.
   never use TLS over TCP, and the guard learns nothing there. It also ends with
   `/plaintext/2.0.0`, which proves nothing: whoever answers can claim to be any peer.
   `install` writes a warning about such a list.
-- **Use Python 3.15 or newer.** Older versions cannot tell which group a TLS session ran.
+- **Use Python 3.15 or newer, with OpenSSL 3.2 or newer.** Older versions cannot tell
+  which group a TLS session ran.
   On Windows, 3.13 is the newest version that needs no C compiler: `miniupnpc`, which
   py-libp2p 0.8.3 uses, has no ready-made package for later ones (24 December 2026).
 - **Install the guard before the host listens or dials.** It does not judge connections
@@ -50,7 +51,7 @@ its imports, and CI runs it.
 
 | Connection | What the guard learns |
 |---|---|
-| TCP, WebSocket or relay with TLS | From Python 3.15 on the group that ran, for example X25519MLKEM768 (level 3). Nothing with an older Python. |
+| TCP, WebSocket or relay with TLS | From Python 3.15 on, with OpenSSL 3.2 or newer, the group that ran, for example X25519MLKEM768 (level 3). Nothing with an older Python or OpenSSL. |
 | TCP, WebSocket or relay with Noise | X25519 (level 0) |
 | QUIC, WebTransport | The TLS group that ran, read from private parts of aioquic |
 | WebRTC, or a transport that the guard does not know | Nothing |
