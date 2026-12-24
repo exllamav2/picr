@@ -367,11 +367,40 @@ func TestVerifyAsKeepsBothSidesOnSameExpectedSuite(t *testing.T) {
 	}
 }
 
+func TestSuiteInfoSaysWhichComponentsASuiteHas(t *testing.T) {
+	for got, want := range map[SuiteInfo]SuiteInfo{
+		ClassicalSuiteInfo(): {PQLevel: 0, Hybrid: false},
+		HybridSuiteInfo(3):   {PQLevel: 3, Hybrid: true},
+		PQOnlySuiteInfo(3):   {PQLevel: 3, Hybrid: false},
+	} {
+		if got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	}
+}
+
+func TestNilRegistryKnowsNoSuite(t *testing.T) {
+	var none *SuiteRegistry
+	if info, ok := none.Get(GroupX25519); ok || info != (SuiteInfo{}) {
+		t.Fatalf("got %+v, %t", info, ok)
+	}
+	if level, ok := none.PQLevel(GroupX25519); ok || level != 0 {
+		t.Fatalf("got level %d, %t", level, ok)
+	}
+	var unknown *UnknownSuiteError
+	if err := none.CheckOwnOffer([]SuiteID{GroupX25519}); !errors.As(err, &unknown) || unknown.Suite != GroupX25519 {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestStandardRegistryExtensionRules(t *testing.T) {
 	for _, info := range []SuiteInfo{ClassicalSuiteInfo(), HybridSuiteInfo(5)} {
 		if _, err := StandardRegistryWith([]SuiteEntry{{ID: GroupX25519, Info: info}}); !errors.Is(err, ErrRegistryDuplicateSuite) {
 			t.Fatalf("repeated standard id: %v", err)
 		}
+	}
+	if GroupPrivateUseStart != 0xfe00 || GroupPrivateUseEnd != 0xfeff {
+		t.Fatalf("private use is %#x to %#x", GroupPrivateUseStart, GroupPrivateUseEnd)
 	}
 	reg, err := StandardRegistryWith([]SuiteEntry{
 		{ID: GroupPrivateUseStart, Info: HybridSuiteInfo(1)},
