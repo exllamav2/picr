@@ -1,0 +1,1052 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use libp2p::PeerId;
+use picr_core::{
+    EventKind, Pin, PinPolicy, PinStoreLoadError, PinStoreSaveError, SnapshotStamp, Verdict,
+    load_pins, save_pins,
+};
+
+use super::{PicrHandle, Shared, lock};
+
+// slow_save_share keeps saving at about 1% of the time: the next save waits
+// this many times as long as the last one took.
+const SLOW_SAVE_SHARE: u32 = 100;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PinFileDelays {
+    save: Duration,
+    refresh: Duration,
+    retry: Duration,
+    slow: Duration,
+}
+
+impl Default for PinFileDelays {
+    fn default() -> Self {
+        Self {
+            save: Duration::from_secs(1),
+            refresh: Duration::from_secs(60 * 60),
+            retry: Duration::from_secs(10),
+            slow: Duration::from_secs(60),
+        }
+    }
+}
+
+pub(super) struct PinFileShared {
+    delays: PinFileDelays,
+    generation: u64,
+    scheduled: bool,
+    due: Instant,
+    changes: u64,
+    saved: u64,
+    urgent: bool,
+    running: bool,
+    stopped: bool,
+    changed: bool,
+    took: Duration,
+    last_saved: Option<SystemTime>,
+    failed_saves: u64,
+    last_error: Option<String>,
+}
+
+impl PinFileShared {
+    fn new() -> Self {
+        Self {
+            delays: PinFileDelays::default(),
+            generation: 0,
+            scheduled: false,
+            due: Instant::now(),
+            changes: 0,
+            saved: 0,
+            urgent: false,
+            running: false,
+            stopped: false,
+            changed: false,
+            took: Duration::ZERO,
+            last_saved: None,
+            failed_saves: 0,
+            last_error: None,
+        }
+    }
+}
+
+pub(super) struct PinFileWriter {
+    path: PathBuf,
+    saving: Mutex<SnapshotStamp>,
+}
+
+/// Note a pin change that is not in the file yet. `urgent` changes the level,
+/// binding or set of pins; a newer time or suite alone is not urgent.
+pub(super) fn note_pin_change(handle: &PicrHandle, shared: &mut Shared, urgent: bool) {
+    let Some(file) = shared.pin_file.as_mut() else {
+        return;
+    };
+    file.changes = file.changes.saturating_add(1);
+    file.urgent |= urgent;
+    plan_save(handle, shared);
+}
+
+/// Classify the pin changes made by one accepted session. A refused session
+/// changes nothing. Expiry can concern another peer during a capacity purge,
+/// so the event kinds are checked before comparing this peer's record.
+pub(super) fn note_outcome(
+    handle: &PicrHandle,
+    shared: &mut Shared,
+    peer: &PeerId,
+    before: Option<Pin>,
+    outcome: &picr_core::Outcome<PeerId>,
+) {
+    if shared.pin_file.is_none() || outcome.verdict == Verdict::Refuse {
+        return;
+    }
+    for event in &outcome.events {
+        if matches!(
+            event.kind,
+            EventKind::Raised { .. } | EventKind::BindingPinned | EventKind::Expired { .. }
+        ) {
+            note_pin_change(handle, shared, true);
+            return;
+        }
+    }
+    let now = shared.last_applied_time;
+    let after = shared.store.pin(peer, now);
+    let time_suite =
+        |pin: Option<Pin>| pin.map_or((0, None), |pin| (pin.last_refreshed, pin.last_suite));
+    if time_suite(after) != time_suite(before) {
+        note_pin_change(handle, shared, false);
+    }
+}
+
+fn plan_save(handle: &PicrHandle, shared: &mut Shared) {
+    let Some(file) = shared.pin_file.as_mut() else {
+        return;
+    };
+    if file.changes == file.saved || file.running || file.stopped || file.changed {
+        return;
+    }
+    let mut delay = file.delays.refresh;
+    if file.urgent {
+        delay = if file.last_error.is_some() {
+            file.delays.retry
+        } else {
+            file.delays.save
+        };
+        delay = delay.max((file.took * SLOW_SAVE_SHARE).min(file.delays.slow));
+    }
+    let due = Instant::now() + delay;
+    if file.scheduled && !(due < file.due) {
+        return;
+    }
+    file.generation = file.generation.wrapping_add(1);
+    file.scheduled = true;
+    file.due = due;
+    let generation = file.generation;
+    let handle = handle.clone();
+    thread::spawn(move || {
+        thread::sleep(delay);
+        let _ = handle.save_pin_file(true, Some(generation));
+    });
+}
+
+/// Error returned by [`create_pin_file`].
+#[derive(Debug)]
+pub enum PinFileCreateError {
+    /// Creating the empty file failed.
+    Io {
+        /// Path that was created.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        source: io::Error,
+    },
+    /// Writing the empty snapshot failed.
+    Save(PinStoreSaveError),
+}
+
+impl fmt::Display for PinFileCreateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, .. } => {
+                write!(f, "picr cannot create the pin file {}", path.display())
+            }
+            Self::Save(error) => write!(f, "picr cannot initialise the pin file: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PinFileCreateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Save(error) => Some(error),
+        }
+    }
+}
+
+/// Create an empty pin file for [`PicrHandle::open`]. Call it once, in the
+/// step that creates the node identity, not at every start. It fails when
+/// the path exists, including as a dangling link, and never replaces it.
+pub fn create_pin_file(path: impl AsRef<Path>) -> Result<(), PinFileCreateError> {
+    let path = path.as_ref();
+    let mut created = false;
+    let result = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(path)
+            .map_err(|source| PinFileCreateError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        created = true;
+        drop(file);
+        save_pins(path, &BTreeMap::new(), None)
+            .map(|_| ())
+            .map_err(PinFileCreateError::Save)
+    })();
+    if result.is_err() && created {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+/// Error returned by [`PicrHandle::open`].
+#[derive(Debug)]
+pub enum PinFileOpenError {
+    /// The path could not be resolved to the real file it names.
+    Canonicalize {
+        /// Supplied path.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        source: io::Error,
+    },
+    /// The snapshot itself could not be loaded.
+    Load(PinStoreLoadError),
+    /// A record key is not the canonical base58 form of a peer ID.
+    InvalidPeer {
+        /// Real snapshot path.
+        path: PathBuf,
+        /// Offending key.
+        key: String,
+    },
+    /// A validated record was rejected by the runtime pin store.
+    Restore {
+        /// Real snapshot path.
+        path: PathBuf,
+        /// Peer whose record was rejected.
+        peer: PeerId,
+    },
+}
+
+impl fmt::Display for PinFileOpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Canonicalize { path, source } if source.kind() == io::ErrorKind::NotFound => {
+                write!(
+                    f,
+                    "picr cannot open the pin file {}: {source}. Create it once with create_pin_file, or restore a backup if this node had one",
+                    path.display()
+                )
+            }
+            Self::Canonicalize { path, source } => {
+                write!(
+                    f,
+                    "picr cannot resolve the pin file {}: {source}",
+                    path.display()
+                )
+            }
+            Self::Load(error) => write!(f, "picr cannot open the pin file: {error}"),
+            Self::InvalidPeer { path, key } => write!(
+                f,
+                "{}: {key:?} is not a peer ID in canonical base58 form",
+                path.display()
+            ),
+            Self::Restore { path, peer } => {
+                write!(f, "{}: the pin of {peer} is not possible", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for PinFileOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Canonicalize { source, .. } => Some(source),
+            Self::Load(error) => Some(error),
+            Self::InvalidPeer { .. } | Self::Restore { .. } => None,
+        }
+    }
+}
+
+/// The state of a handle's pins and pin file.
+#[derive(Clone, Debug)]
+pub struct PinFileStatus {
+    /// The real path of the file, or None when this handle has none.
+    pub path: Option<PathBuf>,
+    /// Pins in memory and the policy capacity.
+    pub pins: usize,
+    /// Policy capacity.
+    pub capacity: usize,
+    /// Pins too old to protect at the current guard time.
+    pub expired: usize,
+    /// Pins dated ahead of the current guard time.
+    pub future: usize,
+    /// Whether the file lacks a change in memory.
+    pub unsaved: bool,
+    /// Time of this handle's last successful save.
+    pub last_saved: Option<SystemTime>,
+    /// Number of failed saves.
+    pub failed_saves: u64,
+    /// The last save error, cleared by a successful save.
+    pub last_error: Option<String>,
+}
+
+impl PicrHandle {
+    /// Open a handle with the learned pins of `path` and save later changes
+    /// to that file. Open it before the node listens or dials. A missing,
+    /// damaged or foreign-format file is an error: do not continue with an
+    /// empty guard, because every peer would become a first contact.
+    pub fn open(path: impl AsRef<Path>, policy: PinPolicy) -> Result<Self, PinFileOpenError> {
+        Self::open_inner(path.as_ref(), policy, None)
+    }
+
+    /// Open a pin file with a custom clock. The clock must meet spec section
+    /// 7.6 across restarts just as it must for in-memory operation.
+    pub fn open_with_clock(
+        path: impl AsRef<Path>,
+        policy: PinPolicy,
+        clock: impl Fn() -> picr_core::Time + Send + Sync + 'static,
+    ) -> Result<Self, PinFileOpenError> {
+        Self::open_inner(path.as_ref(), policy, Some(Arc::new(clock)))
+    }
+
+    fn open_inner(
+        supplied: &Path,
+        policy: PinPolicy,
+        clock: Option<Arc<super::Clock>>,
+    ) -> Result<Self, PinFileOpenError> {
+        let path = fs::canonicalize(supplied).map_err(|source| PinFileOpenError::Canonicalize {
+            path: supplied.to_path_buf(),
+            source,
+        })?;
+        let mut handle = Self::new(policy)
+            .map_err(|error| PinFileOpenError::Load(PinStoreLoadError::InvalidPolicy(error)))?;
+        if let Some(clock) = clock {
+            handle.clock = clock;
+        }
+        let capacity = {
+            let shared = lock(&handle.shared);
+            shared.store.policy().capacity
+        };
+        let (pins, stamp) = load_pins(&path, capacity).map_err(PinFileOpenError::Load)?;
+        let now = handle.now();
+        let mut future = 0;
+        {
+            let mut shared = lock(&handle.shared);
+            for (key, pin) in pins {
+                let peer = PeerId::from_str(&key)
+                    .ok()
+                    .filter(|peer| peer.to_base58() == key)
+                    .ok_or_else(|| PinFileOpenError::InvalidPeer {
+                        path: path.clone(),
+                        key: key.clone(),
+                    })?;
+                if !shared.store.restore(peer, pin) {
+                    return Err(PinFileOpenError::Restore { path, peer });
+                }
+                if pin.last_refreshed > now {
+                    future += 1;
+                }
+            }
+            shared.pin_file = Some(PinFileShared::new());
+        }
+        if future != 0 {
+            tracing::warn!(path = %path.display(), pins = future, "picr: stored pins are ahead of the clock");
+        }
+        handle.pin_file_writer = Some(Arc::new(PinFileWriter {
+            path,
+            saving: Mutex::new(stamp),
+        }));
+        Ok(handle)
+    }
+
+    /// Save all changes now. Without a pin file this does nothing. After the
+    /// file has been changed by something else, this returns `Changed` until
+    /// the process restarts, even if the old content is back.
+    pub fn flush(&self) -> Result<(), PinStoreSaveError> {
+        self.save_pin_file(false, None)
+    }
+
+    /// Save all changes and end automatic saves. The handle still judges
+    /// sessions after that, but keeps later changes in memory unless `flush`
+    /// is called explicitly.
+    pub fn close(&self) -> Result<(), PinStoreSaveError> {
+        if self.pin_file_writer.is_none() {
+            return Ok(());
+        }
+        {
+            let mut shared = lock(&self.shared);
+            if let Some(file) = shared.pin_file.as_mut() {
+                file.stopped = true;
+                file.generation = file.generation.wrapping_add(1);
+                file.scheduled = false;
+            }
+        }
+        self.save_pin_file(false, None)
+    }
+
+    /// The current pin-file status. It also works without a pin file. This
+    /// inspects every pin, so do not call it for every session.
+    pub fn pin_file_status(&self) -> PinFileStatus {
+        let sampled = self.now();
+        let (now, policy, pins, file_status) = {
+            let mut shared = lock(&self.shared);
+            let now = shared.apply_time(sampled);
+            let policy = shared.store.policy().clone();
+            let pins = shared
+                .store
+                .iter()
+                .map(|(peer, pin)| (*peer, *pin))
+                .collect::<Vec<_>>();
+            let file_status = shared.pin_file.as_ref().map(|file| {
+                (
+                    file.changes != file.saved,
+                    file.last_saved,
+                    file.failed_saves,
+                    file.last_error.clone(),
+                )
+            });
+            (now, policy, pins, file_status)
+        };
+        let mut status = PinFileStatus {
+            path: self
+                .pin_file_writer
+                .as_ref()
+                .map(|writer| writer.path.clone()),
+            pins: pins.len(),
+            capacity: policy.capacity,
+            expired: 0,
+            future: 0,
+            unsaved: false,
+            last_saved: None,
+            failed_saves: 0,
+            last_error: None,
+        };
+        if let Some((unsaved, last_saved, failed_saves, last_error)) = file_status {
+            status.unsaved = unsaved;
+            status.last_saved = last_saved;
+            status.failed_saves = failed_saves;
+            status.last_error = last_error;
+        }
+        for (_, pin) in pins {
+            if pin.last_refreshed > now {
+                status.future += 1;
+            } else if now.saturating_sub(pin.last_refreshed) >= policy.max_age {
+                status.expired += 1;
+            }
+        }
+        status
+    }
+
+    fn save_pin_file(
+        &self,
+        automatic: bool,
+        generation: Option<u64>,
+    ) -> Result<(), PinStoreSaveError> {
+        let Some(writer) = self.pin_file_writer.clone() else {
+            return Ok(());
+        };
+        // Only one save runs. This lock is always taken before the guard lock.
+        let mut stamp = writer.saving.lock().expect("pin file save mutex poisoned");
+        let start = Instant::now();
+        let (pins, changes, had_error, had_changed) = {
+            let mut shared = lock(&self.shared);
+            let (changes, had_error, had_changed) = {
+                let Some(file) = shared.pin_file.as_mut() else {
+                    return Ok(());
+                };
+                if let Some(generation) = generation {
+                    if generation != file.generation {
+                        return Ok(());
+                    }
+                    file.scheduled = false;
+                }
+                if file.changes == file.saved || (automatic && file.stopped) {
+                    return Ok(());
+                }
+                if file.changed {
+                    return Err(PinStoreSaveError::Changed {
+                        path: writer.path.clone(),
+                    });
+                }
+                (file.changes, file.last_error.is_some(), file.changed)
+            };
+            let pins = shared
+                .store
+                .iter()
+                .map(|(peer, pin)| (*peer, *pin))
+                .collect::<Vec<_>>();
+            let file = shared.pin_file.as_mut().expect("checked above");
+            file.running = true;
+            file.urgent = false;
+            (pins, changes, had_error, had_changed)
+        };
+
+        // Handshakes go on while this text form, checksum, write, sync and
+        // rename run. The guard lock covered only the copy above.
+        let pins = pins
+            .into_iter()
+            .map(|(peer, pin)| (peer.to_base58(), pin))
+            .collect::<BTreeMap<_, _>>();
+        let result = save_pins(&writer.path, &pins, Some(*stamp));
+        if let Ok(new_stamp) = result {
+            *stamp = new_stamp;
+        }
+        let failed = result.is_err();
+        let changed = matches!(result, Err(PinStoreSaveError::Changed { .. }));
+        let error_text = result.as_ref().err().map(ToString::to_string);
+
+        {
+            let mut shared = lock(&self.shared);
+            if let Some(file) = shared.pin_file.as_mut() {
+                file.running = false;
+                file.took = start.elapsed();
+                file.last_error = error_text.clone();
+                if failed {
+                    file.failed_saves = file.failed_saves.saturating_add(1);
+                    file.urgent = true;
+                    file.changed |= changed;
+                } else {
+                    file.saved = changes;
+                    file.last_saved = Some(SystemTime::now());
+                }
+                plan_save(self, &mut shared);
+            }
+        }
+        drop(stamp);
+
+        if failed && (!had_error || (changed && !had_changed)) {
+            if let Some(error) = &error_text {
+                tracing::error!(path = %writer.path.display(), error, "picr: saving the pins failed");
+            }
+        } else if !failed && had_error {
+            tracing::warn!(path = %writer.path.display(), "picr: saving the pins works again");
+        }
+        result.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use picr_core::{Pin, PinPolicy, Verdict, load_pins, save_pins};
+
+    use super::*;
+    use crate::SessionEvidence;
+
+    static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+    const HYBRID_NOISE: &str = "/noise-mlkem768-hfs/0.1.0";
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            for attempt in 0..100 {
+                let counter = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "picr-libp2p-pinfile-test-{}-{nanos}-{counter}-{attempt}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create test directory: {error}"),
+                }
+            }
+            panic!("could not allocate a test directory")
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct NoEvidence;
+    impl SessionEvidence for NoEvidence {}
+
+    fn fast_delays(handle: &PicrHandle) {
+        let mut shared = lock(&handle.shared);
+        let file = shared.pin_file.as_mut().expect("pin file state");
+        file.delays = PinFileDelays {
+            save: Duration::from_millis(5),
+            refresh: Duration::from_millis(20),
+            retry: Duration::from_millis(5),
+            slow: Duration::from_millis(5),
+        };
+    }
+
+    fn wait_saved(handle: &PicrHandle) {
+        for _ in 0..1000 {
+            if !handle.pin_file_status().unsaved {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("pin file was not saved: {:?}", handle.pin_file_status());
+    }
+
+    fn learn(handle: &PicrHandle, peer: PeerId) {
+        let outcome = handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+    }
+
+    fn open_fast(path: &Path) -> PicrHandle {
+        let handle = PicrHandle::open(path, PinPolicy::default()).expect("open pin file");
+        fast_delays(&handle);
+        handle
+    }
+
+    #[test]
+    fn automatic_save_restart_reset_close_and_restart() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let peer = PeerId::random();
+
+        let first = open_fast(&path);
+        learn(&first, peer);
+        wait_saved(&first);
+        assert!(!first.pin_file_status().unsaved);
+        first.close().unwrap();
+
+        let restarted = open_fast(&path);
+        assert_eq!(restarted.pin(&peer).expect("pin survived").level, 3);
+        let weak = restarted.observe(&peer, "/noise", &NoEvidence);
+        assert_eq!(weak.verdict, Verdict::Refuse);
+        assert!(restarted.reset(&peer).is_some());
+        restarted.close().unwrap();
+
+        let after_reset = open_fast(&path);
+        assert!(after_reset.pin(&peer).is_none());
+        let weak = after_reset.observe(&peer, "/noise", &NoEvidence);
+        assert_eq!(weak.verdict, Verdict::Accept);
+    }
+
+    #[test]
+    fn missing_damaged_existing_and_dead_link_fail_without_replacing() {
+        let dir = TestDir::new();
+        let missing = dir.path().join("missing.bin");
+        let error = match PicrHandle::open(&missing, PinPolicy::default()) {
+            Ok(_) => panic!("a missing pin file opened"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("create_pin_file"));
+
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::write(&path, b"damaged").unwrap();
+        assert!(PicrHandle::open(&path, PinPolicy::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
+
+        let before = fs::read(&path).unwrap();
+        assert!(create_pin_file(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let target = dir.path().join("gone.bin");
+            let link = dir.path().join("link.bin");
+            symlink(&target, &link).unwrap();
+            assert!(create_pin_file(&link).is_err());
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    fn open_accepts_only_canonical_base58_peer_id_keys() {
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: 100,
+            last_suite: None,
+        };
+        let known = PeerId::random();
+        let open = |dir: &TestDir, key: &str| {
+            let path = dir.path().join(format!(
+                "{}.bin",
+                DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let pins = BTreeMap::from([(key.to_owned(), pin), (known.to_base58(), pin)]);
+            save_pins(&path, &pins, None).unwrap();
+            PicrHandle::open(&path, PinPolicy::default())
+        };
+
+        let dir = TestDir::new();
+        let valid_old = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N";
+        let guard = open(&dir, valid_old).expect("a canonical base58 peer ID");
+        assert_eq!(guard.export_pins().len(), 2);
+
+        for (name, key) in [
+            ("with a space", format!("{valid_old} ")),
+            ("empty", String::new()),
+            ("not an ID", "alice".to_owned()),
+            ("with a path", format!("/p2p/{}", known.to_base58())),
+        ] {
+            let dir = TestDir::new();
+            let error = match open(&dir, &key) {
+                Ok(_) => panic!("{name}: invalid key opened"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("canonical base58"),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_create_is_exclusive() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        let mut creators = Vec::new();
+        for _ in 0..16 {
+            let path = path.clone();
+            creators.push(thread::spawn(move || create_pin_file(path).is_ok()));
+        }
+        let successes = creators
+            .into_iter()
+            .map(|creator| creator.join().unwrap())
+            .filter(|created| *created)
+            .count();
+        assert_eq!(successes, 1);
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert!(pins.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_follows_a_link_and_saves_the_real_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new();
+        let real = dir.path().join("real-pins.bin");
+        let link = dir.path().join("pins-link.bin");
+        create_pin_file(&real).unwrap();
+        symlink(&real, &link).unwrap();
+        let peer = PeerId::random();
+
+        let guard = open_fast(&link);
+        assert_eq!(
+            guard.pin_file_status().path.as_deref(),
+            Some(real.as_path())
+        );
+        learn(&guard, peer);
+        guard.close().unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let (pins, _) = load_pins(&real, 100).unwrap();
+        assert!(pins.contains_key(&peer.to_base58()));
+    }
+
+    #[test]
+    fn two_guards_do_not_overwrite_each_other_and_changed_is_sticky() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let first = open_fast(&path);
+        let second = open_fast(&path);
+        let first_peer = PeerId::random();
+        let second_peer = PeerId::random();
+
+        learn(&first, first_peer);
+        first.flush().unwrap();
+        let first_file = fs::read(&path).unwrap();
+        learn(&second, second_peer);
+        let error = second.flush().unwrap_err();
+        assert!(matches!(error, PinStoreSaveError::Changed { .. }));
+
+        // Even with the old content back, the conflict remains sticky until
+        // the process restarts. Nothing from the second guard is written.
+        fs::write(&path, &first_file).unwrap();
+        let error = second.flush().unwrap_err();
+        assert!(matches!(error, PinStoreSaveError::Changed { .. }));
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert!(pins.contains_key(&first_peer.to_base58()));
+    }
+
+    #[test]
+    fn pins_survive_a_start_in_1970() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let pinned = PeerId::random();
+        let other = PeerId::random();
+
+        let first = open_fast(&path);
+        learn(&first, pinned);
+        first.close().unwrap();
+
+        let in_1970 =
+            PicrHandle::open_with_clock(&path, PinPolicy::default(), || 0).expect("open pin file");
+        fast_delays(&in_1970);
+        assert_eq!(in_1970.pin_file_status().future, 1);
+        learn(&in_1970, other);
+        in_1970.close().unwrap();
+        let weak = in_1970.observe(&pinned, "/noise", &NoEvidence);
+        assert_eq!(weak.verdict, Verdict::Refuse);
+
+        let corrected = open_fast(&path);
+        let weak = corrected.observe(&pinned, "/noise", &NoEvidence);
+        assert_eq!(weak.verdict, Verdict::Refuse);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_retries_and_then_clears_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = open_fast(&path);
+        let peer = PeerId::random();
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        learn(&guard, peer);
+        assert!(guard.flush().is_err());
+        let failed = guard.pin_file_status();
+        assert!(failed.failed_saves >= 1);
+        assert!(failed.last_error.is_some());
+        assert!(failed.unsaved);
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        wait_saved(&guard);
+        let saved = guard.pin_file_status();
+        assert!(!saved.unsaved);
+        assert_eq!(saved.failed_saves, failed.failed_saves);
+        assert!(saved.last_error.is_none());
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert!(pins.contains_key(&peer.to_base58()));
+    }
+
+    #[test]
+    fn sigkill_child() {
+        let Ok(path) = std::env::var("PICR_PINFILE_CHILD") else {
+            return;
+        };
+        let handle = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        loop {
+            let peer = PeerId::random();
+            learn(&handle, peer);
+            handle.flush().unwrap();
+            println!("saved {}", peer.to_base58());
+        }
+    }
+
+    #[test]
+    fn pins_confirmed_by_flush_survive_sigkill() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os("PICR_PINFILE_CHILD").is_some() {
+            return;
+        }
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let mut saved = Vec::new();
+
+        for _ in 0..20 {
+            let mut child = Command::new(&executable)
+                .arg("handle::pinfile::tests::sigkill_child")
+                .arg("--exact")
+                .arg("--nocapture")
+                .env("PICR_PINFILE_CHILD", &path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let mut lines = BufReader::new(stdout);
+            let mut seen = Vec::new();
+            loop {
+                let mut line = String::new();
+                assert!(lines.read_line(&mut line).unwrap() != 0, "child ended");
+                if line.starts_with("saved ") {
+                    seen.push(line);
+                    break;
+                }
+                seen.push(line);
+            }
+            thread::sleep(Duration::from_micros(500));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let mut rest = String::new();
+            lines.into_inner().read_to_string(&mut rest).unwrap();
+            for line in seen
+                .iter()
+                .flat_map(|line| line.lines())
+                .chain(rest.lines())
+            {
+                if let Some(peer) = line.strip_prefix("saved ") {
+                    saved.push(peer.to_owned());
+                }
+            }
+        }
+        assert!(!saved.is_empty(), "no child confirmed a flush");
+
+        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open after SIGKILL");
+        let pins = guard.export_pins();
+        for peer in &saved {
+            let peer = PeerId::from_str(peer).unwrap();
+            assert!(
+                pins.iter()
+                    .any(|(saved_peer, pin)| saved_peer == &peer && pin.level == 3),
+                "the confirmed pin of {peer} is lost"
+            );
+        }
+    }
+
+    #[test]
+    fn full_disk_failure_preserves_the_old_file_and_memory_protection() {
+        let Some(small) = std::env::var_os("PICR_SMALL_DIR") else {
+            eprintln!("needs a small file system: tools/small_disk.sh cargo test");
+            return;
+        };
+        let dir = PathBuf::from(small).join(format!("picr-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        fast_delays(&guard);
+        let before = PeerId::random();
+        let after = PeerId::random();
+        learn(&guard, before);
+        guard.flush().unwrap();
+
+        // Never fill a normal disk, whatever the variable points to.
+        let filler = dir.join("filler");
+        let error = fs::write(&filler, vec![0; 1024 * 1024]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+
+        learn(&guard, after);
+        let error = guard.flush().unwrap_err();
+        let PinStoreSaveError::Io { source, .. } = error else {
+            panic!("saving on a full disk: {error:?}");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::StorageFull);
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert!(pins.contains_key(&before.to_base58()));
+        assert!(fs::read_dir(&dir).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".tmp-")
+        }));
+        let weak = guard.observe(&after, "/noise", &NoEvidence);
+        assert_eq!(weak.verdict, Verdict::Refuse);
+
+        let second = dir.join("second.bin");
+        let error = create_pin_file(&second).unwrap_err();
+        assert!(match error {
+            PinFileCreateError::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
+            PinFileCreateError::Save(PinStoreSaveError::Io { source, .. }) => {
+                source.kind() == io::ErrorKind::StorageFull
+            }
+            other => panic!("creating on a full disk: {other:?}"),
+        });
+        assert!(!second.exists());
+
+        fs::remove_file(filler).unwrap();
+        guard.flush().unwrap();
+        let (pins, _) = load_pins(&path, 100).unwrap();
+        assert_eq!(pins.len(), 2);
+        assert!(pins.contains_key(&before.to_base58()));
+        assert!(pins.contains_key(&after.to_base58()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_observe_reset_and_flush_finish_with_the_memory_pins() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let handle = open_fast(&path);
+        let mut workers = Vec::new();
+        for worker in 0..4 {
+            let handle = handle.clone();
+            workers.push(thread::spawn(move || {
+                for index in 0..10 {
+                    let peer = PeerId::random();
+                    learn(&handle, peer);
+                    if index % 3 == 0 {
+                        handle.flush().unwrap();
+                    }
+                    if index % 5 == 0 {
+                        let _ = handle.reset(&peer);
+                    }
+                }
+                assert_eq!(worker, worker);
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        handle.close().unwrap();
+
+        let memory: BTreeMap<_, _> = handle
+            .export_pins()
+            .into_iter()
+            .map(|(peer, pin)| (peer.to_base58(), pin))
+            .collect();
+        let (file, _) = load_pins(&path, 10_000).unwrap();
+        assert_eq!(file, memory);
+    }
+}

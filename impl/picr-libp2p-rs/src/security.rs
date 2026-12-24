@@ -268,16 +268,21 @@ where
     };
     handle.record_negotiation(&result);
     let exchange = result.map_err(|error| match error {
-        ExchangeError::Refused(kind) => CheckedSecurityError::Negotiation(NegotiationError {
-            peer,
-            ran: ran.clone(),
-            kind,
-        }),
+        ExchangeError::Refused(kind) => {
+            let error = NegotiationError {
+                peer,
+                ran: ran.clone(),
+                kind,
+            };
+            handle.log_refused_negotiation(&error);
+            CheckedSecurityError::Negotiation(error)
+        }
         ExchangeError::Connection(error) => CheckedSecurityError::Connection { peer, error },
     })?;
     if stream.observed_by() != Some(handle.guard_id()) {
         let outcome = handle.observe(&peer, &ran, &stream);
         if outcome.verdict == Verdict::Refuse {
+            handle.log_refused_session(peer, &ran, &outcome);
             return Err(CheckedSecurityError::Security(PicrError::Refused {
                 peer,
                 protocol: ran,

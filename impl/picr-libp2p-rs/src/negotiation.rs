@@ -62,6 +62,25 @@ pub struct NegotiationError {
     pub kind: NegotiationErrorKind,
 }
 
+impl NegotiationError {
+    pub(crate) fn reason(&self) -> String {
+        let ran = &self.ran;
+        match &self.kind {
+            NegotiationErrorKind::Mismatch { expected } => {
+                format!("both peers support {expected}, but the connection was secured with {ran}")
+            }
+            NegotiationErrorKind::NoCommonProtocol => {
+                format!(
+                    "the peers list no common security protocol, but the connection was secured with {ran}"
+                )
+            }
+            NegotiationErrorKind::Malformed { detail } => format!("malformed message: {detail}"),
+            NegotiationErrorKind::Unexpected { detail } => format!("unexpected answer: {detail}"),
+            NegotiationErrorKind::Absent => "the peer does not run the check".to_owned(),
+        }
+    }
+}
+
 impl fmt::Display for NegotiationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

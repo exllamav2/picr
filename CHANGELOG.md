@@ -66,6 +66,12 @@
   exported the pins. A missing or damaged file is an error, a file that
   another program changed is never overwritten, and saving does not hold up
   handshakes. `docs/design/pin-files.md` has the rules for all four guards.
+- The Rust guard can keep its learned pins in the same file format.
+  `create_pin_file` makes the file once, `PicrHandle::open` loads it at every
+  start, and the handle saves changes by itself without holding up handshakes.
+  It has the sticky changed-file error, `flush`, `close` and
+  `pin_file_status`, and writes the contract's refusal and pin-file lines to
+  `tracing`.
 - The Go guard writes one warning when it refuses a session or a negotiation
   check, with the peer, the reason and what helps, at most one line per peer in
   10 minutes. Before, a refusal was only visible as a failed connection and in

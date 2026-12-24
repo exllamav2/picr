@@ -23,14 +23,16 @@ mod negotiation;
 mod quic;
 mod security;
 mod transport;
+
 mod upgrade;
 
 pub use picr_core;
 
 pub use evidence::{GuardedStream, SessionEvidence};
 pub use handle::{
-    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, ProtocolSuite,
-    SuiteReport, default_protocol_suite,
+    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardId, GuardStats, PicrHandle, PinFileCreateError,
+    PinFileOpenError, PinFileStatus, ProtocolSuite, SuiteReport, create_pin_file,
+    default_protocol_suite,
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
 pub use quic::{QuicOutput, QuicTransportError, quic_transport};

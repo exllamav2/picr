@@ -128,6 +128,7 @@ where
     if stream.observed_by() != Some(id) {
         let outcome = handle.observe(&peer, &protocol, &stream);
         if outcome.verdict == Verdict::Refuse {
+            handle.log_refused_session(peer, &protocol, &outcome);
             return Err(PicrError::Refused {
                 peer,
                 protocol,
