@@ -157,7 +157,18 @@ pip install \
 
 <!-- changes from: impl/picr-libp2p-py/examples/add_picr.py -->
 ```diff
- host = new_host()
+-host = new_host()
++key_pair = create_new_key_pair()
++noise_key = create_noise_key().private_key
++host = new_host(
++    key_pair=key_pair,
++    # TLS first. The default list starts with Noise, which is classical, so the
++    # guard would learn nothing over TCP. The default also allows plaintext.
++    sec_opt={
++        TLS: TLSTransport(key_pair),
++        NOISE: NoiseTransport(key_pair, noise_privkey=noise_key),
++    },
++)
 +guard = DowngradeGuard()
 +wrapped = install(host.get_network(), guard)
 ```
