@@ -84,7 +84,7 @@ where
         let handle = handle.clone();
         async move {
             if handle.observe_unguarded_transports() {
-                let outcome = handle.observe_unknown_suite(&peer);
+                let outcome = handle.observe_unobservable(&peer);
                 if outcome.verdict == Verdict::Refuse {
                     return Err(PicrError::<Infallible>::Refused {
                         peer,

@@ -19,11 +19,40 @@ pub enum ProtocolSuite {
     Fixed(SuiteId),
     /// The suite is the TLS key exchange group negotiated by this session.
     TlsNegotiatedGroup,
-    /// This mapper does not know the protocol. The store treats it as
-    /// level 0 and reports SuiteUnknown, so a live learned pin refuses the
-    /// session by default. A mapper cannot mark a private protocol as
-    /// unobservable.
+    /// This mapper does not know the protocol, or a measurable transport
+    /// measured no usable suite. The store treats it as level 0 evidence and
+    /// reports SuiteUnknown, so a live learned pin refuses the session by
+    /// default.
     Unknown,
+    /// This transport can never tell which suite ran. The session checks
+    /// floors and static pins, but neither reads nor writes the learned
+    /// record. Do not use this merely because a suite is unknown.
+    Unobservable,
+}
+
+/// The three-answer suite evidence resolved for one session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuiteReport {
+    /// This suite was measured or fixed by the authenticated protocol. Even
+    /// suite 0 or a suite outside the registry is evidence.
+    Measured(SuiteId),
+    /// No usable suite was measured for a transport that can in principle
+    /// report one. This is level 0 evidence, not unobservability.
+    Missing,
+    /// The transport can never tell which suite ran. The session checks
+    /// floors and static pins but neither reads nor writes the learned
+    /// record.
+    Unobservable,
+}
+
+impl SuiteReport {
+    /// The measured suite, if this report has one.
+    pub fn measured(self) -> Option<SuiteId> {
+        match self {
+            Self::Measured(suite) => Some(suite),
+            Self::Missing | Self::Unobservable => None,
+        }
+    }
 }
 
 pub(crate) const DEFAULT_PROTOCOL_MAPPING: &[(&str, ProtocolSuite)] = &[
@@ -373,34 +402,34 @@ impl PicrHandle {
         shared.store.restore(peer, pin, now)
     }
 
-    /// Resolve the suite for a protocol id and its secured stream.
-    pub fn suite_for<E>(&self, protocol_id: &str, evidence: &E) -> Option<SuiteId>
+    /// Resolve the suite evidence for a protocol id and its secured stream.
+    pub fn suite_for<E>(&self, protocol_id: &str, evidence: &E) -> SuiteReport
     where
         E: SessionEvidence + ?Sized,
     {
         match (self.protocol_mapper)(protocol_id) {
-            ProtocolSuite::Fixed(suite) => Some(suite),
-            ProtocolSuite::TlsNegotiatedGroup => evidence.tls_group(),
-            ProtocolSuite::Unknown => None,
+            ProtocolSuite::Fixed(suite) => SuiteReport::Measured(suite),
+            ProtocolSuite::TlsNegotiatedGroup => evidence
+                .tls_group()
+                .map_or(SuiteReport::Missing, SuiteReport::Measured),
+            ProtocolSuite::Unknown => SuiteReport::Missing,
+            ProtocolSuite::Unobservable => SuiteReport::Unobservable,
         }
     }
 
-    /// Observe one authenticated session whose transport cannot report a
+    /// Observe one authenticated session whose transport can never report a
     /// key-exchange suite. Use this only after the transport itself has
     /// authenticated `peer`; never use it for plaintext or self-described
-    /// identities. The session is recorded unobservable because quinn
-    /// cannot report which key exchange group ran. The method name is the
-    /// original guard API: in typed-evidence terms this is not a measured
-    /// unknown suite, it is evidence the transport could not observe.
+    /// identities.
     ///
     /// Call this exactly once per session. The store counts the session
     /// as level 0 for floors and reports `SuiteUnknown` plus a
     /// `TransportUnobserved` marker, but it never reads or writes the
     /// peer's learned record for it.
-    pub fn observe_unknown_suite(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
+    pub fn observe_unobservable(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
         let sampled = self.now();
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
-            .expect("the QUIC handshake authenticated this peer");
+            .expect("the self-securing transport authenticated this peer");
         let mut shared = lock(&self.shared);
         let session = picr_core::Session::unobservable(shared.apply_time(sampled));
         let outcome = shared
@@ -425,7 +454,7 @@ impl PicrHandle {
         self.observe_suite(peer, self.suite_for(protocol_id, evidence))
     }
 
-    fn observe_suite(&self, peer: &PeerId, suite: Option<SuiteId>) -> picr_core::Outcome<PeerId> {
+    fn observe_suite(&self, peer: &PeerId, report: SuiteReport) -> picr_core::Outcome<PeerId> {
         // The inner Noise, TLS or QUIC upgrade returned this peer identity
         // only after authenticating it. rust-libp2p 0.57.1 does not carry
         // PICR offers in those handshakes and does not surface a
@@ -435,7 +464,12 @@ impl PicrHandle {
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
             .expect("the inner libp2p security upgrade authenticated this peer");
         let mut shared = lock(&self.shared);
-        let session = Session::unbound(shared.apply_time(sampled), suite);
+        let now = shared.apply_time(sampled);
+        let session = match report {
+            SuiteReport::Measured(suite) => Session::unbound(now, Some(suite)),
+            SuiteReport::Missing => Session::unbound(now, None),
+            SuiteReport::Unobservable => Session::unobservable(now),
+        };
         let outcome = shared
             .store
             .observe(&authenticated, &session, &self.registry);
@@ -917,7 +951,7 @@ mod tests {
             .expect("hybrid session creates a pin");
 
         now.store(T0 + 10, Ordering::Relaxed);
-        let outcome = handle.observe_unknown_suite(&peer);
+        let outcome = handle.observe_unobservable(&peer);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1000,6 +1034,38 @@ mod tests {
         assert!(handle.pin(&peer).is_none());
     }
 
+    #[test]
+    fn custom_mapper_can_mark_a_transport_unobservable() {
+        let handle = handle(PinPolicy::default()).with_protocol_mapper(|protocol| {
+            if protocol == "/private-unobservable/1.0" {
+                ProtocolSuite::Unobservable
+            } else {
+                default_protocol_suite(protocol)
+            }
+        });
+        let peer = PeerId::random();
+        let evidence = NoEvidence;
+
+        handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+        let outcome = handle.observe(&peer, "/private-unobservable/1.0", &evidence);
+        assert_eq!(outcome.verdict, Verdict::Accept);
+        assert!(outcome.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Log
+            }
+        )));
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
+        );
+        assert_eq!(handle.pin(&peer), Some(pinned));
+    }
+
     /// A handle whose clock the test moves explicitly, so refresh
     /// behaviour is observable without sleeping.
     fn stepped_handle(policy: PinPolicy) -> (PicrHandle, Arc<AtomicU64>) {
@@ -1071,7 +1137,7 @@ mod tests {
 
         // Move the clock so a refresh would be visible in last_refreshed.
         now.store(T0 + 5, Ordering::Relaxed);
-        let outcome = handle.observe_unknown_suite(&peer);
+        let outcome = handle.observe_unobservable(&peer);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(
             outcome
@@ -1163,7 +1229,7 @@ mod tests {
         handle.observe(&peer, HYBRID_NOISE, &evidence);
         let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
 
-        let outcome = handle.observe_unknown_suite(&peer);
+        let outcome = handle.observe_unobservable(&peer);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1418,7 +1484,7 @@ mod tests {
 
         // Unobservable QUIC sessions still count when the global floor refuses.
         for _ in 0..2 {
-            assert_eq!(handle.observe_unknown_suite(&peer).verdict, Verdict::Refuse);
+            assert_eq!(handle.observe_unobservable(&peer).verdict, Verdict::Refuse);
         }
         handle.set_static_pin(peer, 2).unwrap();
         // Both retries see the same pin. Refusal cannot consume expiry.
@@ -1453,7 +1519,7 @@ mod tests {
     #[test]
     fn stats_count_unobservable_transport_session() {
         let handle = handle(PinPolicy::default());
-        let outcome = handle.observe_unknown_suite(&PeerId::random());
+        let outcome = handle.observe_unobservable(&PeerId::random());
 
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert_eq!(

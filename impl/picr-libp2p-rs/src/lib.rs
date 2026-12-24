@@ -29,7 +29,7 @@ pub use picr_core;
 
 pub use evidence::SessionEvidence;
 pub use handle::{
-    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardStats, PicrHandle, ProtocolSuite,
+    DEFAULT_AUDIT_CAPACITY, DialAdvice, GuardStats, PicrHandle, ProtocolSuite, SuiteReport,
     default_protocol_suite,
 };
 pub use negotiation::{CheckedStream, NegotiationError, NegotiationErrorKind};
