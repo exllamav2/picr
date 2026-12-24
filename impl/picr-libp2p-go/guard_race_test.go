@@ -44,12 +44,12 @@ func TestConcurrentObserveWhileDrainingKeepsInvariants(t *testing.T) {
 		auditCapacity = 8
 	)
 
-	quicMapper := func(conn network.Conn) (picr.SuiteID, bool) {
+	quicMapper := func(conn network.Conn) SuiteReport {
 		fake, ok := conn.(*fakeQUICConn)
 		if !ok || !fake.known {
-			return 0, false
+			return SuiteUnobservable()
 		}
-		return picr.GroupX25519MLKEM768, true
+		return SuiteRan(picr.GroupX25519MLKEM768)
 	}
 	guard := newTestGuard(t, picr.DefaultPinPolicy(),
 		WithAuditCapacity(auditCapacity),

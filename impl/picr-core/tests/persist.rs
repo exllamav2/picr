@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use picr_core::{Pin, PinPolicy, PinStore, PinStoreLoadError, group};
+use picr_core::{
+    Pin, PinPolicy, PinStore, PinStoreLoadError, PinStoreSaveError, group, load_pins, save_pins,
+};
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -120,6 +122,96 @@ fn load_error(path: &Path, capacity: usize) -> PinStoreLoadError {
         Ok(_) => panic!("snapshot unexpectedly loaded"),
         Err(err) => err,
     }
+}
+
+#[test]
+fn records_round_trip_with_stamps_and_detect_a_changed_file() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let first = pin_map(&seed_store(100, 90));
+
+    let first_stamp = save_pins(&path, &first, None).unwrap();
+    let (loaded, loaded_stamp) = load_pins(&path, 10).unwrap();
+    assert_eq!(loaded, first);
+    assert_eq!(loaded_stamp, first_stamp);
+    let first_bytes = fs::read(&path).unwrap();
+
+    let mut replacement = BTreeMap::new();
+    replacement.insert(
+        "replacement".to_string(),
+        Pin {
+            level: 3,
+            binding: false,
+            last_refreshed: 80,
+            last_suite: Some(group::X25519_MLKEM768),
+        },
+    );
+    save_pins(&path, &replacement, None).unwrap();
+
+    let mut second = first.clone();
+    second.insert(
+        "peer-c".to_string(),
+        Pin {
+            level: 1,
+            binding: false,
+            last_refreshed: 70,
+            last_suite: None,
+        },
+    );
+    let error = save_pins(&path, &second, Some(first_stamp)).unwrap_err();
+    assert!(
+        matches!(error, PinStoreSaveError::Changed { .. }),
+        "changed error = {error:?}"
+    );
+    let (still_replacement, _) = load_pins(&path, 10).unwrap();
+    assert_eq!(still_replacement, replacement);
+
+    fs::write(&path, &first_bytes).unwrap();
+    let second_stamp = save_pins(&path, &second, Some(first_stamp)).unwrap();
+    let (loaded_second, loaded_second_stamp) = load_pins(&path, 10).unwrap();
+    assert_eq!(loaded_second, second);
+    assert_eq!(loaded_second_stamp, second_stamp);
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn save_with_an_old_stamp_recreates_a_missing_file() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let pins = pin_map(&seed_store(100, 90));
+    let stamp = save_pins(&path, &pins, None).unwrap();
+
+    fs::remove_file(&path).unwrap();
+    let new_stamp = save_pins(&path, &pins, Some(stamp)).unwrap();
+    let (loaded, loaded_stamp) = load_pins(&path, 10).unwrap();
+    assert_eq!(loaded, pins);
+    assert_eq!(loaded_stamp, new_stamp);
+}
+
+#[test]
+fn save_rejects_records_no_store_could_have() {
+    let dir = TestDir::new();
+    let path = dir.path().join("pins.bin");
+    let mut pins = BTreeMap::new();
+    pins.insert(
+        "peer".to_string(),
+        Pin {
+            level: 0,
+            binding: false,
+            last_refreshed: 1,
+            last_suite: None,
+        },
+    );
+
+    let error = save_pins(&path, &pins, None).unwrap_err();
+    assert!(matches!(
+        error,
+        PinStoreSaveError::InvalidRecord {
+            reason: "no_evidence",
+            ..
+        }
+    ));
+    assert!(!path.exists());
 }
 
 #[test]

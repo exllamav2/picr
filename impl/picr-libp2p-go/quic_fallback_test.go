@@ -140,12 +140,12 @@ func TestQUICPinThenTCP(t *testing.T) {
 		// A session at the pinned level raises no event, so the suite that
 		// ran is read from a recording mapper instead of the audit log.
 		var mappedSuite atomic.Uint32
-		mapper := func(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
-			suite, ok := DefaultSuiteMapper(protocolID, conn)
-			if ok {
+		mapper := func(protocolID protocol.ID, conn sec.SecureConn) SuiteReport {
+			report := DefaultSuiteMapper(protocolID, conn)
+			if suite, measured := report.Measured(); measured {
 				mappedSuite.Store(uint32(suite))
 			}
-			return suite, ok
+			return report
 		}
 		dialer, guard, listenerID, err := learnQUICPinThenDialTCP(t, picr.DefaultPinPolicy(), tlsOnly, WithSuiteMapper(mapper))
 		if err != nil {

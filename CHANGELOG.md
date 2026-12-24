@@ -88,6 +88,23 @@
   the audit events. `WithLogger` takes another logger than `slog.Default()`.
 - `GuardStats` in Go counts sessions of new peers that got no pin because the
   store was full (`StoreFull`).
+- **Breaking:** a suite mapper of the Go or the Rust guard gives one of three
+  answers: the suite that ran, no suite this time, or a transport that can
+  never tell. In Go, `SuiteMapper`, `QUICSuiteMapper`, `DefaultSuiteMapper`,
+  `TLSGroupSuite` and `QUICGroupSuite` return a `SuiteReport` instead of a
+  suite and a boolean: `SuiteRan(suite)`, `SuiteMissing()` or
+  `SuiteUnobservable()`. In Rust, `PicrHandle::suite_for` returns a
+  `SuiteReport` instead of an `Option`, a mapper can answer
+  `ProtocolSuite::Unobservable`, and `observe_unknown_suite` is now called
+  `observe_unobservable`. Before, the QUIC mapper of a Go host could not say
+  that the suite is missing, and no mapper could name a private transport that
+  cannot report one.
+- **Breaking:** the streams of `PicrSecurity` in Rust are a `GuardedStream`
+  around the stream of the inner upgrade. It says which guard has judged the
+  session, so `PicrSecurity` inside `PicrSecurity` or `CheckedSecurity` with
+  the same handle counts a session once. Before, it counted each time.
+- Rust has `self_securing_transport` for transports that authenticate the peer
+  in their own handshake and cannot report the suite. `quic_transport` uses it.
 - The Rust, JavaScript, and Python libp2p guards now expose `GuardStats`
   observability parity with Go: accepted/refused session counters, one
   counter per finding kind, and a transport-unobserved counter, none of
