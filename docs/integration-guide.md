@@ -248,9 +248,9 @@ for (const [session, expected] of [
 ```
 
 **Lockout under enforce.** With `on_weakened = Refuse`, once a peer has a
-live pin, a later unbound session below the pinned level is refused and the
-host closes the connection. A verified binding avoids
-`SuiteWeakened`. Global and static floors can still refuse the session. A refused session changes
+live pin, a later session below the pinned level is refused and the
+host closes the connection, also when its offers were bound and verified.
+Global and static floors refuse it too. A refused session changes
 nothing, so it does not refresh the pin. An honest peer whose transport
 moved to a weaker group therefore stays refused until its pin expires after
 `max_age` (180 days by default) or an operator resets it.
@@ -308,9 +308,9 @@ peer, time, suite, or evidence detail needed for incident response.
   preferred first. The order is the preference: any permutation is a
   different offer, and the initiator's order picks among mutually
   acceptable suites. Order by descending `pq_level` where you can
-  (spec §5): an unbound session below a pin is flagged regardless of
-  whose preference caused it, so do not make your own ordering the
-  reason a weaker suite ran.
+  (spec §5): a session below a pin is flagged regardless of whose
+  preference caused it, even when both offers are bound and verified,
+  so do not make your own ordering the reason a weaker suite ran.
 - The advertised offer MUST equal what was actually offered on the
   wire (R2). Build it from the same list the transport proposes, not
   from a separate config that can drift.

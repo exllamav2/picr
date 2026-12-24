@@ -39,9 +39,9 @@ earlier protocol selection.
    data. Both sides must actually use the profile for this check to work.
 2. **Remember the peer.** A host can learn a floor from an authenticated
    peer's measured suite and record whether it has verified an offer
-   binding. By default a later observable, unbound session below a live
-   floor is refused. Losing a binding is logged. An unobservable session
-   skips the learned record. A verified binding can allow a lower suite.
+   binding. By default a later observable session below a live floor is
+   refused, bound or not. Losing a binding is logged. An unobservable
+   session skips the learned record.
 3. **Compare the security protocols.** Experimental. Two libp2p peers that
    both run the [negotiation check](spec/bp-c-libp2p.md) tell each other,
    inside the secured channel, which security protocols they support. If

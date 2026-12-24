@@ -392,11 +392,11 @@ libp2p.Security(noise.ID, picrlibp2p.BindNoiseConstructor(guard, offer)),
 
 Interop limits:
 
-- **The offer covers only Noise.** If both sides verify matching
-  X25519 offers, a live hybrid TLS pin does not trigger `SuiteWeakened`.
-  The earlier TLS proposal is outside the offer. A global floor or
-  static pin can still refuse. Keep the stock wrapper for the
-  TLS-to-Noise learned-pin behavior demonstrated in the MITM tests.
+- **The offer covers only Noise.** A verified exchange of X25519 offers
+  says nothing about the earlier choice between TLS and Noise. The pin
+  store therefore compares it with a live hybrid TLS pin like stock
+  Noise, and the default policy refuses it
+  (`TestRealTLSHybridPinMakesLaterBoundNoiseRefuse`).
 - A stock Noise peer sends no `picr_offer`, so a BP-T peer sees it as
   absent and records `TransportAuditBindingAbsent`. The regression tests
   cover both this mixed case and BP-T peers paired with each other.
@@ -485,8 +485,8 @@ Consequences for the default constructors and the gater:
   only a static pin, a nonzero global floor or the
   [negotiation check](#experimental-negotiation-check) prevents a downgrade.
 - The useful protection today is the learned floor: once a peer has run
-  a suite at PQ level 1 or above, a later unbound session below that
-  level produces `SuiteWeakened` and can be refused.
+  a suite at PQ level 1 or above, a later session below that level
+  produces `SuiteWeakened`, bound or not, and can be refused.
 
 Only `BindNoiseConstructor` installs the offer handler. It uses
 `EarlyDataHandler.Received` and the unknown fields retained by

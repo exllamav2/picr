@@ -90,12 +90,13 @@ than new vulnerabilities by themselves:
 
 ## Operational warning
 
-The default pin policy refuses an observable, unbound session below an
-authenticated peer's live learned level (`on_weakened = Refuse`).
-A verified binding exempts the session from that comparison. The
-experimental [Go Noise profile](spec/bp-t-noise.md) can verify classical
-Noise without authenticating the earlier choice between TLS and Noise.
-A static pin or global floor still refuses a session below its level.
+The default pin policy refuses an observable session below an
+authenticated peer's live learned level (`on_weakened = Refuse`), also
+when its offers were bound and verified. A verified binding covers only
+the suites its offers list: the experimental
+[Go Noise profile](spec/bp-t-noise.md) verifies classical Noise without
+authenticating the earlier choice between TLS and Noise.
+A static pin or global floor also refuses a session below its level.
 
 The default action for both `SuiteUnknown` and `BindingLost` is `Log`.
 For measurement, a host can also choose `on_weakened = Log`.
