@@ -7,6 +7,8 @@ import test from "node:test";
 import { PinStore, defaultPinPolicy } from "../src/index.ts";
 import type { Pin } from "../src/index.ts";
 import {
+  MAX_PIN_SNAPSHOT_BYTES,
+  MAX_PIN_SNAPSHOT_KEY_BYTES,
   PIN_SNAPSHOT_VERSION,
   PinSnapshotCorruptError,
   PinSnapshotUnsupportedVersionError,
@@ -45,6 +47,8 @@ const vectors = JSON.parse(fs.readFileSync(
   format: string;
   version: number;
   checksum: string;
+  max_file_bytes: number;
+  max_key_bytes: number;
   canonical_error_kinds: string[];
   positive: PositiveVector[];
   negative: NegativeVector[];
@@ -102,6 +106,8 @@ test("pin snapshot vector file shape is complete", () => {
   assert.equal(vectors.format, "PICRPINS");
   assert.equal(vectors.version, PIN_SNAPSHOT_VERSION);
   assert.equal(vectors.checksum, "crc32-ieee-le");
+  assert.equal(vectors.max_file_bytes, MAX_PIN_SNAPSHOT_BYTES);
+  assert.equal(vectors.max_key_bytes, MAX_PIN_SNAPSHOT_KEY_BYTES);
   assert.equal(vectors.positive.length, 6);
   assert.equal(vectors.negative.length, 29);
   assert.equal(vectors.canonical_error_kinds.includes("checksum_mismatch"), true);

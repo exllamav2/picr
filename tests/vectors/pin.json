@@ -1702,6 +1702,127 @@
       ]
     },
     {
+      "name": "capacity_purge_keeps_the_earliest_next_expiry",
+      "comment": "Each purge removes one record of a full store and leaves three with different deadlines. The next purge must happen at the earliest of these, so a new peer gets the room at that time and not later.",
+      "policy": {
+        "global_min_pq_level": 0,
+        "on_weakened": "Log",
+        "on_binding_lost": "Log",
+        "on_unknown_suite": "Log",
+        "max_age": 100,
+        "capacity": 4
+      },
+      "static_pins": {},
+      "steps": [
+        {
+          "op": "restore",
+          "peer": "a",
+          "time": 100,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 0, "last_suite": "0x11ec" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "restore",
+          "peer": "b",
+          "time": 100,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 10, "last_suite": "0x11ec" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "restore",
+          "peer": "c",
+          "time": 100,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 30, "last_suite": "0x11ec" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "restore",
+          "peer": "d",
+          "time": 100,
+          "pin": { "level": 3, "binding": false, "last_refreshed": 20, "last_suite": "0x11ec" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "observe",
+          "peer": "e",
+          "session": { "time": 100, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "a", "time": 100, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "e", "time": 100, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "f",
+          "session": { "time": 109, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "f", "time": 109, "suite": "0x11ec", "binding_verified": false, "kind": "StoreFull" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "g",
+          "session": { "time": 110, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "b", "time": 110, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "g", "time": 110, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "h",
+          "session": { "time": 119, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "h", "time": 119, "suite": "0x11ec", "binding_verified": false, "kind": "StoreFull" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "i",
+          "session": { "time": 120, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "d", "time": 120, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "i", "time": 120, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "j",
+          "session": { "time": 129, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "j", "time": 129, "suite": "0x11ec", "binding_verified": false, "kind": "StoreFull" }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "k",
+          "session": { "time": 130, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "c", "time": 130, "suite": null, "binding_verified": false, "kind": "Expired", "level": 3, "binding": false },
+            { "peer": "k", "time": 130, "suite": "0x11ec", "binding_verified": false, "kind": "Raised", "from": 0, "to": 3 }
+          ] }
+        },
+        {
+          "op": "observe",
+          "peer": "l",
+          "session": { "time": 199, "identity_authenticated": true, "suite": "0x11ec", "binding_verified": false },
+          "expect": { "verdict": "Accept", "events": [
+            { "peer": "l", "time": 199, "suite": "0x11ec", "binding_verified": false, "kind": "StoreFull" }
+          ] }
+        },
+        {
+          "op": "check_pins",
+          "time": 199,
+          "expect": { "pins": {
+            "e": { "level": 3, "binding": false, "last_refreshed": 100, "last_suite": "0x11ec" },
+            "g": { "level": 3, "binding": false, "last_refreshed": 110, "last_suite": "0x11ec" },
+            "i": { "level": 3, "binding": false, "last_refreshed": 120, "last_suite": "0x11ec" },
+            "k": { "level": 3, "binding": false, "last_refreshed": 130, "last_suite": "0x11ec" }
+          } }
+        }
+      ]
+    },
+    {
       "name": "expired_metadata_differs_on_contact_and_purge",
       "comment": "A lazy expiry on contact copies the session's time, suite, and binding flag while a capacity purge Expired carries the maintenance time, null suite, and binding_verified false; one observe cannot produce both so they sit in adjacent steps.",
       "policy": {

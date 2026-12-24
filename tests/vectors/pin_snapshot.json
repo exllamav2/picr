@@ -2,6 +2,8 @@
   "format": "PICRPINS",
   "version": 1,
   "checksum": "crc32-ieee-le",
+  "max_file_bytes": 67108864,
+  "max_key_bytes": 1024,
   "canonical_error_kinds": [
     "bad_magic",
     "unsupported_version",

@@ -97,6 +97,7 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             del binding._suite
         self.assertEqual(binding.suite, CLASSICAL)
+        self.assertNotEqual(binding, CLASSICAL)
         self.assertIs(copy.copy(binding), binding)
         self.assertIs(copy.deepcopy(binding), binding)
         with self.assertRaises(TypeError):
@@ -142,6 +143,10 @@ class EvidenceTests(unittest.TestCase):
                 for name in ("suite", "_suite", "_binding_verified"):
                     with self.assertRaises(AttributeError):
                         setattr(session, name, HYBRID)
+                with self.assertRaises(AttributeError):
+                    del session._suite
+                self.assertEqual(session.suite, suite)
+                self.assertNotEqual(session, suite)
                 self.assertIs(copy.copy(session), session)
                 self.assertIs(copy.deepcopy(session), session)
                 with self.assertRaises(TypeError):

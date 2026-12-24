@@ -327,7 +327,9 @@ or unordered keys and trailing bytes. File loads keep refresh times
 after `now` as stored and report their count. The checksum cannot detect
 malicious replacement or rollback. See [recovery](../../docs/integration-guide.md#recovery-after-a-failed-load).
 
-**Vectors.** `positive` cases contain exact complete
+**Vectors.** `max_file_bytes` and `max_key_bytes` are the two limits
+above. A runner compares them with its own constants, because a file near
+64 MiB is too large for this set. `positive` cases contain exact complete
 snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
 `now`, `capacity`, and exact expected decoded `records`. Runners must also
 re-encode those records and compare the exact bytes. `negative` cases

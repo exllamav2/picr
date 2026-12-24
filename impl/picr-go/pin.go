@@ -519,14 +519,13 @@ func (s *PinStore[K]) learn(peer K, session Session, level uint8, bound bool, ou
 	s.pins[peer] = pin
 }
 
-// purge removes every stale record and returns how many were removed.
+// purge removes every stale record.
 // The noStaleBefore bound is conservative: it may cause a scan when no
 // record is stale, but must never skip a scan that could find one.
-func (s *PinStore[K]) purge(now Time, events *[]AuditEvent[K]) int {
+func (s *PinStore[K]) purge(now Time, events *[]AuditEvent[K]) {
 	if now < *s.noStaleBefore {
-		return 0
+		return
 	}
-	before := len(s.pins)
 	next := uint64(math.MaxUint64)
 	for peer, pin := range s.pins {
 		if isStale(s.policy, pin, now) {
@@ -540,7 +539,6 @@ func (s *PinStore[K]) purge(now Time, events *[]AuditEvent[K]) int {
 		}
 	}
 	*s.noStaleBefore = next
-	return before - len(s.pins)
 }
 
 // Reset forgets everything learned about this peer. Static pins are
