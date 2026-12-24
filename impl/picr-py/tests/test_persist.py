@@ -700,5 +700,146 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         require_no_temp_files(self, directory)
 
 
+def records(refreshed: int = 100) -> dict[str, picr.Pin]:
+    return dict(seed_store(refreshed, 90).iter())
+
+
+class PinRecordTests(unittest.TestCase):
+    """load_pins() and save_pins(), for hosts that have records but no
+    store."""
+
+    def path(self) -> Path:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name) / "pins"
+
+    def test_records_round_trip_in_the_shared_format(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        data = path.read_bytes()
+        self.assertEqual(stamp.size, len(data))
+        self.assertEqual(struct.pack("<I", stamp.checksum), data[-4:])
+
+        loaded, again = picr.load_pins(path, 2)
+        self.assertEqual(loaded, records())
+        self.assertEqual(again, stamp)
+        self.assertEqual(
+            exported(picr.load_pin_store(path, snapshot_policy(2))),
+            sorted(records().items()),
+        )
+
+    def test_load_refuses_more_records_than_the_capacity(self) -> None:
+        path = self.path()
+        picr.save_pins(path, records())
+        with self.assertRaises(picr.PinSnapshotCorruptError) as raised:
+            picr.load_pins(path, 1)
+        self.assertEqual(raised.exception.reason, "count_over_capacity")
+        with self.assertRaises(picr.ZeroCapacity):
+            picr.load_pins(path, 0)
+
+    def test_a_missing_file_is_not_an_empty_set_of_records(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            picr.load_pins(self.path(), 10)
+
+    def test_save_keeps_a_file_that_has_grown(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        # The checksum is still where it was.
+        with path.open("ab") as file:
+            file.write(b"\0")
+        grown = path.read_bytes()
+        with self.assertRaises(picr.PinSnapshotChangedError):
+            picr.save_pins(path, records(200), stamp)
+        self.assertEqual(path.read_bytes(), grown)
+
+    def test_save_keeps_the_content_of_another_writer(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        picr.save_pins(path, records(200))
+        other = path.read_bytes()
+        # The other content has the same length, so only the checksum
+        # tells them apart.
+        self.assertEqual(len(other), stamp.size)
+        # It is noticed before anything is written.
+        with patch.object(tempfile, "mkstemp", side_effect=AssertionError):
+            with self.assertRaises(picr.PinSnapshotChangedError) as raised:
+                picr.save_pins(path, records(300), stamp)
+        self.assertEqual(raised.exception.reason, "changed")
+        self.assertEqual(path.read_bytes(), other)
+
+        path.write_bytes(other + b"x")
+        with self.assertRaises(picr.PinSnapshotChangedError):
+            picr.save_pins(path, records(300), stamp)
+        require_no_temp_files(self, str(path.parent))
+
+        # Without a stamp the caller takes over whatever is there.
+        picr.save_pins(path, records(300))
+        self.assertEqual(picr.load_pins(path, 10)[0], records(300))
+
+    def test_save_accepts_the_same_content_and_a_missing_file(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        copy = path.read_bytes()
+        path.unlink()
+        path.write_bytes(copy)
+        stamp = picr.save_pins(path, records(200), stamp)
+        path.unlink()
+        picr.save_pins(path, records(300), stamp)
+        self.assertEqual(picr.load_pins(path, 10)[0], records(300))
+
+    def test_save_compares_again_right_before_the_rename(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        picr.save_pins(self.path(), records(200))
+        other = path.read_bytes()[:-4] + b"\x00\x00\x00\x00"
+        real_fsync = os.fsync
+
+        def change_the_file_during_the_write(descriptor: int) -> None:
+            path.write_bytes(other)
+            real_fsync(descriptor)
+
+        with patch.object(os, "fsync", change_the_file_during_the_write):
+            with self.assertRaises(picr.PinSnapshotChangedError):
+                picr.save_pins(path, records(300), stamp)
+        self.assertEqual(path.read_bytes(), other)
+        require_no_temp_files(self, str(path.parent))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_save_does_not_open_a_fifo(self) -> None:
+        path = self.path()
+        stamp = picr.save_pins(path, records())
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaises(picr.PinSnapshotChangedError):
+            picr.save_pins(path, records(), stamp)
+        self.assertTrue(stat.S_ISFIFO(os.stat(path).st_mode))
+
+    def test_save_refuses_records_that_no_store_could_have(self) -> None:
+        path = self.path()
+        picr.save_pins(path, records())
+        before = path.read_bytes()
+        for pin, reason in (
+            (picr.Pin(picr.MAX_PQ_LEVEL + 1, True, 1), "level_above_maximum"),
+            (picr.Pin(0, False, 1), "no_evidence"),
+        ):
+            with self.assertRaises(picr.PinSnapshotEncodeError) as raised:
+                picr.save_pins(path, {"peer-a": pin})
+            self.assertEqual(raised.exception.reason, reason)
+        for pin in (picr.Pin(3, 1, 1), picr.Pin(3, True, -1)):
+            with self.assertRaises((TypeError, ValueError)):
+                picr.save_pins(path, {"peer-a": pin})
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_store_pins_is_a_copy_of_the_records(self) -> None:
+        store = seed_store(100, 90)
+        pins = store.pins()
+        self.assertEqual(pins, dict(store.iter()))
+        self.assertIs(type(pins), dict)
+        pins.clear()
+        self.assertEqual(len(store), 2)
+        store.reset("peer-a", 100)
+        self.assertEqual(len(store.pins()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

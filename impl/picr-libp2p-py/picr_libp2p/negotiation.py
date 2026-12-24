@@ -107,6 +107,7 @@ class NegotiationError(Exception):
             f"{session.peer_id}: {reason}"
         )
         self.kind = kind
+        self.reason = reason
         self.peer_id = session.peer_id
         self.ran = session.ran
         self.expected: Optional[str] = (

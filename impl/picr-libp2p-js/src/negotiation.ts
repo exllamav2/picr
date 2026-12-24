@@ -77,12 +77,16 @@ export class NegotiationError extends Error {
   readonly ran: string;
   /** The protocol that both lists select. It is set only for `Mismatch`. */
   readonly expected: string | undefined;
+  /** Why, without the peer. The bytes that the peer chose are quoted. */
+  readonly reason: string;
 
   /** `detail` is the expected protocol for `Mismatch`, and a description for other kinds. */
   constructor(kind: NegotiationErrorKind, session: Pick<NegotiationSession, "peer" | "ran">, detail = "") {
     const { peer, ran } = session;
-    super(`picr negotiation check refused connection with ${peer.toString()}: ${refusalReason(kind, ran, detail)}`);
+    const reason = refusalReason(kind, ran, detail);
+    super(`picr negotiation check refused connection with ${peer.toString()}: ${reason}`);
     this.name = new.target.name;
+    this.reason = reason;
     this.kind = kind;
     this.peer = peer;
     this.ran = ran;
