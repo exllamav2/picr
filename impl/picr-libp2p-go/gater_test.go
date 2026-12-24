@@ -13,6 +13,8 @@ import (
 	picr "github.com/exllamav2/picr/impl/picr-go"
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/control"
+	ic "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
@@ -122,6 +124,9 @@ func TestTLSOverTCPIsNotObservedByQUICGater(t *testing.T) {
 	}
 	if got := quicCalls.Load(); got != 0 {
 		t.Fatalf("QUIC mapper ran %d times for TCP plus TLS; want zero", got)
+	}
+	if stats := dialerGuard.Stats(); stats.Accepted != 1 || stats.Refused != 0 || stats.TransportUnobserved != 0 {
+		t.Fatalf("stats %+v; want exactly one accepted observable TCP session", stats)
 	}
 	requirePinLevel(t, dialerGuard, listener.ID(), 3)
 }
@@ -317,22 +322,26 @@ func TestQUICStreamBytesCanArriveBeforeUpgradedGateReturns(t *testing.T) {
 	t.Log("explicit application bytes were readable from the underlying quic-go connection before InterceptUpgraded returned false; the listener swarm had not registered the connection")
 }
 
-// fakeUpgradedConn stands in for an upgraded connection. Only As and
-// RemoteMultiaddr are reached by Gater.InterceptUpgraded; any other method
-// called on the nil embedded network.Conn panics, which keeps the fake honest.
+// fakeUpgradedConn stands in for an upgraded connection whose security
+// transport left no PICR observation mark. Only the methods reached by
+// Gater.InterceptUpgraded are implemented; any other method called on the nil
+// embedded network.Conn panics, which keeps the fake honest.
 type fakeUpgradedConn struct {
 	network.Conn
 	remote ma.Multiaddr
+	state  network.ConnectionState
 }
 
 // As never yields a *quic.Conn, so the gater cannot find a quic-go connection.
 func (c *fakeUpgradedConn) As(any) bool { return false }
 
-func (c *fakeUpgradedConn) ConnState() network.ConnectionState { return network.ConnectionState{} }
+func (c *fakeUpgradedConn) ConnState() network.ConnectionState { return c.state }
 
 func (c *fakeUpgradedConn) RemoteMultiaddr() ma.Multiaddr { return c.remote }
 
 func (c *fakeUpgradedConn) RemotePeer() peer.ID { return "fake-quic-peer" }
+
+func (c *fakeUpgradedConn) RemotePublicKey() ic.PubKey { return nil }
 
 func mustTestMultiaddr(t *testing.T, s string) ma.Multiaddr {
 	t.Helper()
@@ -343,8 +352,9 @@ func mustTestMultiaddr(t *testing.T, s string) ma.Multiaddr {
 	return addr
 }
 
-// A non-QUIC connection that does not expose *quic.Conn is intentionally only
-// delegated: it was observed (or not) by the wrapped security transport.
+// An unmarked non-QUIC connection is unobservable evidence even when the
+// application delegate makes the final admission decision. This covers a host
+// that installed only the gater or a security transport without the wrapper.
 func TestGaterDelegatesNonQUICUpgradedConn(t *testing.T) {
 	guard, err := NewGuard(picr.DefaultPinPolicy())
 	if err != nil {
@@ -370,8 +380,18 @@ func TestGaterDelegatesNonQUICUpgradedConn(t *testing.T) {
 	if got := delegateCalls.Load(); got != 1 {
 		t.Fatalf("delegate saw %d non-QUIC upgraded connections; want 1", got)
 	}
-	if events := guard.DrainEvents(); len(events) != 0 {
-		t.Fatalf("guard observed %d events for a non-QUIC connection; want 0", len(events))
+	events := guard.DrainEvents()
+	unobserved := false
+	for _, event := range events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			unobserved = true
+		}
+	}
+	if !unobserved {
+		t.Fatalf("unmarked non-QUIC connection produced %#v; want TransportUnobserved", events)
+	}
+	if stats := guard.Stats(); stats.Accepted != 1 || stats.TransportUnobserved != 1 {
+		t.Fatalf("stats %+v; want one accepted unobserved session", stats)
 	}
 }
 
@@ -432,4 +452,65 @@ func TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved(t *testing.T) 
 			}
 		})
 	}
+}
+
+func newGaterOnlyTCPHost(t *testing.T, guard *Guard) host.Host {
+	t.Helper()
+	gater, err := NewGater(guard, nil)
+	if err != nil {
+		t.Fatalf("new gater: %v", err)
+	}
+	h, err := libp2p.New(append(baseHostOptions(generateIdentity(t)),
+		libp2p.Security(libp2ptls.ID, libp2ptls.New),
+		libp2p.ConnectionGater(gater),
+	)...)
+	if err != nil {
+		t.Fatalf("new gater-only TCP host: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	return h
+}
+
+func TestGaterOnlyPlainTCPIsUnobservable(t *testing.T) {
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	listener := newGaterOnlyTCPHost(t, listenerGuard)
+	dialer := newGaterOnlyTCPHost(t, dialerGuard)
+	requireConnect(t, dialer, listener)
+
+	want := GuardStats{Accepted: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	requireGuardStatsEventually(t, dialerGuard, want)
+	requireGuardStatsEventually(t, listenerGuard, want)
+	if _, ok := dialerGuard.Pin(listener.ID()); ok {
+		t.Fatal("gater-only TCP session learned a pin")
+	}
+}
+
+func TestGaterOnlyPlainTCPStaticPinRefuses(t *testing.T) {
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("listener guard: %v", err)
+	}
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	if err != nil {
+		t.Fatalf("dialer guard: %v", err)
+	}
+	listener := newGaterOnlyTCPHost(t, listenerGuard)
+	dialer := newGaterOnlyTCPHost(t, dialerGuard)
+	if err := dialerGuard.SetStaticPin(listener.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	err = connectHosts(dialer, listener)
+	if err == nil {
+		t.Fatal("gater-only TCP connection succeeded despite the static pin")
+	}
+	want := GuardStats{Refused: 1, BelowStaticPin: 1, SuiteUnknown: 1, TransportUnobserved: 1}
+	requireGuardStatsEventually(t, dialerGuard, want)
 }

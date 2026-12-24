@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
@@ -141,6 +144,10 @@ type Guard struct {
 
 	stats GuardStats
 
+	// observed has the sessions that the wrapped security transport has judged
+	// and the gater has not seen yet.
+	observed map[any]struct{}
+
 	// logger is nil for slog.Default().
 	logger   *slog.Logger
 	refusals refusalLog
@@ -241,6 +248,7 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		clock:           monotonicSystemClock(),
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
+		observed:        make(map[any]struct{}),
 		refusals:        refusalLog{lines: make(map[peer.ID]time.Time)},
 	}
 	for _, option := range options {
@@ -252,6 +260,73 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		}
 	}
 	return guard, nil
+}
+
+// sessionMark identifies the handshake that made conn. The Noise and TLS
+// handshakes of go-libp2p make a new public key object for every session, and
+// the upgraded network.Conn returns the same object as the secure connection.
+//
+// The mark is a weak pointer to that object. The address alone would not do: Go
+// can give the address of a dead key to the key of another session before the
+// cleanup of the dead one has run.
+//
+// The mark is nil for a key type that is not from go-libp2p. The gater then
+// judges the session once more, as one that nothing has observed.
+func sessionMark(conn network.ConnSecurity) any {
+	switch key := conn.RemotePublicKey().(type) {
+	case *crypto.Ed25519PublicKey:
+		return weak.Make(key)
+	case *crypto.Secp256k1PublicKey:
+		return weak.Make(key)
+	case *crypto.ECDSAPublicKey:
+		return weak.Make(key)
+	case *crypto.RsaPublicKey:
+		return weak.Make(key)
+	default:
+		return nil
+	}
+}
+
+// markObserved tells the gater that the wrapped security transport has judged
+// this session. The mark stays until the gater takes it or the key is gone.
+func (g *Guard) markObserved(conn sec.SecureConn) {
+	mark := sessionMark(conn)
+	if mark == nil {
+		return
+	}
+	g.mu.Lock()
+	g.observed[mark] = struct{}{}
+	g.mu.Unlock()
+	switch key := conn.RemotePublicKey().(type) {
+	case *crypto.Ed25519PublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.Secp256k1PublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.ECDSAPublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	case *crypto.RsaPublicKey:
+		runtime.AddCleanup(key, g.forgetObserved, mark)
+	}
+}
+
+func (g *Guard) forgetObserved(mark any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.observed, mark)
+}
+
+// takeObserved reports whether the wrapped security transport has judged this
+// session, and removes the mark.
+func (g *Guard) takeObserved(conn network.Conn) bool {
+	mark := sessionMark(conn)
+	if mark == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, observed := g.observed[mark]
+	delete(g.observed, mark)
+	return observed
 }
 
 // BeforeDial queries the store before dialing, as in spec section 7.4.
@@ -459,20 +534,31 @@ func (g *Guard) observeBindingSuite(conn sec.SecureConn, protocolID protocol.ID,
 	return g.observeSession(conn.RemotePeer(), protocolID, suitePointer(suite, known), unobservable, bindingVerified, absent)
 }
 
-func (g *Guard) observeQUIC(conn network.Conn) picr.Outcome[peer.ID] {
-	suite, known := g.quicMapper(conn)
-	// QUIC-family connections always negotiate a TLS group, so a mapper that
-	// reports none cannot tell which group ran.
-	return g.observeSession(conn.RemotePeer(), transportName(conn), suitePointer(suite, known), !known, false, false)
+// observeUpgraded judges a connection that no wrapped security transport has
+// judged. A direct QUIC or WebTransport connection reports its TLS group. No
+// other connection shows its key exchange here.
+func (g *Guard) observeUpgraded(conn network.Conn) picr.Outcome[peer.ID] {
+	if directQUICFamilyConn(conn) {
+		suite, known := g.quicMapper(conn)
+		// QUIC-family connections always negotiate a TLS group, so a mapper that
+		// reports none cannot tell which group ran.
+		return g.observeSession(conn.RemotePeer(), protocolName(conn), suitePointer(suite, known), !known, false, false)
+	}
+	return g.observeSession(conn.RemotePeer(), protocolName(conn), nil, true, false, false)
 }
 
-// transportName stands for the security protocol in the log line about a
-// connection that has none.
-func transportName(conn network.Conn) protocol.ID {
-	if name := conn.ConnState().Transport; name != "" {
-		return protocol.ID(name)
+// protocolName is the security protocol of a connection for the log. QUIC,
+// WebTransport and WebRTC have none, so their own name stands for it.
+func protocolName(conn network.Conn) protocol.ID {
+	state := conn.ConnState()
+	switch {
+	case state.Security != "":
+		return state.Security
+	case state.Transport != "":
+		return protocol.ID(state.Transport)
+	default:
+		return "native"
 	}
-	return "native"
 }
 
 func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, suite *picr.SuiteID, unobservable, bindingVerified, bindingAbsent bool) picr.Outcome[peer.ID] {

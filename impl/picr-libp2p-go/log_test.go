@@ -14,7 +14,10 @@ import (
 	"time"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
 )
 
 // testLog keeps the lines of a guard.
@@ -342,25 +345,50 @@ func TestPinsAheadOfTheClockAreLogged(t *testing.T) {
 	}
 }
 
-func TestTransportNameOfALine(t *testing.T) {
-	if got := transportName(&fakeUpgradedConn{}); got != "native" {
-		t.Fatalf("a connection without a name is called %q", got)
+func TestProtocolOfALine(t *testing.T) {
+	for _, test := range []struct {
+		state network.ConnectionState
+		want  protocol.ID
+	}{
+		{network.ConnectionState{Security: "/noise", Transport: "tcp"}, "/noise"},
+		{network.ConnectionState{Transport: "webtransport"}, "webtransport"},
+		{network.ConnectionState{}, "native"},
+	} {
+		if got := protocolName(&fakeUpgradedConn{state: test.state}); got != test.want {
+			t.Errorf("%+v is called %q, want %q", test.state, got, test.want)
+		}
 	}
-	// A real QUIC connection.
-	log := new(testLog)
-	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithLogger(log.logger()))
-	node := newQUICHost(t, generateIdentity(t), guard, nil)
-	remote := newQUICHost(t, generateIdentity(t), newTestGuard(t, picr.DefaultPinPolicy()), nil)
-	if err := guard.SetStaticPin(remote.ID(), 5); err != nil {
-		t.Fatal(err)
+}
+
+func TestRefusedNativeConnectionsAreLogged(t *testing.T) {
+	for _, test := range []struct {
+		protocol string
+		reason   string
+		newHost  func(guard *Guard) host.Host
+	}{
+		{"quic-v1", "level 3 is below the static pin 5", func(guard *Guard) host.Host {
+			return newQUICHost(t, generateIdentity(t), guard, nil)
+		}},
+		{"webrtc-direct", "level 0 is below the static pin 5 (the transport cannot report its key exchange)", func(guard *Guard) host.Host {
+			return newWebRTCHost(t, generateIdentity(t), guard, true)
+		}},
+	} {
+		t.Run(test.protocol, func(t *testing.T) {
+			log := new(testLog)
+			guard := newTestGuard(t, picr.DefaultPinPolicy(), WithLogger(log.logger()))
+			node, remote := test.newHost(guard), test.newHost(newTestGuard(t, picr.DefaultPinPolicy()))
+			if err := guard.SetStaticPin(remote.ID(), 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := connectHosts(node, remote); err == nil {
+				t.Fatal("the session is below the static pin")
+			}
+			lines := log.find("")
+			if len(lines) != 1 {
+				t.Fatalf("got the lines %v, want one", lines)
+			}
+			requireRefusalLine(t, lines[0], "picr: refused session", remote.ID(), test.protocol,
+				test.reason, "a reset does not help against a static pin", 0)
+		})
 	}
-	if err := connectHosts(node, remote); err == nil {
-		t.Fatal("the session is below the static pin")
-	}
-	lines := log.find("")
-	if len(lines) != 1 {
-		t.Fatalf("got the lines %v, want one", lines)
-	}
-	requireRefusalLine(t, lines[0], "picr: refused session", remote.ID(), "quic-v1",
-		"level 3 is below the static pin 5", "a reset does not help against a static pin", 0)
 }

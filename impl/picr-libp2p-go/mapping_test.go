@@ -11,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 type fakeSecureConn struct {
@@ -46,9 +47,12 @@ func (c *fakeTLSConn) ConnectionState() tls.ConnectionState {
 
 // fakeNetConn is a network.Conn that is not a quic-go connection: As reports
 // no target, so quicConn treats it as non-QUIC.
+var fakeQUICAddr = ma.StringCast("/ip4/127.0.0.1/udp/4001/quic-v1")
+
 type fakeNetConn struct {
 	network.Conn
-	remote peer.ID
+	remote     peer.ID
+	remoteAddr ma.Multiaddr
 }
 
 func (c *fakeNetConn) ConnState() network.ConnectionState {
@@ -57,6 +61,13 @@ func (c *fakeNetConn) ConnState() network.ConnectionState {
 
 func (c *fakeNetConn) RemotePeer() peer.ID {
 	return c.remote
+}
+
+func (c *fakeNetConn) RemoteMultiaddr() ma.Multiaddr {
+	if c.remoteAddr != nil {
+		return c.remoteAddr
+	}
+	return fakeQUICAddr
 }
 
 func (c *fakeNetConn) As(target any) bool {
@@ -176,7 +187,7 @@ func TestUnreportedQUICGroupPreservesBoundPin(t *testing.T) {
 
 	// No group was observable. A reported group of zero would instead
 	// trigger both weakening and binding loss against this live pin.
-	outcome := guard.observeQUIC(&fakeNetConn{remote: id})
+	outcome := guard.observeUpgraded(&fakeNetConn{remote: id})
 	if outcome.Verdict != picr.VerdictAccept {
 		t.Fatalf("unobservable QUIC session refused: %#v", outcome.Events)
 	}
@@ -200,7 +211,7 @@ func TestReportedZeroQUICGroupAfterPinIsRefused(t *testing.T) {
 	conn := &fakeNetConn{remote: peerID}
 
 	reported = picr.GroupX25519MLKEM768
-	pinned := guard.observeQUIC(conn)
+	pinned := guard.observeUpgraded(conn)
 	if pinned.Verdict != picr.VerdictAccept {
 		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
 	}
@@ -208,7 +219,7 @@ func TestReportedZeroQUICGroupAfterPinIsRefused(t *testing.T) {
 	// The QUIC connection reports CurveID 0: no key exchange group ran. It is
 	// suite 0, level 0 against the live level 3 pin, so it is refused.
 	reported = 0
-	outcome := guard.observeQUIC(conn)
+	outcome := guard.observeUpgraded(conn)
 	if outcome.Verdict != picr.VerdictRefuse {
 		t.Fatalf("reported zero QUIC group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
 	}

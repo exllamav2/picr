@@ -93,6 +93,13 @@
   does not expose its quic-go connection as unobservable. Before, it was
   skipped, and a global floor or static pin did not apply to it. The stock
   Go constructors reject a protocol id that does not match the transport.
+- The Go gater judges every connection that no wrapped security transport has
+  judged. WebRTC connections, and TCP connections of a host that installs only
+  the gater, are unobservable, so global floors, static pins and
+  `OnUnknownSuite` apply. Before, they were not judged at all. A relayed
+  connection through a QUIC relay is observed once, with its own key exchange.
+  Before, the gater judged it a second time by the address of the relay, and a
+  global floor refused it.
 - The Python guard now judges every connection of a host. WebTransport
   reports its TLS group like QUIC. WebRTC and any other transport that
   bypasses the upgrader is unobservable, so global floors, static pins and
