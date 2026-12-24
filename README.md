@@ -144,6 +144,7 @@ Nothing is published to crates.io, npm, or PyPI.
 | `docs/add-picr-to-a-node.md` | Complete, CI-verified programs that wrap an existing go-libp2p, rust-libp2p, js-libp2p or py-libp2p node with the guard, and what a refusal looks like. |
 | `docs/ADOPTION.md` | Quickstart adoption path for libp2p and CometBFT-style persistent-peer systems, including rollout order and current claims. |
 | `docs/threat-model.md` | Implementation-current attacker model, detection claims, non-claims, guard coverage, and host obligations. |
+| `docs/design/pin-files.md` | How the four libp2p guards keep their pins over a restart: the file, when they save, what they log, and the tool that shows or resets a pin. |
 | `docs/design/learned-pin-default-enforcement.md` | Decision, rationale, exact implementation behavior, and measurement opt-out for fail-closed learned-pin enforcement. |
 | `SECURITY.md` | Security status, reporting guidance, and scope. |
 | `spec/draft-v0.2.md` | The spec: suite registry, offer record, the per-handshake check, binding profiles, the pin store, threat model, vectors. `spec/draft-v0.1.md` is kept for history. |
