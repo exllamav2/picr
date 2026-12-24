@@ -28,6 +28,11 @@
   does not need the clock to accept a record. The same goes for
   `restore_pin` of the Python guard. File loads take the time only in the
   form that reports `future_records`.
+- Records can be saved and loaded without a store: `SavePins` and `LoadPins`
+  in Go. Load returns a stamp of the content, its length and checksum. A save
+  with that stamp fails instead of overwriting a file that another program
+  has changed since (`ErrPinSnapshotChanged`). Every save now refuses records
+  that no store could have.
 - Snapshot saves keep owner access under a restrictive umask, resolve a
   symlinked parent directory once, and keep the previous file when a sync
   or the close of the temporary file fails. On Unix, Rust now reports that
