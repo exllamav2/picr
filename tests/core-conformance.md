@@ -44,7 +44,7 @@ The first six rows run in Rust `json_vectors`, Go and TypeScript
 
 | Operation and module | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
-| Registry · `suite` | `SuiteRegistry` · `standard`, `standard_with`, `try_new` | `StandardRegistry`, `StandardRegistryWith`, `NewSuiteRegistry` | `standardRegistry`, `standardRegistryWith`, `SuiteRegistry` | `SuiteRegistry` · `standard`, `standard_with`, `__init__` |
+| Registry · `suite` | `SuiteRegistry` · `standard`, `standard_with`, `without`, `try_new` | `StandardRegistry`, `StandardRegistryWith`, `Without`, `NewSuiteRegistry` | `standardRegistry`, `standardRegistryWith`, `without`, `SuiteRegistry` | `SuiteRegistry` · `standard`, `standard_with`, `without`, `__init__` |
 | Lookup · `suite` | `pq_level`, `check_own_offer` | `PQLevel`, `CheckOwnOffer` | `pqLevel`, `checkOwnOffer` | `pq_level`, `check_own_offer` |
 | Codec · `offer` | `Offer` · `validate`, `encode`, `decode` | `Offer.Validate`, `Offer.Encode`, `DecodeOffer` | `validateOffer`, `checkedOffer`, `encodeOffer`, `decodeOffer` | `Offer` · `validate`, `_validated_copy`, `encode`, `decode` |
 | Select · `nego` | `expected` | `Expected` | `expected` | `expected` |
@@ -78,6 +78,7 @@ A trailing `*` denotes a family of tests.
 | --- | --- | --- | --- | --- |
 | Registry validation | `suite_registry_rejects_*` | `TestRegistryErrorsCarryPayloads` | `suite registry validates ids, levels, and hybrid flags` | `test_suite_registry_rejects_*` |
 | Extensions | `standard_with_accepts_*`, `standard_registry_forbids_repeats_and_hybrid_does_not_break_ties` | `TestStandardRegistryExtensionRules` | `standard registry extension rules and equal-level preference` | `test_standard_with_accepts_private_use_and_not_redefinition`, `test_repeated_standard_id_and_equal_level_preference` |
+| Withdrawn suites | `without_takes_out_the_given_suites_and_nothing_else` | `TestWithoutTakesOutTheGivenSuitesAndNothingElse` | `without takes out the given suites and nothing else` | `test_without_takes_out_the_given_suites_and_nothing_else` |
 | Local offer | `registry_check_own_offer_names_first_unknown_suite` | `TestRegistryErrorsCarryPayloads` | `standard registry extension rules and equal-level preference` | `test_registry_check_own_offer_names_first_unknown_suite` |
 | Roles | `verify_as_keeps_both_sides_on_same_expected_suite` | `TestVerifyAsKeepsBothSidesOnSameExpectedSuite` | `verifyAs keeps both sides on the same expected suite` | `test_verify_as_keeps_both_sides_on_same_expected_suite` |
 

@@ -163,6 +163,29 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNone(reg.check_own_offer([HYBRID3, CLASSICAL]))
         self.assertEqual(reg.check_own_offer([HYBRID3, UNKNOWN, 0x7777]), UNKNOWN)
 
+    def test_without_takes_out_the_given_suites_and_nothing_else(self) -> None:
+        private = group.PRIVATE_USE_START
+        withdrawn = [group.X25519_MLKEM768, private]
+        everything = SuiteRegistry.standard_with([(private, SuiteInfo.hybrid(1))])
+        # An iterator can be read only once.
+        rest = everything.without(iter(withdrawn))
+
+        for suite in range(0x10000):
+            info = everything.get(suite)
+            if suite in withdrawn:
+                self.assertIsNotNone(info, hex(suite))
+                info = None
+            self.assertEqual(rest.get(suite), info, hex(suite))
+        self.assertEqual(rest.check_own_offer(withdrawn), withdrawn[0])
+
+        # A wrong id must not pass in silence, also not next to a right one.
+        with self.assertRaises(picr.UnknownSuite) as cm:
+            everything.without([private, UNKNOWN, 0x7777])
+        self.assertEqual(cm.exception.suite, UNKNOWN)
+        self.assertEqual(str(cm.exception), "suite 0x9999 is not in registry")
+        with self.assertRaises(picr.UnknownSuite):
+            rest.without([private])
+
 
 class OfferTests(unittest.TestCase):
     def test_encode_and_verify_use_the_exact_suite_order_validated(self) -> None:

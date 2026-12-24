@@ -154,7 +154,8 @@ Module by module, mirroring `impl/picr-core/src`:
 
 - `picr/suite.py` vs `impl/picr-core/src/suite.rs`: suite ids (IANA
   TLS Supported Groups codepoints), `SuiteInfo`, `SuiteRegistry`
-  (`try_new`, `new`, `standard`, `standard_with`, `check_own_offer`),
+  (`try_new`, `new`, `standard`, `standard_with`, `without`,
+  `check_own_offer`),
   `RegistryError`, the `group` codepoint constants,
   `STANDARD_REGISTRY_VERSION`.
 - `picr/offer.py` vs `impl/picr-core/src/offer.rs`: `Offer` with the

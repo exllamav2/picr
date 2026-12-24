@@ -78,6 +78,11 @@
   authenticated peers, and `ObserveUnauthenticated` for the rest.
   [The design note](docs/design/typed-evidence.md#go) lists the old and the
   new calls.
+- A registry can leave out suites that a host withdraws: `without` in Rust,
+  TypeScript and Python, and `Without` in Go. A suite that the registry does
+  not have is an error (`UnknownSuite`, a new variant of the Rust
+  `RegistryError`). [The adoption
+  guide](docs/ADOPTION.md#withdrawing-a-suite) has the steps.
 - `picr-js/persist` has `savePins` and `loadPins` for plain records.
   `savePins` does not block the event loop, and it can refuse to replace a
   file that another program changed. `PinStore.export` is about three

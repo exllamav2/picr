@@ -109,6 +109,7 @@ from .suite import (
     SuiteId,
     SuiteInfo,
     SuiteRegistry,
+    UnknownSuite,
     group,
 )
 
@@ -199,6 +200,7 @@ __all__ = [
     "RegistryError",
     "DuplicateSuite",
     "LevelAboveMax",
+    "UnknownSuite",
     "MAX_PQ_LEVEL",
     "STANDARD_REGISTRY_VERSION",
     "group",

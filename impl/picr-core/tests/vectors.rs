@@ -143,6 +143,35 @@ fn standard_with_accepts_newly_assigned_group_but_not_a_redefinition() {
 }
 
 #[test]
+fn without_takes_out_the_given_suites_and_nothing_else() {
+    let private = group::PRIVATE_USE_START;
+    let withdrawn = [group::X25519_MLKEM768, private];
+    let all = SuiteRegistry::standard_with(vec![(private, SuiteInfo::hybrid(1))]).unwrap();
+    let rest = all.without(&withdrawn).unwrap();
+
+    for suite in 0..=u16::MAX {
+        let info = all.get(suite);
+        let want = if withdrawn.contains(&suite) {
+            assert!(info.is_some(), "the first table lost {suite:#06x}");
+            None
+        } else {
+            info
+        };
+        assert_eq!(rest.get(suite), want, "{suite:#06x}");
+    }
+    assert_eq!(rest.check_own_offer(&withdrawn), Err(withdrawn[0]));
+
+    // A wrong id must not pass in silence, also not next to a right one.
+    let wrong = all.without(&[private, UNKNOWN, 0x7777]).unwrap_err();
+    assert_eq!(wrong, RegistryError::UnknownSuite(UNKNOWN));
+    assert_eq!(wrong.to_string(), "suite 0x9999 is not in registry");
+    assert_eq!(
+        rest.without(&[private]).err(),
+        Some(RegistryError::UnknownSuite(private))
+    );
+}
+
+#[test]
 fn pin_policy_validation_reports_each_config_error() {
     let cases = [
         (
