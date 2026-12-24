@@ -15,7 +15,7 @@ PICR is research software, and no outside expert has reviewed it. Read the
 | go-libp2p | [`impl/picr-libp2p-go`](../impl/picr-libp2p-go/README.md) | QUIC, WebTransport and WebRTC need `NewGater`. go-libp2p has room for one gater, so `NewGater` takes the gater of the application and calls it. |
 | rust-libp2p | [`impl/picr-libp2p-rs`](../impl/picr-libp2p-rs/README.md) | QUIC needs `quic_transport`, and WebRTC needs `self_securing_transport`. Neither reports its key exchange, so learned pins do not apply there. |
 | js-libp2p | [`impl/picr-libp2p-js`](../impl/picr-libp2p-js/README.md) | QUIC, WebTransport and WebRTC need `guardedGater`. On Node.js only the dialer can read the group of a TLS session. |
-| py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. Set a security list with TLS first, because the default starts with Noise. TLS reports its group from Python 3.15 on. |
+| py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. Set a security list with TLS first, because the default starts with Noise. TLS reports its group from Python 3.15 on, with OpenSSL 3.2 or newer. |
 | Something else | A core: [Rust](../impl/picr-core/README.md), [Go](../impl/picr-go/README.md), [TypeScript](../impl/picr-js/README.md) or [Python](../impl/picr-py/README.md) | See [Other transports](#cometbft-and-other-transports) below. |
 
 [Tested libp2p versions](add-picr-to-a-node.md#tested-libp2p-versions) lists
@@ -39,6 +39,52 @@ Five rules hold for every node:
   it refuses a session. Its counters, `stats()`, never lose anything. The queue
   of audit events has a limit and drops the oldest, so a host that needs the
   events has to read them all the time.
+
+## Tried with real programs
+
+On 24 December 2026 we added a guard to four existing programs and ran each
+of them on loopback, in a network namespace without a way out. The guards came
+from a checkout of this repository.
+
+| Program | Lines added and removed | Tried besides the cases below |
+|---|---|---|
+| Kubo v0.43.2, with go-libp2p v0.52.0 | 67 and 13, in 5 Go files, one of them new, and 2 require and 2 replace lines in `go.mod` | A 2 MB file, QUIC, and the unchanged program on the repository of a node with PICR |
+| The file-sharing example of rust-libp2p v0.57.1 | 37 and 5, in 3 files | The example as shipped, which has Noise only: it connects, and the guard learns no pin |
+| Helia 7.2.2, with js-libp2p 3.6.1 | 16 and 1 | |
+| The chat example of py-libp2p 0.8.3 | 29 and 3, without the lines that only moved into a `try` block | |
+
+The counts include the command line options that the runs used. In all four
+programs, a node with PICR and one without exchanged data in both directions,
+and so did two nodes with PICR. A new process found the pin in the file.
+Through [`tools/mitm`](../tools/mitm/README.md), which removes TLS, a node with
+a pin refused the session, two nodes with the negotiation check refused on
+first contact, and two nodes without PICR got a working session over classical
+Noise. Without PICR, the programs worked as before.
+
+What the runs showed:
+
+- **A dialer without PICR does not learn why it was refused.** Only the side
+  that refuses logs the reason. An unchanged Kubo that dialed a Kubo with PICR
+  that knew it got `failed to negotiate stream multiplexer: EOF`. The unchanged
+  rust-libp2p example got no error at all and waited for its file until it was
+  stopped after 20 seconds. A dialer with PICR sees the same when the listener
+  refuses first.
+- **Many programs choose the security protocols themselves.** Kubo takes their
+  order from its configuration, so it needs `WithSecurityProtocols` (see the
+  [Go guard](../impl/picr-libp2p-go/README.md#experimental-negotiation-check)).
+  Helia and py-libp2p put Noise first, and py-libp2p also offers plaintext, so
+  the guard needs an explicit list with TLS first. The rust-libp2p example
+  sets up Noise only, and the guard learns nothing until TLS is added.
+- **The pin file has to exist before the first start.** Kubo creates it in
+  `ipfs init`. A repository made before stops with `picr cannot open the pin
+  file: ... Create it once with CreatePinFile`.
+- **A reset needs a way in.** The refusal line says `if the peer changed on
+  purpose, call Reset(peer)`. Kubo has no command for that, so an operator stops
+  the node and uses `python -m picr.pin_file`.
+- **A Rust program that takes libp2p from a checkout,** as the examples of
+  rust-libp2p do, needs a `[patch.crates-io]` entry. The refusal lines of the
+  example only appear with `RUST_LOG=warn`. The [Rust
+  guard](../impl/picr-libp2p-rs/README.md) says how.
 
 ## The order of a rollout
 
