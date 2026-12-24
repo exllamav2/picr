@@ -8,6 +8,7 @@ the code.
 
 | Layer | What it shows | Run it |
 |---|---|---|
+| Requirements | Every MUST, MUST NOT, SHOULD and SHOULD NOT of the specification has a test in each language, or the table says why not. | [`spec/requirements.md`](../spec/requirements.md); `python3 -m unittest tools/test_requirements.py` checks the table |
 | Shared vectors | All four languages give the same bytes, results and audit events for offers, negotiation, pins, pin files and the negotiation check. All four guards map protocols and TLS groups to the same suites. | The tests of each package. [`tests/vectors/`](../tests/vectors/README.md) describes the files. |
 | Random histories | Go, TypeScript and Python do what the Rust core does, also after restarts, with hostile records and with sessions that cannot report their suite. | `tools/difftest.sh` |
 | Model of the pin store | The Rust store agrees with a separate reference model in every history of a small world. | `cargo test -p picr-core --test model_check` in `impl` |

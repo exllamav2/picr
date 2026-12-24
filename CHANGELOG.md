@@ -406,6 +406,20 @@ Gone without a new name:
 
 ### Tests and documentation
 
+- `spec/requirements.md` lists every MUST, MUST NOT, SHOULD and SHOULD NOT
+  of draft-v0.2, the Noise profile and the negotiation check, with the
+  tests in each language that fail when the requirement is broken.
+  `tools/test_requirements.py` checks that every keyword is in the table
+  and that every test it names exists. New tests cover three requirements
+  that had none: the Go guard refuses an own offer with a suite that its
+  registry does not know, the Python guard logs the audit events before it
+  refuses, and the JavaScript replay of recorded sessions rejects an
+  unobservable session with a suite or a binding.
+- draft-v0.2 and the negotiation check say MUST NOT where an offer or a
+  protocol list with a repeated entry was already rejected. draft-v0.2 now
+  says that a bound session comes from the proof of `verify_binding`, and
+  that the store counts a session as unbound when its registry does not
+  know the suite of the proof.
 - `tools/formal/picr_negotiation.spthy` is a Tamarin model of the choice
   between TLS and Noise under an active attacker, the negotiation check
   with the muxer negotiation that continues after it, and the learned pin.

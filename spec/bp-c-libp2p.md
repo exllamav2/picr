@@ -53,7 +53,7 @@ pchar    = %x21-2B / %x2D-7E     ; printable ASCII, no space, no comma
 - The protocols are the sender's security protocol ids. The dialer lists
   them in the order in which it proposes them. The listener lists all that
   it accepts. The listener's order carries no meaning.
-- No protocol may appear twice.
+- A protocol MUST NOT appear twice.
 - A message has at most 1024 bytes, including the line feed. go-libp2p and
   js-libp2p refuse longer multistream-select messages.
 
