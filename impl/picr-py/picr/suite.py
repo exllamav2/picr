@@ -41,14 +41,17 @@ class SuiteInfo:
 
     @classmethod
     def classical(cls) -> "SuiteInfo":
+        """A suite without a post-quantum component: level 0."""
         return cls(pq_level=0, is_hybrid=False)
 
     @classmethod
     def hybrid(cls, pq_level: int) -> "SuiteInfo":
+        """A suite with a post-quantum and a classical component."""
         return cls(pq_level=pq_level, is_hybrid=True)
 
     @classmethod
     def pq_only(cls, pq_level: int) -> "SuiteInfo":
+        """A suite with only a post-quantum component."""
         return cls(pq_level=pq_level, is_hybrid=False)
 
 
@@ -57,12 +60,16 @@ class RegistryError(Exception):
 
 
 class RegistryDuplicateSuiteError(RegistryError):
+    """The table has two entries for one suite id."""
+
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"duplicate suite id 0x{suite:04x}")
         self.suite = suite
 
 
 class RegistryLevelAboveMaxError(RegistryError):
+    """The table has an entry with a PQ level above MAX_PQ_LEVEL."""
+
     def __init__(self, suite: SuiteId, level: int) -> None:
         super().__init__(
             f"suite 0x{suite:04x} has pq_level {level} > {MAX_PQ_LEVEL}"
@@ -72,6 +79,9 @@ class RegistryLevelAboveMaxError(RegistryError):
 
 
 class UnknownSuiteError(RegistryError):
+    """This registry does not have the suite. check_own_offer() and
+    without() raise it."""
+
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"suite 0x{suite:04x} is not in registry")
         self.suite = suite

@@ -299,6 +299,8 @@ finding or event does.
   the console.
 - The Python guard ships its type annotations (`py.typed`), as `picr` does.
   Type checkers treated everything from `picr_libp2p` as untyped.
+- Every public name of the two Python packages has a docstring. For an error,
+  a finding or an event it says when it occurs.
 
 ### Experimental BP-T Noise
 

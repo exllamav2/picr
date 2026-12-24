@@ -229,6 +229,8 @@ def _cmd_reset(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the tool with these arguments, or with those of the process.
+    Returns the exit code."""
     parser = argparse.ArgumentParser(
         prog="python -m picr.pin_file",
         description="Manage a PICRPINS pin file (docs/design/pin-files.md).",
@@ -266,11 +268,11 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     try:
-        code = main()
+        code: int = main()
         sys.stdout.flush()
         sys.exit(code)
     except BrokenPipeError:
         # `show | head` closed the pipe; do not die with a traceback.
-        devnull = os.open(os.devnull, os.O_WRONLY)
+        devnull: int = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         sys.exit(0)

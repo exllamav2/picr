@@ -34,39 +34,53 @@ class OfferError(Exception):
 
 
 class OfferTruncatedError(OfferError):
+    """The bytes end before the offer is complete."""
+
     def __init__(self) -> None:
         super().__init__("offer truncated")
 
 
 class OfferTrailingBytesError(OfferError):
+    """There are more bytes after a complete offer."""
+
     def __init__(self) -> None:
         super().__init__("trailing bytes after offer")
 
 
 class OfferUnsupportedVersionError(OfferError):
+    """The version of the offer is not PICR_VERSION."""
+
     def __init__(self, version: int) -> None:
         super().__init__(f"unsupported PICR version {version}")
         self.version = version
 
 
 class OfferNoSuitesError(OfferError):
+    """The offer lists no suite."""
+
     def __init__(self) -> None:
         super().__init__("offer lists no suites")
 
 
 class OfferTooManySuitesError(OfferError):
+    """The offer lists more than MAX_SUITES suites."""
+
     def __init__(self, count: int) -> None:
         super().__init__(f"offer lists {count} suites, more than {MAX_SUITES}")
         self.count = count
 
 
 class OfferDuplicateSuiteError(OfferError):
+    """The offer lists one suite twice."""
+
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"suite 0x{suite:04x} listed twice")
         self.suite = suite
 
 
 class OfferMinPqLevelOutOfRangeError(OfferError):
+    """The minimum PQ level of the offer is above MAX_PQ_LEVEL."""
+
     def __init__(self, level: int) -> None:
         super().__init__(f"min_pq_level {level} above {MAX_PQ_LEVEL}")
         self.level = level

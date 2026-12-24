@@ -27,12 +27,16 @@ class NegoError(Exception):
 
 
 class InitiatorMalformedError(NegoError):
+    """The initiator's offer is not valid. `error` says why."""
+
     def __init__(self, error: OfferError) -> None:
         super().__init__(f"initiator offer malformed: {error}")
         self.error = error
 
 
 class ResponderMalformedError(NegoError):
+    """The responder's offer is not valid. `error` says why."""
+
     def __init__(self, error: OfferError) -> None:
         super().__init__(f"responder offer malformed: {error}")
         self.error = error
