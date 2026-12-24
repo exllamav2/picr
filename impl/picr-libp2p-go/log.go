@@ -109,9 +109,11 @@ const (
 
 	noteUnobserved   = " (the transport cannot report its key exchange)"
 	noteUnknownSuite = " (the suite is unknown)"
+	noteUnguarded    = " (no guard wraps its security protocol)"
 
 	adviceReset        = "if the peer changed on purpose, call Reset(peer)"
 	adviceRegistry     = "add the suite to the registry if it is strong enough"
+	adviceUnguarded    = "wrap every security protocol, and leave out those that do not prove who the peer is, such as plaintext"
 	adviceStaticPin    = "a reset does not help against a static pin"
 	adviceGlobalFloor  = "a reset does not help against the global floor"
 	adviceUnknownSuite = "a reset does not help: the policy refuses unknown suites"
@@ -122,7 +124,8 @@ const (
 
 // describeRefusal gives the reason and the advice for a session that the pin
 // store refused. Findings that the policy only logs are no reason. They can
-// explain one: an unknown suite has level 0, whatever it is.
+// explain one: an unknown suite has level 0, whatever it is. So has a session
+// without a guard, and a reset could let an attacker in there.
 func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) {
 	var refusing []picr.Finding
 	note := ""
@@ -136,9 +139,14 @@ func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) 
 			}
 		case picr.TransportUnobserved:
 			note = noteUnobserved
+		case picr.Unauthenticated:
+			note = noteUnguarded
 		}
 	}
 	advice = adviceReset
+	if note == noteUnguarded {
+		advice = adviceUnguarded
+	}
 	// The store reports its findings in this order. Of the first three the last
 	// one counts, because it holds even if the others are solved.
 	var reasons []string
@@ -171,6 +179,9 @@ func describeRefusal(events []picr.AuditEvent[peer.ID]) (reason, advice string) 
 func describeWeaker(events []picr.AuditEvent[peer.ID]) (reason string) {
 	note := ""
 	for _, event := range events {
+		if event.Kind == (picr.Unauthenticated{}) {
+			note = noteUnguarded
+		}
 		kind, ok := event.Kind.(picr.FindingEvent)
 		if !ok {
 			continue

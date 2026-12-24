@@ -88,6 +88,9 @@ func NewTransport(inner sec.SecureTransport, guard *Guard) (*Transport, error) {
 		}
 		return wrapped, nil
 	}
+	if inner.ID() == libp2ptls.ID {
+		guard.wrapsTLS.Store(true)
+	}
 	return &Transport{inner: inner, guard: guard}, nil
 }
 

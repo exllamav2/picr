@@ -63,6 +63,13 @@ func newQUICRelayServiceHost(t *testing.T) host.Host {
 // reach over QUIC. afterRelay runs when both are connected to the relay only.
 func connectOverQUICRelay(t *testing.T, dialer, listener host.Host, afterRelay func()) {
 	t.Helper()
+	if err := dialOverQUICRelay(t, dialer, listener, afterRelay); err != nil {
+		t.Fatalf("relayed connection failed: %v", err)
+	}
+}
+
+func dialOverQUICRelay(t *testing.T, dialer, listener host.Host, afterRelay func()) error {
+	t.Helper()
 	relayHost := newQUICRelayServiceHost(t)
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
@@ -80,9 +87,7 @@ func connectOverQUICRelay(t *testing.T, dialer, listener host.Host, afterRelay f
 
 	circuit := ma.StringCast(relayHost.Addrs()[0].String() + "/p2p/" + relayHost.ID().String() + "/p2p-circuit")
 	ctx = network.WithAllowLimitedConn(ctx, "test")
-	if err := dialer.Connect(ctx, peer.AddrInfo{ID: listener.ID(), Addrs: []ma.Multiaddr{circuit}}); err != nil {
-		t.Fatalf("relayed connection failed: %v", err)
-	}
+	return dialer.Connect(ctx, peer.AddrInfo{ID: listener.ID(), Addrs: []ma.Multiaddr{circuit}})
 }
 
 func TestRelayOverQUICIsObservedOnce(t *testing.T) {

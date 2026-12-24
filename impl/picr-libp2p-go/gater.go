@@ -14,12 +14,21 @@ import (
 // Gater is a connmgr.ConnectionGater that judges every connection which the
 // wrapped security transports have not judged. QUIC, WebTransport and WebRTC
 // secure themselves and never reach a sec.SecureTransport. A TCP or relayed
-// connection gets here unjudged when the host wraps no security transport.
+// connection gets here unjudged when the host does not wrap the security
+// protocol that ran.
 //
-// A direct QUIC or WebTransport connection reports its TLS group. The other
-// connections do not show their key exchange here, so they are unobservable:
-// the global floor, the static pin of the peer and OnUnknownSuite apply, and
-// the learned pin is neither read nor written.
+// A direct QUIC or WebTransport connection reports its TLS group, and /noise is
+// X25519 by its name. WebRTC and TLS that is not wrapped do not show their key
+// exchange here, so they are unobservable: the global floor, the static pin of
+// the peer and OnUnknownSuite apply, and the learned pin is neither read nor
+// written.
+//
+// Any other security protocol that is not wrapped, such as plaintext, says
+// nothing about its suite, nor whether it proves who the peer is. It counts as
+// level 0 against every pin of the peer that it claims, and it never changes a
+// pin. go-libp2p hides the protocol of a relayed connection from the peer that
+// dialed it. That connection counts as one of these when the guard wraps TLS,
+// and as unobservable otherwise.
 //
 // The wrapped transport leaves a mark for each session that it has accepted, so
 // no session is judged twice. A connection through a QUIC relay is a session of
@@ -98,6 +107,10 @@ func (g *Gater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectRe
 	}
 	return true, 0
 }
+
+// relayedTransport is what go-libp2p calls the transport of a connection that
+// it has dialed through a relay.
+const relayedTransport = "p2p-circuit"
 
 // directQUICFamilyConn reports whether conn is a QUIC or WebTransport
 // connection with the peer itself. The remote address of a relayed connection

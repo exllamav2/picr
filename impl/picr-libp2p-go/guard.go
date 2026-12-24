@@ -212,6 +212,12 @@ type Guard struct {
 	// observed has the sessions that the wrapped security transport has judged
 	// and the gater has not seen yet.
 	observed map[any]struct{}
+	// wrapsTLS is true once this guard has wrapped a TLS transport.
+	wrapsTLS atomic.Bool
+
+	// static has the static pins of the store, which gives none back. A session
+	// without a guard is held against them.
+	static map[peer.ID]uint8
 
 	// logger is nil for slog.Default().
 	logger *slog.Logger
@@ -316,6 +322,7 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		events:          make(chan picr.AuditEvent[peer.ID], DefaultAuditCapacity),
 		transportEvents: make(chan TransportAuditEvent, DefaultAuditCapacity),
 		observed:        make(map[any]struct{}),
+		static:          make(map[peer.ID]uint8),
 		refusals:        lineLimit{lines: make(map[peer.ID]time.Time)},
 		weaker:          lineLimit{lines: make(map[peer.ID]time.Time)},
 	}
@@ -440,7 +447,15 @@ func (g *Guard) Pin(peerID peer.ID) (picr.Pin, bool) {
 func (g *Guard) SetStaticPin(peerID peer.ID, level uint8) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.store.SetStaticPin(peerID, level)
+	if err := g.store.SetStaticPin(peerID, level); err != nil {
+		return err
+	}
+	if level == 0 {
+		delete(g.static, peerID)
+	} else {
+		g.static[peerID] = level
+	}
+	return nil
 }
 
 // Reset forgets everything learned about this peer. Static pins are
@@ -625,14 +640,83 @@ func (g *Guard) observe(conn sec.SecureConn, protocolID protocol.ID) picr.Outcom
 }
 
 // observeUpgraded judges a connection that no wrapped security transport has
-// judged. A direct QUIC or WebTransport connection reports its TLS group. No
-// other connection shows its key exchange here.
+// judged. A direct QUIC or WebTransport connection reports its TLS group. Any
+// other connection shows at most the name of its security protocol.
 func (g *Guard) observeUpgraded(conn network.Conn) picr.Outcome[peer.ID] {
-	var session sessionAt = picr.SessionUnobservable
+	peerID, name := conn.RemotePeer(), protocolName(conn)
 	if directQUICFamilyConn(conn) {
-		session = g.quicMapper(conn).session
+		return g.observeSession(peerID, name, g.quicMapper(conn).session, false)
 	}
-	return g.observeSession(conn.RemotePeer(), protocolName(conn), session, false)
+	report := g.unwrappedSuite(conn)
+	if report == SuiteMissing() {
+		return g.observeUnguarded(peerID, name)
+	}
+	return g.observeSession(peerID, name, report.session, false)
+}
+
+// unwrappedSuite is what the name of a security protocol says when no guard has
+// judged the session. SuiteMissing means that a protocol ran which nobody knows.
+// An attacker who changes the negotiation can lead to such a protocol, and to
+// Noise, so neither may pass as unobservable.
+func (g *Guard) unwrappedSuite(conn network.Conn) SuiteReport {
+	state := conn.ConnState()
+	switch {
+	case conn.RemotePublicKey() != nil && sessionMark(conn) == nil:
+		// A key type that is not from go-libp2p has no mark, so this guard may
+		// have judged the session already.
+		return SuiteUnobservable()
+	case state.Security != "":
+		// TLS is unobservable here, because its group does not show.
+		return DefaultSuiteMapper(state.Security, nil)
+	case state.Transport == relayedTransport && g.wrapsTLS.Load():
+		// go-libp2p hides the protocol of a relayed connection from the peer
+		// that dialed it. It was not TLS, which this guard judges itself.
+		return SuiteMissing()
+	default:
+		return SuiteUnobservable()
+	}
+}
+
+// observeUnguarded judges a session of a security protocol that no guard wraps
+// and that DefaultSuiteMapper does not know, such as plaintext. Nobody can say
+// whether it proves who the peer is, and go-libp2p hands it on as the peer that
+// it claims. So it is held against the pins of that peer as a session of level 0
+// without a binding, and it changes nothing (spec section 7.6).
+func (g *Guard) observeUnguarded(peerID peer.ID, protocolID protocol.ID) picr.Outcome[peer.ID] {
+	outcome := g.judgeUnguarded(peerID)
+	g.logOutcome(peerID, protocolID, outcome)
+	return outcome
+}
+
+func (g *Guard) judgeUnguarded(peerID peer.ID) picr.Outcome[peer.ID] {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	outcome := g.store.ObserveUnauthenticated(peerID, picr.SessionUnbound(now, nil), g.registry)
+	flag := func(finding picr.Finding, action picr.Action) {
+		if action == picr.ActionRefuse {
+			outcome.Verdict = picr.VerdictRefuse
+		}
+		outcome.Events = append(outcome.Events, picr.AuditEvent[peer.ID]{
+			Peer: peerID,
+			Time: now,
+			Kind: picr.FindingEvent{Finding: finding, Action: action},
+		})
+	}
+	policy := g.store.Policy()
+	pin, _ := g.store.Pin(peerID, now)
+	if level := g.static[peerID]; level > 0 {
+		flag(picr.BelowStaticPin{Pinned: level}, picr.ActionRefuse)
+	}
+	if pin.Level > 0 {
+		flag(picr.SuiteWeakened{Pinned: pin.Level}, policy.OnWeakened)
+	}
+	if pin.Binding {
+		flag(picr.BindingLost{}, policy.OnBindingLost)
+	}
+	g.stats.record(outcome)
+	g.enqueueLocked(outcome.Events)
+	return outcome
 }
 
 // protocolName is the security protocol of a connection for the log. QUIC,
@@ -651,13 +735,17 @@ func protocolName(conn network.Conn) protocol.ID {
 
 func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, at sessionAt, bindingAbsent bool) picr.Outcome[peer.ID] {
 	outcome := g.judgeSession(peerID, protocolID, at, bindingAbsent)
+	g.logOutcome(peerID, protocolID, outcome)
+	return outcome
+}
+
+func (g *Guard) logOutcome(peerID peer.ID, protocolID protocol.ID, outcome picr.Outcome[peer.ID]) {
 	if outcome.Verdict == picr.VerdictRefuse {
 		reason, advice := describeRefusal(outcome.Events)
 		g.logLine(&g.refusals, refusedSession, peerID, protocolID, reason, advice)
 	} else if reason := describeWeaker(outcome.Events); reason != "" {
 		g.logLine(&g.weaker, weakerSession, peerID, protocolID, reason, adviceAccepted)
 	}
-	return outcome
 }
 
 func (g *Guard) judgeSession(peerID peer.ID, protocolID protocol.ID, at sessionAt, bindingAbsent bool) picr.Outcome[peer.ID] {
