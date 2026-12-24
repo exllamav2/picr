@@ -23,7 +23,16 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Callable, Dict, Literal, Mapping, Optional, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import picr
 from picr._validation import require_bool, require_u64
@@ -439,7 +448,9 @@ class Guard:
 
         Every argument is a host security assertion, not a transport
         claim (spec section 7.6): authenticated comes from the
-        transport's verification of the peer identity. binding is what
+        transport's verification of the peer identity. A session without
+        it changes no pin, and counts as level 0 for the pins of peer_id,
+        whatever ran. binding is what
         check_offers() or picr.verify_binding_as() returned for this
         handshake, and None when no check passed; the mere presence of an
         offer proves nothing. The True or False of version 0.2 raises
@@ -551,9 +562,38 @@ class Guard:
         """Judge one session in the store. The caller holds the lock."""
         if authenticated:
             return self.store.observe(peer_id, session, self.registry)
-        return self.store.observe_unauthenticated(
+        outcome = self.store.observe_unauthenticated(
             peer_id, session, self.registry
         )
+        # The store keeps such a session away from all pins. But py-libp2p
+        # hands the connection on as this peer, so the pins of the peer have
+        # to hold (spec section 7.6). Whatever ran, it proves nothing about
+        # the peer: it counts as level 0 without a binding. This only reads.
+        policy = self.store.policy()
+        pin = self.store.pin(peer_id, session.time)
+        static_level = self.store._static_pins.get(peer_id, 0)
+        findings: List[Tuple[picr.Finding, picr.Action]] = []
+        if static_level > 0:
+            below = picr.BelowStaticPin(pinned=static_level, actual=0)
+            findings.append((below, picr.Action.Refuse))
+        if pin is not None and pin.level > 0:
+            weakened = picr.SuiteWeakened(pinned=pin.level, actual=0)
+            findings.append((weakened, policy.on_weakened))
+        if pin is not None and pin.binding:
+            findings.append((picr.BindingLost(), policy.on_binding_lost))
+        for finding, action in findings:
+            outcome.events.append(
+                AuditEvent(
+                    peer=peer_id,
+                    time=session.time,
+                    suite=session.suite,
+                    binding_verified=session.binding_verified,
+                    kind=picr.FindingEvent(finding, action),
+                )
+            )
+            if action is picr.Action.Refuse:
+                outcome.verdict = picr.Verdict.Refuse
+        return outcome
 
     def after_unobservable_handshake(
         self,

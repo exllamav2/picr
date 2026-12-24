@@ -924,12 +924,15 @@ class GuardTest(unittest.TestCase):
 
     def test_unobservable_handshake_without_authentication(self) -> None:
         guard = self.make_guard()
+        out = guard.after_unobservable_handshake(
+            pid("peer"), authenticated=False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
         guard.set_static_pin(pid("peer"), 3)
         out = guard.after_unobservable_handshake(
             pid("peer"), authenticated=False, now=T0
         )
-        # Nobody proved to be this peer, so its static pin does not apply.
-        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
 
         floor = Guard(policy=picr.PinPolicy(global_min_pq_level=1))
         out = floor.after_unobservable_handshake(
@@ -1423,11 +1426,9 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.BelowGlobalFloor, {type(f) for f in findings(out)})
 
-    def test_static_pin_survives_reset_and_skips_unauthenticated(self) -> None:
+    def test_static_pin_survives_reset(self) -> None:
         """Static pins are configuration: reset forgets the learned pin
-        but the static floor still refuses. An unauthenticated session is
-        never checked against the static pin, because no per-peer state
-        is read for it."""
+        but the static floor still refuses."""
         guard = self.make_guard()
         peer = pid("peer-static-reset")
         guard.set_static_pin(peer, 3)
@@ -1448,11 +1449,83 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.BelowStaticPin, {type(f) for f in findings(out)})
 
-        out = guard.after_handshake(
-            peer, NOISE, authenticated=False, binding=None, now=T0 + 2
-        )
-        self.assertEqual(out.verdict, picr.Verdict.Accept)
-        self.assertNotIn(picr.BelowStaticPin, {type(f) for f in findings(out)})
+    def test_a_peer_with_a_pin_has_to_prove_who_it_is(self) -> None:
+        """Spec section 7.6: a session that does not prove its peer counts
+        as level 0 for the pins of the peer that it claims, whatever ran. It
+        changes nothing."""
+        refuse, log = picr.Action.Refuse, picr.Action.Log
+        default = picr.PinPolicy(max_age=100)
+        only_log = picr.PinPolicy(max_age=100, on_weakened=log)
+        strict = picr.PinPolicy(max_age=100, on_binding_lost=refuse)
+        learned = picr.Pin(3, False, T0 - 99, X25519_MLKEM768)
+        expired = picr.Pin(3, True, T0 - 100, X25519_MLKEM768)
+        bound = picr.Pin(0, True, T0, X25519)
+        weakened = picr.SuiteWeakened(pinned=3, actual=0)
+        below = picr.BelowStaticPin(pinned=2, actual=0)
+        for name, policy, pin, static_level, want in (
+            ("no pin", default, None, None, []),
+            ("no static pin any more", default, None, 0, []),
+            ("static pin", default, None, 2, [(below, refuse)]),
+            ("learned pin", default, learned, None, [(weakened, refuse)]),
+            ("only logged", only_log, learned, None, [(weakened, log)]),
+            (
+                "both",
+                only_log,
+                learned,
+                2,
+                [(below, refuse), (weakened, log)],
+            ),
+            ("expired pin", default, expired, None, []),
+            ("binding", default, bound, None, [(picr.BindingLost(), log)]),
+            (
+                "strict binding",
+                strict,
+                bound,
+                None,
+                [(picr.BindingLost(), refuse)],
+            ),
+        ):
+            for session in (HYBRID, NOISE, None):
+                with self.subTest(name, session=session):
+                    guard = self.make_guard(policy=policy)
+                    peer = pid("peer-claimed")
+                    if pin is not None:
+                        self.assertTrue(guard.restore_pin(peer, pin))
+                    if static_level is not None:
+                        guard.set_static_pin(peer, static_level)
+                    before = guard.export_pins()
+
+                    def observe(claimed: str) -> picr.Outcome:
+                        if session is None:
+                            return guard.after_unobservable_handshake(
+                                claimed, authenticated=False
+                            )
+                        return guard.after_handshake(
+                            claimed,
+                            session,
+                            authenticated=False,
+                            binding=HYBRID_PROOF if session == HYBRID else None,
+                        )
+
+                    out = observe(peer)
+                    got = [
+                        (event.kind.finding, event.kind.action)
+                        for event in out.events
+                        if isinstance(event.kind, picr.FindingEvent)
+                        and event.kind.finding != picr.SuiteUnknown()
+                    ]
+                    self.assertEqual(got, want)
+                    refused = refuse in {action for _, action in want}
+                    self.assertEqual(
+                        out.verdict,
+                        picr.Verdict.Refuse if refused else picr.Verdict.Accept,
+                    )
+                    self.assertEqual(guard.stats().refused, int(refused))
+                    self.assertEqual(guard.export_pins(), before)
+                    # The pins of one peer say nothing about another one.
+                    other = observe(pid("peer-other"))
+                    self.assertEqual(other.verdict, picr.Verdict.Accept)
+                    self.assertEqual(guard.export_pins(), before)
 
     def test_peers_are_isolated(self) -> None:
         """Learning about one peer does not raise the requirement, the

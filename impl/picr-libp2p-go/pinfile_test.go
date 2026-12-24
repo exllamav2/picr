@@ -677,6 +677,9 @@ func TestPinFileChangeDuringASave(t *testing.T) {
 	path := newPinFile(t)
 	guard := openTestGuard(t, path)
 	file := guard.file
+	// Only the save of this test may run. On a busy machine an automatic one
+	// would start before all pins are here.
+	file.delays.save = time.Hour
 	// Enough pins that the save takes a while.
 	for i := range 20_000 {
 		peerID := peer.ID(fmt.Sprintf("\x00\x08%08d", i))

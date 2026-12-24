@@ -51,7 +51,8 @@ Examples of issues that are security-relevant for this repository include:
 - malformed offer input causing incorrect acceptance, panic, uncontrolled
   allocation, or inconsistent behavior across the Rust, Python, Go, and
   TypeScript ports;
-- unauthenticated sessions reading or writing per-peer pin state;
+- unauthenticated sessions writing per-peer pin state, or passing for a
+  peer that has a pin;
 - a guard using the dialed address rather than the authenticated peer
   identity;
 - a guard reporting the configured or offered suite instead of the suite

@@ -36,7 +36,8 @@ Peer identity is separate. `AuthenticatedPeer::authenticate_with` must
 wrap the transport's own identity verification. The authenticated
 `PinStore::observe` path requires that token;
 `observe_unauthenticated` remains for sessions whose identity was not
-authenticated and neither reads nor writes per-peer state.
+authenticated and neither reads nor writes per-peer state. Such a session
+must not pass for the peer that it claims (section 7.6).
 
 `Unobservable` cannot be `Bound`: a verified binding is minted only from
 an observed suite. No session can claim a binding for a missing suite or

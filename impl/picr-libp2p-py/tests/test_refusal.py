@@ -168,6 +168,69 @@ class RefusalLineTest(unittest.TestCase):
             ],
         )
 
+    def test_a_session_that_does_not_prove_its_peer(self) -> None:
+        unproven = "(the connection does not prove who the peer is)"
+        below = "level 0 is below the"
+        remove = (
+            "leave out security protocols that do not prove who the peer is, "
+            "such as plaintext"
+        )
+        refused = "refused session"
+        for policy, static_level, message, reason, advice in (
+            # A reset would let the next attacker in.
+            (
+                picr.PinPolicy(on_binding_lost=picr.Action.Refuse),
+                None,
+                refused,
+                f"{below} learned pin 3 {unproven}; the session has no "
+                "binding, but earlier sessions had one",
+                remove,
+            ),
+            (
+                picr.PinPolicy.report_only(),
+                None,
+                "weaker session accepted",
+                f"{below} learned pin 3 {unproven}",
+                "the default policy would refuse this session",
+            ),
+            (
+                picr.PinPolicy.report_only(),
+                3,
+                refused,
+                f"{below} static pin 3 {unproven}",
+                "a reset does not help against a static pin",
+            ),
+            # What ran is below the floor, whoever the peer is.
+            (
+                picr.PinPolicy(
+                    global_min_pq_level=1, on_weakened=picr.Action.Log
+                ),
+                None,
+                refused,
+                f"{below} global floor 1 (the suite is unknown)",
+                "a reset does not help against the global floor",
+            ),
+        ):
+            guard = self.make_guard(policy=policy)
+            guard.restore_pin(pid("peer"), picr.Pin(3, True, T0))
+            if static_level is not None:
+                guard.set_static_pin(pid("peer"), static_level)
+            self.assertEqual(
+                self.lines(
+                    lambda: guard.after_handshake(
+                        pid("peer"),
+                        "/plaintext/2.0.0",
+                        authenticated=False,
+                        binding=None,
+                    )
+                ),
+                [
+                    f"picr: {message} peer={pid('peer')} "
+                    f'protocol=/plaintext/2.0.0 reason="{reason}" '
+                    f'advice="{advice}" left_out=0'
+                ],
+            )
+
     def test_an_accepted_session_below_the_learned_pin(self) -> None:
         for protocol, reason in (
             (NOISE, "level 0 is below the learned pin 3"),

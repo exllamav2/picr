@@ -72,7 +72,8 @@ and Noise and between two peers that run it.
 
 - **Only an authenticated peer has a pin.** When the transport has not
   authenticated the peer, the session gets the checks that hold for everybody
-  and an audit event. It cannot read or change a pin.
+  and an audit event. It cannot change a pin. For the pins of the peer that it
+  claims, a guard counts it as level 0, whatever ran.
 - **What ran counts, not what was offered.** The level of a session is the level
   of the suite that ran. A suite that the registry does not know, or that the
   transport did not report, counts as level 0 and is a `SuiteUnknown`.

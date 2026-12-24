@@ -862,17 +862,22 @@ mod tests {
         let during_save = PeerId::random();
         learn(&guard, first_new);
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let running = {
+            let (running, saved) = {
                 let shared = lock(&guard.shared);
-                shared.pin_file.as_ref().unwrap().running
+                let file = shared.pin_file.as_ref().unwrap();
+                (file.running, file.changes == file.saved)
             };
             if running {
                 learn(&guard, during_save);
                 break;
             }
-            assert!(Instant::now() < deadline, "the save never ran");
+            assert!(Instant::now() < deadline, "no save was seen");
+            if saved {
+                // It was over before a busy machine came back here.
+                learn(&guard, PeerId::random());
+            }
             thread::yield_now();
         }
         wait_saved(&guard);

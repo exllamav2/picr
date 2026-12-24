@@ -487,8 +487,9 @@ class PinSnapshotTests(unittest.TestCase):
                 picr.Pin(level=1, binding=False, last_refreshed=95),
             )
         )
-        with self.assertRaises(picr.PinSnapshotEncodeError):
+        with self.assertRaises(picr.PinSnapshotEncodeError) as caught:
             picr.save_pin_store(path, invalid)
+        self.assertEqual(caught.exception.reason, "peer key is not valid UTF-8")
         self.assertEqual(path.read_bytes(), before)
         require_no_temp_files(self, directory)
 
@@ -792,6 +793,12 @@ class PinRecordTests(unittest.TestCase):
             with self.assertRaises(picr.PinSnapshotChangedError) as raised:
                 picr.save_pins(path, records(300), stamp)
         self.assertEqual(raised.exception.reason, "changed")
+        self.assertEqual(raised.exception.path, str(path))
+        self.assertEqual(
+            str(raised.exception),
+            f"pin snapshot {path} was changed by another program, so it was "
+            "not overwritten",
+        )
         self.assertEqual(path.read_bytes(), other)
 
         path.write_bytes(other + b"x")
@@ -893,7 +900,11 @@ class PinRecordTests(unittest.TestCase):
             picr.load_pins(path, 10)
             with self.assertRaises(picr.PinSnapshotChangedError):
                 picr.save_pins(path, records(), replace(stamp, checksum=stamp.checksum ^ 1))
+            with patch.object(os, "fchmod", side_effect=OSError("no modes")):
+                with self.assertRaisesRegex(OSError, "no modes"):
+                    picr.save_pins(path, records())
         self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        self.assertEqual(os.listdir(os.path.dirname(path)), ["pins"])
 
     def test_the_checks_of_the_open_file_decide(self) -> None:
         # The path can lead to something else after the first look at it,

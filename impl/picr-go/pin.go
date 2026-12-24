@@ -384,6 +384,9 @@ func (s *PinStore[K]) Observe(peer K, session Session, registry *SuiteRegistry) 
 // ObserveUnauthenticated processes one completed handshake whose peer was not
 // authenticated. peer is only a label for the events. The global floor and
 // OnUnknownSuite apply, and no state of any peer is read or written.
+//
+// VerdictAccept says nothing about the pins of peer. Do not treat the
+// connection as this peer: an attacker can claim any peer.
 func (s *PinStore[K]) ObserveUnauthenticated(peer K, session Session, registry *SuiteRegistry) Outcome[K] {
 	return s.observe(peer, session, registry, false)
 }

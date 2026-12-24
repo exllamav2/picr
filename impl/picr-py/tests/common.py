@@ -76,10 +76,9 @@ def registry_from_json(entries: Any) -> picr.SuiteRegistry:
     suites = []
     for e in entries:
         sid = suite_id(e["id"])
-        if e["hybrid"]:
-            info = picr.SuiteInfo.hybrid(e["pq_level"])
-        else:
-            info = picr.SuiteInfo.pq_only(e["pq_level"])
+        # Not with the functions that the standard registry uses, or a fault
+        # in one of them would be on both sides.
+        info = picr.SuiteInfo(pq_level=e["pq_level"], is_hybrid=e["hybrid"])
         suites.append((sid, info))
     return picr.SuiteRegistry(suites)
 

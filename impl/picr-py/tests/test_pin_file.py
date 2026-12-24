@@ -1,5 +1,6 @@
 """The pin file command line tool, python -m picr.pin_file."""
 
+import errno
 import io
 import json
 import os
@@ -329,6 +330,20 @@ class ResetTest(unittest.TestCase):
                     code, _, _ = run("reset", path, PEER)
             self.assertEqual(code, 0)
             self.assertEqual(calls, [(path, *owner)])
+
+    @unittest.skipUnless(os.name == "posix", "Windows has no root")
+    def test_reset_as_root_says_when_the_owner_is_lost(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            failure = OSError(errno.EINVAL, "Invalid argument")
+            with unittest.mock.patch.object(os, "geteuid", lambda: 0):
+                with unittest.mock.patch.object(os, "chown", side_effect=failure):
+                    code, out, err = run("reset", path, PEER)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("the file now belongs to root", err)
+            self.assertIn("Invalid argument", err)
+            self.assertEqual(picr.load_pins(path, 10)[0], {})
 
     def test_reset_detects_a_concurrent_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -662,7 +662,10 @@ class PinStore(Generic[K]):
         """Process one completed handshake whose peer was not
         authenticated. peer is only a label for the events. The global floor
         and on_unknown_suite apply, and no state of any peer is read or
-        written."""
+        written.
+
+        Verdict.Accept says nothing about the pins of peer. Do not treat the
+        connection as this peer: an attacker can claim any peer."""
         return self._observe(peer, session, registry, False)
 
     def _observe(

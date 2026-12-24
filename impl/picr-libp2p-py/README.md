@@ -36,7 +36,9 @@ its imports, and CI runs it.
 
 - **Set the security list yourself, with TLS first.** Only TLS can have a post-quantum key
   exchange. The default list of `new_host()` starts with Noise, so two hosts with that list
-  never use TLS over TCP, and the guard learns nothing there.
+  never use TLS over TCP, and the guard learns nothing there. It also ends with
+  `/plaintext/2.0.0`, which proves nothing: whoever answers can claim to be any peer.
+  `install` writes a warning about such a list.
 - **Use Python 3.15 or newer.** Older versions cannot tell which group a TLS session ran.
   On Windows, 3.13 is the newest version that needs no C compiler: `miniupnpc`, which
   py-libp2p 0.8.3 uses, has no ready-made package for later ones (24 December 2026).
@@ -62,9 +64,10 @@ its imports, and CI runs it.
   pins and `on_unknown_suite` still apply, but a learned pin does not. A pinned peer can
   therefore still connect over WebRTC. Set a static pin for a peer that must never be weaker,
   or leave WebRTC out.
-- **Some TLS sessions do not prove who the peer is.** py-libp2p accepts them with AutoTLS.
-  The guard checks the certificate by itself, and a session without proof reads and writes
-  no pin.
+- **A peer with a pin has to prove who it is.** Plaintext proves nothing, and TLS with AutoTLS
+  does not always, so the guard checks the certificate by itself. A session without proof makes
+  no pin. When it claims to be a peer that has one, it counts as level 0, whatever ran, and is
+  refused by default. When the peer has no pin, it is accepted, and could come from anybody.
 
 [Internals](INTERNALS.md) has the exact mapping and what the guard reads.
 

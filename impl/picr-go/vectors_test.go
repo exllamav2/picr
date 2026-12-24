@@ -63,10 +63,9 @@ func registryFromJSON(t *testing.T, entries []registryEntryJSON) *SuiteRegistry 
 	t.Helper()
 	suites := make([]SuiteEntry, len(entries))
 	for i, entry := range entries {
-		info := PQOnlySuiteInfo(entry.PQLevel)
-		if entry.Hybrid {
-			info = HybridSuiteInfo(entry.PQLevel)
-		}
+		// Not with the functions that the standard registry uses, or a fault
+		// in one of them would be on both sides.
+		info := SuiteInfo{PQLevel: entry.PQLevel, Hybrid: entry.Hybrid}
 		suites[i] = SuiteEntry{ID: parseSuiteID(t, entry.ID), Info: info}
 	}
 	registry, err := NewSuiteRegistry(suites)
