@@ -405,6 +405,27 @@ test("guard validates and retains a single read of each hook", () => {
   assert.equal(guard.pin(pid("peer"))?.lastRefreshed, 123n);
 });
 
+test("the default clock stamps a pin with the present time", () => {
+  const peer = fakePeer("default-clock");
+  const guard = new Guard(defaultPinPolicy());
+  const before = BigInt(Math.floor(Date.now() / 1000));
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  const stamp = guard.pin(peer)?.lastRefreshed;
+  const after = BigInt(Math.floor(Date.now() / 1000));
+  // A few seconds of room for a system clock that is being adjusted.
+  assert.ok(stamp != null && stamp >= before - 5n && stamp <= after + 5n, `stamp ${stamp}, time ${before}`);
+});
+
+test("the default clock does not go back with the system clock", (t) => {
+  let millis = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => millis);
+  const guard = new Guard(defaultPinPolicy());
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(fakePeer("before")));
+  millis = 1_000_000_000_000;
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(fakePeer("after")));
+  assert.equal(guard.pin(pid("after"))?.lastRefreshed, 2_000_000_000n);
+});
+
 test("queued findings are independent of the returned outcome", () => {
   const guard = new Guard(defaultPinPolicy());
   guard.setStaticPin(pid("peer"), 2);
