@@ -1,270 +1,232 @@
-# PICR threat model
+# Threat model
 
-This is the implementation-current threat model in plain terms, written
-for the December 2026 prototype state. The normative design is
-[spec draft v0.2](../spec/draft-v0.2.md); especially
-[section 8](../spec/draft-v0.2.md#8-threat-model) and
-[section 9](../spec/draft-v0.2.md#9-security-considerations). Where this
-summary and the spec differ, treat the spec as the design intent and this
-document as the statement of what the current code actually does.
+This page says what the code protects against today, and what not. The reasons are
+in the [specification](../spec/draft-v0.2.md), mainly in sections
+[8](../spec/draft-v0.2.md#8-threat-model) and
+[9](../spec/draft-v0.2.md#9-security-considerations). Where the two differ, the
+specification says what is intended, and this page what the code does.
 
 ## Attacker
 
-The network attacker is an active person in the middle who can drop,
-modify, reorder, replay, or inject packets. In particular, the attacker
-can remove a strong security proposal before the security handshake, steer
-multistream-select toward a weaker transport, or close a connection so a
-peer tries another path. The attacker cannot break the cryptographic
-primitives and does not control either endpoint.
+The attacker sits between two peers and can drop, change, reorder, replay and
+inject packets. So the attacker can remove a strong protocol from a plaintext
+negotiation, or break connections until a peer tries a weaker way. The attacker
+cannot break the cryptography and controls neither peer.
 
-PICR is directional. A pin on one host records what that host observed
-about sessions with a peer; it does not prove what the peer observed in
-return. Group membership manipulation, endpoint compromise, traffic
-analysis, side channels, and bugs in cryptographic primitives are out of
-scope.
+A pin has one direction. It records what this host has seen of a peer, not what
+the peer has seen. Out of scope are changes to the members of a group, a host
+that was taken over, traffic analysis, side channels, and faults in the
+cryptographic algorithms.
 
-## The two different mechanisms
-
-PICR has two mechanisms that are easy to conflate:
-
-1. **Per-handshake verification.** Both peers carry their offers inside
-   an authenticated transcript, recompute the suite those offers imply,
-   and abort before application data if the transport negotiated something
-   else. This detects substitution during that handshake, but only when a
-   binding profile actually carries and verifies the offers.
-2. **Cross-session pinning.** Each host remembers what an authenticated
-   peer has actually run before. A later session below the learned
-   post-quantum level is a finding, bound or not. This detects regression over time, but
-   it cannot protect first contact.
-
-The four cores implement both checks. Stock libp2p transports carry
-no PICR offers, and TLS has no PICR binding profile. The default guards
-therefore use pinning without verified binding. Rust has a standalone
-Noise codec. Only Go's experimental [BP-T Noise constructor](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
-carries and verifies offers inside a real libp2p handshake.
-
-**The scope of the offer matters.** Two Go peers can verify matching
-classical Noise offers even after hybrid TLS was pinned. The offers
-exclude the earlier TLS proposal, so the binding cannot show that
-classical Noise was the peers' own choice. The store therefore compares
-a bound session with the learned level like an unbound one, and the
-default policy refuses it
-(`TestRealTLSHybridPinMakesLaterBoundNoiseRefuse` in the Go guard).
-Until 24 December 2026 a bound session was exempt, so turning BP-T on
-made a host weaker than the stock wrapper.
-
-**The negotiation check covers that choice.** It is EXPERIMENTAL and applies
-the first mechanism to protocol ids instead of suites
-([spec](../spec/bp-c-libp2p.md)). Two peers that both run it send each other
-their lists of security protocols inside the secured channel, directly after
-the handshake. If the lists select another protocol than the one that ran,
-both close the connection. This needs no history. All four guards have the
-check, and all four leave it off unless the host turns it on.
-
-The accurate operational description of the default guards is therefore
-**detect-on-change with trust on first use (TOFU)**, not first-contact
-downgrade detection. In the
-short form used by the milestone acceptance: **detect-on-change (TOFU), not
-detect-downgrade**. PICR can compare later evidence with authenticated
-evidence it has already pinned. It cannot know whether a weak first session
-is the peer's honest maximum or an attacker's imposed minimum. Only the
-negotiation check can tell these two apart, for the choice between TLS and
-Noise and between two peers that run it.
-
-This positioning matters because strict transport controls already exist in
-some stacks. rust-libp2p's `require_post_quantum` mode
+If all your peers can do a post-quantum key exchange, let the transport require
+it. You then need no PICR for this. In rust-libp2p, `require_post_quantum`
 ([libp2p/rust-libp2p#6854](https://github.com/libp2p/rust-libp2p/pull/6854))
-offers and accepts only X25519MLKEM768 in TLS, so it refuses classical
-TLS sessions outright. The mode is merged to rust-libp2p `main` but
-unreleased (not in libp2p 0.57.1; see
-[012](research/012-rust-libp2p-integration.md) §3). Deployments that can
-require post-quantum cryptography should prefer that direct control. PICR
-is for migration deployments that must retain classical fallback and need
-evidence about regression.
+makes TLS offer and accept only X25519MLKEM768. It is merged, but not in libp2p
+0.57.1 ([research note 012](research/012-rust-libp2p-integration.md), section 3).
+PICR is for the time in which some peers still need a classical fallback.
 
-The active loopback proof in `tools/mitm` is also not the first
-multistream-select strip demonstration.
-[`paschal533/pq-noise-artifacts/experiments/downgrade-demo-xlang`](https://github.com/paschal533/pq-noise-artifacts/tree/main/experiments/downgrade-demo-xlang)
-previously demonstrated the attack between js-libp2p and py-libp2p with
-transcript binding. PICR's distinct claim is narrower and complementary:
-real TLS X25519MLKEM768 on stock rust-libp2p and go-libp2p endpoints, a
-cross-implementation classical Noise fallback after a pin, application-layer
-pin detection, and explicit false-positive/first-contact controls.
+## Three mechanisms
 
-## Evidence and findings
+PICR has three mechanisms. Each one answers another question, so one does not
+replace another:
 
-The pin store is deliberately conservative about evidence:
+| Mechanism | Question | Needs | In the guards |
+| --- | --- | --- | --- |
+| **Pins** | Is this session weaker than an earlier one with this peer? | An earlier session | Always on |
+| **Negotiation check** (experimental) | Did someone on the path change the choice between TLS and Noise? | Two peers that run it | In all four, off by default |
+| **Binding** (experimental) | Did someone change the choice of the suite in this handshake? | A handshake that carries both offers | Only for Noise in Go, off by default |
 
-- Only a session whose peer identity the transport authenticated can read
-  or write per-peer state. Unauthenticated sessions receive global checks
-  and audit labels, but cannot poison a victim's pin.
-- The suite is the suite that actually ran, not the strongest suite that
-  was configured or offered. An unreported or registry-unknown suite is
-  level 0 and produces `SuiteUnknown`.
-- A session is evidence only when it ran at PQ level 1 or above, or when
-  its offer binding was verified. Refreshing an existing pin additionally
-  requires evidence at or above the pin level. Stock classical Noise is level 0 and unbound. It cannot create a pin.
-  Verified Go BP-T Noise can create a level-0 binding pin.
-- If a live pin says the peer previously ran a higher level, a session
-  below that level is `SuiteWeakened`, bound or not.
-- If a live pin says the peer previously completed a verified binding, an
-  unbound session is `BindingLost`. This is possible after a verified Go BP-T handshake or a restore.
-- A verified binding does not exempt a session from that comparison,
-  because it covers only the suites its offers list. Two honest peers
-  whose offers list suites in different orders can therefore refuse each
-  other below a learned pin. Offers should list the strongest suite first.
-- Pins expire lazily after `max_age` without refreshing evidence. The
-  reference default is 180 days. Post-expiry downgrade and binding-loss
-  findings are best-effort audit signals and are always log-only.
-- Records are bounded by `capacity` (100,000 by default). On insertion into a full store, the store purges stale records.
-  If it is still full it emits `StoreFull` and leaves live pins intact.
+**Pins.** Each host remembers what an authenticated peer has run before. A later
+session below the learned post-quantum level is a finding. This shows a
+regression over time. It cannot protect the first contact.
 
-The decided v0.2 default is narrow fail-closed behavior for live learned
-pins: `on_weakened` is `Refuse` in all four core ports. A host can opt
-out back to measurement-only behavior with `on_weakened = Log` (or the
-equivalent field in each language). `on_binding_lost` and
-`on_unknown_suite` remain `Log` by default. `BelowGlobalFloor` and
-`BelowStaticPin` are different: those are explicit operator policy and
-always refuse. Use a static pin for a peer that must be protected before
-any history exists. The rationale and exact per-implementation behavior
-are in [the enforcement decision](design/learned-pin-default-enforcement.md).
+**Negotiation check.** Two peers that both run it send each other their lists of
+security protocols inside the secured channel, directly after the handshake. If
+the lists call for another protocol than the one that ran, both close the
+connection. This needs no history ([specification](../spec/bp-c-libp2p.md)).
 
-## What PICR detects today
+**Binding.** Both peers carry their offers inside an authenticated handshake,
+work out the suite that these offers imply, and stop before application data if
+another one ran. The four cores can verify this, but a transport has to carry
+the offers. No stock libp2p transport does, and TLS has no binding profile. Go
+has an experimental
+[Noise profile](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile),
+and Rust has only the codec for it.
 
-| Case | Current result |
-|---|---|
-| A bound offer is altered and the checked result no longer matches what ran | The core verification API rejects the session, and a transport using it must abort. The demo and experimental Go BP-T Noise path check offers. Stock libp2p paths do not. |
-| First contact is stripped from hybrid/PQ to classical | Not detectable as a downgrade by the pin store. A weak peer and a stripped peer are indistinguishable without prior state; the default policy accepts classical first contact without a static pin. |
-| TLS is removed from the plaintext multistream-select negotiation, and both peers run the experimental negotiation check | Both peers refuse the connection, also on first contact, and before the pin store sees the session. `tools/mitm` demonstrates it with the attack that succeeds without the check. |
-| The negotiation check finds a peer that does not run it | Accepted by default and counted as absent. An attacker cannot cause this state, because the peer's answer comes through the secured channel. Such a peer has the same protection as without the check. A host can refuse it. |
-| A peer pinned at level 3 later completes an authenticated classical session on an observable transport, bound or not | `SuiteWeakened`; refused by default, or logged and accepted when the host explicitly sets `on_weakened = Log`. The guards demonstrate refusal with a level 3 TLS pin followed by plain Noise, and `tools/mitm` demonstrates both the log-only and refusing outcomes when an active loopback proxy forces the multistream-select fallback. |
-| A session uses a suite the registry does not know, or the transport reports no suite for it | On a measurable path `SuiteUnknown` logs by default. The session counts as unbound at level 0. A live positive learned pin also produces `SuiteWeakened` and default refusal. Static pins, the global floor and unknown-suite policy can independently refuse. |
-| The runtime or transport class cannot report what ran for this session (for example inbound TLS on Node 26) | `TransportUnobserved` plus `SuiteUnknown`. Global floors, static pins and the unknown-suite action still apply; the learned pin is neither read nor written. Unobservable is not a measured downgrade. |
-| A peer that once bound its offer later stops binding | `BindingLost` on an observable, unbound session while the binding pin is live. Logs by default. |
-| A live pin expires and a later session is below the old level | `Expired` plus best-effort `PostExpiryBelowPrior`, always logged rather than refused. |
-| A peer moves between two suites at the same PQ level | Not a downgrade finding. A refreshing session can produce `SuiteChanged` as audit evidence, but it is not a verdict-changing signal. |
+A binding covers only the handshake that carries it. Two Go peers can verify
+matching Noise offers although an attacker has removed TLS before. The offers do
+not mention TLS, so they cannot show that Noise was the choice of the peers. The
+store therefore compares a bound session with the learned level like any other,
+and the default policy refuses it
+(`TestRealTLSHybridPinMakesLaterBoundNoiseRefuse` in the Go guard). In
+v0.2.0-alpha a bound session was exempt, so the profile made a host weaker than
+the pins alone.
+
+With its defaults, a guard **detects a change and trusts the first use (TOFU)**.
+It does not detect a downgrade of the first contact: it cannot know whether a
+weak first session is all that the peer can do, or what an attacker made of it.
+Only the negotiation check can tell these two apart, for the choice between TLS
+and Noise and between two peers that run it.
+
+## How the pin store judges a session
+
+- **Only an authenticated peer has a pin.** When the transport has not
+  authenticated the peer, the session gets the checks that hold for everybody
+  and an audit event. It cannot read or change a pin.
+- **What ran counts, not what was offered.** The level of a session is the level
+  of the suite that ran. A suite that the registry does not know, or that the
+  transport did not report, counts as level 0 and is a `SuiteUnknown`.
+- **A pin needs evidence.** Only a session of level 1 or higher makes a pin, or
+  one with a verified binding. Plain Noise is level 0, so it makes none. A
+  session keeps a pin alive only when it reaches the level of the pin.
+- **Below the pin is weaker.** A session below the level of a live pin is
+  `SuiteWeakened`, bound or not. An unbound session of a peer that has bound its
+  offer before is `BindingLost`.
+- **The order in an offer matters.** Two honest peers whose offers list the same
+  suites in different orders can get another suite in each direction, and then
+  refuse each other. Every offer should list its strongest suite first.
+- **A pin ends.** One that no session has refreshed for `max_age`, 180 days by
+  default, expires. A weaker session after that is only logged.
+- **The store has a limit** of 100,000 pins by default. A full store removes its
+  expired pins. If all are live, it keeps them, and a new peer gets no pin
+  (`StoreFull`).
+
+| Finding | By default | Setting |
+| --- | --- | --- |
+| `SuiteWeakened` | Refused | `on_weakened` |
+| `BelowGlobalFloor`, `BelowStaticPin` | Always refused, because somebody has set this level | None |
+| `SuiteUnknown` | Logged | `on_unknown_suite` |
+| `BindingLost` | Logged | `on_binding_lost` |
+| `PostExpiryBelowPrior`, `PostExpiryBindingLost` | Always logged | None |
+
+*Logged* means that the session goes on. The guard counts the finding and adds an
+audit event with the peer. [Refusal by
+default](design/learned-pin-default-enforcement.md) has the reasons for these
+settings.
+
+## What PICR detects
+
+| Case | Result |
+| --- | --- |
+| A peer with a pin of level 3 comes back with plain Noise | `SuiteWeakened`: refused, or only logged with `on_weakened = Log`. The tests of each guard show it with real connections, and [`tools/mitm`](../tools/mitm/README.md) with an attacker who removes TLS. |
+| An attacker removes TLS on the first contact | Accepted. For the pin store this is a peer that has no TLS. A floor or a static pin above 0 refuses it. |
+| The same, and both peers run the negotiation check | Both refuse, before the pin store sees the session. `tools/mitm` shows this too. |
+| A peer does not run the negotiation check | Accepted and counted as absent, or refused with the option for it. An attacker cannot cause this, because the answer comes through the secured channel. |
+| Somebody changes a bound offer | The verification fails, and the transport closes the connection. Only the Noise profile in Go and the demo carry offers. |
+| The registry does not know the suite, or the transport did not report it although it can | `SuiteUnknown`, logged. The session counts as level 0, so a learned pin, a floor or a static pin above 0 refuses it. |
+| The transport can never report its suite | `SuiteUnknown` and `TransportUnobserved`, logged. A floor or a static pin above 0 refuses it. The learned pin is not read and not changed. |
+| A peer stops binding its offers | `BindingLost`, logged. |
+| A pin has expired, and the next session is weaker | `Expired` and `PostExpiryBelowPrior`, logged. |
+| A peer changes between two suites of one level | No finding. The audit event `SuiteChanged` records it. |
+
+Others have shown before that an attacker can remove TLS or a hybrid protocol
+from the multistream-select negotiation,
+[between js-libp2p and py-libp2p](https://github.com/paschal533/pq-noise-artifacts/tree/main/experiments/downgrade-demo-xlang).
+`tools/mitm` does it between unchanged go-libp2p and rust-libp2p nodes with real
+X25519MLKEM768, and shows what a pin and the negotiation check make of it.
 
 ## What the current guards cover
 
-“Covered” below means the session reaches `PinStore.observe`. It does not
-mean the session provides positive evidence. Positive learned-floor
-evidence requires a known suite at PQ level 1 or above, or a verified
-binding.
+A guard protects only the connections that it sees. On some of them it cannot
+learn which suite ran. They are *unobservable*: floors, static pins and
+`on_unknown_suite` apply, but a learned pin does not. A pinned peer can still
+connect there.
 
-| Stack | Covered paths in the prototype | Important gaps |
-|---|---|---|
-| rust-libp2p | TCP-style Noise/TLS through `PicrSecurity`; for TLS the rustls negotiated group is evidence. | QUIC does not use the security wrapper. With `quic_transport`, observation is on by default and unobservable. The explicit opt-out bypasses all checks. With observation on, global floors, static pins, and the unknown-suite action apply, but there is no positive suite evidence and the learned record is neither read nor written. WebRTC is unguarded unless the host wraps its transport with `self_securing_transport`, which observes it in the same way. |
-| go-libp2p | TCP-style Noise/TLS through the wrapped `SecureTransport`; TLS uses the negotiated group from `crypto/tls`. When the host installs `NewGater`, QUIC v1 and WebTransport report the negotiated outer QUIC TLS group, and WebRTC and every other connection that no wrapper has seen are unobservable. | The default QUIC mapper needs `Conn.As` to measure the group; without it QUIC-family sessions are unobservable. WebRTC gives no positive suite evidence because go-libp2p does not expose its DTLS group. Without the gater, QUIC, WebTransport, WebRTC and unwrapped connections are unguarded. |
-| js-libp2p | TCP-style Noise/TLS through the wrapped `ConnectionEncrypter`. WebRTC, WebTransport and QUIC when the host installs `guardedGater`; these sessions are unobservable. On Node 26 the outbound TLS side reports the negotiated group and can read X25519MLKEM768; a reported finite-field or non-ephemeral group is level 0, not unobservable. The inbound TLS side cannot report the group (Node 26 returns no ephemeral key info on server sockets), so it is unobservable: it emits `SuiteUnknown`/`TransportUnobserved` without reading or writing the learned pin. | Without `guardedGater`, WebRTC, WebTransport and QUIC are unguarded. With it they still give no suite evidence, so a learned pin does not refuse them. Setting unknown-suite refusal on Node 26 still refuses honest inbound TLS because unobservable sessions emit `SuiteUnknown`. |
-| py-libp2p | Security sessions passing through `GuardedUpgrader`, and all other connections through the prototype `add_conn` hook. QUIC and WebTransport report their group through private aioquic group capture. TLS reports it from Python 3.15 on. | Before Python 3.15, TLS over the upgrader is unobservable and never positive evidence. WebRTC is always unobservable, so a learned pin does not refuse it. QUIC capture is prototype-grade and can disappear if private aioquic internals change; then QUIC sessions are unobservable. If capture is installed but a connection records no group, the session is unobservable by default (logged); with `require_group_capture=True` it is an unknown suite (level 0), refused under a live pin, and sessions without capture are refused. |
+| Connection | Go | Rust | JavaScript on Node 26 | Python |
+| --- | --- | --- | --- | --- |
+| TLS over TCP, WebSocket or a relay | Suite known | Suite known | Suite known when dialed, unobservable when accepted | Suite known from Python 3.15 on, unobservable before |
+| Noise over the same | X25519, level 0 | X25519, level 0 | X25519, level 0 | X25519, level 0 |
+| QUIC | Suite known, with `NewGater` | Unobservable, with `quic_transport` | Unobservable, with `guardedGater` | Suite known |
+| WebTransport | Suite known, with `NewGater` | Not covered | Unobservable, with `guardedGater` | Suite known |
+| WebRTC | Unobservable, with `NewGater` | Unobservable, with `self_securing_transport` | Unobservable, with `guardedGater` | Unobservable |
 
-A transport that never reaches `observe` is unguarded. Floors, static
-pins, learned pins, and audit findings do not apply there. Enabling a
-covered TCP path does not protect a WebRTC, WebTransport, or QUIC path
-unless that path is explicitly covered as described above.
+Where the table names a function, the guard does not see the connection without
+it. No floor, pin or check then applies. The same holds for every other
+transport that a host adds beside the guard: to protect TCP does not protect
+QUIC.
+
+- **Rust:** `with_observe_unguarded_transports(false)` turns all checks off for
+  the transports that secure themselves, such as QUIC.
+- **JavaScript:** a global floor above 0 or `onUnknownSuite: Action.Refuse`
+  refuses every accepted TLS connection on Node 26, also an honest one.
+- **Python:** the guard reads the suite of QUIC and WebTransport from private
+  parts of aioquic. Where that fails, the session is unobservable. With
+  `require_group_capture=True` it counts as level 0 instead, or is refused when
+  the hook is missing.
+
+The pages of the guards say how to set this up:
+[Go](../impl/picr-libp2p-go/README.md), [Rust](../impl/picr-libp2p-rs/README.md),
+[JavaScript](../impl/picr-libp2p-js/README.md),
+[Python](../impl/picr-libp2p-py/README.md).
 
 ## What refusal means
 
-For the TCP-style wrappers, refusal happens after the transport has
-authenticated the peer but before the connection is exposed to muxer or
-application use. Early muxer negotiation can already have selected a muxer
-inside the security handshake, but no muxer or application data is accepted
-for use. That is the useful enforcement point: a refused downgrade does
-not become a normal libp2p connection. The negotiation check refuses at the
-same point.
+**Over TCP, WebSocket or a relay,** a guard refuses after the security handshake
+and before the connection carries anything of a muxer or the application. The
+handshake itself may already have chosen a muxer. The negotiation check refuses
+at the same point.
 
-QUIC-family transports are less clean. The Go gater, Python `add_conn`
-hook, and optional Rust transport hook run before normal swarm
-registration or stream dispatch, but QUIC packets and stream bytes can
-already have reached the local transport. Refusal means the connection is
-not exposed to normal application handlers; it does not erase bytes that
-were already on the wire or inside the transport.
+**Over QUIC, WebTransport and WebRTC,** the transport has its own streams. The
+guard refuses before libp2p registers the connection and before a stream handler
+runs. Bytes of the peer can have reached the transport by then.
 
-Logging is weaker still. With the explicit `on_weakened = Log` opt-out,
-a downgrade can succeed while producing audit events. Go, Rust and JavaScript each default to 1,024 queued
-events. They discard the oldest events on overflow and count the loss.
-Python returns events to the caller and its adapter logs them at INFO.
-All four guards count pin-store verdicts and findings independently of
-audit delivery. These totals do not count failed handshakes that never
-reach the store or guarantee that an accepted connection reached the
-application. In every stack the
-host must persist or otherwise process the audit trail itself if it wants
-a durable security record.
+**With `on_weakened = Log`** nothing is refused, and the weaker session goes on.
+
+**Audit events can get lost.** Go, Rust and JavaScript keep up to 1,024 of them
+and then drop the oldest. Python hands them to the caller and to the log. The
+counters never lose anything, but they do not count a handshake that failed
+before the guard saw it, and an accepted session can still fail later. A host
+that needs a lasting record has to store the events itself.
 
 ## What PICR does not protect
 
-These are not implementation accidents; they are explicit limits of the
-current design or deployment state:
+- **First contact.** An attacker who is there from the first connection on looks
+  like a peer that has no strong suite. Only a static pin, a global floor or the
+  negotiation check help. The check needs both peers, and it covers the choice
+  between security protocols in a plaintext negotiation. It does not cover QUIC,
+  WebTransport and WebRTC, nor the choice between transports.
+- **Weak peers.** PICR notices when a peer gets weaker. It makes no peer
+  stronger.
+- **Identities.** A libp2p peer ID rests on a classical signature. PICR is about
+  the key exchange, not about who the peer is.
+- **Changes within a level.** Levels are coarse. A change from a hybrid suite to
+  a purely post-quantum one of the same level is no finding.
+- **The version of PICR.** Once there is a version 3, an attacker may push a peer
+  back to version 2, and it looks like an honest old peer. Nothing remembers the
+  version.
+- **The stored pins.** Whoever can write them can lower or forge them, in a
+  [pin file](design/pin-files.md) or through `restore`. The checksum of the file
+  only finds damage, and an older copy of the file is valid too.
+- **The clock.** One that jumps ahead expires pins early. A pin with a time far in
+  the future lives too long. While a clock goes back, no time passes for the
+  store. After a restart with a clock that is behind, the stored pins stay as
+  they are, but a pin that is learned then can expire as soon as the clock is
+  right again.
+- **Patience.** An attacker who prevents every strong session for 180 days lets
+  the pin expire. Until then the weaker sessions are refused, after that they are
+  only logged.
+- **A full store.** New identities cost nothing. An attacker with many of them
+  can fill the store, and new peers then get no pin. The live pins stay.
+- **Availability.** An attacker who can block the strong suites causes a refusal
+  instead of a weak session. That is the price of refusing.
+- **Wrong input.** PICR believes its host. It cannot notice a transport that the
+  guard does not see, an adapter that reports what was offered instead of what
+  ran, or a wrapped protocol that does not authenticate the peer.
 
-- **First contact.** The pin store is detect-on-change/TOFU, not a
-  first-contact downgrade detector. An attacker present since the first
-  connection is indistinguishable from a peer that never upgraded. Static
-  pins, a nonzero global floor and the experimental negotiation check are the
-  only current pre-history prevention. The check needs both peers. It covers
-  the choice between security protocols on connections that use
-  multistream-select for it, not QUIC, WebTransport or WebRTC, and not the
-  choice between transports.
-- **Honest weak peers.** PICR does not force the ecosystem to upgrade. It
-  detects regression against evidence, not weakness that was always
-  there.
-- **Post-quantum identity.** libp2p peer identities are classical today.
-  PICR protects key-exchange migration evidence; it does not make peer
-  authentication post-quantum secure.
-- **Within-level strength loss.** Floors are coarse NIST PQ levels. Moving
-  between two suites at the same level, including hybrid to PQ-only at
-  the same level, is not a downgrade finding. `SuiteChanged` is audit
-  evidence only.
-- **PICR version rollback.** A future v3 peer forced back to v2 looks
-  like an honest v2 peer. No version watermark is implemented.
-- **Persistence tampering.** Anyone who can write the host's pin storage can
-  lower or forge pins, in a [pin file](design/pin-files.md) or through
-  `restore`. The checksum of the file only finds damage, and an older copy
-  of the file is valid too.
-- **Clock attacks.** The store needs a clock that does not go backwards.
-  A forward jump expires pins early; a far-future refresh keeps them
-  alive too long; backwards movement is treated as no time passing. The
-  default process-local clocks cannot prove monotonic time across
-  restarts. A restart with a clock that is behind does not weaken stored
-  pins, because they keep their stored time. A pin that is first learned
-  then can expire as soon as the clock is corrected.
-- **Decay.** An attacker who can keep strong evidence from completing
-  for `max_age` lets the pin expire. While the pin is live, the default
-  `on_weakened = Refuse` blocks a weakened session. After expiry,
-  a session below the old level is only logged
-  (`PostExpiryBelowPrior`) unless another check independently refuses the session.
-- **Store exhaustion.** Identity creation is cheap. An accepted, authenticated session with positive evidence
-  creates a record for a new identity if space remains. Capacity prevents unbounded memory use, but a full
-  store cannot pin new peers. Existing live pins are not evicted.
-- **Availability attacks under strict policy.** With learned-weakening
-  refusal enabled, as it is by default, an attacker who can keep a peer
-  weak can turn a detection event into a connection failure. That is an
-  explicit policy trade-off, not a mistake the store can detect.
-- **Unguarded transports and bad host evidence.** A transport that
-  bypasses `observe`, an adapter that reports offered rather than
-  negotiated suites, or a wrapper around a non-authenticating transport
-  invalidates the evidence model. PICR cannot detect those integration
-  errors by itself.
+## What the host has to do
 
-## Host obligations that are security-critical
+1. Let the guard see every transport, or treat the others as unprotected.
+2. Use the identity that the transport has authenticated, never the one that was
+   dialed.
+3. Report the suite that ran, never one that was configured or offered.
+4. Never wrap plaintext or another protocol that does not authenticate the peer.
+5. Make only one call to a store at a time, also for reading and saving.
+6. Keep the pins over a restart, let nobody else write them, and use a clock that
+   does not go back.
+7. Close the connection on `Refuse`.
+8. Read the audit events and watch whether some were dropped.
+9. Decide on purpose what is refused and what is only logged.
 
-A host using these prototypes must:
-
-1. pass every enabled authenticated transport through an observation
-   path, or treat uncovered transports as unguarded;
-2. use the authenticated peer identity returned by the transport, never
-   the address that was dialed;
-3. report the suite that actually ran, never the configured or offered
-   suite;
-4. never wrap plaintext or other non-authenticating security transports;
-5. serialize all calls on a shared store, including reads and saves;
-6. use a monotone clock across process restarts when pins are persisted;
-7. persist pins if protection must survive restart, protect that storage
-   as security-sensitive state, and treat restore input as trusted host
-   state. A guard that the host opens with a
-   [pin file](design/pin-files.md) saves its pins by itself;
-8. process events before acting on a verdict and monitor queue loss;
-9. close the connection on `Refuse`; and
-10. choose `Log` versus `Refuse` deliberately. The default blocks a live
-    pinned-peer weakening; unknown-suite and binding-loss findings remain
-    detection-only unless separately configured.
-
+A libp2p guard does 2, 3, 5 and 7 by itself, and 6 with a
+[pin file](design/pin-files.md). The [integration guide](integration-guide.md)
+explains each point for a transport of your own.

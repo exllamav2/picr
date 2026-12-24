@@ -133,7 +133,8 @@ negotiation check cover different cases:
 
 ## What PICR does not do
 
-- **It has no outside review and no formal proof.** The protocol may still
+- **It has no outside review and no full formal proof.** There is only a [small
+  model](../tools/formal/README.md) of two of its rules. The protocol may still
   change.
 - **It does not protect every first contact.** Without the negotiation check on
   both peers, an attacker who is there from the start looks like a peer that

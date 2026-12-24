@@ -362,11 +362,10 @@ advice differs:
 | `SuiteUnknown` | The negotiated suite is not in this node's registry, for example a group that is too new for it. | Counted as level 0, so a learned pin, a floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
 | `SuiteUnknown` with `TransportUnobserved` | The transport can never tell which suite ran, for example WebRTC. | Counted as level 0 for a floor, a static pin and `onUnknownSuite = Refuse`. A learned pin neither refuses it nor changes. |
 
-If the peer changed on purpose — it moved to a stack without PICR, or
-its identity legitimately changed — `reset(peer)` forgets the learned
-pin and the next session is judged as a first contact. Without a new
-post-quantum session, a pin expires after the default `maxAge` of 180
-days.
+If the peer changed on purpose, for example because its new stack has no
+post-quantum key exchange, `reset(peer)` forgets the learned pin, and the
+next session is judged as a first contact. Without a new post-quantum
+session, a pin expires after the default `maxAge` of 180 days.
 
 The guard also writes one line to the log of the program, with the
 reason and what helps.

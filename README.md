@@ -205,8 +205,9 @@ is accepted. A peer that only knows classical suites causes no false alarm.
 ## Status
 
 PICR is research software. No outside expert has reviewed the design or the
-code, and the protocol has no formal proof. Do not make it the only protection
-of production traffic.
+code. A small [formal model](tools/formal/README.md) covers two of the rules, but
+the protocol has no full proof. Do not make it the only protection of production
+traffic.
 
 - **Cores.** Rust is the reference. Go, TypeScript and Python run the same
   test vectors and replay random traces of the Rust core. A bounded model

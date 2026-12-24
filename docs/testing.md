@@ -38,15 +38,23 @@ Some tools need more than the languages:
   saved copy of the IANA registry. Neither needs the network.
 - `tools/check_pin_snapshot_parity.sh` lets each language read the pin files of
   the other three.
+- `tools/formal/picr_negotiation.spthy` is a Tamarin model of the negotiation
+  check, the muxer negotiation after it, and the pin rule for bound sessions.
+  It needs Tamarin and Maude, and CI does not run it.
+  [Its README](../tools/formal/README.md) has the commands and says what each
+  lemma shows.
 
 A test that only accepts the right sessions is not enough. Refusals, the order
 of audit events, their fields, what is deleted and what is saved all count.
 
 ## What the tests cannot show
 
-- **There is no proof.** The model check covers every history of three
+- **The proofs are about models, not the code.** The
+  [Tamarin model](../tools/formal/README.md) proves the negotiation check and the
+  pin rule for bound sessions for any number of sessions, but with two protocols,
+  no cryptography and no expiry. The model check covers every history of three
   operations, or four for a store that is full, with two or three peers. It says
-  nothing about longer ones, and it covers the pin store, not the protocol.
+  nothing about longer ones.
 - **It is all one computer.** The connections run over loopback. No test has the
   delays and losses of a real network, or thousands of peers.
 - **Each guard is tested with one version of its libp2p.** Its `INTERNALS.md` names
