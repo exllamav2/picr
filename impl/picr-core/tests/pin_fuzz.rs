@@ -37,7 +37,7 @@
 //! The typed evidence API decides which binding claims are representable:
 //! a generated binding flag becomes `Session::bound` only for a suite the
 //! registry knows; a missing or unknown suite necessarily yields
-//! `Session::unbound`, matching the shared-vector translation. This is an
+//! `Session::unbound`, because no session can claim a binding for it. This is an
 //! observable-session harness. `Session::unobservable` is covered by the
 //! exhaustive model check, the typed JSON-vector runner, and the Rust
 //! guard tests rather than being folded into this legacy operation shape.
@@ -85,7 +85,7 @@ fn registry() -> SuiteRegistry {
 /// Build the strongest session evidence the typed API can represent for
 /// this generated claim. A binding claim is meaningful only for a suite
 /// the registry knows; otherwise the typed API represents the session as
-/// unbound, just as the shared-vector translation does.
+/// unbound.
 fn typed_session(
     time: Time,
     suite: Option<SuiteId>,

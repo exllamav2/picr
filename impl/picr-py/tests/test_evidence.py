@@ -203,7 +203,9 @@ class EvidenceTests(unittest.TestCase):
             store.observe("peer", object.__new__(Session), REGISTRY)
         self.assertEqual(store.pins(), before)
 
-    def test_a_proof_explains_a_suite_below_the_learned_pin(self) -> None:
+    def test_a_proof_does_not_explain_a_suite_below_the_learned_pin(
+        self,
+    ) -> None:
         store = PinStore(PinPolicy())
         store.observe("peer", Session.unbound(1, HYBRID), REGISTRY)
 
@@ -213,11 +215,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(unproven.verdict, Verdict.Refuse)
         self.assertEqual(names(unproven.events), ["SuiteWeakened"])
 
+        # A proof covers only the suites its offers list, not the earlier
+        # choice that led to them, so it is compared against the level too.
         proven = store.observe("peer", Session.bound(3, proof()), REGISTRY)
-        self.assertEqual(proven.verdict, Verdict.Accept)
-        self.assertEqual(names(proven.events), ["BindingPinned"])
+        self.assertEqual(proven.verdict, Verdict.Refuse)
+        self.assertEqual(names(proven.events), ["SuiteWeakened"])
         self.assertEqual(store.pin("peer", 3).level, 3)
-        self.assertTrue(store.binding_expected("peer", 3))
+        self.assertFalse(store.binding_expected("peer", 3))
 
     def test_a_proof_for_a_suite_the_store_does_not_know_is_no_binding(
         self,

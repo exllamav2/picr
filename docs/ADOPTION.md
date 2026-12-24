@@ -22,8 +22,8 @@ PICR has two separate mechanisms:
    the host records positive evidence about the suite that actually ran.
    Positive evidence means a registry-known suite at PQ level 1 or above,
    or a verified offer binding.
-   For a live record, a later observable unbound session below the
-   learned level emits `SuiteWeakened`. If the record requires a
+   For a live record, a later observable session below the learned
+   level emits `SuiteWeakened`, bound or not. If the record requires a
    binding it also emits `BindingLost`. This half works in the current prototypes, but only for
    transports that reach the guard and can report evidence.
 
@@ -156,7 +156,8 @@ For a direct Go integration, `picr.NewPinStore[K]`,
 identity string. If a system has several transports with genuinely
 different cryptographic capabilities, consider including the transport in
 `K`; the libp2p prototypes intentionally key by peer alone so an attacker
-cannot escape a pin by moving to a weaker observable, unbound transport.
+cannot escape a pin by moving to a weaker observable transport, bound or
+not.
 
 If the transport is classical-only today, the integration is
 instrumentation, not downgrade protection: unbound level-0 sessions are
@@ -177,6 +178,10 @@ A conservative adoption sequence is:
    If the first rollout is measurement-only, set `OnWeakened = Log`
    deliberately rather than accidentally. Measure unknown or weak
    evidence and whether transport coverage is what you expected.
+   Order every offer strongest first. A verified binding does not exempt
+   a session below the learned level, so two peers whose offers list the
+   same suites in different orders can refuse each other once one
+   direction has pinned the stronger suite.
 3. **Keep the pins over a restart.** Use a [pin file](design/pin-files.md),
    and keep it in host-protected state, because the guard trusts it. A host
    with its own storage exports the pins and restores them. Provide an
@@ -393,8 +398,8 @@ does not move backwards across restarts.
 For example, `GODEBUG=tlsmlkem=0` disables hybrid groups in Go's
 default TLS curve list on the tested Go 1.27.4 toolchain. The
 [loopback controls](../tools/mitm/README.md#cases) use this setting.
-A later unbound classical session with a live hybrid pin now looks
-like a downgrade. Under the default `on_weakened = Refuse`, each host whose store
+A later classical session with a live hybrid pin now looks like a
+downgrade, bound or not. Under the default `on_weakened = Refuse`, each host whose store
 holds such a pin refuses those sessions, and refused sessions do not refresh
 the pin. Without intervention the refusals last until each pin expires,
 which is up to `max_age` (180 days by default) after its last
@@ -455,7 +460,7 @@ With the integration wired correctly:
 
 - a verified binding mismatch aborts the handshake before application
   data;
-- a later authenticated, observable unbound session below a live learned level emits
+- a later authenticated, observable session below a live learned level, bound or not, emits
   `SuiteWeakened` and is refused by default unless the host explicitly
   selects the log-only measurement posture;
 - an observable unbound session against a live binding pin emits `BindingLost`;

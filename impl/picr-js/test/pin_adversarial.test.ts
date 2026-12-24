@@ -5,7 +5,6 @@ import { PinStore } from "../src/index.ts";
 import {
   compareJsonValues,
   observeRecorded,
-  recordedExpectation,
   recordedSession,
 } from "../src/json_replay.ts";
 import type { JsonValue } from "../src/json_replay.ts";
@@ -60,7 +59,7 @@ test("pin adversarial vectors", async (t) => {
           if (op === "observe") {
             const recorded = recordedSession(step.session, registry);
             const outcome = observeRecorded(store, asString(step.peer, `${context}.peer`), recorded, registry);
-            assertJsonMatches(recordedExpectation(expect, recorded), {
+            assertJsonMatches(expect, {
               verdict: outcome.verdict,
               events: eventsToJson(outcome.events),
             }, context);

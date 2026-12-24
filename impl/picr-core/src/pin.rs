@@ -70,9 +70,9 @@ pub struct PinPolicy {
     /// Never accept a session below this PQ level, from anyone. 0 means
     /// no global floor. A violation always refuses.
     pub global_min_pq_level: u8,
-    /// A live pin says the peer reached a higher level than this session,
-    /// and this session's offers were not bound and verified (a bound
-    /// session below the pin is the peers' honest choice, not a finding).
+    /// A live pin says the peer reached a higher level than this session.
+    /// This applies to bound sessions too: a verified binding covers only
+    /// the choices its offers list.
     pub on_weakened: Action,
     /// A live pin says the peer has bound its offer before, and this time
     /// it did not.
@@ -578,7 +578,7 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                     binding: p.binding,
                 };
                 out.events.push(event(peer, s, kind));
-                if !bound && level < p.level {
+                if level < p.level {
                     let f = Finding::PostExpiryBelowPrior {
                         prior: p.level,
                         actual: level,
@@ -595,13 +595,12 @@ impl<K: Eq + Hash + Clone> PinStore<K> {
                     );
                 }
             } else {
-                // A bound, verified session below the pin is not a
-                // downgrade: both offers are authenticated, so the result
-                // is what the two peers honestly offered (for example the
-                // initiator prefers classical this time). Only an unbound
-                // session, where an attacker could have interfered, is
-                // compared against the level.
-                if !bound && level < p.level {
+                // A bound session is compared against the level too. Its
+                // offers may cover only some of the choices (BP-T covers
+                // Noise, not the choice between Noise and TLS), so a
+                // verified binding cannot show that a lower result was the
+                // peers' own choice.
+                if level < p.level {
                     let f = Finding::SuiteWeakened {
                         pinned: p.level,
                         actual: level,

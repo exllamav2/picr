@@ -126,14 +126,14 @@ Names starting with `adv_` select the adversarial runner.
 | Rule and effect | Operations | Shared cases |
 | --- | --- | --- |
 | 1 · unauthenticated stops after global checks and Unauthenticated, skipping static pins, expiry and learning | Observe, Audit | `unauthenticated_sessions_apply_only_global_findings`, `unauthenticated_sessions_skip_static_pin`, `unauthenticated_session_ignores_existing_pin` |
-| 2 · unknown or absent suite gives level 0 and cannot prove binding | Lookup, Observe | `unknown_suite_and_null_binding_claim_are_not_evidence`, `unknown_suite_is_level_zero_below_live_pin` |
+| 2 · unknown or absent suite gives level 0 and is not evidence | Lookup, Observe | `unknown_and_unreported_suites_are_not_evidence`, `unknown_suite_is_level_zero_below_live_pin` |
 | 2 · immediate evidence for positive PQ or known bound suite, including bound classical | Observe, Learn | `level_zero_unbound_is_not_evidence`, `bound_classical_creates_binding_only_pin`, `raise_updates_watermark`, `pin_level_is_max_not_min` |
-| 3 · refresh needs evidence at least at the pin, honest bound lower is allowed | Observe, Learn | `refresh_requires_evidence_at_or_above_pin`, `honest_bound_classical_below_pin_is_not_a_finding`, `bound_classical_below_pin_leaves_last_suite` |
+| 3 · refresh needs evidence at least at the pin, and a bound session below it is weakening too | Observe, Learn | `refresh_requires_evidence_at_or_above_pin`, `bound_classical_below_pin_is_weakened`, `bound_classical_below_pin_leaves_last_suite` |
 | 3 · binding latches, unbound at-level evidence can refresh while reporting loss | Learn, Audit | `binding_latch_survives_unbound_sessions`, `adv_unbound_at_level_rewrites_last_suite`, `adv_unbound_accepted_below_pin_keeps_last_suite`, `adv_truncated_evidence_cannot_satisfy_binding_or_refresh` |
 | 3 · time never decreases, last suite follows refreshing session arrival order | Learn | `adv_backwards_time_rewinds_last_suite`, `adv_equal_timestamp_suite_arrival_order_owns_last_suite`, `adv_same_timestamp_reordered_evidence_uses_arrival_order`, `adv_same_timestamp_binding_order_changes_refusal_outcome` |
 | 4 · refusal takes precedence over deletion, learning and purge | Observe | `refused_session_changes_nothing_including_stale_record`, `binding_lost_refuse_blocks_refresh`, `refused_session_does_not_trigger_store_full`, `adv_refused_session_never_touches_suite_trail`, `adv_replayed_refused_evidence_repeats_audit_without_mutation` |
 | 5 · lazy expiry starts at age ≥ max_age, repeat reports through refusal, delete on acceptance | Observe, Expiry | `adv_expiry_boundary_is_inclusive`, `strict_expiry_repeats_until_accepted`, `adv_expiry_erases_suite_trail` |
-| 5 · expired binding and lower level logged independently, bound lower suppresses both | Observe, Audit | `lazy_expiry_reports_both_post_expiry_findings`, `expired_binding_only_pin`, `lazy_expiry_post_expiry_below_prior`, `post_expiry_bound_below_prior_has_no_post_findings` |
+| 5 · expired binding and lower level logged independently, a bound lower session reports only the lower level | Observe, Audit | `lazy_expiry_reports_both_post_expiry_findings`, `expired_binding_only_pin`, `lazy_expiry_post_expiry_below_prior`, `post_expiry_bound_below_prior_is_logged` |
 | 6 · only a new insertion at capacity purges stale entries, live peers survive, StoreFull leaves new peer unpinned | Learn, Purge | `capacity_purge_one_stale_record_then_insert`, `capacity_purge_expires_three_records_at_once`, `store_full_when_nothing_is_stale`, `capacity_purge_makes_post_expiry_best_effort` |
 | 6 and §9 · earliest possible expiry skips premature scans, saturated deadline still requires the actual age check | Expiry, Purge | `capacity_at_max_time_keeps_unreachable_expiry`, `events_carry_time_near_u64_max`. The fast path is a code review check |
 | 7 · audited per-peer forget, independent permanent static minimum | Reset, Static, Audit | `reset_events`, `adv_reset_erases_suite_trail`, `static_pins_refuse_and_survive_reset`, `static_pin_keeps_required_level_after_learned_expiry`, `same_suite_latch_read_only_expiry_then_stale_reset` |
@@ -157,10 +157,8 @@ Names starting with `adv_` select the adversarial runner.
 
 [Vector conventions](vectors/README.md) allow different orders among
 victims of a single purge. The other events have sequence assertions.
-For a host claiming verified binding with an absent or unknown suite,
-Rust cannot construct the claimed verification token through its
-normal API. The raw audit flag can differ on this malformed host input.
-All four treat it as unbound for decisions and learning.
+No vector claims a verified binding for an absent or unknown suite. No
+core API can make that claim, and the runners reject such a step.
 
 Rust also checks the operation tree against an independent state model
 in [model_check.rs](../impl/picr-core/tests/model_check.rs).

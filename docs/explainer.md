@@ -122,19 +122,21 @@ After every handshake the store may report findings. Exact names from
 |---|---|
 | `BelowGlobalFloor` | The session ran below the policy's `global_min_pq_level`. Always refused. |
 | `BelowStaticPin` | An operator set a static pin for this peer and the session is below it. Always refused. |
-| `SuiteWeakened` | A live pin says this peer reached a higher level, and this unbound session is below it. |
+| `SuiteWeakened` | A live pin says this peer reached a higher level, and this session is below it, bound or not. |
 | `BindingLost` | The pin says this peer has bound its offer before, and this session is unbound. |
 | `SuiteUnknown` | The session's suite is not in the registry, or the transport reported none for a measurable session. Treated as level 0. Unobservable sessions (`TransportUnobserved`) also emit it. |
-| `PostExpiryBelowPrior` | The pin had already expired, and this unbound session is below what it said. Always logged, never refused. |
+| `PostExpiryBelowPrior` | The pin had already expired, and this session is below what it said, bound or not. Always logged, never refused. |
 | `PostExpiryBindingLost` | The expired pin had `binding` set, and this session is unbound. Logged, best effort. |
 
-The interesting row is when nothing is reported. A bound, verified
-session below the pin is the peers' honest preference, not an attack.
-If Alice offers `[X25519, X25519MLKEM768]` and Bob offers the reverse,
-whoever dials decides the order, so one direction can honestly run
-classical while the other runs hybrid. Both offers were authenticated,
-`expected` was satisfied, and flagging it would punish an honest peer.
-Only an unbound session below the level produces `SuiteWeakened`.
+A bound, verified session below the pin is reported too. If Alice
+offers `[X25519, X25519MLKEM768]` and Bob offers the reverse, whoever
+dials decides the order, so one direction can honestly run classical
+while the other runs hybrid. Both offers were authenticated and
+`expected` was satisfied, but the offers cover only the suites they
+list, not an earlier choice between transports or security protocols.
+The store cannot tell this case from a downgrade, so any session below
+the level produces `SuiteWeakened`. Order offers strongest first and
+the case does not arise.
 
 For a live learned pin, `SuiteWeakened` is `Refuse` by default: PICR is
 fail-closed after positive evidence rather than silently continuing on a
@@ -175,8 +177,8 @@ This is early research, and the honest limits matter.
   of adversarial review (see note 011), but nothing independent has
   looked at it, there is no formal verification, and the design may
   still change.
-- **Prevention is narrow, not universal.** An unbound session below a
-  live learned pin is refused by default; measurement-first deployments
+- **Prevention is narrow, not universal.** A session below a live
+  learned pin is refused by default, bound or not; measurement-first deployments
   can explicitly choose the log-only posture. Unknown-suite and
   binding-loss findings are still log-only by default. Pins only track
   `pq_level`, so a move between two suites at the same level is not a
@@ -185,7 +187,7 @@ This is early research, and the honest limits matter.
   Post-expiry findings are best effort.
 - **Decay is not prevented.** An attacker who keeps strong evidence from
   completing for `max_age` (180 days by default) lets the pin expire.
-  After expiry, an unbound session below the old level is logged as
+  After expiry, a session below the old level is logged as
   `PostExpiryBelowPrior` if the stale record is still present. Other policy checks can still refuse.
 - **Identity is not post quantum.** libp2p peer IDs are classical
   signatures today. PICR protects key exchange against harvest now,

@@ -50,10 +50,10 @@ class PinModel:
             return "Accept"
 
         old = self.live(peer, now)
-        if old and not bound:
+        if old:
             if level < old["level"] and p["on_weakened"] == "Refuse":
                 return "Refuse"
-            if old["binding"] and p["on_binding_lost"] == "Refuse":
+            if old["binding"] and not bound and p["on_binding_lost"] == "Refuse":
                 return "Refuse"
 
         # Only an accepted, authenticated, observable session consumes expiry.
