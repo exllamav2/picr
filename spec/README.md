@@ -1,29 +1,34 @@
 # spec
 
-The PICR specification.
+| File | Status | Contents |
+|---|---|---|
+| [`draft-v0.2.md`](draft-v0.2.md) | **Current working draft** | The offer, the negotiation check, the rules for carrying offers in a handshake, the pin store, and the conformance cases |
+| [`bp-c-libp2p.md`](bp-c-libp2p.md) | Experimental, not normative | The negotiation check of the guards: two libp2p peers compare which security protocols they support |
+| [`bp-t-noise.md`](bp-t-noise.md) | Experimental, not normative | Offers inside the libp2p Noise handshake |
+| [`draft-v0.1.md`](draft-v0.1.md) | Superseded | Kept for history |
+| [`draft-v0.md`](draft-v0.md) | Superseded | Kept for history |
 
-- `draft-v0.md`: original skeleton, superseded, kept for history.
-- `draft-v0.2.md`: current working draft. Shared suite registry, a
-  smaller offer, and a per-peer pin store in place of the v0.1 state
-  machine. The reasons are in `../docs/research/011-v0.2-redesign.md`;
-  the draft opens with a list of changes from v0.1.
-- `draft-v0.1.md`: previous draft, superseded, kept for history. Backed
-  by research notes 003 to 010 in `../docs/research/`.
-- `bp-t-noise.md`: EXPERIMENTAL draft of a Noise carriage for the PICR offer (BP-T); not normative.
-- `bp-c-libp2p.md`: EXPERIMENTAL check of the choice between TLS and Noise in
-  libp2p (BP-C), the negotiation check of the guards; not normative.
+New to PICR? The [explainer](../docs/explainer.md) needs no specification. The
+[threat model](../docs/threat-model.md) says what an attacker can still do. The
+machine-readable conformance cases are in
+[`tests/vectors/`](../tests/vectors/README.md).
 
-Key changes from v0 to v0.1:
+## Changes between the drafts
 
-- `PicrSelection` removed: selection is recomputed, never transmitted.
-- P4 commitments dropped: no formal class beyond the other patterns.
-- Three properties separated: no-confusion, no-substitution, no-regression.
-- Migration state machine elevated to core protocol, and framed as
-  per-peer pinning: CLASSICAL state removed (weak observations carry no
-  information), no clock-driven elevation, static vs learned floors,
-  expiry, operator reset.
-- Recompute-and-compare predicate now enforces both declared floors and
-  requires offers sorted per their declared rank policy.
-- Threat model expanded: control-flow attacks, withholding, Terrapin
-  shape, KNOB shape, directionality.
-- Conformance vectors grown from 6 to 21 numbered cases (V1 to V22, V2 retired).
+**v0.1 to v0.2.** Draft v0.2 starts with the list. [Research note
+011](../docs/research/011-v0.2-redesign.md) has the reasons.
+
+**v0 to v0.1.** Research notes 003 to 010 in
+[`docs/research/`](../docs/research/README.md) have the reasons.
+
+- `PicrSelection` was removed. Each peer computes the selection; nobody sends it.
+- The commitments of pattern P4 were dropped. They add nothing that the other
+  patterns do not have.
+- The one goal became three: no confusion, no substitution and no regression.
+- The state machine for the migration became part of the protocol, with one
+  record for each peer. The state CLASSICAL was removed, because a weak session
+  says nothing about what a peer can do.
+- The check also enforces the floor of both peers and needs sorted offers.
+- The threat model added withheld messages and attacks on the control flow, and
+  names Terrapin and KNOB as examples.
+- The conformance cases grew from 6 to 21.

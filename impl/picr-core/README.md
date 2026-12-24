@@ -1,105 +1,114 @@
 # picr-core
 
-Rust reference implementation of the PICR v0.2 core. Its state machines
-are pure logic: no cryptography, no network I/O, and no runtime
-dependencies. The host transport authenticates the peer, performs the key
-exchange, carries the offers inside its authenticated handshake, and
-passes time in explicitly. Optional standard-library helpers persist a
-string-keyed pin store atomically to a local file.
+The Rust core of PICR, which protects the choice of a cipher suite against
+downgrades. It has the suite registry, the offer, the negotiation check, the pin
+store and pin files. The cores in Go, TypeScript and Python follow this one.
 
-The crate provides:
+The crate has no dependencies and no cryptography, and it opens no connection.
+The transport authenticates the peer, runs the key exchange and passes the time
+in.
 
-- the standard suite registry and strict suite/offer encoding;
-- the recompute-and-compare negotiation check, including the typed
-  `VerifiedBinding` evidence produced by `verify_binding` and
-  `verify_binding_as`;
-- the per-peer learned-pin store, its refusal policy, findings, audit
-  events, capacity rules, expiry, persistence export, restore checks, and
-  atomic file snapshots;
-- typed peer-authentication evidence so unauthenticated transport input
-  cannot accidentally read or write per-peer pins.
+For a rust-libp2p node, use the guard in
+[`impl/picr-libp2p-rs`](../picr-libp2p-rs/README.md), which contains this crate.
+Use the crate directly to add PICR to another transport.
 
-This is research/prototype software and is part of the `0.2.0-alpha`
-source release. It is not published to crates.io; see the repository
-changelog for the current release state.
+**Status:** research prototype, not audited, not on crates.io.
+
+## Install
+
+Rust 1.88 or newer:
+
+```toml
+picr-core = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
+```
 
 ## Use
 
-The integration boundary is deliberately small:
+The store learns how strong the sessions of a peer are and refuses a weaker one:
 
-1. Encode and transport local offers according to a binding profile.
-2. As soon as both offers are available, verify the pair with
-   `verify_binding` or `verify_binding_as`.
-3. Construct `Session::bound` only from that verified token. Abort on failure.
-   Use `Session::unbound` for allowed absence and `Session::unobservable`
-   for a transport class that cannot report the suite.
-4. Authenticate the peer identity with `AuthenticatedPeer` and pass the
-   session to `PinStore::observe` before application data.
-5. Process audit events, then close on `Verdict::Refuse`.
-
-See `MIGRATION.md` for the typed-evidence migration notes and the
-repository `docs/integration-guide.md` for transport integration rules.
-
-## File-backed persistence
-
-Use one writer per path in a private, stable directory. Loads follow
-symlinks. Saves replace the link itself. Atomic replacement needs
-filesystem support. Directory sync is best effort and interrupted
-saves can leave temporary files. The example assumes a missing file
-means first use. If a snapshot is expected, stop on missing or invalid
-input and [investigate before saving](../../docs/integration-guide.md#recovery-after-a-failed-load).
-
-`PinStore<String>` can save and load the learned-pin snapshot with
-`save_to_file`, `PinStore::<String>::load_from_file`, and
-`PinStore::<String>::load_from_file_with_report`. The PICRPINS v1 format is
-versioned, deterministic, checksummed with a little-endian IEEE CRC-32
-trailer, and shared with Go, Python and TypeScript. Saving writes a unique temporary file
-in the target directory with mode 0600 on Unix, flushes and fsyncs it, then
-atomically renames it over the target; the rename replaces a symlink itself
-and the new 0600 mode replaces the old file mode. Loading checks the open
-file handle is a regular file within the 64 MiB cap, verifies the checksum
-before parsing, requires strictly sorted keys of at most 1024 bytes, and
-validates the complete file before constructing a fresh store. A missing
-path returns `PinStoreLoadError::NotFound`, while corrupt, truncated,
-malformed, wrong-version, over-capacity, or impossible records are
-rejected. A `last_refreshed` ahead of the clock is kept as stored;
-`load_from_file_with_report` takes the time and counts such records.
-
-Inside a function returning `Result<(), Box<dyn std::error::Error>>`:
-
+<!-- run -->
 ```rust
-use picr_core::{PinPolicy, PinStore, PinStoreLoadError};
+use picr_core::{AuthenticatedPeer, PinPolicy, PinStore, Session, SuiteRegistry, Verdict, group};
 
-let path = "picr-pins.bin";
-let policy = PinPolicy::default();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let registry = SuiteRegistry::standard();
+    let mut pins = PinStore::new(PinPolicy::default())?;
+    let id = "peer-a";
+    // Stands for the identity check of the transport.
+    let authenticated = |peer: &&str| *peer == "peer-a";
 
-let restored = match PinStore::<String>::load_from_file(path, policy.clone()) {
-    Ok(pins) => pins,
-    Err(PinStoreLoadError::NotFound { .. }) => PinStore::<String>::new(policy)?,
-    Err(err) => return Err(err.into()),
-};
+    // This connection ran X25519MLKEM768.
+    let peer = AuthenticatedPeer::authenticate_with(&id, authenticated).ok_or("wrong peer")?;
+    let session = Session::unbound(1_000, Some(group::X25519_MLKEM768));
+    assert_eq!(pins.observe(&peer, &session, &registry).verdict, Verdict::Accept);
 
-// After observing authenticated sessions:
-restored.save_to_file(path)?;
+    // The next one ran only X25519. Close it.
+    let peer = AuthenticatedPeer::authenticate_with(&id, authenticated).ok_or("wrong peer")?;
+    let session = Session::unbound(2_000, Some(group::X25519));
+    assert_eq!(pins.observe(&peer, &session, &registry).verdict, Verdict::Refuse);
+    Ok(())
+}
 ```
 
-Static pins are operator configuration rather than learned evidence and
-are deliberately not stored in the snapshot. Restoring trusts the storage:
-anyone who can write a valid snapshot can lower pins, so keep it in
-host-protected state and use a clock that does not move backwards.
+The [integration guide](../../docs/integration-guide.md) shows where the calls go
+in a transport. It also has a program with the negotiation check, which needs a
+transport that carries offers inside its handshake.
+
+## Sessions
+
+| Session | Use it when |
+|---|---|
+| `Session::bound(time, binding)` | `verify_binding` or `verify_binding_as` passed on this connection. Its result is `binding`. |
+| `Session::unbound(time, suite)` | The handshake ran without that check. `None` means that the transport can report a suite but did not do so this time. |
+| `Session::unobservable(time)` | This transport can never say which suite ran. |
+
+`observe` needs an `AuthenticatedPeer`. Make it from the identity check of the
+transport for this connection. If the transport did not authenticate the peer,
+call `observe_unauthenticated`, which reads and writes no pins. [Typed session
+evidence](../../docs/design/typed-evidence.md) has the reasons.
+
+## Keep the pins in a file
+
+`save_to_file` and `load_from_file` keep a `PinStore<String>` over a restart:
+
+<!-- run -->
+```rust
+use picr_core::{PinPolicy, PinStore};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Only at the very first start:
+    PinStore::<String>::new(PinPolicy::default())?.save_to_file("picr-pins.bin")?;
+
+    // At every start:
+    let pins = PinStore::<String>::load_from_file("picr-pins.bin", PinPolicy::default())?;
+    // Observe sessions, then:
+    pins.save_to_file("picr-pins.bin")?;
+    Ok(())
+}
+```
+
+- Later, a missing file is an error that somebody has to look at. Do not go on
+  with an empty store, because it protects nobody.
+- Only one process may write a file. A save replaces the whole file.
+- `load_from_file_with_report` also counts the pins that are dated ahead of the
+  clock.
+- `load_pins` and `save_pins` do the same with plain records. They refuse to
+  overwrite a file that another program has changed.
+
+The [integration guide](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart)
+has the rules, all the errors and what to do about them.
 
 ## Test
 
-From the repository `impl/` workspace:
+From `impl`:
 
 ```sh
 cargo test -p picr-core
 ```
 
-The crate is checked against the shared JSON vectors in
-`tests/vectors/`, regression tests, property tests, adversarial pin-store
-vectors, generative invariants, compile-fail typed-evidence doctests,
-and a bounded exhaustive model check.
+The tests cover the shared cases in `tests/vectors/`, every bug found so far,
+random histories, and every history of a small world compared with a separate
+model of the store.
 
 ## License
 

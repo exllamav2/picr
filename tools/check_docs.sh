@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check local documentation and optionally run the four integration examples.
+# Check local documentation and optionally run the programs in it.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -273,41 +273,73 @@ def check_js_versions() -> None:
         problems.append(f"{label}: no dependency named {name} in package.json")
 
 
-def check_examples() -> None:
-    """Run the guide verbatim against the checkout, without installing packages."""
-    guide = (root / "docs/integration-guide.md").read_text(encoding="utf-8")
+SUFFIX = {"rust": "rs", "go": "go", "python": "py", "ts": "ts"}
+
+
+def marked_programs() -> list[tuple[str, str, str]]:
+    """Return place, language and text of every program in the documents. A
+    <!-- run --> line stands before each block that is a complete program."""
+    found = []
+    for markdown in scoped_files():
+        lines = markdown.read_text(encoding="utf-8", errors="replace").splitlines()
+        for index, line in enumerate(lines):
+            if line.strip() != "<!-- run -->":
+                continue
+            label = f"{markdown.relative_to(root)}:{index + 1}"
+            fence = lines[index + 1] if index + 1 < len(lines) else ""
+            language = fence.removeprefix("```")
+            if language not in SUFFIX or "```" not in lines[index + 2 :]:
+                problems.append(f"{label}: no {', '.join(SUFFIX)} block after the marker")
+                continue
+            end = lines.index("```", index + 2)
+            found.append((label, language, "\n".join(lines[index + 2 : end]) + "\n"))
+    for language in SUFFIX:
+        if not any(language == other for _, other, _ in found):
+            problems.append(f"no {language} program is marked with <!-- run -->")
+    return found
+
+
+def check_examples(programs: list[tuple[str, str, str]]) -> None:
+    """Run each program in an empty directory with the cores of this checkout.
+    Nothing is installed, and no program needs the network."""
     impl = root / "impl"
-
-    def example(language: str) -> str:
-        blocks = re.findall(rf"^```{language}\n(.*?)^```$", guide, re.M | re.S)
-        if len(blocks) != 1:
-            sys.exit(f"docs/integration-guide.md: expected one {language} example")
-        return blocks[0]
-
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        rust = work / "main.rs"
-        rust.write_text(example("rust"), encoding="utf-8")
         library = work / "libpicr_core.rlib"
         subprocess.run(["rustc", "--edition=2024", "--crate-name=picr_core",
                         "--crate-type=lib", impl / "picr-core/src/lib.rs", "-o", library],
                        check=True, cwd=work)
-        subprocess.run(["rustc", "--edition=2024", rust, "--extern", f"picr_core={library}",
-                        "-o", work / "example"], check=True, cwd=work)
-        subprocess.run([work / "example"], check=True, cwd=work)
-        go = work / "main.go"
-        go.write_text(example("go"), encoding="utf-8")
-        subprocess.run(["go", "run", go], check=True, cwd=impl / "picr-go")
-        subprocess.run([sys.executable, "-B", "-"], input=example("python"),
-                       text=True, check=True, cwd=impl / "picr-py")
-        subprocess.run(["node", "--input-type=module-typescript"], input=example("ts"),
-                       text=True, check=True, cwd=impl / "picr-js")
-    print("integration examples passed in Rust, Go, Python and TypeScript")
+        (work / "node_modules").mkdir()
+        (work / "node_modules/picr-js").symlink_to(impl / "picr-js", target_is_directory=True)
+        (work / "package.json").write_text('{"type": "module"}\n', encoding="utf-8")
+        python = {**os.environ, "PYTHONPATH": str(impl / "picr-py"), "PYTHONDONTWRITEBYTECODE": "1"}
+        for number, (label, language, text) in enumerate(programs):
+            print(f"-- {label} ({language})", flush=True)
+            folder = work / str(number)
+            folder.mkdir()
+            source = work / f"{number}.{SUFFIX[language]}"
+            source.write_text(text, encoding="utf-8")
+            binary = work / f"{number}.out"
+            if language == "rust":
+                subprocess.run(["rustc", "--edition=2024", "--crate-name=example", source,
+                                "--extern", f"picr_core={library}", "-o", binary],
+                               check=True, cwd=work)
+                command = [binary]
+            elif language == "go":
+                subprocess.run(["go", "build", "-o", binary, source], check=True, cwd=impl / "picr-go")
+                command = [binary]
+            elif language == "python":
+                command = [sys.executable, source]
+            else:
+                command = ["node", source]
+            subprocess.run(command, check=True, cwd=folder, env=python)
+    print(f"{len(programs)} programs from the documents passed")
 
 
 check_js_versions()
 check_snippets()
 check_changes()
+programs = marked_programs()
 
 if problems:
     print("documentation check failed:", file=sys.stderr)
@@ -317,5 +349,5 @@ if problems:
 
 print(f"documentation link check passed: {checked} relative links across {len(scoped_files())} files")
 if sys.argv[1:]:
-    check_examples()
+    check_examples(programs)
 PY

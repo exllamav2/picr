@@ -15,9 +15,9 @@ and report the conflicting case.
 All four cores use typed session evidence: a host can claim a verified
 binding only with the result of the check. The spec text still uses plain
 session fields, including the unobservable marker of the shared vectors.
-`docs/design/typed-evidence.md` records the design and the change for
-TypeScript, Go and Python hosts, and `impl/picr-core/MIGRATION.md` the
-change for Rust hosts. The APIs differ, but the wire protocol is the same.
+[Typed session evidence](design/typed-evidence.md) records the design and the
+change for TypeScript, Go and Python hosts. The APIs differ, but the wire
+protocol is the same.
 
 ## 1. The two calls and where they go
 
@@ -62,8 +62,8 @@ verifies after message 3.
 
 From the repository root, run `tools/check_docs.sh --examples` with Rust,
 Go, Python and Node installed as in the [README](../README.md). It runs
-the four programs below against the local cores. No registry install or
-network peer is needed.
+the four programs below and those in the READMEs of the cores, against the
+local cores. Nothing is installed, and no network peer is needed.
 
 Each program plays the initiator in two **simulated** handshakes. The
 authenticated peer is `peer-a`. Its first offer is vector E2 from §10.1.
@@ -86,6 +86,7 @@ opening sockets.
 The explicit `report_only` policy logs learned weakening. Both sessions
 are accepted. Static pins and the global floor still apply.
 
+<!-- run -->
 ```rust
 use picr_core::*;
 
@@ -124,6 +125,7 @@ refused. Verification exceptions stop the example before the store is
 called. Python requires real booleans for flags and integers for suite
 IDs (u16) and times (u64).
 
+<!-- run -->
 ```python
 import picr
 from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group
@@ -155,6 +157,7 @@ has unset actions and fails validation. The example runs sequentially.
 If goroutines share a store, protect **all** calls with one mutex,
 including queries, resets, exports and saves.
 
+<!-- run -->
 ```go
 package main
 
@@ -218,6 +221,7 @@ Run from `impl/picr-js` so Node can resolve the package by its own name.
 Times are `bigint` seconds. A failed `verifyBindingAs` throws before
 observation.
 
+<!-- run -->
 ```ts
 import {
   GROUP, PinStore, Role, Session, Verdict, decodeOffer, defaultPinPolicy,

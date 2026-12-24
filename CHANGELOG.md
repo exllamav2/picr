@@ -402,6 +402,11 @@ Gone without a new name:
 - `docs/testing.md` starts with what is tested and what the tests cannot show.
   The audit of 14 December 2026 is now research note 021.
 - `tools/check_docs.sh` also checks links whose text goes over several lines.
+  With `--examples` it runs every complete program in the guides and READMEs,
+  and CI does that now.
+- The READMEs of the four cores are shorter and have the same parts. The notes
+  in `impl/picr-core/MIGRATION.md` are gone, because no release had the API
+  that they described as old.
 - `tools/release/npm_pack.sh` builds npm tarballs with JavaScript and type
   declarations and tests them in an empty project. Nothing is published.
 - CI runs the Python guard against real py-libp2p and aioquic, and runs

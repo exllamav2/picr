@@ -15,8 +15,8 @@ method is `observe_unauthenticated`, and `Session::unobservable` was
 added as a third evidence kind. The section 1 version watermark and
 `BindingWeakened` proposal were not adopted: the final `VerifiedBinding`
 carries the verified offer's PICR version as evidence metadata, but the
-pin store does not watermark versions. Python, Go and TypeScript still
-use the legacy session fields. See `impl/picr-core/MIGRATION.md` and
+pin store does not watermark versions. Python, Go and TypeScript used
+the legacy session fields until 24 December 2026. See
 `docs/design/typed-evidence.md`. The other sections remain proposals
 unless their own notes say otherwise.
 

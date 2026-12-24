@@ -95,6 +95,8 @@ jobs:
           PICR_REQUIRE_ALL_REPLAYS: "1"
       - run: ../tools/check_pin_snapshot_parity.sh
       - run: python3 ../tools/check_codec_properties.py snapshots
+      # The programs in the guides and READMEs, in all four languages.
+      - run: ../tools/check_docs.sh --examples
       - run: cargo test -p picr-core -- --ignored --list
 
   python:
