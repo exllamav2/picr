@@ -119,7 +119,8 @@ learned floor.
    but the remote static is not the key pinned for the expected peer,
    so no `AuthenticatedPeer` token exists. The unauthenticated pin
    store path emits Unauthenticated and reads and writes no per-peer
-   state; the real peer's watermark is unchanged.
+   state; the real peer's watermark is unchanged. The dialer closes the
+   connection.
 
 10. **Bound classical run, then forced legacy.** A pin is not only a
     PQ watermark: it also records whether the peer has ever bound its

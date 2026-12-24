@@ -902,10 +902,11 @@ pins (see §9).
   The store checks such a session against no pin (§7.2 rule 1), but a
   network stack can hand the connection to the application under the
   identity that it claims, and an attacker can claim any identity. A
-  host that does not close every unauthenticated session MUST hold it
-  against the pins of the claimed peer itself, as a session of level 0
-  without a binding: `BelowStaticPin`, `SuiteWeakened` and
-  `BindingLost` apply with their usual actions, and nothing is written.
+  host that keeps an unauthenticated session open MUST itself hold that
+  session against the pins of the claimed peer, as a session of level 0
+  without a binding: `BelowStaticPin`, and for a live pin
+  `SuiteWeakened` and `BindingLost`, apply with their usual actions,
+  and nothing is written.
 
 ## 8. Threat model
 
