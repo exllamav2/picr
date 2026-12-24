@@ -347,6 +347,8 @@ test("broken peers are refused and disconnected", async (t) => {
       'malformed message: protocol "noise" does not start with a slash and a name',
     ],
     ["\x04GET ", false, "Unexpected", "unexpected answer: the frame does not end with a line feed"],
+    // Two bytes of a length that goes on: refused without waiting for a third.
+    ["\xff\xff", false, "Unexpected", "unexpected answer: the frame is too long"],
   ] as const) {
     const checked = await makePeer(t);
     const broken = await makePeer(t, { encrypters: () => [scripted(line)] });
