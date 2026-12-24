@@ -14,7 +14,7 @@ use picr_core::{
     load_pins, save_pins,
 };
 
-use super::{PicrHandle, Shared, lock};
+use super::{Guard, Shared, lock};
 
 // slow_save_share keeps saving at about 1% of the time: the next save waits
 // this many times as long as the last one took.
@@ -89,7 +89,8 @@ struct WorkerControl {
 impl Drop for PinFileShared {
     fn drop(&mut self) {
         // The worker never holds the shared state while it sleeps. When the
-        // last handle goes away without close, this still lets it end.
+        // last clone of the guard goes away without close, this still lets it
+        // end.
         let mut control = self.writer.control.lock().expect("pin file mutex poisoned");
         control.exit = true;
         drop(control);
@@ -204,7 +205,7 @@ fn pin_file_worker(writer: Arc<PinFileWriter>) {
     }
 }
 
-/// Error returned by [`PicrHandle::open`].
+/// Error returned by [`Guard::open`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PinFileOpenError {
@@ -291,11 +292,11 @@ impl std::error::Error for PinFileOpenError {
     }
 }
 
-/// The state of a handle's pins and pin file.
+/// The state of a guard's pins and pin file.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PinFileStatus {
-    /// The real path of the file, or None when this handle has none.
+    /// The real path of the file, or None when this guard has none.
     pub path: Option<PathBuf>,
     /// Pins in memory and the policy capacity.
     pub pins: usize,
@@ -307,7 +308,7 @@ pub struct PinFileStatus {
     pub future: usize,
     /// Whether the file lacks a change in memory.
     pub unsaved: bool,
-    /// Time of this handle's last successful save.
+    /// Time of this guard's last successful save.
     pub last_saved: Option<SystemTime>,
     /// Number of failed saves.
     pub failed_saves: u64,
@@ -315,8 +316,8 @@ pub struct PinFileStatus {
     pub last_error: Option<String>,
 }
 
-impl PicrHandle {
-    /// Open a handle with the learned pins of `path` and save later changes
+impl Guard {
+    /// Open a guard with the learned pins of `path` and save later changes
     /// to that file. Open it before the node listens or dials. A missing,
     /// damaged or foreign-format file is an error: do not continue with an
     /// empty guard, because every peer would become a first contact.
@@ -343,30 +344,30 @@ impl PicrHandle {
             path: supplied.to_path_buf(),
             source,
         })?;
-        let mut handle = Self::new(policy)
+        let mut guard = Self::new(policy)
             .map_err(|error| PinFileOpenError::Load(PinStoreLoadError::InvalidPolicy(error)))?;
         if let Some(clock) = clock {
-            handle.clock = clock;
+            guard.clock = clock;
         }
         let capacity = {
-            let shared = lock(&handle.shared);
+            let shared = lock(&guard.shared);
             shared.store.policy().capacity
         };
         let (pins, stamp) = load_pins(&path, capacity).map_err(PinFileOpenError::Load)?;
         let writer = Arc::new(PinFileWriter {
             path: path.clone(),
             saving: Mutex::new(stamp),
-            shared: Arc::downgrade(&handle.shared),
+            shared: Arc::downgrade(&guard.shared),
             control: Mutex::new(WorkerControl {
                 exit: false,
                 due: None,
             }),
             wake: Condvar::new(),
         });
-        let now = handle.now();
+        let now = guard.now();
         let mut future = 0;
         {
-            let mut shared = lock(&handle.shared);
+            let mut shared = lock(&guard.shared);
             for (key, pin) in pins {
                 let peer = PeerId::from_str(&key)
                     .ok()
@@ -395,8 +396,8 @@ impl PicrHandle {
         if future != 0 {
             tracing::warn!(path = %path.display(), pins = future, "picr: stored pins are ahead of the clock");
         }
-        handle.pin_file_writer = Some(writer);
-        Ok(handle)
+        guard.pin_file_writer = Some(writer);
+        Ok(guard)
     }
 
     /// Save all changes now. Without a pin file this does nothing. After the
@@ -409,7 +410,7 @@ impl PicrHandle {
         save_pin_file(&self.shared, &writer, false)
     }
 
-    /// Save all changes and end automatic saves. The handle still judges
+    /// Save all changes and end automatic saves. The guard still judges
     /// sessions after that, but keeps later changes in memory unless `flush`
     /// is called explicitly. If all clones are dropped without `close`, the
     /// save worker ends too; changes that were still waiting are not saved.
@@ -591,7 +592,7 @@ mod tests {
 
     use super::*;
     use crate::StreamEvidence;
-    use crate::handle::testlog::capture;
+    use crate::guard::testlog::capture;
 
     static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
     const HYBRID_NOISE: &str = "/noise-mlkem768-hfs/0.1.0";
@@ -643,13 +644,13 @@ mod tests {
     }
 
     fn set_delays(
-        handle: &PicrHandle,
+        guard: &Guard,
         save: Duration,
         refresh: Duration,
         retry: Duration,
         slow: Duration,
     ) {
-        let mut shared = lock(&handle.shared);
+        let mut shared = lock(&guard.shared);
         shared.pin_file.as_mut().expect("pin file state").delays = PinFileDelays {
             save,
             refresh,
@@ -658,24 +659,24 @@ mod tests {
         };
     }
 
-    fn fast_delays(handle: &PicrHandle) {
+    fn fast_delays(guard: &Guard) {
         let short = Duration::from_millis(5);
-        set_delays(handle, short, 4 * short, short, short);
+        set_delays(guard, short, 4 * short, short, short);
     }
 
     /// The time of the next planned save.
-    fn due(handle: &PicrHandle) -> Option<Instant> {
-        let writer = handle.pin_file_writer.as_ref().expect("pin file writer");
+    fn due(guard: &Guard) -> Option<Instant> {
+        let writer = guard.pin_file_writer.as_ref().expect("pin file writer");
         writer.control.lock().unwrap().due
     }
 
     /// Check that `change` plans the next save after `delay`. The plan is
     /// read, not waited for, so a slow machine cannot break the test.
-    fn assert_planned(handle: &PicrHandle, delay: Duration, change: impl FnOnce()) {
+    fn assert_planned(guard: &Guard, delay: Duration, change: impl FnOnce()) {
         let before = Instant::now();
         change();
         let after = Instant::now();
-        let due = due(handle).expect("a save is planned");
+        let due = due(guard).expect("a save is planned");
         assert!(
             due >= before + delay && due <= after + delay,
             "planned after {:?}, not after {delay:?}",
@@ -698,25 +699,25 @@ mod tests {
         true
     }
 
-    fn wait_saved(handle: &PicrHandle) {
+    fn wait_saved(guard: &Guard) {
         for _ in 0..5000 {
-            if !handle.pin_file_status().unsaved {
+            if !guard.pin_file_status().unsaved {
                 return;
             }
             thread::sleep(Duration::from_millis(2));
         }
-        panic!("pin file was not saved: {:?}", handle.pin_file_status());
+        panic!("pin file was not saved: {:?}", guard.pin_file_status());
     }
 
-    fn learn(handle: &PicrHandle, peer: PeerId) {
-        let outcome = handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+    fn learn(guard: &Guard, peer: PeerId) {
+        let outcome = guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
     }
 
-    fn open_fast(path: &Path) -> PicrHandle {
-        let handle = PicrHandle::open(path, PinPolicy::default()).expect("open pin file");
-        fast_delays(&handle);
-        handle
+    fn open_fast(path: &Path) -> Guard {
+        let guard = Guard::open(path, PinPolicy::default()).expect("open pin file");
+        fast_delays(&guard);
+        guard
     }
 
     #[test]
@@ -750,7 +751,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
-        let guard = PicrHandle::open(
+        let guard = Guard::open(
             &path,
             PinPolicy {
                 global_min_pq_level: 1,
@@ -779,7 +780,7 @@ mod tests {
         create_pin_file(&path).unwrap();
         let clock = Arc::new(AtomicU64::new(1_000));
         let guard_clock = clock.clone();
-        let guard = PicrHandle::open_with_clock(&path, PinPolicy::default(), move || {
+        let guard = Guard::open_with_clock(&path, PinPolicy::default(), move || {
             guard_clock.load(Ordering::Relaxed)
         })
         .expect("open pin file");
@@ -852,7 +853,7 @@ mod tests {
         create_pin_file(&path).unwrap();
         let clock = Arc::new(AtomicU64::new(1_000));
         let guard_clock = clock.clone();
-        let guard = PicrHandle::open_with_clock(&path, PinPolicy::default(), move || {
+        let guard = Guard::open_with_clock(&path, PinPolicy::default(), move || {
             guard_clock.load(Ordering::Relaxed)
         })
         .expect("open pin file");
@@ -949,7 +950,7 @@ mod tests {
             max_age: 10,
             ..PinPolicy::default()
         };
-        let guard = PicrHandle::open_with_clock(&path, policy, || 1_000).expect("open pin file");
+        let guard = Guard::open_with_clock(&path, policy, || 1_000).expect("open pin file");
         let status = guard.pin_file_status();
         assert_eq!(status.pins, 2);
         assert_eq!(status.capacity, 7);
@@ -977,7 +978,7 @@ mod tests {
         let (subscriber, lines) = capture();
         {
             let _default = tracing::subscriber::set_default(subscriber);
-            let _guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+            let _guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         }
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -993,7 +994,7 @@ mod tests {
     fn missing_damaged_existing_and_dead_link_fail_without_replacing() {
         let dir = TestDir::new();
         let missing = dir.path().join("missing.bin");
-        let error = match PicrHandle::open(&missing, PinPolicy::default()) {
+        let error = match Guard::open(&missing, PinPolicy::default()) {
             Ok(_) => panic!("a missing pin file opened"),
             Err(error) => error,
         };
@@ -1010,7 +1011,7 @@ mod tests {
             );
         }
         fs::write(&path, b"damaged").unwrap();
-        assert!(PicrHandle::open(&path, PinPolicy::default()).is_err());
+        assert!(Guard::open(&path, PinPolicy::default()).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"damaged");
 
         let before = fs::read(&path).unwrap();
@@ -1047,7 +1048,7 @@ mod tests {
             eprintln!("skipped: this user ignores file modes");
             return;
         }
-        let error = PicrHandle::open(&path, PinPolicy::default())
+        let error = Guard::open(&path, PinPolicy::default())
             .err()
             .expect("an unreadable pin file opened");
         assert!(error.to_string().contains("Permission denied"), "{error}");
@@ -1069,7 +1070,7 @@ mod tests {
             ));
             let pins = BTreeMap::from([(key.to_owned(), pin), (known.to_base58(), pin)]);
             save_pins(&path, &pins, None).unwrap();
-            PicrHandle::open(&path, PinPolicy::default())
+            Guard::open(&path, PinPolicy::default())
         };
 
         let dir = TestDir::new();
@@ -1101,7 +1102,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
-        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         let hour = Duration::from_secs(3600);
         set_delays(&guard, hour, hour, hour, hour);
         if !set_writable(dir.path(), false) {
@@ -1150,11 +1151,10 @@ mod tests {
         };
         let clock = Arc::new(AtomicU64::new(1_000));
         let guard_clock = clock.clone();
-        let guard =
-            PicrHandle::open_with_clock(PathBuf::from(path), PinPolicy::default(), move || {
-                guard_clock.load(Ordering::Relaxed)
-            })
-            .expect("open pin file");
+        let guard = Guard::open_with_clock(PathBuf::from(path), PinPolicy::default(), move || {
+            guard_clock.load(Ordering::Relaxed)
+        })
+        .expect("open pin file");
         fast_delays(&guard);
         let known = PeerId::random();
         learn(&guard, known);
@@ -1178,13 +1178,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn dropped_handle_child() {
+    fn dropped_guard_child() {
         let Some(path) = std::env::var_os("PICR_DROP_CHILD") else {
             return;
         };
         {
             let guard =
-                PicrHandle::open(PathBuf::from(path), PinPolicy::default()).expect("open pin file");
+                Guard::open(PathBuf::from(path), PinPolicy::default()).expect("open pin file");
             let hour = Duration::from_secs(3600);
             set_delays(&guard, hour, hour, hour, hour);
             learn(&guard, PeerId::random());
@@ -1195,17 +1195,17 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(2));
         }
-        panic!("the pin file worker did not end with its handle");
+        panic!("the pin file worker did not end with its guard");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn dropping_the_last_handle_ends_the_worker_without_saving() {
+    fn dropping_the_last_guard_ends_the_worker_without_saving() {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
-            .arg("handle::pinfile::tests::dropped_handle_child")
+            .arg("guard::pinfile::tests::dropped_guard_child")
             .arg("--exact")
             .arg("--nocapture")
             .env("PICR_DROP_CHILD", &path)
@@ -1227,7 +1227,7 @@ stderr:
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn closed_handle_child() {
+    fn closed_guard_child() {
         let Some(path) = std::env::var_os("PICR_CLOSE_CHILD") else {
             return;
         };
@@ -1250,7 +1250,7 @@ stderr:
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
-            .arg("handle::pinfile::tests::closed_handle_child")
+            .arg("guard::pinfile::tests::closed_guard_child")
             .arg("--exact")
             .arg("--nocapture")
             .env("PICR_CLOSE_CHILD", &path)
@@ -1275,7 +1275,7 @@ stderr:
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
-            .arg("handle::pinfile::tests::worker_thread_child")
+            .arg("guard::pinfile::tests::worker_thread_child")
             .arg("--exact")
             .arg("--nocapture")
             .env("PICR_WORKER_CHILD", &path)
@@ -1299,7 +1299,7 @@ stderr:
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
-        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         let hour = Duration::from_secs(3600);
         set_delays(&guard, hour, hour, hour, hour);
         if !set_writable(dir.path(), false) {
@@ -1435,7 +1435,7 @@ stderr:
         first.close().unwrap();
 
         let in_1970 =
-            PicrHandle::open_with_clock(&path, PinPolicy::default(), || 0).expect("open pin file");
+            Guard::open_with_clock(&path, PinPolicy::default(), || 0).expect("open pin file");
         fast_delays(&in_1970);
         assert_eq!(in_1970.pin_file_status().future, 1);
         learn(&in_1970, other);
@@ -1454,7 +1454,7 @@ stderr:
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
-        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         // Every other save is an hour away, so only the retry can end this.
         let hour = Duration::from_secs(3600);
         let short = Duration::from_millis(5);
@@ -1497,11 +1497,11 @@ stderr:
         let Ok(path) = std::env::var("PICR_PINFILE_CHILD") else {
             return;
         };
-        let handle = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         loop {
             let peer = PeerId::random();
-            learn(&handle, peer);
-            handle.flush().unwrap();
+            learn(&guard, peer);
+            guard.flush().unwrap();
             println!("saved {}", peer.to_base58());
         }
     }
@@ -1522,7 +1522,7 @@ stderr:
 
         for _ in 0..20 {
             let mut child = Command::new(&executable)
-                .arg("handle::pinfile::tests::sigkill_child")
+                .arg("guard::pinfile::tests::sigkill_child")
                 .arg("--exact")
                 .arg("--nocapture")
                 .env("PICR_PINFILE_CHILD", &path)
@@ -1564,7 +1564,7 @@ stderr:
         }
         assert!(!saved.is_empty(), "no child confirmed a flush");
 
-        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open after SIGKILL");
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open after SIGKILL");
         let pins = guard.export_pins();
         for peer in &saved {
             let peer = PeerId::from_str(peer).unwrap();
@@ -1586,7 +1586,7 @@ stderr:
         fs::create_dir(&dir).unwrap();
         let path = dir.join("pins.bin");
         create_pin_file(&path).unwrap();
-        let guard = PicrHandle::open(&path, PinPolicy::default()).expect("open pin file");
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
         fast_delays(&guard);
         let before = PeerId::random();
         let after = PeerId::random();
@@ -1639,19 +1639,19 @@ stderr:
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
-        let handle = open_fast(&path);
+        let guard = open_fast(&path);
         let mut workers = Vec::new();
         for _ in 0..4 {
-            let handle = handle.clone();
+            let guard = guard.clone();
             workers.push(thread::spawn(move || {
                 for index in 0..10 {
                     let peer = PeerId::random();
-                    learn(&handle, peer);
+                    learn(&guard, peer);
                     if index % 3 == 0 {
-                        handle.flush().unwrap();
+                        guard.flush().unwrap();
                     }
                     if index % 5 == 0 {
-                        let _ = handle.reset(&peer);
+                        let _ = guard.reset(&peer);
                     }
                 }
             }));
@@ -1659,9 +1659,9 @@ stderr:
         for worker in workers {
             worker.join().unwrap();
         }
-        handle.close().unwrap();
+        guard.close().unwrap();
 
-        let memory: BTreeMap<_, _> = handle
+        let memory: BTreeMap<_, _> = guard
             .export_pins()
             .into_iter()
             .map(|(peer, pin)| (peer.to_base58(), pin))

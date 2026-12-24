@@ -2,29 +2,29 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, SwarmBuilder, identity, tcp, yamux};
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{PicrHandle, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
     let keypair = identity::Keypair::generate_ed25519();
     // The default refuses a live pinned peer that weakens.
-    let handle = PicrHandle::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-    let tls_handle = handle.clone();
-    let quic_handle = handle.clone();
+    let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
+    let tls_guard = guard.clone();
+    let quic_guard = guard.clone();
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
             (
-                move |keypair: &identity::Keypair| tls_config(keypair, tls_handle.clone()),
-                move |keypair: &identity::Keypair| noise_config(keypair, handle.clone()),
+                move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
+                move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
             ),
             yamux::Config::default,
         )
         .map_err(|error| format!("security config: {error}"))?
         .with_other_transport(move |keypair| {
-            quic_transport(libp2p::quic::Config::new(keypair), quic_handle)
+            quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
         })
         .map_err(|error| format!("quic transport: {error}"))?
         .with_behaviour(|_| dummy::Behaviour)

@@ -267,7 +267,7 @@ Reset a pin only after you have verified the peer another way.
 1. Call the reset method on the store that holds the pin. Rust
    `PinStore::reset(&peer, now)`, Python `PinStore.reset(peer, now)`, Go
    `PinStore.Reset(peer, now)`, TypeScript `PinStore.reset(peer, now)`.
-   Through the libp2p guards: Rust `PicrHandle::reset(&peer_id)`, Go
+   Through the libp2p guards: Rust `Guard::reset(&peer_id)`, Go
    `Guard.Reset(peerID)`, Python `guard.reset(peer_id)`, js-libp2p
    `guard.reset(peer)`. Each returns the `Reset` audit event, or reports that
    there was no record.
@@ -282,7 +282,7 @@ Static pins are configuration and survive a reset.
 ### Counters
 
 All four libp2p guards expose a `GuardStats`
-snapshot: Go `Guard.Stats()`, Rust `PicrHandle::stats()`, js-libp2p
+snapshot: Go `Guard.Stats()`, Rust `Guard::stats()`, js-libp2p
 `guard.stats()`, and py-libp2p `guard.stats()`. Accepted and refused fields
 count sessions; finding fields count finding events, so one session can
 increase several fields; the transport-unobserved field counts those

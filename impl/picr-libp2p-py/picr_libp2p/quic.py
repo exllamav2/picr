@@ -49,7 +49,7 @@ from picr import Outcome, Verdict
 from picr._validation import require_bool, require_u64
 
 from ._cleanup import close_best_effort
-from .guard import DowngradeGuard
+from .guard import Guard
 from .refusal import protocol_name
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ _observed_outcomes = _IdentityWeakKeyDict()
 _observed_lock = threading.Lock()
 
 
-def mark_reported(connection: Any, guard: DowngradeGuard) -> None:
+def mark_reported(connection: Any, guard: Guard) -> None:
     """Remember on the connection that guard has judged its session.
 
     The add_conn hook judges a connection without this mark, so a type that
@@ -138,7 +138,7 @@ def mark_reported(connection: Any, guard: DowngradeGuard) -> None:
         pass
 
 
-def is_reported(connection: Any, guard: DowngradeGuard) -> bool:
+def is_reported(connection: Any, guard: Guard) -> bool:
     """Whether mark_reported() was called for this connection and guard."""
     return getattr(connection, _REPORTED_ATTRIBUTE, None) is guard
 
@@ -359,7 +359,7 @@ def _connection_facts(connection: Any) -> _Facts:
 
 def observe_connection(
     connection: Any,
-    guard: DowngradeGuard,
+    guard: Guard,
     *,
     group_capture: bool = False,
 ) -> Outcome[str]:
@@ -386,7 +386,7 @@ def observe_connection(
 
 def _report(
     facts: _Facts,
-    guard: DowngradeGuard,
+    guard: Guard,
     now: Optional[int],
     group_capture: bool,
     transport: str,
@@ -462,7 +462,7 @@ class _CachedObservation:
 
 async def enforce_connection(
     connection: Any,
-    guard: DowngradeGuard,
+    guard: Guard,
     refused_error: type,
     *,
     require_group_capture: bool = False,
@@ -669,7 +669,7 @@ class _HookState:
     """Settings enforced by the single add_conn hook on one network."""
 
     def __init__(
-        self, guard: DowngradeGuard, require_group_capture: bool
+        self, guard: Guard, require_group_capture: bool
     ) -> None:
         self.guard = guard
         self.require_group_capture = require_group_capture
@@ -682,7 +682,7 @@ def _existing_hook_state(network: Any) -> Optional[_HookState]:
     return getattr(add_conn, _HOOK_STATE_ATTRIBUTE, None)
 
 
-def check_repeat_install(network: Any, guard: DowngradeGuard) -> None:
+def check_repeat_install(network: Any, guard: Guard) -> None:
     """Refuse a repeat install() that names a different guard.
 
     The add_conn hook enforces exactly one guard per network, and the
@@ -694,7 +694,7 @@ def check_repeat_install(network: Any, guard: DowngradeGuard) -> None:
     if state is not None and state.guard is not guard:
         raise ValueError(
             "network already has a PICR QUIC hook bound to a different "
-            "DowngradeGuard; a repeat install() must pass the same guard"
+            "Guard; a repeat install() must pass the same guard"
         )
 
 
@@ -752,7 +752,7 @@ def _looks_like_unrecognised_quic(connection: Any) -> bool:
 
 def install_add_conn_hook(
     network: Any,
-    guard: DowngradeGuard,
+    guard: Guard,
     refused_error: type,
     *,
     require_group_capture: bool = False,

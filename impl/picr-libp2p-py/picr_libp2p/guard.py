@@ -170,7 +170,7 @@ def _monotonic_wall_clock() -> Callable[[], int]:
     return now
 
 
-class DowngradeGuard:
+class Guard:
     """Per-peer downgrade detection for libp2p security sessions.
 
     Owns a picr PinStore keyed by peer ID string. Report one completed
@@ -244,7 +244,7 @@ class DowngradeGuard:
         registry: Optional[SuiteRegistry] = None,
         protocol_suites: Optional[Mapping[str, Optional[SuiteId]]] = None,
         clock: Optional[Callable[[], int]] = None,
-    ) -> DowngradeGuard:
+    ) -> Guard:
         """A guard with the learned pins of the pin file at path. It saves
         every change of its pins to the same file: a new or stronger pin and
         a reset within about a second, a pin that only got newer within an

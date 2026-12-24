@@ -4,7 +4,7 @@ use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
 use libp2p::{PeerId, noise, tls};
 
-use crate::{GuardError, GuardedStream, PicrHandle, StreamEvidence};
+use crate::{Guard, GuardError, GuardedStream, StreamEvidence};
 
 /// Security upgrade wrapper inserted at the transport authenticate step.
 ///
@@ -14,20 +14,20 @@ use crate::{GuardError, GuardedStream, PicrHandle, StreamEvidence};
 /// verdict becomes an upgrade error, so neither the muxer nor any
 /// application protocol receives the connection.
 ///
-/// The returned stream carries a mark for `handle`. A nested wrapper using
-/// the same handle sees the mark through `StreamEvidence::observed_by` and
-/// does not count the same handshake again. Nesting different handles is not
+/// The returned stream carries a mark for `guard`. A nested wrapper using
+/// the same guard sees the mark through `StreamEvidence::observed_by` and
+/// does not count the same handshake again. Nesting different guards is not
 /// idempotent and remains an expert configuration.
 #[derive(Clone)]
-pub struct PicrSecurity<U> {
+pub struct GuardedSecurity<U> {
     inner: U,
-    handle: PicrHandle,
+    guard: Guard,
 }
 
-impl<U> PicrSecurity<U> {
-    /// Wrap `inner`, so that `handle` judges every session that it secures.
-    pub fn new(inner: U, handle: PicrHandle) -> Self {
-        Self { inner, handle }
+impl<U> GuardedSecurity<U> {
+    /// Wrap `inner`, so that `guard` judges every session that it secures.
+    pub fn new(inner: U, guard: Guard) -> Self {
+        Self { inner, guard }
     }
 
     /// The wrapped security upgrade.
@@ -35,13 +35,13 @@ impl<U> PicrSecurity<U> {
         &self.inner
     }
 
-    /// The handle that judges the sessions.
-    pub fn handle(&self) -> &PicrHandle {
-        &self.handle
+    /// The guard that judges the sessions.
+    pub fn guard(&self) -> &Guard {
+        &self.guard
     }
 }
 
-impl<U> UpgradeInfo for PicrSecurity<U>
+impl<U> UpgradeInfo for GuardedSecurity<U>
 where
     U: UpgradeInfo,
 {
@@ -58,22 +58,22 @@ fn finish<D, E>(
     peer: PeerId,
     stream: D,
     protocol: String,
-    handle: PicrHandle,
+    guard: Guard,
 ) -> Result<(PeerId, GuardedStream<D>), GuardError<E>>
 where
     D: StreamEvidence,
 {
-    let id = handle.guard_id();
+    let id = guard.guard_id();
     if stream.observed_by() != Some(id) {
-        let outcome = handle.observe(&peer, &protocol, &stream);
-        handle
+        let outcome = guard.observe(&peer, &protocol, &stream);
+        guard
             .check_verdict(peer, protocol, outcome)
             .map_err(GuardError::Refused)?;
     }
     Ok((peer, GuardedStream::new(stream, id)))
 }
 
-impl<C, U, D, E> InboundConnectionUpgrade<C> for PicrSecurity<U>
+impl<C, U, D, E> InboundConnectionUpgrade<C> for GuardedSecurity<U>
 where
     C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     U: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
@@ -89,19 +89,19 @@ where
     fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
         let protocol = info.as_ref().to_owned();
         let inner = self.inner;
-        let handle = self.handle;
+        let guard = self.guard;
         async move {
             let (peer, stream) = inner
                 .upgrade_inbound(socket, info)
                 .await
                 .map_err(GuardError::Inner)?;
-            finish(peer, stream, protocol, handle)
+            finish(peer, stream, protocol, guard)
         }
         .boxed()
     }
 }
 
-impl<C, U, D, E> OutboundConnectionUpgrade<C> for PicrSecurity<U>
+impl<C, U, D, E> OutboundConnectionUpgrade<C> for GuardedSecurity<U>
 where
     C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     U: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
@@ -117,13 +117,13 @@ where
     fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
         let protocol = info.as_ref().to_owned();
         let inner = self.inner;
-        let handle = self.handle;
+        let guard = self.guard;
         async move {
             let (peer, stream) = inner
                 .upgrade_outbound(socket, info)
                 .await
                 .map_err(GuardError::Inner)?;
-            finish(peer, stream, protocol, handle)
+            finish(peer, stream, protocol, guard)
         }
         .boxed()
     }
@@ -132,15 +132,15 @@ where
 /// Convenience constructor for a wrapped Noise upgrade.
 pub fn noise_config(
     identity: &libp2p::identity::Keypair,
-    handle: PicrHandle,
-) -> Result<PicrSecurity<noise::Config>, noise::Error> {
-    Ok(PicrSecurity::new(noise::Config::new(identity)?, handle))
+    guard: Guard,
+) -> Result<GuardedSecurity<noise::Config>, noise::Error> {
+    Ok(GuardedSecurity::new(noise::Config::new(identity)?, guard))
 }
 
 /// Convenience constructor for a wrapped TLS upgrade.
 pub fn tls_config(
     identity: &libp2p::identity::Keypair,
-    handle: PicrHandle,
-) -> Result<PicrSecurity<tls::Config>, tls::certificate::GenError> {
-    Ok(PicrSecurity::new(tls::Config::new(identity)?, handle))
+    guard: Guard,
+) -> Result<GuardedSecurity<tls::Config>, tls::certificate::GenError> {
+    Ok(GuardedSecurity::new(tls::Config::new(identity)?, guard))
 }

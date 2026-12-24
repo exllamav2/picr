@@ -28,7 +28,7 @@ from libp2p.security.tls.transport import TLSTransport
 from libp2p.transport.quic.transport import QUICTransport
 from multiaddr import Multiaddr
 from picr_libp2p import (
-    DowngradeGuard,
+    Guard,
     NegotiationError,
     RefusedError,
     create_pin_file,
@@ -63,10 +63,10 @@ def make_guard(pins_file):
     """A guard with the pin file, if there is one. A missing file is created,
     so that a check needs no extra step for the first start."""
     if pins_file is None:
-        return DowngradeGuard()
+        return Guard()
     if not pins_file.exists():
         create_pin_file(pins_file)
-    return DowngradeGuard.open(pins_file)
+    return Guard.open(pins_file)
 
 
 def make_host(key_pair, mode):

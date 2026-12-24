@@ -32,7 +32,7 @@ from hosts import (
     wait_until,
 )
 from picr_libp2p import (
-    DowngradeGuard,
+    Guard,
     RefusedError,
     NegotiationError,
     NegotiationErrorKind,
@@ -445,7 +445,7 @@ class NegotiationIntegrationTest(HostTestCase):
             }
             network = new_host(key_pair=key_pair, sec_opt=sec_opt).get_network()
             upgrader = network.upgrader
-            guard = DowngradeGuard()
+            guard = Guard()
             with self.assertRaises(ValueError) as caught:
                 install(network, guard, negotiation_check=True)
             self.assertEqual(

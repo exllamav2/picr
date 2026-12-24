@@ -6,7 +6,7 @@ use libp2p::core::UpgradeInfo;
 use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
 use libp2p::identity::Keypair;
 use picr_core::PinPolicy;
-use picr_libp2p::{GuardStats, PicrHandle, security_config};
+use picr_libp2p::{Guard, GuardStats, security_config};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
@@ -41,10 +41,10 @@ async fn upgrade_with_assigned_roles(a_is_client: bool) {
     let key_b = Keypair::generate_ed25519();
     let peer_a = key_a.public().to_peer_id();
     let peer_b = key_b.public().to_peer_id();
-    let handle_a = PicrHandle::new(PinPolicy::default()).expect("policy");
-    let handle_b = PicrHandle::new(PinPolicy::default()).expect("policy");
-    let upgrade_a = security_config(&key_a, handle_a.clone()).expect("security config");
-    let upgrade_b = security_config(&key_b, handle_b.clone()).expect("security config");
+    let guard_a = Guard::new(PinPolicy::default()).expect("policy");
+    let guard_b = Guard::new(PinPolicy::default()).expect("policy");
+    let upgrade_a = security_config(&key_a, guard_a.clone()).expect("security config");
+    let upgrade_b = security_config(&key_b, guard_b.clone()).expect("security config");
     let info_a = upgrade_a
         .protocol_info()
         .into_iter()
@@ -81,8 +81,8 @@ async fn upgrade_with_assigned_roles(a_is_client: bool) {
     let (seen_a, _) = result_b.expect("endpoint B upgrade");
     assert_eq!(seen_b, peer_b);
     assert_eq!(seen_a, peer_a);
-    assert_eq!(handle_a.stats(), stats());
-    assert_eq!(handle_b.stats(), stats());
+    assert_eq!(guard_a.stats(), stats());
+    assert_eq!(guard_b.stats(), stats());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

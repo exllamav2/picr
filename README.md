@@ -96,9 +96,9 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" 
 
 <!-- changes from: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```diff
-+let handle = PicrHandle::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-+let tls_handle = handle.clone();
-+let quic_handle = handle.clone();
++let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
++let tls_guard = guard.clone();
++let quic_guard = guard.clone();
 
  let mut swarm = SwarmBuilder::with_existing_identity(keypair)
      .with_tokio()
@@ -106,15 +106,15 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" 
          tcp::Config::default(),
 -        (tls::Config::new, noise::Config::new),
 +        (
-+            move |keypair: &identity::Keypair| tls_config(keypair, tls_handle.clone()),
-+            move |keypair: &identity::Keypair| noise_config(keypair, handle.clone()),
++            move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
++            move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
 +        ),
          yamux::Config::default,
      )
      .map_err(|error| format!("security config: {error}"))?
 -    .with_quic()
 +    .with_other_transport(move |keypair| {
-+        quic_transport(libp2p::quic::Config::new(keypair), quic_handle)
++        quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
 +    })
 +    .map_err(|error| format!("quic transport: {error}"))?
 ```
@@ -169,7 +169,7 @@ pip install \
 +        NOISE: NoiseTransport(key_pair, noise_privkey=noise_key),
 +    },
 +)
-+guard = DowngradeGuard()
++guard = Guard()
 +wrapped = install(host.get_network(), guard)
 ```
 

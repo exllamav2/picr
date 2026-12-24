@@ -111,29 +111,29 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, SwarmBuilder, identity, tcp, yamux};
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{PicrHandle, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
     let keypair = identity::Keypair::generate_ed25519();
     // The default refuses a live pinned peer that weakens.
-    let handle = PicrHandle::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-    let tls_handle = handle.clone();
-    let quic_handle = handle.clone();
+    let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
+    let tls_guard = guard.clone();
+    let quic_guard = guard.clone();
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
             (
-                move |keypair: &identity::Keypair| tls_config(keypair, tls_handle.clone()),
-                move |keypair: &identity::Keypair| noise_config(keypair, handle.clone()),
+                move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
+                move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
             ),
             yamux::Config::default,
         )
         .map_err(|error| format!("security config: {error}"))?
         .with_other_transport(move |keypair| {
-            quic_transport(libp2p::quic::Config::new(keypair), quic_handle)
+            quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
         })
         .map_err(|error| format!("quic transport: {error}"))?
         .with_behaviour(|_| dummy::Behaviour)
@@ -247,7 +247,7 @@ from libp2p.security.noise.transport import Transport as NoiseTransport
 from libp2p.security.tls.transport import PROTOCOL_ID as TLS
 from libp2p.security.tls.transport import TLSTransport
 
-from picr_libp2p import DowngradeGuard, install
+from picr_libp2p import Guard, install
 
 key_pair = create_new_key_pair()
 noise_key = create_noise_key().private_key
@@ -263,7 +263,7 @@ host = new_host(
 # The default refuses a live pinned peer that weakens. Pass
 # policy=picr.PinPolicy(on_weakened=picr.Action.Log) explicitly for a
 # measurement-only migration.
-guard = DowngradeGuard()
+guard = Guard()
 wrapped = install(host.get_network(), guard)
 assert wrapped.guard is guard
 print("peer", host.get_id(), "guarded; stats:", guard.stats())
@@ -300,15 +300,15 @@ file. That takes three calls:
 | | Create, once | Open, at every start | Stop |
 | --- | --- | --- | --- |
 | Go | `picrlibp2p.CreatePinFile(path)` | `picrlibp2p.OpenGuard(path, policy)` | `guard.Close()` |
-| Rust | `picr_libp2p::create_pin_file(&path)` | `PicrHandle::open(&path, policy)` | `handle.close()` |
+| Rust | `picr_libp2p::create_pin_file(&path)` | `Guard::open(&path, policy)` | `guard.close()` |
 | JavaScript | `await createPinFile(path)` | `await openGuard(path, policy)` | `await guard.close()` |
-| Python | `create_pin_file(path)` | `DowngradeGuard.open(path)` | `guard.close()` |
+| Python | `create_pin_file(path)` | `Guard.open(path)` | `guard.close()` |
 
 - Create the file in the step that creates the identity key of the node. For
   a node that already has its key, do it once by hand:
   `python -m picr.pin_file create FILE`, as the user of the node.
-- Open takes the place of the constructor (`NewGuard`, `PicrHandle::new`,
-  `new Guard`, `DowngradeGuard()`). The rest of the program stays as it is. In
+- Open takes the place of the constructor (`NewGuard`, `Guard::new`,
+  `new Guard`, `Guard()`). The rest of the program stays as it is. In
   JavaScript both functions come from `picr-libp2p-js/persist`.
 - Open fails when the file is missing or damaged. Then stop the start. A node
   that goes on with an empty guard, or that creates the file at every start,

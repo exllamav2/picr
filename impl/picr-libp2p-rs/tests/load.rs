@@ -21,7 +21,7 @@ use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Future
 use libp2p::identity::Keypair;
 use libp2p::{Multiaddr, PeerId, noise, tcp, tls, yamux};
 use picr_core::PinPolicy;
-use picr_libp2p::{CheckedSecurity, GuardStats, PicrHandle, SecurityPair, security_config};
+use picr_libp2p::{CheckedSecurity, Guard, GuardStats, SecurityPair, security_config};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 type Connection = (PeerId, StreamMuxerBox);
@@ -42,9 +42,9 @@ macro_rules! transport {
 
 fn checked(
     key: &Keypair,
-    handle: &PicrHandle,
+    guard: &Guard,
 ) -> CheckedSecurity<SecurityPair<tls::Config, noise::Config>> {
-    security_config(key, handle.clone()).expect("security config")
+    security_config(key, guard.clone()).expect("security config")
 }
 
 async fn listen(transport: &mut Boxed<Connection>) -> Multiaddr {
@@ -172,29 +172,29 @@ fn exact_stats(accepted: u64, negotiation_verified: u64) -> GuardStats {
     stats
 }
 
-async fn concurrent_connections(center_handle: PicrHandle, count: usize) {
-    let before = center_handle.stats();
+async fn concurrent_connections(center_guard: Guard, count: usize) {
+    let before = center_guard.stats();
     let center_key = Keypair::generate_ed25519();
     let mut tasks = Vec::new();
     for _ in 0..count {
         let center_key = center_key.clone();
-        let center_handle = center_handle.clone();
+        let center_guard = center_guard.clone();
         tasks.push(tokio::spawn(async move {
             let other_key = Keypair::generate_ed25519();
-            let other_handle = PicrHandle::new(PinPolicy::default()).expect("policy");
-            let dialer = transport!(checked(&center_key, &center_handle));
-            let listener = transport!(checked(&other_key, &other_handle));
+            let other_guard = Guard::new(PinPolicy::default()).expect("policy");
+            let dialer = transport!(checked(&center_key, &center_guard));
+            let listener = transport!(checked(&other_key, &other_guard));
             let (outbound, inbound) = connect_directly(dialer, listener).await;
             outbound.expect("outbound");
             inbound.expect("inbound");
-            assert_eq!(other_handle.stats(), exact_stats(1, 1));
+            assert_eq!(other_guard.stats(), exact_stats(1, 1));
         }));
     }
     for task in tasks {
         task.await.expect("concurrent connection task");
     }
     assert_eq!(
-        center_handle.stats(),
+        center_guard.stats(),
         exact_stats(
             before.accepted + count as u64,
             before.negotiation_verified + count as u64,
@@ -254,20 +254,20 @@ where
     }
 }
 
-async fn cancelled_dials(center_handle: PicrHandle) {
+async fn cancelled_dials(center_guard: Guard) {
     const COUNT: usize = 12;
     let center_key = Keypair::generate_ed25519();
     let mut tasks = Vec::new();
     for _ in 0..COUNT {
         let center_key = center_key.clone();
-        let center_handle = center_handle.clone();
+        let center_guard = center_guard.clone();
         tasks.push(tokio::spawn(async move {
             let stalled_key = Keypair::generate_ed25519();
             let script = StalledNoise {
                 noise: noise::Config::new(&stalled_key).expect("noise"),
             };
             let mut dialer =
-                transport!(checked(&center_key, &center_handle), Duration::from_secs(2));
+                transport!(checked(&center_key, &center_guard), Duration::from_secs(2));
             let mut listener = transport!(script);
             let address = listen(&mut listener).await;
             let mut accept = pin!(async {
@@ -301,23 +301,23 @@ async fn cancelled_dials(center_handle: PicrHandle) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_and_cancelled_dials_do_not_leak_or_corrupt_counters() {
-    let center_handle = PicrHandle::new(PinPolicy::default()).expect("policy");
+    let center_guard = Guard::new(PinPolicy::default()).expect("policy");
 
     // Warm up lazy runtime and transport resources before taking the baseline.
-    concurrent_connections(center_handle.clone(), 24).await;
+    concurrent_connections(center_guard.clone(), 24).await;
     let before = settled_fd_count().await;
-    let baseline = center_handle.stats();
+    let baseline = center_guard.stats();
 
-    concurrent_connections(center_handle.clone(), 24).await;
+    concurrent_connections(center_guard.clone(), 24).await;
     assert_eq!(
-        center_handle.stats(),
+        center_guard.stats(),
         exact_stats(baseline.accepted + 24, baseline.negotiation_verified + 24)
     );
     assert_fds_settle_to(before).await;
 
-    cancelled_dials(center_handle.clone()).await;
+    cancelled_dials(center_guard.clone()).await;
     assert_eq!(
-        center_handle.stats(),
+        center_guard.stats(),
         exact_stats(baseline.accepted + 24, baseline.negotiation_verified + 24),
         "cancelled dials must not record partially upgraded sessions"
     );

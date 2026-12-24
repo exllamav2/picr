@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
-from picr_libp2p import DowngradeGuard, RefusedError, GuardedUpgrader
+from picr_libp2p import Guard, RefusedError, GuardedUpgrader
 from picr_libp2p.tls_group import TLS_GROUP_NAME_TO_SUITE, negotiated_tls_group
 from peer_ids import pid
 
@@ -95,7 +95,7 @@ class AdapterTlsGroupTest(unittest.TestCase):
     """How GuardedUpgrader uses the report."""
 
     def setUp(self) -> None:
-        self.guard = DowngradeGuard(clock=lambda: T0)
+        self.guard = Guard(clock=lambda: T0)
 
     def observe(self, conn, protocol="/tls/1.0.0", **attributes):
         conn.negotiated_security_protocol = protocol
@@ -178,7 +178,7 @@ class TlsGroupIntegrationTest(unittest.TestCase):
             keys = create_new_key_pair()
             host = new_host(key_pair=keys, sec_opt={"/tls/1.0.0": Tls(keys)})
             host.get_network().retry_config.max_retries = 0
-            guard = DowngradeGuard()
+            guard = Guard()
             install(host.get_network(), guard)
             return host, guard
 

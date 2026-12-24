@@ -1,4 +1,4 @@
-"""py-libp2p adapter for DowngradeGuard.
+"""py-libp2p adapter for Guard.
 
 libp2p specifics live here so picr_libp2p.guard stays free of any
 libp2p import. The adapter wraps a TransportUpgrader: after the
@@ -75,7 +75,7 @@ from picr._validation import require_bool
 
 from ._cleanup import close_best_effort
 from ._errors import FindableError
-from .guard import DowngradeGuard
+from .guard import Guard
 from .negotiation import (
     NegotiationError,
     NegotiationErrorKind,
@@ -192,7 +192,7 @@ class GuardedUpgrader:
     def __new__(
         cls,
         upgrader: Any,
-        guard: DowngradeGuard,
+        guard: Guard,
         *,
         authenticating: Optional[frozenset[str]] = None,
         negotiation_check: bool = False,
@@ -201,7 +201,7 @@ class GuardedUpgrader:
         if isinstance(upgrader, GuardedUpgrader):
             if upgrader.guard is not guard:
                 raise ValueError(
-                    "upgrader is already wrapped for a different DowngradeGuard"
+                    "upgrader is already wrapped for a different Guard"
                 )
             requested = (
                 AUTHENTICATING_PROTOCOLS
@@ -219,7 +219,7 @@ class GuardedUpgrader:
     def __init__(
         self,
         upgrader: Any,
-        guard: DowngradeGuard,
+        guard: Guard,
         *,
         authenticating: Optional[frozenset[str]] = None,
         negotiation_check: bool = False,
@@ -619,7 +619,7 @@ class GuardedUpgrader:
 
 def install(
     network: Any,
-    guard: DowngradeGuard,
+    guard: Guard,
     *,
     require_group_capture: bool = False,
     negotiation_check: bool = False,
@@ -665,7 +665,7 @@ def install(
         if existing_upgrader.guard is not guard:
             raise ValueError(
                 "network already has a PICR upgrader bound to a different "
-                "DowngradeGuard; a repeat install() must pass the same guard"
+                "Guard; a repeat install() must pass the same guard"
             )
         wrapped = existing_upgrader
         wrapped._tighten_negotiation_check(

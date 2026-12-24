@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard
+from picr_libp2p import Guard
 
 try:
     import libp2p  # noqa: F401
@@ -28,7 +28,7 @@ except ImportError:
     HAS_LIBP2P = False
 
 
-class RecordingGuard(DowngradeGuard):
+class RecordingGuard(Guard):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.outcomes = []

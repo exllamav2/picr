@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, RefusedError
+from picr_libp2p import Guard, RefusedError
 from picr_libp2p import adapter as adapter_module
 from picr_libp2p import quic as quic_module
 from picr_libp2p.quic import (
@@ -161,7 +161,7 @@ class FakeSwarm:
         return "swarm-conn"
 
 
-class CountingGuard(DowngradeGuard):
+class CountingGuard(Guard):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.calls = 0
@@ -198,7 +198,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_observe_verified_hybrid_pins_level_3(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         outcome = observe_connection(conn, guard)
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
         pin = guard.pin(pid("peer-quic"), now=T0)
@@ -208,7 +208,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_observe_unverified_writes_nothing(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768, verified=False)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         outcome = observe_connection(conn, guard)
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
         self.assertIsNone(guard.pin(pid("peer-quic"), now=T0))
@@ -216,7 +216,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_missing_verification_flag_does_not_authenticate(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         del conn.is_peer_verified
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         outcome = observe_connection(conn, guard)
         self.assertIn(picr.Unauthenticated, event_kinds(outcome))
         self.assertEqual(guard.export_pins(), ())
@@ -225,7 +225,7 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         conn._peer = None
         conn.peer_id = pid("fallback-peer")
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         observe_connection(conn, guard)
         self.assertIsNone(guard.pin(pid("fallback-peer"), now=T0))
 
@@ -233,7 +233,7 @@ class QuicObservationTest(unittest.TestCase):
         self,
     ) -> None:
         conn = FakeQuicConnection(group=None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             outcome = observe_connection(conn, guard, group_capture=True)
         kinds = {type(f) for f in findings(outcome)}
@@ -246,7 +246,7 @@ class QuicObservationTest(unittest.TestCase):
     ) -> None:
         # Capture installed but no group recorded: unobservable by default.
         conn = FakeQuicConnection(group=None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             outcome = observe_connection(conn, guard)
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
@@ -257,7 +257,7 @@ class QuicObservationTest(unittest.TestCase):
         self,
     ) -> None:
         conn = FakeQuicConnection(group=None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
             outcome = observe_connection(conn, guard)
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
@@ -265,7 +265,7 @@ class QuicObservationTest(unittest.TestCase):
         self.assertIsNone(guard.pin(pid("peer-quic"), now=T0))
 
     def test_unreadable_group_after_pin_without_capture_accepts(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             observe_connection(
                 FakeQuicConnection(group=X25519_MLKEM768), guard
@@ -283,7 +283,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_unreadable_group_after_pin_with_capture_accepts_by_default(
         self,
     ) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             observe_connection(
                 FakeQuicConnection(group=X25519_MLKEM768), guard
@@ -308,7 +308,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_unreadable_group_after_pin_with_capture_refuses_when_required(
         self,
     ) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             observe_connection(
                 FakeQuicConnection(group=X25519_MLKEM768), guard
@@ -332,7 +332,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_capture_participation_is_recorded_on_tls_context(self) -> None:
         modules = fake_aioquic_modules()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch.dict(sys.modules, modules), patch(
             "picr_libp2p.quic._capture_installed", False
         ):
@@ -354,7 +354,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_captured_handshake_is_accepted_when_required(self) -> None:
         modules = fake_aioquic_modules()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch.dict(sys.modules, modules), patch(
             "picr_libp2p.quic._capture_installed", False
         ):
@@ -386,7 +386,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_strict_precapture_refusal_aligns_outcome_stats_and_audit(self) -> None:
         conn = FakeQuicConnection(group=None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
             with self.assertLogs("picr_libp2p", "WARNING") as logs:
                 with self.assertRaises(RefusedError) as refused:
@@ -434,7 +434,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_strict_precapture_ignores_untrusted_group_evidence(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
             with self.assertRaises(RefusedError):
                 run(
@@ -449,7 +449,7 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.export_pins(), ())
 
     def test_stricter_duplicate_reclassifies_without_double_counting(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         guard.restore_pin(pid("peer-quic"), picr.Pin(3, False, T0 - 1))
         conn = FakeQuicConnection(group=None)
         mark_capture_participated(conn)
@@ -476,7 +476,7 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().transport_unobserved, 0)
 
     def test_stricter_duplicate_without_capture_counts_one_refusal(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         conn = FakeQuicConnection(group=None)
         run(enforce_connection(conn, guard, RefusedError))
         self.assertEqual(guard.stats().accepted, 1)
@@ -511,7 +511,7 @@ class QuicObservationTest(unittest.TestCase):
             def __eq__(self, other):
                 return isinstance(other, ByPeer) and self._peer == other._peer
 
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         one = ByPeer()
         two = ByPeer()
         run(enforce_connection(one, guard, RefusedError))
@@ -519,7 +519,7 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().accepted, 2)
 
     def test_memoized_outcomes_are_detached(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         conn = FakeQuicConnection()
         first = run(enforce_connection(conn, guard, RefusedError))
         self.assertTrue(first.events)
@@ -530,7 +530,7 @@ class QuicObservationTest(unittest.TestCase):
         self.assertEqual(guard.stats().accepted, 1)
 
     def test_memoized_refusal_outcomes_are_detached(self) -> None:
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         guard.set_static_pin(pid("peer-quic"), 5)
         conn = FakeQuicConnection(group=X25519)
         with self.assertRaises(RefusedError) as first:
@@ -549,7 +549,7 @@ class QuicObservationTest(unittest.TestCase):
                 raise OSError("already disconnected")
 
         conn = BrokenQuic()
-        guard = DowngradeGuard(
+        guard = Guard(
             policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
         )
         with self.assertRaises(RefusedError):
@@ -558,7 +558,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_cancelled_close_cleanup_still_finishes(self) -> None:
         async def scenario():
             conn = FakeQuicConnection()
-            guard = DowngradeGuard(
+            guard = Guard(
                 policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
             )
             entered = asyncio.Event()
@@ -607,7 +607,7 @@ class QuicObservationTest(unittest.TestCase):
                 return self.conn
 
         async def scenario(path):
-            guard = DowngradeGuard(
+            guard = Guard(
                 policy=picr.PinPolicy(global_min_pq_level=5), clock=lambda: T0
             )
             conn = TcpConn() if path == "tcp" else FakeQuicConnection()
@@ -643,7 +643,7 @@ class QuicObservationTest(unittest.TestCase):
             with self.subTest(expected=expected):
                 conn = FakeQuicConnection()
                 conn.close = close
-                guard = DowngradeGuard(
+                guard = Guard(
                     policy=picr.PinPolicy(global_min_pq_level=5),
                     clock=lambda: T0,
                 )
@@ -659,7 +659,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_refusal_closes_before_add_conn(self) -> None:
         conn = FakeQuicConnection(group=X25519)
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         guard.set_static_pin(pid("peer-quic"), 3)
         self.assertEqual(
             install_add_conn_hook(network, guard, RefusedError), 1
@@ -677,7 +677,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_accept_observes_before_add_conn(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         original_add_conn = network.add_conn
         network.pin_level_at_add = None
 
@@ -725,7 +725,7 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=X25519)
         network = FakeSwarm()
         network.transport_manager = FakeTransportManager([])
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         guard.set_static_pin(pid("peer-quic"), 3)
         self.assertEqual(
             install_add_conn_hook(network, guard, RefusedError), 0
@@ -743,7 +743,7 @@ class QuicObservationTest(unittest.TestCase):
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         network = FakeSwarm()
         network.transport_manager = FakeTransportManager([])
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         install_add_conn_hook(network, guard, RefusedError)
 
         async def scenario():
@@ -761,7 +761,7 @@ class QuicObservationTest(unittest.TestCase):
         # from a transport registered later reports its group.
         network = FakeSwarm()
         network.transport_manager = FakeTransportManager([])
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         modules = fake_aioquic_modules()
         with patch.dict(sys.modules, modules), patch(
             "picr_libp2p.quic._capture_installed", False
@@ -792,7 +792,7 @@ class QuicObservationTest(unittest.TestCase):
         # unobservable, and add_conn then tries the capture for later ones.
         network = FakeSwarm()
         network.transport_manager = FakeTransportManager([])
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._aioquic_importable", return_value=False), patch(
             "picr_libp2p.quic._capture_installed", False
         ), patch(
@@ -823,7 +823,7 @@ class QuicObservationTest(unittest.TestCase):
         # Without capture no group is ever recorded, so the session is
         # unobservable and writes no pin.
         conn = FakeQuicConnection(group=None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
             with self.assertRaises(RefusedError):
                 run(
@@ -840,7 +840,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_require_group_capture_accepts_with_capture(self) -> None:
         conn = FakeQuicConnection(group=X25519_MLKEM768)
         mark_capture_participated(conn)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", True):
             outcome = run(
                 enforce_connection(
@@ -856,7 +856,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_default_accepts_without_capture(self) -> None:
         conn = FakeQuicConnection(group=None)
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False):
             outcome = run(enforce_connection(conn, guard, RefusedError))
         self.assertEqual(outcome.verdict, picr.Verdict.Accept)
@@ -866,7 +866,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_require_group_capture_add_conn_refuses_and_closes(self) -> None:
         conn = FakeQuicConnection(group=None)
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch("picr_libp2p.quic._capture_installed", False), patch(
             "picr_libp2p.quic._install_aioquic_group_capture",
             return_value=False,
@@ -892,7 +892,7 @@ class QuicObservationTest(unittest.TestCase):
         # though the first call left it False.
         conn = FakeQuicConnection(group=None)
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         install_add_conn_hook(network, guard, RefusedError)
         install_add_conn_hook(
             network, guard, RefusedError, require_group_capture=True
@@ -913,7 +913,7 @@ class QuicObservationTest(unittest.TestCase):
     def test_repeat_install_never_weakens_require_group_capture(self) -> None:
         conn = FakeQuicConnection(group=None)
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         install_add_conn_hook(
             network, guard, RefusedError, require_group_capture=True
         )
@@ -932,8 +932,8 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_repeat_install_different_guard_raises_and_keeps_hook(self) -> None:
         network = FakeSwarm()
-        first_guard = DowngradeGuard(clock=lambda: T0)
-        other_guard = DowngradeGuard(clock=lambda: T0)
+        first_guard = Guard(clock=lambda: T0)
+        other_guard = Guard(clock=lambda: T0)
         install_add_conn_hook(network, first_guard, RefusedError)
         hook = network.add_conn
         with self.assertRaises(ValueError):
@@ -946,8 +946,8 @@ class QuicObservationTest(unittest.TestCase):
         modules, Swarm = fake_libp2p_swarm_modules()
         network = type("Net", (FakeSwarm, Swarm), {})()
         network.upgrader = object()
-        first_guard = DowngradeGuard(clock=lambda: T0)
-        other_guard = DowngradeGuard(clock=lambda: T0)
+        first_guard = Guard(clock=lambda: T0)
+        other_guard = Guard(clock=lambda: T0)
         with patch.dict(sys.modules, modules):
             first_upgrader = adapter_module.install(network, first_guard)
             hook = network.add_conn
@@ -978,7 +978,7 @@ class QuicObservationTest(unittest.TestCase):
                 return conn
 
         network.upgrader = Upgrader()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch.dict(sys.modules, modules):
             adapter_module.install(network, guard)
             adapter_module.install(network, guard)
@@ -990,7 +990,7 @@ class QuicObservationTest(unittest.TestCase):
         modules, Swarm = fake_libp2p_swarm_modules()
         network = type("Net", (FakeSwarm, Swarm), {})()
         network.upgrader = object()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch.dict(sys.modules, modules):
             adapter_module.install(network, guard)
             adapter_module.install(network, guard, require_group_capture=True)
@@ -1011,7 +1011,7 @@ class QuicObservationTest(unittest.TestCase):
         modules, Swarm = fake_libp2p_swarm_modules()
         network = type("Net", (FakeSwarm, Swarm), {})()
         network.upgrader = object()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with patch.dict(sys.modules, modules):
             with self.assertRaises(TypeError):
                 adapter_module.install(
@@ -1020,7 +1020,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_enforce_require_group_capture_is_genuine_bool(self) -> None:
         conn = FakeQuicConnection()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         with self.assertRaises(TypeError):
             run(
                 enforce_connection(
@@ -1035,7 +1035,7 @@ class QuicObservationTest(unittest.TestCase):
         self,
     ) -> None:
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         install_add_conn_hook(network, guard, RefusedError)
         mystery = QuicLookalike()
         other = QuicLookalike()
@@ -1060,7 +1060,7 @@ class QuicObservationTest(unittest.TestCase):
         self,
     ) -> None:
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         install_add_conn_hook(
             network, guard, RefusedError, require_group_capture=True
         )
@@ -1085,7 +1085,7 @@ class QuicObservationTest(unittest.TestCase):
         for group in (X25519_MLKEM768, None):
             for seen_before in (False, True):
                 with self.subTest(group=group, seen_before=seen_before):
-                    guard = DowngradeGuard(clock=lambda: T0)
+                    guard = Guard(clock=lambda: T0)
                     mystery = QuicLookalike()
                     mystery._quic = FakeNativeQuic(group)
                     mystery._quic.tls.picr_capture_participated = True
@@ -1112,7 +1112,7 @@ class QuicObservationTest(unittest.TestCase):
 
     def test_non_quic_type_name_is_not_flagged(self) -> None:
         network = FakeSwarm()
-        guard = DowngradeGuard(clock=lambda: T0)
+        guard = Guard(clock=lambda: T0)
         install_add_conn_hook(
             network, guard, RefusedError, require_group_capture=True
         )
@@ -1136,7 +1136,7 @@ class QuicObservationTest(unittest.TestCase):
             lock_states.append(quic_module._observed_lock.locked())
             return T0
 
-        guard = DowngradeGuard(clock=clock)
+        guard = Guard(clock=clock)
         run(enforce_connection(conn, guard, RefusedError))
         self.assertEqual(lock_states, [False])
 
@@ -1189,8 +1189,8 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
     def setUp(self) -> None:
         self.network = FakeSwarm()
 
-    def install(self, policy=None, **options) -> DowngradeGuard:
-        guard = DowngradeGuard(policy=policy, clock=lambda: T0)
+    def install(self, policy=None, **options) -> Guard:
+        guard = Guard(policy=policy, clock=lambda: T0)
         install_add_conn_hook(
             self.network, guard, RefusedError, **options
         )
@@ -1343,7 +1343,7 @@ class ConnectionWithoutUpgraderTest(unittest.TestCase):
     def test_connections_of_another_upgrader_are_judged(self) -> None:
         guard = self.install(picr.PinPolicy(global_min_pq_level=3))
         # Reported to another guard, which has its own policy.
-        other = DowngradeGuard(clock=lambda: T0)
+        other = Guard(clock=lambda: T0)
         self.assert_refused(self.upgrade(other), picr.BelowGlobalFloor)
         self.assertEqual(guard.stats().refused, 1)
         # Secured without upgrade_security of a GuardedUpgrader.

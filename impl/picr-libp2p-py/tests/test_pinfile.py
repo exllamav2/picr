@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import common  # noqa: F401
 import picr
-from picr_libp2p import DowngradeGuard, PinFileStatus, create_pin_file
+from picr_libp2p import Guard, PinFileStatus, create_pin_file
 from picr_libp2p.pinfile import _Delays
 from peer_ids import pid
 from proofs import HYBRID_PROOF
@@ -61,14 +61,14 @@ def pins_in(path: str) -> dict:
     return picr.load_pins(path, 100_000)[0]
 
 
-def learn(guard: DowngradeGuard, name: str) -> picr.Verdict:
+def learn(guard: Guard, name: str) -> picr.Verdict:
     """A hybrid session with a bound offer."""
     return guard.after_handshake(
         pid(name), HYBRID, authenticated=True, binding=HYBRID_PROOF
     ).verdict
 
 
-def weaker(guard: DowngradeGuard, name: str) -> picr.Verdict:
+def weaker(guard: Guard, name: str) -> picr.Verdict:
     """A classical session without a binding."""
     return guard.after_handshake(
         pid(name), NOISE, authenticated=True, binding=None
@@ -99,9 +99,9 @@ class PinFileCase(unittest.TestCase):
         create_pin_file(path)
         return path
 
-    def open(self, path, delays=FAST, **arguments) -> DowngradeGuard:
+    def open(self, path, delays=FAST, **arguments) -> Guard:
         arguments.setdefault("clock", lambda: self.now)
-        guard = DowngradeGuard.open(path, **arguments)
+        guard = Guard.open(path, **arguments)
         if delays is not None:
             guard._file.delays = delays
         # End the timers before the directory goes.
@@ -109,14 +109,14 @@ class PinFileCase(unittest.TestCase):
         return guard
 
     @staticmethod
-    def close_quietly(guard: DowngradeGuard) -> None:
+    def close_quietly(guard: Guard) -> None:
         try:
             guard.close()
         except (OSError, picr.PinSnapshotError):
             pass
 
     @staticmethod
-    def unsaved(guard: DowngradeGuard) -> bool:
+    def unsaved(guard: Guard) -> bool:
         return guard.pin_file_status().unsaved
 
 
@@ -141,10 +141,10 @@ class PinFileTest(PinFileCase):
     def test_a_killed_process_keeps_every_confirmed_pin(self) -> None:
         writer = """if True:
             import sys
-            from picr_libp2p import DowngradeGuard
+            from picr_libp2p import Guard
             from peer_ids import pid
             from proofs import HYBRID_PROOF
-            guard = DowngradeGuard.open(sys.argv[1])
+            guard = Guard.open(sys.argv[1])
             number = 0
             while True:
                 name = f"peer-{number}"
@@ -217,7 +217,7 @@ class PinFileTest(PinFileCase):
         with self.assertRaisesRegex(
             FileNotFoundError, "create_pin_file.*restore a backup"
         ):
-            DowngradeGuard.open(missing)
+            Guard.open(missing)
         self.assertFalse(os.path.lexists(missing))
 
         path = self.new_pin_file()
@@ -227,14 +227,14 @@ class PinFileTest(PinFileCase):
         guard.close()
         saved = Path(path).read_bytes()
         with self.assertRaises(picr.PinSnapshotCorruptError) as raised:
-            DowngradeGuard.open(path, policy=picr.PinPolicy(capacity=1))
+            Guard.open(path, policy=picr.PinPolicy(capacity=1))
         self.assertEqual(raised.exception.reason, "count_over_capacity")
 
         damaged = bytearray(saved)
         damaged[40] ^= 1
         Path(path).write_bytes(damaged)
         with self.assertRaises(picr.PinSnapshotCorruptError) as raised:
-            DowngradeGuard.open(path)
+            Guard.open(path)
         self.assertEqual(raised.exception.reason, "checksum_mismatch")
         self.assertEqual(Path(path).read_bytes(), damaged)
 
@@ -751,10 +751,10 @@ class PinFileSaveTest(PinFileCase):
     def test_a_process_that_ends_without_close_saves_first(self) -> None:
         program = """if True:
             import sys
-            from picr_libp2p import DowngradeGuard
+            from picr_libp2p import Guard
             from peer_ids import pid
             from proofs import HYBRID_PROOF
-            guard = DowngradeGuard.open(sys.argv[1], clock=lambda: int(sys.argv[2]))
+            guard = Guard.open(sys.argv[1], clock=lambda: int(sys.argv[2]))
             guard.after_handshake(
                 pid("a"), sys.argv[3], authenticated=True, binding=HYBRID_PROOF
             )
@@ -773,10 +773,10 @@ class PinFileSaveTest(PinFileCase):
         program = """if True:
             import sys
             import picr
-            from picr_libp2p import DowngradeGuard
+            from picr_libp2p import Guard
             from peer_ids import pid
             from proofs import HYBRID_PROOF
-            guard = DowngradeGuard.open(sys.argv[1])
+            guard = Guard.open(sys.argv[1])
             def full(*arguments):
                 raise OSError(28, "No space left on device")
             picr.save_pins = full
@@ -798,7 +798,7 @@ class PinFileRecordTest(PinFileCase):
     """What is in the file and in the status."""
 
     def test_the_status_describes_pins_and_file(self) -> None:
-        plain = DowngradeGuard(clock=lambda: T0)
+        plain = Guard(clock=lambda: T0)
         learn(plain, "a")
         self.assertEqual(
             plain.pin_file_status(),
@@ -846,7 +846,7 @@ class PinFileRecordTest(PinFileCase):
             with self.assertRaisesRegex(
                 picr.PinSnapshotCorruptError, "is not a peer ID in base58"
             ):
-                DowngradeGuard.open(path)
+                Guard.open(path)
             self.assertEqual(Path(path).read_bytes(), saved)
 
     @unittest.skipUnless(os.name == "posix", "file modes are for Unix")

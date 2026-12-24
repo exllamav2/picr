@@ -87,8 +87,8 @@ pub fn default_protocol_suite(protocol_id: &str) -> ProtocolSuite {
 /// The default number of audit events held before `drain_events()`.
 pub const DEFAULT_AUDIT_CAPACITY: usize = 1024;
 
-/// Identity of one pin-store handle. Clones of a `PicrHandle` share it;
-/// independently constructed handles never do.
+/// Identity of one guard. All clones of a `Guard` share it. Two guards that
+/// were made separately never do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GuardId(u64);
 
@@ -280,15 +280,15 @@ impl GuardStats {
 
 /// Shared access to the pin store used by every wrapped upgrade.
 ///
-/// Clone this handle cheaply and pass one clone to each `PicrSecurity`.
-/// Keep another clone in the application for pre-dial queries, audit
+/// Cloning is cheap. Pass one clone to each `GuardedSecurity`, and keep
+/// another one in the application for pre-dial queries, audit
 /// draining, static pins, resets and persistence. Every clone shares the
 /// store and event queue. The registry, protocol mapper, clock and
 /// unguarded-transport observation setting are configuration on each clone,
 /// so replace them before passing clones to upgrades unless divergent
 /// evidence is intentional.
 #[derive(Clone)]
-pub struct PicrHandle {
+pub struct Guard {
     shared: Arc<Mutex<Shared>>,
     registry: Arc<SuiteRegistry>,
     protocol_mapper: Arc<ProtocolMapper>,
@@ -298,8 +298,8 @@ pub struct PicrHandle {
     pin_file_writer: Option<Arc<pinfile::PinFileWriter>>,
 }
 
-impl PicrHandle {
-    /// Create a handle with the standard suite registry, the default
+impl Guard {
+    /// Create a guard with the standard suite registry, the default
     /// libp2p protocol mapping and a system-time clock that does not move
     /// backwards within this process.
     pub fn new(policy: PinPolicy) -> Result<Self, ConfigError> {
@@ -324,7 +324,7 @@ impl PicrHandle {
     }
 
     /// The identity used in stream observation marks. Every clone of this
-    /// handle has the same identity because it shares the same pin store.
+    /// guard has the same identity because it shares the same pin store.
     pub fn guard_id(&self) -> GuardId {
         self.id
     }
@@ -332,7 +332,7 @@ impl PicrHandle {
     /// Bound the audit queue to `capacity` events, which defaults to
     /// `DEFAULT_AUDIT_CAPACITY`. When the queue is full the oldest event is
     /// dropped and counted; see `dropped_events()`. A capacity of zero keeps
-    /// no events. The queue is shared by every clone of this handle, so
+    /// no events. The queue is shared by every clone of this guard, so
     /// configure it before cloning or accept that all clones see it.
     pub fn with_audit_capacity(self, capacity: usize) -> Self {
         {
@@ -351,7 +351,7 @@ impl PicrHandle {
     }
 
     /// Use a non-standard suite registry. Configure this before cloning
-    /// the handle into upgrades.
+    /// the guard into upgrades.
     pub fn with_registry(mut self, registry: SuiteRegistry) -> Self {
         self.registry = Arc::new(registry);
         self
@@ -370,7 +370,7 @@ impl PicrHandle {
     /// so floors and static pins are not applied to them.
     ///
     /// The QUIC transport constructor in this crate reads this setting.
-    /// Configure it before cloning the handle into transports.
+    /// Configure it before cloning the guard into transports.
     pub fn with_observe_unguarded_transports(mut self, observe: bool) -> Self {
         self.observe_unguarded_transports = observe;
         self
@@ -471,7 +471,7 @@ impl PicrHandle {
     }
 
     /// The number of audit events discarded because the queue was full,
-    /// since this handle was created. Draining does not reset it. Hosts
+    /// since this guard was created. Draining does not reset it. Hosts
     /// that drain too slowly for their session rate should check it.
     pub fn dropped_events(&self) -> u64 {
         lock(&self.shared).dropped_events
@@ -849,10 +849,8 @@ mod tests {
     struct NoEvidence;
     impl StreamEvidence for NoEvidence {}
 
-    fn handle(policy: PinPolicy) -> PicrHandle {
-        PicrHandle::new(policy)
-            .expect("valid policy")
-            .with_clock(|| T0)
+    fn guard(policy: PinPolicy) -> Guard {
+        Guard::new(policy).expect("valid policy").with_clock(|| T0)
     }
 
     #[test]
@@ -1011,19 +1009,19 @@ mod tests {
             on_weakened: Action::Refuse,
             ..PinPolicy::default()
         };
-        let handle = handle(policy);
+        let guard = guard(policy);
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        let first = handle.observe(&peer, HYBRID_NOISE, &evidence);
+        let first = guard.observe(&peer, HYBRID_NOISE, &evidence);
         assert_eq!(first.verdict, Verdict::Accept);
-        let pin = handle.pin(&peer).expect("hybrid session is evidence");
+        let pin = guard.pin(&peer).expect("hybrid session is evidence");
         assert_eq!(pin.level, 3);
         assert!(!pin.binding);
-        assert_eq!(handle.before_dial(&peer).required_pq_level, 3);
-        assert!(!handle.before_dial(&peer).binding_expected);
+        assert_eq!(guard.before_dial(&peer).required_pq_level, 3);
+        assert!(!guard.before_dial(&peer).binding_expected);
 
-        let lowered = handle.observe(&peer, NOISE, &evidence);
+        let lowered = guard.observe(&peer, NOISE, &evidence);
         assert_eq!(lowered.verdict, Verdict::Refuse);
         assert!(lowered.events.iter().any(|event| matches!(
             event.kind,
@@ -1036,7 +1034,7 @@ mod tests {
             }
         )));
 
-        let drained = handle.drain_events();
+        let drained = guard.drain_events();
         assert_eq!(
             drained.len(),
             first.events.len() + lowered.events.len(),
@@ -1046,25 +1044,25 @@ mod tests {
 
     #[test]
     fn plain_noise_is_not_evidence() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        let outcome = handle.observe(&peer, NOISE, &evidence);
+        let outcome = guard.observe(&peer, NOISE, &evidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
-        assert!(handle.pin(&peer).is_none());
-        assert_eq!(handle.before_dial(&peer).required_pq_level, 0);
+        assert!(guard.pin(&peer).is_none());
+        assert_eq!(guard.before_dial(&peer).required_pq_level, 0);
     }
 
     #[test]
     fn dial_queries_match_before_dial() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let evidence = NoEvidence;
         let unknown = PeerId::random();
         let hybrid = PeerId::random();
-        handle.observe(&hybrid, HYBRID_NOISE, &evidence);
+        guard.observe(&hybrid, HYBRID_NOISE, &evidence);
         let bound = PeerId::random();
-        assert!(handle.restore_pin(
+        assert!(guard.restore_pin(
             bound,
             Pin {
                 level: 0,
@@ -1075,9 +1073,9 @@ mod tests {
         ));
 
         for (peer, level, binding) in [(unknown, 0, false), (hybrid, 3, false), (bound, 0, true)] {
-            assert_eq!(handle.required_pq_level(&peer), level);
-            assert_eq!(handle.binding_expected(&peer), binding);
-            let advice = handle.before_dial(&peer);
+            assert_eq!(guard.required_pq_level(&peer), level);
+            assert_eq!(guard.binding_expected(&peer), binding);
+            let advice = guard.before_dial(&peer);
             assert_eq!(advice.required_pq_level, level);
             assert_eq!(advice.binding_expected, binding);
         }
@@ -1085,16 +1083,16 @@ mod tests {
 
     #[test]
     fn reset_forgets_the_pin_and_queues_its_event() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
-        assert!(handle.reset(&peer).is_none());
-        handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
-        handle
+        assert!(guard.reset(&peer).is_none());
+        guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        guard
             .set_static_pin(peer, 1)
             .expect("level 1 is a valid static pin");
-        handle.drain_events();
+        guard.drain_events();
 
-        let event = handle.reset(&peer).expect("the pin existed");
+        let event = guard.reset(&peer).expect("the pin existed");
         assert_eq!(event.peer, peer);
         assert_eq!(event.time, T0);
         assert_eq!(
@@ -1104,10 +1102,10 @@ mod tests {
                 binding: false
             }
         );
-        assert_eq!(handle.drain_events(), vec![event]);
-        assert!(handle.pin(&peer).is_none());
+        assert_eq!(guard.drain_events(), vec![event]);
+        assert!(guard.pin(&peer).is_none());
         assert_eq!(
-            handle.required_pq_level(&peer),
+            guard.required_pq_level(&peer),
             1,
             "the static pin survives a reset"
         );
@@ -1115,14 +1113,14 @@ mod tests {
 
     #[test]
     fn pin_export_restore_round_trip() {
-        let original = handle(PinPolicy::default());
+        let original = guard(PinPolicy::default());
         let peer = PeerId::random();
         let evidence = NoEvidence;
         original.observe(&peer, HYBRID_NOISE, &evidence);
 
         let exported = original.export_pins();
         assert_eq!(exported.len(), 1);
-        let fresh = handle(PinPolicy::default());
+        let fresh = guard(PinPolicy::default());
         assert!(fresh.restore_pin(peer, exported[0].1));
         assert_eq!(fresh.before_dial(&peer).required_pq_level, 3);
     }
@@ -1136,7 +1134,7 @@ mod tests {
             pin.last_suite = Some(group::X25519);
         }
 
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let original = Pin {
             level: 3,
@@ -1146,17 +1144,17 @@ mod tests {
         };
 
         let mut input = original;
-        assert!(handle.restore_pin(peer, input));
+        assert!(guard.restore_pin(peer, input));
         corrupt(&mut input);
-        assert_eq!(handle.pin(&peer), Some(original));
+        assert_eq!(guard.pin(&peer), Some(original));
 
-        let mut returned = handle.pin(&peer).expect("restored pin is live");
+        let mut returned = guard.pin(&peer).expect("restored pin is live");
         corrupt(&mut returned);
-        assert_eq!(handle.pin(&peer), Some(original));
+        assert_eq!(guard.pin(&peer), Some(original));
 
-        let mut exported = handle.export_pins().remove(0).1;
+        let mut exported = guard.export_pins().remove(0).1;
         corrupt(&mut exported);
-        assert_eq!(handle.pin(&peer), Some(original));
+        assert_eq!(guard.pin(&peer), Some(original));
     }
 
     #[test]
@@ -1167,17 +1165,17 @@ mod tests {
         };
         let now = Arc::new(AtomicU64::new(T0));
         let clock_now = Arc::clone(&now);
-        let handle = PicrHandle::new(policy)
+        let guard = Guard::new(policy)
             .expect("valid policy")
             .with_clock(move || clock_now.load(Ordering::Relaxed));
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        handle.observe(&peer, HYBRID_NOISE, &evidence);
-        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+        guard.observe(&peer, HYBRID_NOISE, &evidence);
+        assert_eq!(guard.pin(&peer).map(|pin| pin.level), Some(3));
 
         now.store(T0 + 10, Ordering::Relaxed);
-        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        let outcome = guard.observe(&peer, "/future-security/1.0", &evidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1194,10 +1192,10 @@ mod tests {
             }
         )));
         assert!(
-            handle.pin(&peer).is_none(),
+            guard.pin(&peer).is_none(),
             "accepted unknown session must consume the expired pin"
         );
-        assert!(handle.export_pins().is_empty());
+        assert!(guard.export_pins().is_empty());
     }
 
     #[test]
@@ -1208,18 +1206,18 @@ mod tests {
         };
         let now = Arc::new(AtomicU64::new(T0));
         let clock_now = Arc::clone(&now);
-        let handle = PicrHandle::new(policy)
+        let guard = Guard::new(policy)
             .expect("valid policy")
             .with_clock(move || clock_now.load(Ordering::Relaxed));
         let peer = PeerId::random();
         let evidence = NoEvidence;
-        handle.set_static_pin(peer, 3).expect("valid static pin");
+        guard.set_static_pin(peer, 3).expect("valid static pin");
 
-        handle.observe(&peer, HYBRID_NOISE, &evidence);
-        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+        guard.observe(&peer, HYBRID_NOISE, &evidence);
+        assert_eq!(guard.pin(&peer).map(|pin| pin.level), Some(3));
 
         now.store(T0 + 10, Ordering::Relaxed);
-        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        let outcome = guard.observe(&peer, "/future-security/1.0", &evidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1238,7 +1236,7 @@ mod tests {
                 action: Action::Refuse
             }
         )));
-        let exported = handle.export_pins();
+        let exported = guard.export_pins();
         assert_eq!(
             exported
                 .iter()
@@ -1257,14 +1255,14 @@ mod tests {
         };
         let now = Arc::new(AtomicU64::new(T0));
         let clock_now = Arc::clone(&now);
-        let handle = PicrHandle::new(policy)
+        let guard = Guard::new(policy)
             .expect("valid policy")
             .with_clock(move || clock_now.load(Ordering::Relaxed));
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        handle.observe(&peer, HYBRID_NOISE, &evidence);
-        let original = handle
+        guard.observe(&peer, HYBRID_NOISE, &evidence);
+        let original = guard
             .export_pins()
             .into_iter()
             .find(|(exported_peer, _)| exported_peer == &peer)
@@ -1272,7 +1270,7 @@ mod tests {
             .expect("hybrid session creates a pin");
 
         now.store(T0 + 10, Ordering::Relaxed);
-        let outcome = handle.observe_unobservable(&peer);
+        let outcome = guard.observe_unobservable(&peer);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1295,7 +1293,7 @@ mod tests {
             "unobservable evidence must not trigger lazy expiry: {:?}",
             outcome.events
         );
-        let exported = handle.export_pins();
+        let exported = guard.export_pins();
         assert_eq!(
             exported
                 .iter()
@@ -1312,11 +1310,11 @@ mod tests {
             global_min_pq_level: 1,
             ..PinPolicy::default()
         };
-        let handle = handle(policy);
+        let guard = guard(policy);
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        let outcome = handle.observe(&peer, "/tls/1.0.0", &evidence);
+        let outcome = guard.observe(&peer, "/tls/1.0.0", &evidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1335,16 +1333,16 @@ mod tests {
                 action: Action::Log
             }
         )));
-        assert!(handle.pin(&peer).is_none());
+        assert!(guard.pin(&peer).is_none());
     }
 
     #[test]
     fn unknown_protocol_reports_unknown_suite() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        let outcome = guard.observe(&peer, "/future-security/1.0", &evidence);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
             EventKind::Finding {
@@ -1352,12 +1350,12 @@ mod tests {
                 ..
             }
         )));
-        assert!(handle.pin(&peer).is_none());
+        assert!(guard.pin(&peer).is_none());
     }
 
     #[test]
     fn custom_mapper_can_mark_a_transport_unobservable() {
-        let handle = handle(PinPolicy::default()).with_protocol_mapper(|protocol| {
+        let guard = guard(PinPolicy::default()).with_protocol_mapper(|protocol| {
             if protocol == "/private-unobservable/1.0" {
                 ProtocolSuite::Unobservable
             } else {
@@ -1367,9 +1365,9 @@ mod tests {
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        handle.observe(&peer, HYBRID_NOISE, &evidence);
-        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
-        let outcome = handle.observe(&peer, "/private-unobservable/1.0", &evidence);
+        guard.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = guard.pin(&peer).expect("hybrid session pins the peer");
+        let outcome = guard.observe(&peer, "/private-unobservable/1.0", &evidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1384,35 +1382,35 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event.kind, EventKind::TransportUnobserved))
         );
-        assert_eq!(handle.pin(&peer), Some(pinned));
+        assert_eq!(guard.pin(&peer), Some(pinned));
     }
 
-    /// A handle whose clock the test moves explicitly, so refresh
+    /// A guard whose clock the test moves explicitly, so refresh
     /// behaviour is observable without sleeping.
-    fn stepped_handle(policy: PinPolicy) -> (PicrHandle, Arc<AtomicU64>) {
+    fn stepped_guard(policy: PinPolicy) -> (Guard, Arc<AtomicU64>) {
         let now = Arc::new(AtomicU64::new(T0));
         let clock_now = Arc::clone(&now);
-        let handle = PicrHandle::new(policy)
+        let guard = Guard::new(policy)
             .expect("valid policy")
             .with_clock(move || clock_now.load(Ordering::Relaxed));
-        (handle, now)
+        (guard, now)
     }
 
     /// Learn a level 3 pin on session A, then return the pinned record.
-    fn learned_hybrid_pin(handle: &PicrHandle, peer: &PeerId) -> Pin {
-        let outcome = handle.observe(peer, HYBRID_NOISE, &NoEvidence);
+    fn learned_hybrid_pin(guard: &Guard, peer: &PeerId) -> Pin {
+        let outcome = guard.observe(peer, HYBRID_NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
-        handle.pin(peer).expect("hybrid session creates a pin")
+        guard.pin(peer).expect("hybrid session creates a pin")
     }
 
     #[test]
     fn quic_pin_then_same_suite_session_is_accepted() {
-        let (handle, now) = stepped_handle(PinPolicy::default());
+        let (guard, now) = stepped_guard(PinPolicy::default());
         let peer = PeerId::random();
-        learned_hybrid_pin(&handle, &peer);
+        learned_hybrid_pin(&guard, &peer);
 
         now.store(T0 + 5, Ordering::Relaxed);
-        let outcome = handle.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(!outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1421,17 +1419,17 @@ mod tests {
                 ..
             }
         )));
-        assert_eq!(handle.pin(&peer).map(|pin| pin.level), Some(3));
+        assert_eq!(guard.pin(&peer).map(|pin| pin.level), Some(3));
     }
 
     #[test]
     fn quic_pin_then_classical_session_is_refused_and_pin_unchanged() {
-        let (handle, now) = stepped_handle(PinPolicy::default());
+        let (guard, now) = stepped_guard(PinPolicy::default());
         let peer = PeerId::random();
-        let original = learned_hybrid_pin(&handle, &peer);
+        let original = learned_hybrid_pin(&guard, &peer);
 
         now.store(T0 + 5, Ordering::Relaxed);
-        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1444,7 +1442,7 @@ mod tests {
             }
         )));
         assert_eq!(
-            handle.pin(&peer),
+            guard.pin(&peer),
             Some(original),
             "refused weakened session must not refresh or lower the pin"
         );
@@ -1452,13 +1450,13 @@ mod tests {
 
     #[test]
     fn quic_pin_then_unobservable_session_is_accepted_and_pin_untouched() {
-        let (handle, now) = stepped_handle(PinPolicy::default());
+        let (guard, now) = stepped_guard(PinPolicy::default());
         let peer = PeerId::random();
-        let original = learned_hybrid_pin(&handle, &peer);
+        let original = learned_hybrid_pin(&guard, &peer);
 
         // Move the clock so a refresh would be visible in last_refreshed.
         now.store(T0 + 5, Ordering::Relaxed);
-        let outcome = handle.observe_unobservable(&peer);
+        let outcome = guard.observe_unobservable(&peer);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(
             outcome
@@ -1474,7 +1472,7 @@ mod tests {
             }
         )));
         assert_eq!(
-            handle.pin(&peer),
+            guard.pin(&peer),
             Some(original),
             "unobservable session must neither read-update nor write the pin"
         );
@@ -1486,11 +1484,11 @@ mod tests {
             on_unknown_suite: Action::Refuse,
             ..PinPolicy::default()
         };
-        let handle = handle(policy);
+        let guard = guard(policy);
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        let outcome = handle.observe(&peer, "/future-security/1.0", &evidence);
+        let outcome = guard.observe(&peer, "/future-security/1.0", &evidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1499,7 +1497,7 @@ mod tests {
                 action: Action::Refuse
             }
         )));
-        assert!(handle.pin(&peer).is_none());
+        assert!(guard.pin(&peer).is_none());
     }
 
     #[test]
@@ -1507,15 +1505,15 @@ mod tests {
         // The default policy refuses a weakened session (`on_weakened`) and
         // only logs unknown suites (`on_unknown_suite`). An unreadable TLS
         // group is level 0, so the refusal comes from the weakened finding.
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        handle.observe(&peer, HYBRID_NOISE, &evidence);
-        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+        guard.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = guard.pin(&peer).expect("hybrid session pins the peer");
         assert_eq!(pinned.level, 3);
 
-        let outcome = handle.observe(&peer, "/tls/1.0.0", &evidence);
+        let outcome = guard.observe(&peer, "/tls/1.0.0", &evidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1535,7 +1533,7 @@ mod tests {
             }
         )));
         assert_eq!(
-            handle.pin(&peer),
+            guard.pin(&peer),
             Some(pinned),
             "a refused unreadable-group session must not change the pin"
         );
@@ -1543,14 +1541,14 @@ mod tests {
 
     #[test]
     fn unobservable_session_after_pin_is_accepted_and_leaves_pin_unchanged() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
-        handle.observe(&peer, HYBRID_NOISE, &evidence);
-        let pinned = handle.pin(&peer).expect("hybrid session pins the peer");
+        guard.observe(&peer, HYBRID_NOISE, &evidence);
+        let pinned = guard.pin(&peer).expect("hybrid session pins the peer");
 
-        let outcome = handle.observe_unobservable(&peer);
+        let outcome = guard.observe_unobservable(&peer);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert!(outcome.events.iter().any(|event| matches!(
             event.kind,
@@ -1576,7 +1574,7 @@ mod tests {
             "unobservable evidence must not mint a weakened finding"
         );
         assert_eq!(
-            handle.pin(&peer),
+            guard.pin(&peer),
             Some(pinned),
             "unobservable session must leave the live pin unchanged"
         );
@@ -1584,21 +1582,21 @@ mod tests {
 
     #[test]
     fn stats_start_at_zero() {
-        let handle = handle(PinPolicy::default());
-        assert_eq!(handle.stats(), GuardStats::default());
+        let guard = guard(PinPolicy::default());
+        assert_eq!(guard.stats(), GuardStats::default());
     }
 
     #[test]
     fn stats_count_accepted_classical_and_pq_sessions() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let evidence = NoEvidence;
 
-        let classical = handle.observe(&PeerId::random(), NOISE, &evidence);
-        let pq = handle.observe(&PeerId::random(), HYBRID_NOISE, &evidence);
+        let classical = guard.observe(&PeerId::random(), NOISE, &evidence);
+        let pq = guard.observe(&PeerId::random(), HYBRID_NOISE, &evidence);
         assert_eq!(classical.verdict, Verdict::Accept);
         assert_eq!(pq.verdict, Verdict::Accept);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 2,
                 ..GuardStats::default()
@@ -1608,20 +1606,20 @@ mod tests {
 
     #[test]
     fn stats_count_refused_downgrade() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
         assert_eq!(
-            handle.observe(&peer, HYBRID_NOISE, &evidence).verdict,
+            guard.observe(&peer, HYBRID_NOISE, &evidence).verdict,
             Verdict::Accept
         );
         assert_eq!(
-            handle.observe(&peer, NOISE, &evidence).verdict,
+            guard.observe(&peer, NOISE, &evidence).verdict,
             Verdict::Refuse
         );
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 1,
                 refused: 1,
@@ -1637,20 +1635,20 @@ mod tests {
             on_weakened: Action::Log,
             ..PinPolicy::default()
         };
-        let handle = handle(policy);
+        let guard = guard(policy);
         let peer = PeerId::random();
         let evidence = NoEvidence;
 
         assert_eq!(
-            handle.observe(&peer, HYBRID_NOISE, &evidence).verdict,
+            guard.observe(&peer, HYBRID_NOISE, &evidence).verdict,
             Verdict::Accept
         );
         assert_eq!(
-            handle.observe(&peer, NOISE, &evidence).verdict,
+            guard.observe(&peer, NOISE, &evidence).verdict,
             Verdict::Accept
         );
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 2,
                 suite_weakened: 1,
@@ -1665,12 +1663,12 @@ mod tests {
             global_min_pq_level: 1,
             ..PinPolicy::default()
         };
-        let handle = handle(policy);
-        let outcome = handle.observe(&PeerId::random(), "/future-security/1.0", &NoEvidence);
+        let guard = guard(policy);
+        let outcome = guard.observe(&PeerId::random(), "/future-security/1.0", &NoEvidence);
 
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 refused: 1,
                 below_global_floor: 1,
@@ -1682,14 +1680,14 @@ mod tests {
 
     #[test]
     fn stats_count_below_static_pin() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
-        handle.set_static_pin(peer, 1).expect("valid static pin");
+        guard.set_static_pin(peer, 1).expect("valid static pin");
 
-        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 refused: 1,
                 below_static_pin: 1,
@@ -1700,9 +1698,9 @@ mod tests {
 
     #[test]
     fn stats_count_binding_lost() {
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
-        assert!(handle.restore_pin(
+        assert!(guard.restore_pin(
             peer,
             Pin {
                 level: 0,
@@ -1712,10 +1710,10 @@ mod tests {
             }
         ));
 
-        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 1,
                 binding_lost: 1,
@@ -1730,9 +1728,9 @@ mod tests {
             max_age: 10,
             ..PinPolicy::default()
         };
-        let (handle, now) = stepped_handle(policy);
+        let (guard, now) = stepped_guard(policy);
         let peer = PeerId::random();
-        assert!(handle.restore_pin(
+        assert!(guard.restore_pin(
             peer,
             Pin {
                 level: 3,
@@ -1743,10 +1741,10 @@ mod tests {
         ));
 
         now.store(T0 + 10, Ordering::Relaxed);
-        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 1,
                 post_expiry_below_prior: 1,
@@ -1761,9 +1759,9 @@ mod tests {
             max_age: 10,
             ..PinPolicy::default()
         };
-        let (handle, now) = stepped_handle(policy);
+        let (guard, now) = stepped_guard(policy);
         let peer = PeerId::random();
-        assert!(handle.restore_pin(
+        assert!(guard.restore_pin(
             peer,
             Pin {
                 level: 0,
@@ -1774,10 +1772,10 @@ mod tests {
         ));
 
         now.store(T0 + 10, Ordering::Relaxed);
-        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 1,
                 post_expiry_binding_lost: 1,
@@ -1788,12 +1786,12 @@ mod tests {
 
     #[test]
     fn stats_count_repeated_refusals_across_expiry() {
-        let (handle, now) = stepped_handle(PinPolicy {
+        let (guard, now) = stepped_guard(PinPolicy {
             global_min_pq_level: 1,
             max_age: 10,
             ..PinPolicy::default()
         });
-        let handle = handle.with_audit_capacity(1);
+        let guard = guard.with_audit_capacity(1);
         let peer = PeerId::random();
         let pin = Pin {
             level: 3,
@@ -1801,27 +1799,27 @@ mod tests {
             last_refreshed: T0,
             last_suite: None,
         };
-        assert!(handle.restore_pin(peer, pin));
+        assert!(guard.restore_pin(peer, pin));
 
         // Unobservable QUIC sessions still count when the global floor refuses.
         for _ in 0..2 {
-            assert_eq!(handle.observe_unobservable(&peer).verdict, Verdict::Refuse);
+            assert_eq!(guard.observe_unobservable(&peer).verdict, Verdict::Refuse);
         }
-        handle.set_static_pin(peer, 2).unwrap();
+        guard.set_static_pin(peer, 2).unwrap();
         // Both retries see the same pin. Refusal cannot consume expiry.
         for time in [T0, T0 + 10] {
             now.store(time, Ordering::Relaxed);
             for _ in 0..2 {
                 assert_eq!(
-                    handle.observe(&peer, NOISE, &NoEvidence).verdict,
+                    guard.observe(&peer, NOISE, &NoEvidence).verdict,
                     Verdict::Refuse
                 );
             }
         }
-        assert!(handle.dropped_events() > 0);
-        assert_eq!(handle.export_pins(), vec![(peer, pin)]);
+        assert!(guard.dropped_events() > 0);
+        assert_eq!(guard.export_pins(), vec![(peer, pin)]);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 refused: 6,
                 below_global_floor: 6,
@@ -1839,12 +1837,12 @@ mod tests {
 
     #[test]
     fn stats_count_unobservable_transport_session() {
-        let handle = handle(PinPolicy::default());
-        let outcome = handle.observe_unobservable(&PeerId::random());
+        let guard = guard(PinPolicy::default());
+        let outcome = guard.observe_unobservable(&PeerId::random());
 
         assert_eq!(outcome.verdict, Verdict::Accept);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 1,
                 suite_unknown: 1,
@@ -1856,21 +1854,21 @@ mod tests {
 
     #[test]
     fn stats_are_not_dropped_with_audit_events() {
-        let handle = handle(PinPolicy::default()).with_audit_capacity(0);
+        let guard = guard(PinPolicy::default()).with_audit_capacity(0);
         let evidence = NoEvidence;
         for _ in 0..3 {
             assert_eq!(
-                handle
+                guard
                     .observe(&PeerId::random(), "/future-security/1.0", &evidence)
                     .verdict,
                 Verdict::Accept
             );
         }
 
-        assert!(handle.drain_events().is_empty());
-        assert!(handle.dropped_events() > 0);
+        assert!(guard.drain_events().is_empty());
+        assert!(guard.dropped_events() > 0);
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 3,
                 suite_unknown: 3,
@@ -1881,16 +1879,16 @@ mod tests {
 
     #[test]
     fn stats_snapshots_are_independent_copies() {
-        let handle = handle(PinPolicy::default());
-        handle.observe(&PeerId::random(), NOISE, &NoEvidence);
-        let mut snapshot = handle.stats();
+        let guard = guard(PinPolicy::default());
+        guard.observe(&PeerId::random(), NOISE, &NoEvidence);
+        let mut snapshot = guard.stats();
         snapshot.accepted = u64::MAX;
         snapshot.suite_weakened = u64::MAX;
         assert_eq!(snapshot.accepted, u64::MAX);
         assert_eq!(snapshot.suite_weakened, u64::MAX);
 
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: 1,
                 ..GuardStats::default()
@@ -1900,24 +1898,24 @@ mod tests {
 
     #[test]
     fn stats_count_sessions_that_miss_a_pin_because_the_store_is_full() {
-        let handle = handle(PinPolicy {
+        let guard = guard(PinPolicy {
             capacity: 1,
             ..PinPolicy::default()
         });
         let first = PeerId::random();
         let second = PeerId::random();
         assert_eq!(
-            handle.observe(&first, HYBRID_NOISE, &NoEvidence).verdict,
+            guard.observe(&first, HYBRID_NOISE, &NoEvidence).verdict,
             Verdict::Accept
         );
         assert_eq!(
-            handle.observe(&second, HYBRID_NOISE, &NoEvidence).verdict,
+            guard.observe(&second, HYBRID_NOISE, &NoEvidence).verdict,
             Verdict::Accept
         );
-        let stats = handle.stats();
+        let stats = guard.stats();
         assert_eq!(stats.accepted, 2);
         assert_eq!(stats.store_full, 1);
-        assert!(handle.pin(&second).is_none());
+        assert!(guard.pin(&second).is_none());
     }
 
     #[test]
@@ -1925,22 +1923,20 @@ mod tests {
         const WORKERS: usize = 8;
         const PEERS_PER_WORKER: usize = 10;
 
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         std::thread::scope(|scope| {
             for _ in 0..WORKERS {
-                let worker_handle = handle.clone();
+                let worker_guard = guard.clone();
                 scope.spawn(move || {
                     let evidence = NoEvidence;
                     for _ in 0..PEERS_PER_WORKER {
                         let peer = PeerId::random();
                         assert_eq!(
-                            worker_handle
-                                .observe(&peer, HYBRID_NOISE, &evidence)
-                                .verdict,
+                            worker_guard.observe(&peer, HYBRID_NOISE, &evidence).verdict,
                             Verdict::Accept
                         );
                         assert_eq!(
-                            worker_handle.observe(&peer, NOISE, &evidence).verdict,
+                            worker_guard.observe(&peer, NOISE, &evidence).verdict,
                             Verdict::Refuse
                         );
                     }
@@ -1950,7 +1946,7 @@ mod tests {
 
         let sessions = (WORKERS * PEERS_PER_WORKER) as u64;
         assert_eq!(
-            handle.stats(),
+            guard.stats(),
             GuardStats {
                 accepted: sessions,
                 refused: sessions,
@@ -1962,12 +1958,12 @@ mod tests {
 
     /// Observe `count` unknown-suite sessions and return every event they
     /// produced, in observation order.
-    fn unknown_session_events(handle: &PicrHandle, count: usize) -> Vec<AuditEvent<PeerId>> {
+    fn unknown_session_events(guard: &Guard, count: usize) -> Vec<AuditEvent<PeerId>> {
         let peer = PeerId::random();
         let evidence = NoEvidence;
         (0..count)
             .flat_map(|_| {
-                handle
+                guard
                     .observe(&peer, "/future-security/1.0", &evidence)
                     .events
             })
@@ -1976,62 +1972,62 @@ mod tests {
 
     #[test]
     fn audit_queue_within_capacity_drops_nothing() {
-        let handle = handle(PinPolicy::default());
-        let observed = unknown_session_events(&handle, 2);
+        let guard = guard(PinPolicy::default());
+        let observed = unknown_session_events(&guard, 2);
 
-        assert_eq!(handle.drain_events(), observed);
-        assert_eq!(handle.dropped_events(), 0);
+        assert_eq!(guard.drain_events(), observed);
+        assert_eq!(guard.dropped_events(), 0);
     }
 
     #[test]
     fn audit_queue_drops_oldest_and_counts_loss() {
-        let handle = handle(PinPolicy::default()).with_audit_capacity(4);
-        let observed = unknown_session_events(&handle, 10);
+        let guard = guard(PinPolicy::default()).with_audit_capacity(4);
+        let observed = unknown_session_events(&guard, 10);
         assert!(observed.len() > 4);
 
-        let drained = handle.drain_events();
+        let drained = guard.drain_events();
         assert_eq!(drained, observed[observed.len() - 4..].to_vec());
-        assert_eq!(handle.dropped_events(), (observed.len() - 4) as u64);
-        assert!(handle.drain_events().is_empty());
+        assert_eq!(guard.dropped_events(), (observed.len() - 4) as u64);
+        assert!(guard.drain_events().is_empty());
     }
 
     #[test]
     fn audit_drain_does_not_reset_dropped_count() {
-        let handle = handle(PinPolicy::default()).with_audit_capacity(1);
-        let first = unknown_session_events(&handle, 3);
-        handle.drain_events();
-        let dropped = handle.dropped_events();
+        let guard = guard(PinPolicy::default()).with_audit_capacity(1);
+        let first = unknown_session_events(&guard, 3);
+        guard.drain_events();
+        let dropped = guard.dropped_events();
         assert_eq!(dropped, (first.len() - 1) as u64);
 
-        let second = unknown_session_events(&handle, 2);
-        assert_eq!(handle.drain_events().len(), 1);
-        assert_eq!(handle.dropped_events(), dropped + (second.len() - 1) as u64);
+        let second = unknown_session_events(&guard, 2);
+        assert_eq!(guard.drain_events().len(), 1);
+        assert_eq!(guard.dropped_events(), dropped + (second.len() - 1) as u64);
     }
 
     #[test]
     fn zero_audit_capacity_keeps_nothing_and_counts_everything() {
-        let handle = handle(PinPolicy::default()).with_audit_capacity(0);
-        let observed = unknown_session_events(&handle, 3);
+        let guard = guard(PinPolicy::default()).with_audit_capacity(0);
+        let observed = unknown_session_events(&guard, 3);
 
-        assert!(handle.drain_events().is_empty());
-        assert_eq!(handle.dropped_events(), observed.len() as u64);
+        assert!(guard.drain_events().is_empty());
+        assert_eq!(guard.dropped_events(), observed.len() as u64);
     }
 
     #[test]
     fn default_audit_capacity_is_bounded() {
         assert_eq!(DEFAULT_AUDIT_CAPACITY, 1024);
-        let handle = handle(PinPolicy::default());
-        let observed = unknown_session_events(&handle, DEFAULT_AUDIT_CAPACITY + 100);
+        let guard = guard(PinPolicy::default());
+        let observed = unknown_session_events(&guard, DEFAULT_AUDIT_CAPACITY + 100);
         assert!(observed.len() > DEFAULT_AUDIT_CAPACITY);
 
-        let drained = handle.drain_events();
+        let drained = guard.drain_events();
         assert_eq!(drained.len(), DEFAULT_AUDIT_CAPACITY);
         assert_eq!(
             drained,
             observed[observed.len() - DEFAULT_AUDIT_CAPACITY..].to_vec()
         );
         assert_eq!(
-            handle.dropped_events(),
+            guard.dropped_events(),
             (observed.len() - DEFAULT_AUDIT_CAPACITY) as u64
         );
     }
@@ -2112,16 +2108,16 @@ mod tests {
     fn refusal_log_line_reason_throttle_and_reset() {
         let (subscriber, lines) = capture();
         let _default = tracing::subscriber::set_default(subscriber);
-        let handle = handle(PinPolicy {
+        let guard = guard(PinPolicy {
             global_min_pq_level: 1,
             ..PinPolicy::default()
         });
         let peer = PeerId::random();
-        let outcome = handle.observe(&peer, NOISE, &NoEvidence);
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
 
-        handle.log_refused_session(peer, NOISE, &outcome);
-        handle.log_refused_session(peer, NOISE, &outcome);
+        guard.log_refused_session(peer, NOISE, &outcome);
+        guard.log_refused_session(peer, NOISE, &outcome);
         assert_eq!(lines.lock().unwrap().len(), 1);
         let line = lines.lock().unwrap()[0].clone();
         for part in [
@@ -2133,8 +2129,8 @@ mod tests {
             assert!(line.contains(part), "{part} missing in {line}");
         }
 
-        handle.reset(&peer);
-        handle.log_refused_session(peer, NOISE, &outcome);
+        guard.reset(&peer);
+        guard.log_refused_session(peer, NOISE, &outcome);
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("left_out=1"), "{}", lines[1]);
@@ -2149,24 +2145,24 @@ mod tests {
             ..PinPolicy::default()
         };
         let named = PeerId::random();
-        let handle = handle(policy);
+        let guard = guard(policy);
 
         for _ in 0..REFUSAL_LOG_PEERS {
             let peer = PeerId::random();
-            let outcome = handle.observe(&peer, NOISE, &NoEvidence);
-            handle.log_refused_session(peer, NOISE, &outcome);
+            let outcome = guard.observe(&peer, NOISE, &NoEvidence);
+            guard.log_refused_session(peer, NOISE, &outcome);
         }
         assert_eq!(lines.lock().unwrap().len(), REFUSAL_LOG_PEERS);
 
         let stranger = PeerId::random();
-        let outcome = handle.observe(&stranger, NOISE, &NoEvidence);
-        handle.log_refused_session(stranger, NOISE, &outcome);
+        let outcome = guard.observe(&stranger, NOISE, &NoEvidence);
+        guard.log_refused_session(stranger, NOISE, &outcome);
         assert_eq!(lines.lock().unwrap().len(), REFUSAL_LOG_PEERS);
 
-        handle.set_static_pin(named, 3).unwrap();
-        let outcome = handle.observe(&named, NOISE, &NoEvidence);
+        guard.set_static_pin(named, 3).unwrap();
+        let outcome = guard.observe(&named, NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Refuse);
-        handle.log_refused_session(named, NOISE, &outcome);
+        guard.log_refused_session(named, NOISE, &outcome);
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), REFUSAL_LOG_PEERS + 1);
         let line = &lines[REFUSAL_LOG_PEERS];
@@ -2181,14 +2177,14 @@ mod tests {
     fn negotiation_refusal_log_names_reason_and_advice() {
         let (subscriber, lines) = capture();
         let _default = tracing::subscriber::set_default(subscriber);
-        let handle = handle(PinPolicy::default());
+        let guard = guard(PinPolicy::default());
         let peer = PeerId::random();
         let error = NegotiationError {
             peer,
             ran: NOISE.to_owned(),
             kind: NegotiationErrorKind::Absent,
         };
-        handle.log_refused_negotiation(&error);
+        guard.log_refused_negotiation(&error);
         let line = lines.lock().unwrap()[0].clone();
         for part in [
             "message=picr: refused negotiation check",
@@ -2201,10 +2197,10 @@ mod tests {
 
     #[test]
     fn unguarded_transport_observation_is_on_by_default() {
-        let handle = handle(PinPolicy::default());
-        assert!(handle.observe_unguarded_transports());
+        let guard = guard(PinPolicy::default());
+        assert!(guard.observe_unguarded_transports());
 
-        let opted_out = handle.with_observe_unguarded_transports(false);
+        let opted_out = guard.with_observe_unguarded_transports(false);
         assert!(!opted_out.observe_unguarded_transports());
     }
 
@@ -2217,7 +2213,7 @@ mod tests {
         let (resume, paused) = channel();
         let paused = Mutex::new(paused);
         let ticks = AtomicU64::new(T0);
-        let handle = PicrHandle::new(PinPolicy {
+        let guard = Guard::new(PinPolicy {
             max_age: 10,
             ..PinPolicy::default()
         })
@@ -2234,17 +2230,17 @@ mod tests {
         });
         let peer = PeerId::random();
         std::thread::scope(|scope| {
-            scope.spawn(|| handle.observe(&peer, HYBRID_NOISE, &NoEvidence));
+            scope.spawn(|| guard.observe(&peer, HYBRID_NOISE, &NoEvidence));
             started.recv_timeout(Duration::from_secs(5)).unwrap();
-            handle.observe(&peer, "/future-security/1.0", &NoEvidence);
+            guard.observe(&peer, "/future-security/1.0", &NoEvidence);
             resume.send(()).unwrap();
         });
-        let events = handle.drain_events();
+        let events = guard.drain_events();
         let times: Vec<_> = events.iter().map(|event| event.time).collect();
         assert!(times.is_sorted(), "store processed times {times:?}");
         // In either serial order, a pin remaining in storage is still live
         // at the time of the last observation.
-        for (_, pin) in handle.export_pins() {
+        for (_, pin) in guard.export_pins() {
             assert!(pin.last_refreshed >= T0 + 10);
         }
     }
