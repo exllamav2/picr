@@ -38,7 +38,7 @@ nonzero global floors are pre-history policy, not evidence.
 
 Use `impl/picr-libp2p-go` when the host already uses go-libp2p TCP-style
 Noise/TLS. Install one wrapped constructor for each security arm, and
-install the gater if QUIC v1 or WebTransport is enabled:
+install the gater if QUIC v1, WebTransport or WebRTC is enabled:
 
 ```go
 // Fragment inside host construction; pass nil instead of applicationGater
@@ -57,7 +57,7 @@ if err != nil {
 h, err := libp2p.New(
 	libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
 	libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-	libp2p.ConnectionGater(gater), // needed for QUIC-family observation
+	libp2p.ConnectionGater(gater), // needed for QUIC, WebTransport and WebRTC
 )
 ```
 
