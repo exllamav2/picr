@@ -243,7 +243,7 @@ connections.
   guard is asked. Your protocol handlers never see it.
 - **The behaviour can be a moment late.** Two sessions with one peer can be finished at the
   same moment, one of them wrapped and one not. libp2p does not say which connection has
-  which session, so the behaviour lets both in. It closes the second one as soon as the
+  which session, so the behaviour lets both in. It judges the second one as soon as the
   first one runs, and protocol handlers can run until then. If several swarms share a guard,
   the first one can belong to another swarm. Then the second one stays until that swarm
   runs, however long that takes, so poll every swarm. A wrapped protocol does not have this

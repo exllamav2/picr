@@ -85,10 +85,10 @@ use crate::{Guard, RefusedError};
 /// - **Two sessions with one peer at the same moment.** libp2p does not say which
 ///   of them became the connection. If the guard has judged one, and the other one
 ///   is finished before the first has its connection, this lets the other in. It
-///   knows better as soon as the first connection runs. Then it closes the other
-///   one, and its event is the refusal. Protocol handlers can run until then. A
-///   session that somebody holds open before it is finished does not have this
-///   effect.
+///   knows better as soon as the first connection runs. Then it judges the other
+///   one, closes it if a pin or floor says so, and its event is the refusal.
+///   Protocol handlers can run until then. A session that somebody holds open
+///   before it is finished does not have this effect.
 /// - **A swarm that stands still.** Swarms that share a guard share what it knows
 ///   about sessions. If one of them has a finished session and the program does not
 ///   poll that swarm, an unjudged connection with the same peer can stay open in
