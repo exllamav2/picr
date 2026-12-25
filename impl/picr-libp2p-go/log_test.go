@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"maps"
 	"strings"
@@ -421,8 +422,13 @@ func TestLoggerOption(t *testing.T) {
 	}
 	// Without the option the guard follows slog.SetDefault, also later.
 	early, late := new(testLog), new(testLog)
-	previous := slog.Default()
-	defer slog.SetDefault(previous)
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	defer func() {
+		slog.SetDefault(previous)
+		// SetDefault has sent the log package to the new logger. It does not send it back.
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	}()
 	slog.SetDefault(early.logger())
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	if err := guard.SetStaticPin("peer", 3); err != nil {
