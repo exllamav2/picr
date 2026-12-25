@@ -1,0 +1,178 @@
+[
+ {
+  "ghsa_id": "GHSA-vxmx-9p5g-jgg4",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-vxmx-9p5g-jgg4",
+  "severity": "medium",
+  "summary": "Identify /ipfs/id/1.0.0 handler sets no stream deadline",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/libp2p/go-libp2p"
+    },
+    "vulnerable_version_range": "<= 0.51.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-3w36-v2mx-qw5j",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-3w36-v2mx-qw5j",
+  "severity": "high",
+  "summary": "WebTransport httpHandler prematurely calls connScope.Done() on shared quicreuse scope, bypassing rcmgr inbound and per-IP connection limits",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/libp2p/go-libp2p"
+    },
+    "vulnerable_version_range": ">= 0.42.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-rwqr-wxww-rrx5",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-rwqr-wxww-rrx5",
+  "severity": "medium",
+  "summary": "Server can crash any client that opens a namespaced client to it",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/libp2p/go-libp2p"
+    },
+    "vulnerable_version_range": ">= 0.31.0, <= 0.52.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-rfjw-28mx-5937",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-rfjw-28mx-5937",
+  "severity": "high",
+  "summary": "WebTransport dialer checks the certhash against the last certificate in the chain, not the leaf, which allows a full MITM that impersonates any peer",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<= 0.54.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-75jg-4r3c-pwmg",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-75jg-4r3c-pwmg",
+  "severity": "high",
+  "summary": "WebTransport certhash pins the wrong certificate, enabling MITM",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/libp2p/go-libp2p"
+    },
+    "vulnerable_version_range": ">= v0.23.0, <= v0.52.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-c573-pwr3-hf7h",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-c573-pwr3-hf7h",
+  "severity": "high",
+  "summary": "go-libp2p p2p/http PeerID auth: bearer tokens are not bound to the server identity (hostname bypass and client dial-identity leak)",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/libp2p/go-libp2p"
+    },
+    "vulnerable_version_range": "<= 0.51.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-37vv-r5m5-46j7",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-37vv-r5m5-46j7",
+  "severity": "medium",
+  "summary": "GossipSub PRUNE Peer Exchange allows unauthenticated remote peers to force arbitrary outbound connections (connection injection/eclipse)",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "go-libp2p-pubsub"
+    },
+    "vulnerable_version_range": ">v0.3.0",
+    "patched_versions": "none"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-7v2h-mhqr-v4gc",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-7v2h-mhqr-v4gc",
+  "severity": "medium",
+  "summary": "HTTP Peer ID auth sends the request before verifying the server's peer ID",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/libp2p/go-libp2p"
+    },
+    "vulnerable_version_range": ">= 0.41.0, <= 0.51.0",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-876p-8259-xjgg",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-876p-8259-xjgg",
+  "severity": "medium",
+  "summary": "libp2p nodes vulnerable to attack using large RSA keys",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "go-libp2p"
+    },
+    "vulnerable_version_range": "< 0.27.8, < 0.28.2, and < 0.29.1",
+    "patched_versions": ">=v0.27.8, >=v0.28.2, and >=v0.29.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-gcq9-qqwx-rgj3",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-gcq9-qqwx-rgj3",
+  "severity": "high",
+  "summary": "libp2p nodes vulnerable to OOM attack",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "go-libp2p"
+    },
+    "vulnerable_version_range": "<= 0.27.3",
+    "patched_versions": ">= 0.27.4"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-j7qp-mfxf-8xjw",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-j7qp-mfxf-8xjw",
+  "severity": "high",
+  "summary": "[Issue Resolved, Please Upgrade] libp2p DoS vulnerability from lack of resource management",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "go-libp2p"
+    },
+    "vulnerable_version_range": "< 0.18.0",
+    "patched_versions": ">= 0.18.0"
+   }
+  ]
+ }
+]

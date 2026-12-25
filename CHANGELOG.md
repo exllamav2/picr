@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A weekly CI job checks the security notices that the upstream libp2p
+  projects publish themselves against the versions this tree asks for
+  (`tools/check_upstream_advisories.py`, `advisories.yml`).
+
 ## 0.3.0-alpha
 
 This release fixes a gap in the pin store and two in the guards, and keeps the

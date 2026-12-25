@@ -1,0 +1,130 @@
+[
+ {
+  "ghsa_id": "GHSA-vvgj-x9jq-8cj9",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-vvgj-x9jq-8cj9",
+  "severity": "medium",
+  "summary": " HTTP/3 QPACK Trailer Expansion Memory Exhaustion ",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/quic-go/quic-go"
+    },
+    "vulnerable_version_range": "<= v0.59.0",
+    "patched_versions": "v0.59.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-g754-hx8w-x2g6",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-g754-hx8w-x2g6",
+  "severity": "medium",
+  "summary": "HTTP/3 QPACK Header Expansion Memory Exhaustion",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/quic-go/quic-go/http3"
+    },
+    "vulnerable_version_range": "=< 0.56.0",
+    "patched_versions": "v0.57.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-47m2-4cr7-mhcw",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-47m2-4cr7-mhcw",
+  "severity": "high",
+  "summary": "Client Crash Due to Premature HANDSHAKE_DONE Frame",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/quic-go/quic-go"
+    },
+    "vulnerable_version_range": "<= v0.54.0",
+    "patched_versions": "v0.49.1, v0.54.1, v0.55.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-j972-j939-p2v3",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-j972-j939-p2v3",
+  "severity": "high",
+  "summary": "Panic in Path Probe Loss Recovery Handling",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/quic-go/quic-go"
+    },
+    "vulnerable_version_range": "= v0.50.0",
+    "patched_versions": "v0.50.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-px8v-pp82-rcvr",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-px8v-pp82-rcvr",
+  "severity": "medium",
+  "summary": "ICMP Packet Too Large Injection Attack on Linux",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "quic-go"
+    },
+    "vulnerable_version_range": "<v0.48.1",
+    "patched_versions": "v0.48.2"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-c33x-xqrf-c478",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-c33x-xqrf-c478",
+  "severity": "medium",
+  "summary": "Memory Exhaustion Attack against QUIC's Connection ID Mechanism",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "quic-go"
+    },
+    "vulnerable_version_range": "< v0.42.0",
+    "patched_versions": "v0.42.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-ppxx-5m9h-6vxf",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-ppxx-5m9h-6vxf",
+  "severity": "medium",
+  "summary": "Memory Exhaustion Attack against QUIC's Path Validation Mechanism",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "quic-go"
+    },
+    "vulnerable_version_range": "v0.40.0, <= v0.39.3, <= v0.38.1, <= v0.37.6",
+    "patched_versions": "v0.40.1, v0.39.4, v0.38.2, v0.37.7"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-3q6m-v84f-6p9h",
+  "html_url": "https://github.com/quic-go/quic-go/security/advisories/GHSA-3q6m-v84f-6p9h",
+  "severity": "medium",
+  "summary": "remote-triggered panic due to unexpected frame serialization order when completing the handshake",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "quic-go"
+    },
+    "vulnerable_version_range": "v0.37.0, v0.37.1, v0.37.2",
+    "patched_versions": "v0.37.3"
+   }
+  ]
+ }
+]

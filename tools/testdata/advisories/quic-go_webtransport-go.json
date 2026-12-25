@@ -1,0 +1,66 @@
+[
+ {
+  "ghsa_id": "GHSA-g35j-m5xg-vh3q",
+  "html_url": "https://github.com/quic-go/webtransport-go/security/advisories/GHSA-g35j-m5xg-vh3q",
+  "severity": "medium",
+  "summary": "Memory Exhaustion Attack due to Buffering of Unknown Capsules",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "https://github.com/quic-go/webtransport-go"
+    },
+    "vulnerable_version_range": "<= v0.11.0",
+    "patched_versions": "v0.11.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-2f2x-8mwp-p2gc",
+  "html_url": "https://github.com/quic-go/webtransport-go/security/advisories/GHSA-2f2x-8mwp-p2gc",
+  "severity": "medium",
+  "summary": "Memory Exhaustion Attack due to Missing Cleanup of Streams Map",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "https://github.com/quic-go/webtransport-go"
+    },
+    "vulnerable_version_range": "<=v0.9.0",
+    "patched_versions": "v0.10.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-g6x7-jq8p-6q9q",
+  "html_url": "https://github.com/quic-go/webtransport-go/security/advisories/GHSA-g6x7-jq8p-6q9q",
+  "severity": "medium",
+  "summary": "Memory Exhaustion Attack due to Missing Length Check in WT_CLOSE_SESSION Capsule",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "https://github.com/quic-go/webtransport-go"
+    },
+    "vulnerable_version_range": "v0.3.0 - v0.9.0",
+    "patched_versions": "v0.10.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-px4r-g4p3-hhqv",
+  "html_url": "https://github.com/quic-go/webtransport-go/security/advisories/GHSA-px4r-g4p3-hhqv",
+  "severity": "medium",
+  "summary": "Indefinite Blocking in Session.CloseWithError due to Withheld Flow Control Credit",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "https://github.com/quic-go/webtransport-go"
+    },
+    "vulnerable_version_range": "<=v0.9.0",
+    "patched_versions": "v0.10.0"
+   }
+  ]
+ }
+]
