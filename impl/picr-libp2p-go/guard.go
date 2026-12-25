@@ -224,6 +224,8 @@ type Guard struct {
 	// Lines about accepted weaker sessions have a limit of their own, so they
 	// never use up the line of a refusal.
 	refusals, weaker lineLimit
+	// lastStoreFull is when the guard last wrote that its pin store is full.
+	lastStoreFull time.Time
 
 	// file is nil without a pin file. It is set before the guard is shared.
 	file *pinFile
@@ -749,6 +751,7 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, at sessio
 }
 
 func (g *Guard) logOutcome(peerID peer.ID, protocolID protocol.ID, outcome picr.Outcome[peer.ID]) {
+	g.logStoreFull(outcome.Events)
 	if outcome.Verdict == picr.VerdictRefuse {
 		reason, advice := describeRefusal(outcome.Events)
 		g.logLine(&g.refusals, refusedSession, peerID, protocolID, reason, advice)

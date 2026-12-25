@@ -151,7 +151,9 @@ async def serve(host, listen_addrs):
   `left_out`. A peer gets at most one line in 10 minutes, and `left_out` counts the
   refusals without a line.
   If the policy only logs weaker sessions, they get the line `picr: weaker session accepted`
-  instead.
+  instead. When the pin store is full and a new peer gets no pin, the guard writes
+  `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
+  policy then.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** There is no queue. The result of `after_handshake` and of `reset` has

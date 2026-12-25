@@ -19,6 +19,7 @@ const HYBRID = "/noise-mlkem768-hfs/0.1.0";
 const NOISE = "/noise";
 const TLS = "/tls/1.0.0";
 const TEN_MINUTES = 600_000;
+const ONE_HOUR = 3_600_000;
 
 function observe(guard: Guard, protocol: string, name: string) {
   const secured: SecuredConnection<unknown> = {
@@ -353,6 +354,25 @@ test("lines for at most a hundred peers", (t) => {
   observe(guard, NOISE, "late");
   assert.equal(lines.length, 101);
   assert.equal(lines[100].left_out, 3);
+});
+
+test("a full store is logged once in an hour", (t) => {
+  const clock = clockMilliseconds(t);
+  const { guard, lines } = makeGuard({ ...defaultPinPolicy(), capacity: 1 });
+  observe(guard, HYBRID, "first");
+  assert.equal(lines.length, 0);
+  observe(guard, HYBRID, "second");
+  clock.now += ONE_HOUR - 1;
+  observe(guard, HYBRID, "third");
+  const line = {
+    message: "picr: pin store is full",
+    pins: 1,
+    advice: "new peers get no pin: raise the capacity of the pin policy",
+  };
+  assert.deepEqual(lines, [line]);
+  clock.now += 1;
+  observe(guard, HYBRID, "fourth");
+  assert.deepEqual(lines, [line, line]);
 });
 
 test("the default logger writes one line to the console", (t) => {

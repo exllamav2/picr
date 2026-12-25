@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### New
+
+- **A full pin store is in the log.** When a new peer gets no pin because the store
+  is full, the guards write `picr: pin store is full`, with the number of pins and
+  the advice to raise the capacity of the pin policy, at most once in an hour.
+  Before, only the counters showed it.
+
 ## 0.3.0-alpha
 
 This release fixes a gap in the pin store and two in the guards, and keeps the

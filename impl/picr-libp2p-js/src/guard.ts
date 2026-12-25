@@ -26,6 +26,7 @@ import {
   ADVICE_ACCEPTED,
   REFUSED_NEGOTIATION,
   SessionLog,
+  StoreFullLog,
   WEAKER_SESSION,
   describeRefusal,
   describeWeaker,
@@ -255,6 +256,7 @@ export class Guard {
   // use up the line of a refusal.
   readonly #refusals: SessionLog;
   readonly #weaker: SessionLog;
+  readonly #storeFull: StoreFullLog;
   #droppedEvents = 0;
 
   static {
@@ -306,6 +308,7 @@ export class Guard {
     this.#auditCapacity = auditCapacity;
     this.#refusals = new SessionLog(logger ?? consoleLogger);
     this.#weaker = new SessionLog(logger ?? consoleLogger);
+    this.#storeFull = new StoreFullLog(logger ?? consoleLogger);
   }
 
   /** `requiredPqLevel` and `bindingExpected` of this peer at the same moment. */
@@ -518,6 +521,10 @@ export class Guard {
   }
 
   #log(key: string, protocol: string, outcome: Outcome): void {
+    // Without this line a full store shows only in the counters.
+    if (outcome.events.some(({ kind }) => kind.kind === "StoreFull")) {
+      this.#storeFull.write(this.#store.len());
+    }
     if (outcome.verdict === Verdict.Refuse) {
       const { reason, advice } = describeRefusal(outcome);
       this.#refusals.write(key, protocol, reason, advice);
