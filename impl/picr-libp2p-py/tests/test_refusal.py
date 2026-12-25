@@ -288,12 +288,6 @@ class RefusalLineTest(unittest.TestCase):
             ("lost binding", bound, HYBRID, {"binding_lost": 1}),
             ("unknown suite", None, "/future/1.0.0", {"suite_unknown": 1}),
             (
-                "transport that cannot report",
-                bound,
-                "/tls/1.0.0",
-                {"suite_unknown": 1, "transport_unobserved": 1},
-            ),
-            (
                 "expired pin",
                 expired,
                 NOISE,
@@ -469,12 +463,16 @@ class RefusalLineTest(unittest.TestCase):
         )
 
     def test_a_transport_key_is_named_without_its_slash(self) -> None:
-        guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
+        refusing = self.make_guard(
+            policy=picr.PinPolicy(global_min_pq_level=1)
+        )
+        accepting = self.make_guard()
         for protocol in ("/quic-v1", "/quic", "/webtransport"):
-            [line] = self.lines(
-                lambda: self.observe(guard, pid(protocol), protocol)
-            )
-            self.assertIn(f" protocol={protocol[1:]} ", line)
+            for guard in (refusing, accepting):
+                [line] = self.lines(
+                    lambda: self.observe(guard, pid(protocol), protocol)
+                )
+                self.assertIn(f" protocol={protocol[1:]} ", line)
 
     def test_a_connection_is_named_by_its_address(self) -> None:
         def connection(*names: str) -> object:
@@ -545,6 +543,88 @@ class RefusalLineTest(unittest.TestCase):
 
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertEqual(guard.stats().refused, 1)
+
+        out = self.observe(guard, pid("other"), "/tls/1.0.0")
+
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(guard.stats().accepted, 1)
+
+    def test_a_full_store_is_logged_once_in_an_hour(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(capacity=1))
+        guard._store_full.clock = lambda: self.seconds
+        line = (
+            'picr: pin store is full pins=1 advice="new peers get no pin: '
+            'raise the capacity of the pin policy"'
+        )
+
+        def connect(*names) -> list:
+            return self.lines(
+                lambda: [self.observe(guard, pid(n), HYBRID) for n in names]
+            )
+
+        self.assertEqual(connect("first"), [])
+        self.assertEqual(connect("second"), [line])
+        self.seconds = 3599
+        self.assertEqual(connect("third"), [])
+        self.seconds = 3600
+        self.assertEqual(connect("fourth"), [line])
+
+    @staticmethod
+    def unseen(protocol: str) -> str:
+        """The line about a key exchange that the guard cannot see."""
+        return (
+            f"picr: cannot see the key exchange protocol={protocol} "
+            'advice="no learned pin is made or checked for such sessions, '
+            "see 'What the guard sees' in the README\""
+        )
+
+    def test_an_unseen_key_exchange(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy.report_only())
+        guard.restore_pin(pid("pinned"), picr.Pin(3, True, T0))
+        guard.set_static_pin(pid("named"), 1)
+
+        # A refused session has a line of its own, and does not use up this
+        # one.
+        [line] = self.lines(
+            lambda: self.observe(guard, pid("named"), "/tls/1.0.0")
+        )
+        self.assertTrue(line.startswith("picr: refused session "), line)
+
+        self.assertEqual(
+            self.lines(
+                lambda: self.observe(guard, pid("pinned"), "/tls/1.0.0")
+            ),
+            [self.unseen("/tls/1.0.0")],
+        )
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(
+                accepted=1,
+                refused=1,
+                below_static_pin=1,
+                suite_unknown=2,
+                transport_unobserved=2,
+            ),
+        )
+
+    def test_an_unseen_key_exchange_once_for_each_protocol(self) -> None:
+        # The line is about the installation and not about a peer. The host
+        # chooses the names of the protocols, so their number has a limit.
+        guard = self.make_guard()
+
+        def connect(name: str) -> list:
+            return self.lines(
+                lambda: guard.after_unobservable_handshake(
+                    pid("peer"), authenticated=True, now=T0, transport=name
+                )
+            )
+
+        for i in range(20):
+            name = f"/private/{i}"
+            expected = [self.unseen(name)] if i < 16 else []
+            self.assertEqual(connect(name), expected)
+            self.assertEqual(connect(name), [])
+        self.assertEqual(connect("/private/0"), [])
 
     def test_one_line_per_peer_in_ten_minutes(self) -> None:
         self.assertEqual(PERIOD_SECONDS, 600)
@@ -618,7 +698,8 @@ class RefusalLineTest(unittest.TestCase):
 
         class Probe(logging.Handler):
             def emit(self, record: logging.LogRecord) -> None:
-                for log in (guard, guard._refusals, guard._weaker):
+                logs = (guard, guard._refusals, guard._weaker, guard._unseen)
+                for log in logs:
                     free.append(log._lock.acquire(blocking=False))
                     if free[-1]:
                         log._lock.release()
@@ -629,10 +710,12 @@ class RefusalLineTest(unittest.TestCase):
         self.addCleanup(logger.removeHandler, probe)
         guard.restore_pin(pid("peer"), picr.Pin(3, False, T0))
         self.observe(guard, pid("peer"), NOISE)
-        self.assertEqual(free, [True] * 3)
+        self.assertEqual(free, [True] * 4)
+        self.observe(guard, pid("peer"), "/tls/1.0.0")
+        self.assertEqual(free, [True] * 8)
         guard.set_static_pin(pid("peer"), 3)
         self.observe(guard, pid("peer"), NOISE)
-        self.assertEqual(free, [True] * 6)
+        self.assertEqual(free, [True] * 12)
 
     def test_no_value_can_start_a_new_line(self) -> None:
         guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
@@ -643,6 +726,17 @@ class RefusalLineTest(unittest.TestCase):
         )
         self.assertNotIn("\n", line)
         self.assertIn(r'peer="no\npicr: x"', line)
+
+        [line] = self.lines(
+            lambda: self.make_guard().after_unobservable_handshake(
+                pid("peer"),
+                authenticated=True,
+                now=T0,
+                transport="no\npicr: x",
+            )
+        )
+        self.assertNotIn("\n", line)
+        self.assertIn(r' protocol="no\npicr: x" ', line)
 
 
 if __name__ == "__main__":

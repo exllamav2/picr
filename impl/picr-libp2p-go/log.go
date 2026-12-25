@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,11 @@ const (
 	// Only so many peers get a line in that time. New identities are free, so
 	// without a limit an attacker could fill the log.
 	logPeers = 100
+	// The line about a full pin store comes at most once in this time.
+	storeFullInterval = time.Hour
+	// Only so many security protocols get the line about a key exchange that the
+	// guard cannot see. The host chooses their names.
+	unseenProtocols = 16
 )
 
 // WithLogger sends the log lines of the guard to logger. Without it they go to
@@ -28,8 +34,10 @@ const (
 // do not count for the second limit. If the policy only logs weaker sessions,
 // each accepted session below the learned pin gets a warning too, with the same
 // limits but counted apart. Audit events and GuardStats also have the sessions
-// that these limits leave out. The guard also writes about problems with its pin
-// file.
+// that these limits leave out. The guard warns that its pin store is full when a
+// new peer gets no pin for that reason, at most once in an hour. When it accepts
+// a session and cannot see the key exchange, it warns once for each security
+// protocol. It also writes about problems with its pin file.
 func WithLogger(logger *slog.Logger) GuardOption {
 	return func(guard *Guard) error {
 		if logger == nil {
@@ -101,11 +109,64 @@ func (g *Guard) logLine(limit *lineLimit, message string, peerID peer.ID, protoc
 		"left_out", leftOut)
 }
 
+// logStoreFull writes that the pin store is full when a session got no pin for
+// that reason, at most once in storeFullInterval. The caller must not hold
+// Guard.mu.
+func (g *Guard) logStoreFull(events []picr.AuditEvent[peer.ID]) {
+	if !hasKind(events, picr.StoreFull{}) {
+		return
+	}
+	g.mu.Lock()
+	due := g.storeFullDue(time.Now())
+	pins := g.store.Len()
+	g.mu.Unlock()
+	if due {
+		g.log().Warn(storeFullLine, "pins", pins, "advice", adviceStoreFull)
+	}
+}
+
+// storeFullDue reports whether the line about a full pin store is due, and if so
+// notes it as written. It belongs to Guard.mu.
+func (g *Guard) storeFullDue(now time.Time) bool {
+	if !g.lastStoreFull.IsZero() && now.Sub(g.lastStoreFull) < storeFullInterval {
+		return false
+	}
+	g.lastStoreFull = now
+	return true
+}
+
+// logUnseen writes that the guard cannot see the key exchange of an accepted
+// session, once for each security protocol. Such sessions make no learned pin
+// and are held against none, and nothing else in the log would say so. The caller
+// must not hold Guard.mu.
+func (g *Guard) logUnseen(protocolID protocol.ID, events []picr.AuditEvent[peer.ID]) {
+	if !hasKind(events, picr.TransportUnobserved{}) {
+		return
+	}
+	g.mu.Lock()
+	due := !g.unseen[protocolID] && len(g.unseen) < unseenProtocols
+	if due {
+		g.unseen[protocolID] = true
+	}
+	g.mu.Unlock()
+	if due {
+		g.log().Warn(unseenLine, "protocol", string(protocolID), "advice", adviceUnseen)
+	}
+}
+
+func hasKind(events []picr.AuditEvent[peer.ID], kind picr.EventKind) bool {
+	return slices.ContainsFunc(events, func(event picr.AuditEvent[peer.ID]) bool {
+		return event.Kind == kind
+	})
+}
+
 // The texts are the same in the guards of all four languages.
 const (
 	refusedSession     = "picr: refused session"
 	refusedNegotiation = "picr: refused negotiation check"
 	weakerSession      = "picr: weaker session accepted"
+	storeFullLine      = "picr: pin store is full"
+	unseenLine         = "picr: cannot see the key exchange"
 
 	noteUnobserved   = " (the transport cannot report its key exchange)"
 	noteUnknownSuite = " (the suite is unknown)"
@@ -120,6 +181,8 @@ const (
 	adviceNegotiation  = "a reset does not help against a refused negotiation check"
 	adviceCheckAbsent  = "update the peer or do not require the check"
 	adviceAccepted     = "the default policy would refuse this session"
+	adviceStoreFull    = "new peers get no pin: raise the capacity of the pin policy"
+	adviceUnseen       = "no learned pin is made or checked for such sessions, see 'What the guard sees' in the README"
 )
 
 // describeRefusal gives the reason and the advice for a session that the pin

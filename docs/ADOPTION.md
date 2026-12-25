@@ -116,7 +116,8 @@ What the runs showed:
    `picr: weaker session accepted`, with the peer and the reason, at most once
    per peer in 10 minutes. The counters show how many sessions were weaker than
    their pin, how many ran a suite that the registry does not know, and how
-   many could not report their suite.
+   many could not report their suite. For each protocol that cannot, the guard
+   also writes `picr: cannot see the key exchange`, once.
 3. **Keep the pins, and practise a reset.** Open the guard from a pin file that
    only the node can write, because the guard trusts it. On a stopped node,
    `python -m picr.pin_file reset FILE PEER` removes one pin. On a running one,

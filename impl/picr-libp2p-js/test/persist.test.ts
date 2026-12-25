@@ -474,7 +474,8 @@ test("another suite in a pin and a restored pin are changes", async (t) => {
 
 test("a session that teaches nothing needs no save", async (t) => {
   const file = await newPinFile(t);
-  const guard = await open(file);
+  const { lines, logger } = recorder();
+  const guard = await open(file, { logger });
   observe(guard, "a", HYBRID);
   await guard.flush();
   const before = fs.statSync(file, { bigint: true });
@@ -490,6 +491,10 @@ test("a session that teaches nothing needs no save", async (t) => {
   assert.equal(guard.pinFileStatus().unsaved, false);
   await guard.close();
   assert.deepEqual(fs.statSync(file, { bigint: true }), before);
+  assert.deepEqual(lines.map(({ message }) => message), [
+    "picr: refused session",
+    "picr: cannot see the key exchange",
+  ]);
 });
 
 test("a higher level of a pin is saved one second later", async (t) => {
