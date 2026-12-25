@@ -2,6 +2,7 @@ package picr
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -224,6 +225,23 @@ func TestPurgeBoundIsRecomputedAfterPurge(t *testing.T) {
 	}
 	if _, ok := store.Pin("d", 150); !ok {
 		t.Fatal("pin d is not live at time 150")
+	}
+}
+
+// Go walks a map in random order. With sixteen pins, a search that misses the
+// next time a pin expires cannot pass by luck.
+func TestFullStoreTakesANewPeerWheneverAPinExpires(t *testing.T) {
+	const pins = 16
+	registry := regressionRegistry(t)
+	store := newRegressionStore(t, regressionPolicy(pins, 100))
+	for i := range pins {
+		store.Observe(fmt.Sprint("old ", i), regressionSession(Time(i), regressionHybrid5, true), registry)
+	}
+	for i := range pins {
+		out := store.Observe(fmt.Sprint("new ", i), regressionSession(Time(100+i), regressionHybrid5, true), registry)
+		if hasEventKind(out.Events, StoreFull{}) || !hasEventKind(out.Events, Expired{Level: 5, Binding: true}) {
+			t.Fatalf("at %d the new peer got the events %#v; want a place that has expired", 100+i, eventKinds(out.Events))
+		}
 	}
 }
 

@@ -20,12 +20,13 @@ the code.
 | Between the languages | Nodes of all four stacks connect, send data both ways, pin each other and refuse a downgrade, with and without the negotiation check. Every guard starts with the pin file of every other guard. | [`tools/interop/run.sh`](../tools/interop/README.md) |
 | Under attack | A proxy removes TLS between real Go and Rust nodes. The result fits the policy in every case, and a classical peer causes no alarm. | [`tools/mitm/run.sh`](../tools/mitm/README.md) |
 | In a browser | The JavaScript guard works in Chrome. | [The browser check](../tools/interop/README.md#browser-check) |
-| Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Seven tests](design/pin-files.md#tests) in each guard |
+| Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Eight tests](design/pin-files.md#tests) in each guard |
 | libp2p versions | Each guard passes its tests with older and newer versions of its libp2p packages. | `python3 tools/try_libp2p_version.py GUARD NAME=VERSION`, by hand, with the network; [the results](add-picr-to-a-node.md#tested-libp2p-versions) |
+| Oldest versions | Each package passes its tests with the oldest language version that the [README](../README.md#requirements) names. | CI runs Go 1.22 and 1.26, builds with Rust 1.88, and runs Python 3.11 without py-libp2p. By hand, on 25 December 2026: the tests with Rust 1.88, Node 26.0 and 26.5, and Python 3.11 with py-libp2p. |
 | Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
 | Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
 | Real programs | Four existing programs work with a guard, together with nodes that have none. | By hand; [what it took](ADOPTION.md#tried-with-real-programs) |
-| Long runs | Thousands of hostile peers, restarts and killed processes leave no leak and no wrong pin. | By hand; [the results](#long-runs) |
+| Long runs | Thousands of hostile peers, restarts, killed processes and power losses leave no leak and no wrong pin. | By hand; [the results](#long-runs) |
 
 CI runs all of this on every pull request, except what the table marks as *by
 hand*. For a change to one package, its own tests are enough to start with; the
@@ -73,8 +74,9 @@ of audit events, their fields, what is deleted and what is saved all count.
   on 24 December 2026.
 - **Fuzzing is short.** Each target runs for 30 seconds on a pull request, and
   for ten minutes once a week.
-- **The disk is healthy.** The tests kill the process and fill the disk. They do
-  not cut the power, and they do not use a network file system.
+- **The disk is healthy.** The tests kill the process and fill the disk. A power
+  loss was tried [by hand](#long-runs), on a simulated disk that keeps what it has
+  confirmed. No test uses a network file system.
 - **Linux comes first.** On macOS and Windows, CI runs only the tests of each
   package.
 - **Time is not measured.** No test looks for something that an attacker could
@@ -221,14 +223,14 @@ much memory in use as the same one without a guard: 16.4 and 15.1 MB of heap in 
 3.5 and 3.2 MB in Rust, 25.6 and 25.0 MB in JavaScript. In Python, 4,000
 connections gave the same picture.
 
-**Killed nodes.** Four nodes with pin files connected to each other for ten
+**Kills.** Four nodes with pin files connected to each other for ten
 minutes. Their clock ran ahead, so that pins expired. Peers were reset and
 refused, and nodes were killed with `kill -9` and started again:
 
 | | Go | Rust | JavaScript | Python |
 |---|---|---|---|---|
 | Attempts to connect | 894 | 796 | 32,224 | 6,376 |
-| Killed nodes | 21 | 20 | 14 | 14 |
+| Kills | 21 | 20 | 14 | 14 |
 
 At the end, the store, the file and a model of the pins were the same on every
 node. In JavaScript and Python every result on the way was compared with the model
@@ -241,20 +243,58 @@ does not make the next connection work at once, because go-libp2p and py-libp2p
 wait before they dial that address again. The READMEs of both guards say so, and
 how to end the wait.
 
+**Power loss.** On 25 December 2026 every core and guard created a pin file and
+saved pins on a simulated disk that can lose everything not yet synced. The power
+went off after each call, which could leave 16,639 states, and 1,600 times at
+random. The file always had every pin from the last finished save. Before `create`
+returns, the file can be missing or damaged, and open refuses both. The Go core
+also passed 1,328 states of a real ext4. A drive that loses synced data was not
+tried.
+
 ## Planted faults
 
 A planted fault shows whether a test would notice: change one thing in the code, run
-the tests, and put it back. What such runs have shown here:
+the tests, and put it back. On 24 and 25 December 2026 programs did this for every
+small change of these kinds, one after the other: a comparison or another operator
+swapped, a condition that always or never holds, a number plus one, a `true` for a
+`false`, and a statement left out. For Rust the program was cargo-mutants 27.1.0,
+which also makes a function return a default value. For the other languages it was a
+script of our own, which is not in this repository. A fault that makes a test hang
+counts as noticed. TypeScript ran without a check of its types.
+
+| Package | Changes | Do not compile | Noticed by a test | Left |
+|---|---|---|---|---|
+| `picr-core` | 405 | 67 | 321 | 17 |
+| `picr-go` | 869 | 26 | 760 | 83 |
+| `picr-js` | 1,009 | – | 939 | 70 |
+| `picr-py` | 1,109 | 1 | 1,052 | 56 |
+| `picr-libp2p-rs` | 476 | 135 | 332 | 9 |
+| `picr-libp2p-go` | 1,244 | 51 | 1,132 | 61 |
+| `picr-libp2p-js` | 825 | – | 799 | 26 |
+| `picr-libp2p-py` | 1,365 | 2 | 1,280 | 83 |
+
+We have looked at each change that is left. None of them changes a verdict or a pin.
+They are of these kinds:
+
+- a check that another one repeats, for example the length of a key before the read
+  that checks it again;
+- an edge where both sides give the same result, such as `<=` for `<` where a minimum
+  is computed. Do not bend a test to catch these;
+- the size of a buffer, the name of a temporary file, or work that is done once more;
+- the handling of a system call that a test cannot make fail, such as the close of a
+  file on a broken disk. Here only reading the code helps. The tests on a full disk
+  need a mount of their own and did not run here;
+- the waiting for another program on Windows, because these runs were on Linux.
+
+CI does not repeat these runs. What such faults have shown here:
 
 - The shared vectors are good at finding faults in the rules: swapped actions, a
   level that goes the wrong way, a wrong edge of the expiry, a wrong minimum, a wrong
   `from` in an event.
 - The texts of errors and simple getters need tests of their own. Empty error texts
   and a `PinStore::policy` that returned the default went unnoticed at first.
-- Some faults change nothing that a caller can see, for example `<=` instead of `<`
-  where a minimum is computed. Do not bend a test to catch them. A fault that only
-  costs time is different: a full store that forgets its next expiry time looks at
-  every record for each new peer. Each core has a test for that.
+- A fault that only costs time needs a test too: a full store that forgets its next
+  expiry time looks at every record for each new peer. Each core has a test for that.
 - Faults planted by hand found gaps in the tests of the negotiation check. A Go
   version that lost the binding evidence of an absent peer, and one that left its
   own deadline on the connection, passed every test at first.

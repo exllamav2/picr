@@ -23,6 +23,7 @@ import {
   loadPinStore,
   loadPinStoreWithReport,
   savePinStore,
+  savePins,
 } from "../src/persist.ts";
 
 const vectors = JSON.parse(fs.readFileSync(
@@ -585,7 +586,8 @@ test("loading uses one policy for the capacity check and the restored store", (t
 
 // The implementation uses the named ESM exports. Keep them in sync with
 // the temporary changes to the built-in module, including on test failure.
-function mockFileMethod(t: test.TestContext, method: "readSync" | "writeFileSync" | "fsyncSync",
+function mockFileMethod(t: test.TestContext,
+                        method: "openSync" | "closeSync" | "readSync" | "writeFileSync" | "fsyncSync",
                         replacement: (...args: any[]) => unknown): void {
   const mock = t.mock.method(fsModule, method, replacement);
   syncBuiltinESMExports();
@@ -758,4 +760,62 @@ test("a bare file name stages in the working directory", (t) => {
     process.chdir(previous);
   }
   assert.deepEqual(fs.readdirSync(directory), ["pins.bin"]);
+});
+
+// Both ways to save. An error becomes a rejection for both.
+const SAVES: Array<(target: string) => Promise<unknown>> = [
+  async (target) => savePinStore(target, seedStore(100n, 90n)),
+  async (target) => savePins(target, seedStore(100n, 90n).export()),
+];
+
+test("the temporary file is made next to the pin file", async (t) => {
+  // A file can be renamed only within one file system.
+  const missing = path.join(tempDir(t), "missing");
+  for (const save of SAVES) {
+    await assert.rejects(save(path.join(missing, "pins.bin")), (error: NodeJS.ErrnoException) => {
+      assert.equal(error.syscall, "open");
+      assert.equal(path.dirname(String(error.path)), missing);
+      return true;
+    });
+  }
+});
+
+test("only a pin store can be saved", (t) => {
+  const target = path.join(tempDir(t), "pins.bin");
+  const lookalike = { export: () => [] } as unknown as PinStore;
+  assert.throws(() => savePinStore(target, lookalike), /^TypeError: store must be a PinStore$/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test("a path that names no file is refused", async () => {
+  for (const save of SAVES) {
+    await assert.rejects(save(path.parse(process.cwd()).root), /pin snapshot path has no file name/);
+    await assert.rejects(save(""), /pin snapshot path has no file name/);
+    await assert.rejects(save(7 as unknown as string), /^TypeError: path must be /);
+  }
+});
+
+test("a save that fails late closes its file only once", async (t) => {
+  // By then the number of the closed file can belong to another file.
+  const target = path.join(tempDir(t), "pins.bin");
+  fs.mkdirSync(target); // No file can replace a directory.
+  const { openSync, closeSync } = fsModule;
+  const open = new Set<number>();
+  let extra = 0;
+  mockFileMethod(t, "openSync", (...args: Parameters<typeof openSync>) => {
+    const file = openSync(...args);
+    open.add(file);
+    return file;
+  });
+  mockFileMethod(t, "closeSync", (file: number) => {
+    if (!open.delete(file)) {
+      extra += 1;
+    }
+    closeSync(file);
+  });
+  for (const save of SAVES) {
+    await assert.rejects(save(target));
+    assert.equal(open.size, 0, "a file stays open");
+    assert.equal(extra, 0, "a file is closed twice");
+  }
 });

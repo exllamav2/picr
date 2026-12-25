@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Iterator
 from unittest.mock import patch
@@ -235,6 +236,14 @@ class PinFileTest(PinFileCase):
             ["ERROR", "WARNING"],
         )
 
+    def test_a_path_in_bytes_is_refused_also_for_a_missing_file(self) -> None:
+        missing = os.fsencode(os.path.join(self.directory(), "missing"))
+        for call in (Guard.open, create_pin_file):
+            with self.subTest(call=call.__name__):
+                with self.assertRaisesRegex(TypeError, "path must be str"):
+                    call(missing)
+                self.assertFalse(os.path.lexists(missing))
+
     def test_open_and_create_refuse_and_change_nothing(self) -> None:
         directory = self.directory()
         missing = os.path.join(directory, "missing")
@@ -419,6 +428,18 @@ class PinFileSaveTest(PinFileCase):
             learn(guard, "b")
             wait_until(lambda: not self.unsaved(guard), "the second save")
 
+    def test_a_fast_save_makes_no_long_pause(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=0.01, slow=1000.0))
+        begin = time.monotonic()
+        learn(guard, "a")
+        wait_until(lambda: not self.unsaved(guard), "the first save")
+        # The save took less than this, which has its timer in it, too.
+        took = time.monotonic() - begin
+        before = time.monotonic()
+        learn(guard, "b")
+        self.assertLessEqual(guard._file._due - before, 100 * took)
+
     def test_a_first_pin_and_a_first_binding_are_saved_soon(self) -> None:
         path = self.new_pin_file()
         guard = self.open(path)
@@ -430,6 +451,18 @@ class PinFileSaveTest(PinFileCase):
         learn(guard, "a")
         wait_until(lambda: not self.unsaved(guard), "the first binding")
         self.assertTrue(pins_in(path)[pid("a")].binding)
+
+    def test_a_reset_is_saved_soon(self) -> None:
+        # Without flush() or close(): a process that is killed later must not
+        # bring the pin back.
+        path = self.new_pin_file()
+        guard = self.open(path)
+        self.assertEqual(learn(guard, "a"), picr.Verdict.Accept)
+        wait_until(lambda: not self.unsaved(guard), "the pin")
+        self.assertEqual(list(pins_in(path)), [pid("a")])
+        self.assertIsNotNone(guard.reset(pid("a")))
+        wait_until(lambda: not self.unsaved(guard), "the reset")
+        self.assertEqual(pins_in(path), {})
 
     def test_a_newer_time_does_not_hold_back_a_new_pin(self) -> None:
         path = self.new_pin_file()
@@ -601,6 +634,14 @@ class PinFileSaveTest(PinFileCase):
             ],
         )
 
+    def test_a_save_that_works_logs_nothing(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=3600.0))
+        learn(guard, "a")
+        with self.assertNoLogs(LOGGER):
+            guard.flush()
+        self.assertEqual(list(pins_in(path)), [pid("a")])
+
     @unittest.skipIf(
         hasattr(os, "geteuid") and os.geteuid() == 0, "root writes anywhere"
     )
@@ -679,6 +720,28 @@ class PinFileSaveTest(PinFileCase):
         self.assertEqual(pins_in(path), {})
         self.assertEqual(weaker(guard, "a"), picr.Verdict.Refuse)
         guard.flush()
+        self.assertEqual(list(pins_in(path)), [pid("a")])
+
+    def test_a_closed_guard_plans_no_save(self) -> None:
+        # The test above sees only a save that is written in time.
+        guard = self.open(self.new_pin_file(), delays=_Delays(save=3600.0))
+        guard.close()
+        self.assertEqual(learn(guard, "a"), picr.Verdict.Accept)
+        self.assertIsNone(guard._file._timer)
+        self.assertTrue(self.unsaved(guard))
+
+    def test_close_leaves_no_timer_that_holds_up_the_exit(self) -> None:
+        path = self.new_pin_file()
+        guard = self.open(path, delays=_Delays(save=60.0, slow=0.0))
+        learn(guard, "a")
+        timer = guard._file._timer
+        self.addCleanup(timer.cancel)
+        self.assertFalse(timer.daemon)
+        guard.close()
+        # Even a timer that would write nothing keeps the process for its
+        # minute.
+        timer.join(5)
+        self.assertFalse(timer.is_alive())
         self.assertEqual(list(pins_in(path)), [pid("a")])
 
     def test_a_missing_thread_is_a_failed_save(self) -> None:
@@ -797,6 +860,21 @@ class PinFileSaveTest(PinFileCase):
         self.assertEqual(calls, [1])
         self.assertTrue(self.unsaved(guard))
 
+    def test_a_sooner_save_ends_the_timer_it_replaces(self) -> None:
+        # Else each save could leave a thread that sleeps for an hour.
+        guard = self.open(self.new_pin_file(), delays=_Delays(save=60.0))
+        learn(guard, "a")
+        guard.flush()
+        self.now += 5
+        learn(guard, "a")
+        later = guard._file._timer
+        self.addCleanup(later.cancel)
+        self.assertEqual(later.interval, 3600.0)
+        learn(guard, "b")
+        self.assertIsNot(guard._file._timer, later)
+        later.join(5)
+        self.assertFalse(later.is_alive())
+
     def test_a_process_that_ends_without_close_saves_first(self) -> None:
         program = """if True:
             import sys
@@ -842,6 +920,31 @@ class PinFileSaveTest(PinFileCase):
         # Without any setup of logging the line is on stderr.
         self.assertIn("picr: saving the pins failed", errors)
 
+    def test_only_the_save_of_a_stronger_pin_holds_the_process(self) -> None:
+        # The rule of the two tests above, seen in this process.
+        path = self.new_pin_file()
+        first = self.open(path)
+        learn(first, "a")
+        first.close()
+        delays = _Delays(save=60.0, refresh=3600.0, retry=600.0, slow=0.0)
+        guard = self.open(path, delays=delays)
+        self.now += 5
+        # The first change after the start is only a newer time.
+        learn(guard, "a")
+        timer = guard._file._timer
+        self.assertEqual((timer.interval, timer.daemon), (3600.0, True))
+        learn(guard, "b")
+        timer = guard._file._timer
+        self.assertEqual((timer.interval, timer.daemon), (60.0, False))
+        with self.assertLogs(LOGGER, "ERROR"):
+            with patch.object(picr, "save_pins", side_effect=OSError(5, "x")):
+                with self.assertRaises(OSError):
+                    guard.flush()
+        timer = guard._file._timer
+        self.assertEqual((timer.interval, timer.daemon), (600.0, True))
+        with self.assertLogs(LOGGER, "WARNING"):
+            guard.flush()
+
 
 class PinFileRecordTest(PinFileCase):
     """What is in the file and in the status."""
@@ -872,6 +975,13 @@ class PinFileRecordTest(PinFileCase):
         status = guard.pin_file_status()
         self.assertFalse(status.unsaved)
         self.assertTrue(before <= status.last_saved <= time.time())
+
+    def test_the_status_is_a_frozen_value(self) -> None:
+        guard = self.open(self.new_pin_file())
+        status = guard.pin_file_status()
+        self.assertEqual(hash(status), hash(guard.pin_file_status()))
+        with self.assertRaises(FrozenInstanceError):
+            status.pins = 1
 
     def test_a_normal_start_writes_no_line(self) -> None:
         path = self.new_pin_file()
@@ -921,6 +1031,42 @@ class PinFileRecordTest(PinFileCase):
         guard.flush()
         self.assertTrue(os.path.islink(link))
         self.assertEqual(list(pins_in(path)), [pid("a")])
+
+    @unittest.skipIf(os.name == "nt", "Windows removes '..' from the text")
+    def test_a_path_through_a_file_is_refused(self) -> None:
+        path = self.new_pin_file()
+        create_pin_file(os.path.join(os.path.dirname(path), "other"))
+        for bad in (f"{path}/", f"{path}/.", f"{path}/../other"):
+            with self.subTest(path=bad):
+                with self.assertRaisesRegex(NotADirectoryError, "pins/"):
+                    Guard.open(bad)
+
+    def test_create_and_open_mean_the_same_file(self) -> None:
+        # "link/.." is the parent of the link's target, except on Windows. The
+        # link can also be in the name of the working directory.
+        root = self.directory()
+        os.makedirs(os.path.join(root, "releases", "5"))
+        os.mkdir(os.path.join(root, "app"))
+        os.symlink(
+            os.path.join(root, "releases", "5"),
+            os.path.join(root, "app", "current"),
+            target_is_directory=True,
+        )
+        self.addCleanup(os.chdir, os.getcwd())
+        for directory, path in (
+            ("app/current", "../pins-1"),
+            ("app", "current/../pins-2"),
+            ("", f"{root}/app/current/../pins-3"),
+        ):
+            with self.subTest(path=path):
+                os.chdir(os.path.join(root, directory))
+                create_pin_file(path)
+                guard = self.open(path)
+                learn(guard, "a")
+                guard.close()
+                self.assertEqual(list(pins_in(path)), [pid("a")])
+                real = guard.pin_file_status().path
+                self.assertEqual(real, os.path.realpath(real))
 
     def test_a_create_that_fails_leaves_nothing(self) -> None:
         directory = self.directory()

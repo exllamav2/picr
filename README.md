@@ -44,9 +44,9 @@ X25519.
 
 ## The idea
 
-1. **Remember the peer.** The guard records how strong the sessions with an
-   authenticated peer were. By default it refuses a later session that is
-   weaker, before the application sees it. The other peer needs no PICR.
+1. **Remember the peer.** A guard in your node records how strong the sessions
+   with an authenticated peer were. By default it refuses a later session that
+   is weaker, before the application sees it. The other peer needs no PICR.
 2. **Compare the security protocols.** Experimental, off by default. Two
    peers that both run the [negotiation check](spec/bp-c-libp2p.md) tell each
    other, inside the secured channel, which security protocols they support.
@@ -182,8 +182,8 @@ over a restart, and what to do when a session is refused.
 ## See the attack
 
 The demo removes the hybrid suite from a real Noise handshake, first against
-a peer without protection, then against the check and the pin store. It needs
-Rust and a C compiler.
+a peer without protection, then against the handshake check and the pin
+store. It needs Rust and a C compiler.
 
 ```sh
 cd impl && cargo run -p picr-demo
@@ -241,7 +241,7 @@ protection of production traffic.
 | [Specification](spec/README.md) | The draft, and the two experimental profiles for Noise offers and for the negotiation check. |
 | [Refusal by default](docs/design/learned-pin-default-enforcement.md) | Why a weaker session is refused, and how to only log it. |
 | [Testing](docs/testing.md) | What is tested, how, and what the tests cannot show. |
-| [Benchmarks](docs/benchmarks.md) | What a check costs. |
+| [What PICR costs](docs/benchmarks.md) | Times for a connection, a session in the pin store and a pin file. |
 | [Research notes](docs/research/README.md) | The notes behind the design, with prior art such as HSTS, HPKP and TACK. |
 | [Security policy](SECURITY.md) | How to report a vulnerability, and what is in scope. |
 

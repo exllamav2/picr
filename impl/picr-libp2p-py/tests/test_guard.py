@@ -638,6 +638,23 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(guard.has_binding_profile(TLS))
         self.assertTrue(guard.has_binding_profile(NOISE))
 
+    def test_check_offers_tls_refuses_offers_that_would_agree(self) -> None:
+        """The refusal over /tls/1.0.0 is the missing profile, not a
+        mismatch: offers whose initiator order picks the reported group get
+        no binding either."""
+        guard = self.make_guard()
+        offer = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        binding = guard.check_offers(picr.Role.Initiator, offer, offer, HYBRID)
+        self.assertEqual(binding.suite, X25519_MLKEM768)
+        with self.assertRaisesRegex(picr.NegoError, "no binding profile"):
+            guard.check_offers(
+                picr.Role.Initiator,
+                offer,
+                offer,
+                TLS,
+                tls_group=X25519_MLKEM768,
+            )
+
     def test_check_offers_bad_role(self) -> None:
         """A role that is not a picr.Role is rejected instead of being
         coerced into the responder branch."""
@@ -1551,6 +1568,42 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(findings(out), [])
 
+    def test_a_refused_time_changes_nothing(self) -> None:
+        """A time that is not a u64 is refused and does not stay behind:
+        the next call with a good time works as before."""
+        guard = self.make_guard()
+        peer = pid("peer-bad-time")
+        for bad in (1 << 64, T0 + 0.5, -1):
+            with self.subTest(now=bad):
+                with self.assertRaises((TypeError, ValueError)):
+                    guard.before_dial(peer, now=bad)
+                with self.assertRaises((TypeError, ValueError)):
+                    guard.after_handshake(
+                        peer, HYBRID, authenticated=True, binding=None, now=bad
+                    )
+                out = guard.after_handshake(
+                    peer, HYBRID, authenticated=True, binding=None, now=T0
+                )
+                self.assertEqual(out.verdict, picr.Verdict.Accept)
+                self.assertEqual(guard.pin(peer, now=T0).last_refreshed, T0)
+                self.assertEqual(
+                    guard.before_dial(peer, now=T0).required_pq_level, 3
+                )
+
+    def test_default_clock_puts_the_present_time_into_a_pin(self) -> None:
+        """A guard without a clock of its own reads the time of the system."""
+        import time
+
+        guard = Guard()
+        peer = pid("peer-default-clock")
+        before = int(time.time())
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None)
+        after = int(time.time())
+        pin = guard.pin(peer)
+        self.assertIsNotNone(pin)
+        self.assertGreaterEqual(pin.last_refreshed, before)
+        self.assertLessEqual(pin.last_refreshed, after)
+
     def test_default_clock_never_goes_backwards(self) -> None:
         """A backwards step of the system clock is clamped within the
         process, as in the Rust, Go and JS guards."""
@@ -1562,6 +1615,56 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(guard._clock(), 1_100_000)
             self.assertEqual(guard._clock(), 1_100_000)
             self.assertEqual(guard._clock(), 1_100_005)
+
+    def test_dial_advice_is_a_frozen_value(self) -> None:
+        advice = self.make_guard().before_dial(pid("peer-advice"), now=T0)
+        self.assertEqual(hash(advice), hash(DialAdvice(**vars(advice))))
+        with self.assertRaises(FrozenInstanceError):
+            advice.required_pq_level = 0
+
+    def test_a_registry_of_the_host_is_used(self) -> None:
+        """A suite that the host leaves out of its registry is unknown."""
+        registry = picr.SuiteRegistry.standard().without([X25519_MLKEM768])
+        guard = self.make_guard(registry=registry)
+        peer = pid("peer-own-registry")
+        out = guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=None, now=T0
+        )
+        self.assertIs(guard.registry, registry)
+        self.assertEqual(findings(out), [picr.SuiteUnknown()])
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_no_protocol_has_no_binding_profile(self) -> None:
+        self.assertFalse(self.make_guard().has_binding_profile(None))
+
+    def test_a_session_without_proof_is_level_0_against_a_level_1_pin(self) -> None:
+        guard = self.make_guard()
+        peer = pid("peer-level-1")
+        self.assertTrue(
+            guard.restore_pin(
+                peer, picr.Pin(level=1, binding=False, last_refreshed=T0 - 1)
+            )
+        )
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=False, binding=None, now=T0
+        )
+        self.assertIn(picr.SuiteWeakened(pinned=1, actual=0), findings(out))
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+
+    def test_an_unobservable_session_takes_the_given_time(self) -> None:
+        guard = self.make_guard()
+        out = guard.after_unobservable_handshake(
+            pid("peer-unobservable-time"), authenticated=True, now=T0 + 5
+        )
+        self.assertTrue(out.events)
+        self.assertEqual({e.time for e in out.events}, {T0 + 5})
+
+    def test_pin_takes_the_given_time(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = pid("peer-pin-time")
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None)
+        self.assertIsNotNone(guard.pin(peer, now=T0 + 9))
+        self.assertIsNone(guard.pin(peer, now=T0 + 10))
 
 
 if __name__ == "__main__":

@@ -70,6 +70,14 @@ class RefusedErrorTest(unittest.TestCase):
                 [(picr.SuiteUnknown(), refuse)],
                 "the suite is unknown [SuiteUnknown]",
             ),
+            # Only a logged unknown suite says that the suite is unknown.
+            (
+                [
+                    (weakened, log),
+                    (picr.BelowGlobalFloor(floor=1, actual=0), refuse),
+                ],
+                "level 0 is below the global floor 1 [BelowGlobalFloor]",
+            ),
         ):
             self.assertEqual(
                 str(refused(*findings)),
@@ -230,6 +238,24 @@ class RefusalLineTest(unittest.TestCase):
                     f'advice="{advice}" left_out=0'
                 ],
             )
+
+    def test_a_lost_binding_of_an_unproven_peer_is_no_reason_to_reset(
+        self,
+    ) -> None:
+        guard = self.make_guard(
+            policy=picr.PinPolicy(on_binding_lost=picr.Action.Refuse)
+        )
+        # A pin with a binding and level 0: only the binding is missing.
+        guard.restore_pin(pid("peer"), picr.Pin(0, True, T0))
+        [line] = self.lines(
+            lambda: guard.after_handshake(
+                pid("peer"),
+                "/plaintext/2.0.0",
+                authenticated=False,
+                binding=None,
+            )
+        )
+        self.assertIn('advice="leave out security protocols that', line)
 
     def test_an_accepted_session_below_the_learned_pin(self) -> None:
         for protocol, reason in (
@@ -521,6 +547,7 @@ class RefusalLineTest(unittest.TestCase):
         self.assertEqual(guard.stats().refused, 1)
 
     def test_one_line_per_peer_in_ten_minutes(self) -> None:
+        self.assertEqual(PERIOD_SECONDS, 600)
         guard = self.make_guard()
         self.assertEqual(len(self.refuse(guard, pid("peer"))), 1)
         self.assertEqual(self.refuse(guard, pid("peer")), [])
@@ -529,6 +556,16 @@ class RefusalLineTest(unittest.TestCase):
         self.seconds = PERIOD_SECONDS
         [line] = self.refuse(guard, pid("peer"))
         self.assertTrue(line.endswith(" left_out=2"), line)
+        self.seconds = 2 * PERIOD_SECONDS
+        [line] = self.refuse(guard, pid("peer"))
+        self.assertTrue(line.endswith(" left_out=0"), line)
+
+    def test_the_ten_minutes_count_from_the_line(self) -> None:
+        guard = self.make_guard()
+        self.seconds = 5_000.0
+        self.assertEqual(len(self.refuse(guard, pid("peer"))), 1)
+        self.seconds += PERIOD_SECONDS - 1
+        self.assertEqual(self.refuse(guard, pid("peer")), [])
 
     def test_a_reset_allows_the_next_line(self) -> None:
         guard = self.make_guard()
@@ -539,6 +576,7 @@ class RefusalLineTest(unittest.TestCase):
         self.assertEqual(len(self.refuse(guard, pid("peer"))), 1)
 
     def test_lines_for_at_most_a_hundred_peers(self) -> None:
+        self.assertEqual(MAX_PEERS, 100)
         guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
 
         def connect(names) -> list:

@@ -9,6 +9,7 @@ import type {
   SecuredConnection,
   SecureConnectionOptions,
 } from "@libp2p/interface";
+import { serviceCapabilities, serviceDependencies } from "@libp2p/interface";
 import type { Pin } from "picr-js";
 import {
   Action,
@@ -173,8 +174,15 @@ test("TLS group extraction maps Node client names and handles server silence", (
   assert.equal(tlsGroupSuite(ffdhe), 0x0100);
   const ffdhe3072 = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 3072 }) });
   assert.equal(tlsGroupSuite(ffdhe3072), 0x0101);
+  for (const [size, suite] of [[4096, 0x0102], [6144, 0x0103], [8192, 0x0104]] as const) {
+    const larger = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size }) });
+    assert.equal(tlsGroupSuite(larger), suite, `ffdhe${size}`);
+  }
   const oddDh = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "DH", size: 1024 }) });
   assert.equal(tlsGroupSuite(oddDh), null);
+  // Only a finite-field report is read by its size.
+  const sized = fakeSecured(peer, { getEphemeralKeyInfo: () => ({ type: "ECDH", size: 2048 }) });
+  assert.equal(tlsGroupSuite(sized), null);
   const nonEphemeral = fakeSecured(peer, { getEphemeralKeyInfo: () => ({}) });
   assert.equal(tlsGroupSuite(nonEphemeral), null);
   const noReportingMethod = fakeSecured(peer, {});
@@ -403,6 +411,78 @@ test("guard validates and retains a single read of each hook", () => {
   guard.observeSecuredConnection("/noise", fakeSecured(fakePeer("peer")));
   assert.deepEqual([clocks, mappers], [1, 1]);
   assert.equal(guard.pin(pid("peer"))?.lastRefreshed, 123n);
+});
+
+test("the default clock stamps a pin with the present time", () => {
+  const peer = fakePeer("default-clock");
+  const guard = new Guard(defaultPinPolicy());
+  const before = BigInt(Math.floor(Date.now() / 1000));
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(peer));
+  const stamp = guard.pin(peer)?.lastRefreshed;
+  const after = BigInt(Math.floor(Date.now() / 1000));
+  // A few seconds of room for a system clock that is being adjusted.
+  assert.ok(stamp != null && stamp >= before - 5n && stamp <= after + 5n, `stamp ${stamp}, time ${before}`);
+});
+
+test("the default clock does not go back with the system clock", (t) => {
+  let millis = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => millis);
+  const guard = new Guard(defaultPinPolicy());
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(fakePeer("before")));
+  millis = 1_000_000_000_000;
+  guard.observeSecuredConnection("/noise-mlkem768-hfs/0.1.0", fakeSecured(fakePeer("after")));
+  assert.equal(guard.pin(pid("after"))?.lastRefreshed, 2_000_000_000n);
+});
+
+test("the guard refuses options of the wrong kind", () => {
+  const policy = defaultPinPolicy();
+  const wrong: Array<[object, RegExp]> = [
+    [{ registry: {} }, /registry must be a SuiteRegistry/],
+    [{ suiteMapper: "tls" }, /suiteMapper must be a function/],
+    [{ clock: 1_000n }, /clock must be a function/],
+  ];
+  for (const [options, message] of wrong) {
+    assert.throws(() => new Guard(policy, options as never), { name: "TypeError", message });
+  }
+  for (const auditCapacity of [0, -1, 1.5, Number.NaN]) {
+    assert.throws(() => new Guard(policy, { auditCapacity }), { name: "RangeError", message: /audit capacity/ });
+  }
+});
+
+test("the wrappers refuse what is not an encrypter, a factory or a guard", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const inner = { protocol: "/noise" } as never;
+  assert.throws(() => wrapConnectionEncrypter(null as never, guard), /inner connection encrypter must be an object/);
+  assert.throws(() => wrapConnectionEncrypter(inner, {} as never), /guard must be a Guard/);
+  assert.throws(() => wrapConnectionEncrypterFactory(inner, guard), /innerFactory must be a function/);
+});
+
+test("a refusal says who was refused", async () => {
+  const guard = new Guard(defaultPinPolicy());
+  const peer = fakePeer("refused");
+  guard.setStaticPin(peer, 3);
+  const stream = { abort: () => {} } as unknown as MessageStream;
+  const wrapped = wrapConnectionEncrypter(fakeEncrypter("/noise", peer, stream), guard);
+  await assert.rejects(wrapped.secureOutbound(stream), (error) => {
+    assert.ok(error instanceof RefusedError);
+    assert.deepEqual([error.name, error.protocol, error.peerKey], ["RefusedError", "/noise", pid("refused")]);
+    assert.equal(error.peer, peer);
+    return true;
+  });
+});
+
+test("the wrapper says what its encrypter provides and needs", () => {
+  const guard = new Guard(defaultPinPolicy());
+  const declared = wrapConnectionEncrypter(
+    { protocol: "/noise", [serviceCapabilities]: ["provides"], [serviceDependencies]: ["needs"] } as never,
+    guard,
+  );
+  assert.deepEqual([declared[serviceCapabilities], declared[serviceDependencies]], [["provides"], ["needs"]]);
+  const silent = wrapConnectionEncrypter({ protocol: "/noise" } as never, guard);
+  assert.deepEqual(
+    [silent[serviceCapabilities], silent[serviceDependencies]],
+    [["@libp2p/connection-encryption"], []],
+  );
 });
 
 test("queued findings are independent of the returned outcome", () => {

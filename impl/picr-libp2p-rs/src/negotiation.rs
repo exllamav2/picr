@@ -421,6 +421,7 @@ mod tests {
         chunk: usize,
         sent: Vec<u8>,
         flushed: usize,
+        closed: bool,
     }
 
     impl Recorded {
@@ -430,6 +431,7 @@ mod tests {
                 chunk,
                 sent: Vec::new(),
                 flushed: 0,
+                closed: false,
             }
         }
     }
@@ -463,7 +465,8 @@ mod tests {
             Poll::Ready(Ok(()))
         }
 
-        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.closed = true;
             self.poll_flush(cx)
         }
     }
@@ -694,6 +697,14 @@ mod tests {
     }
 
     #[test]
+    fn stream_closes_the_channel() {
+        let exchange = Exchange::Absent { unread: Vec::new() };
+        let mut stream = CheckedStream::new(Recorded::new(Vec::new(), 4096), exchange, None);
+        ready(stream.close()).expect("close");
+        assert!(stream.inner.closed);
+    }
+
+    #[test]
     fn stream_keeps_the_tls_group_readable() {
         struct Tls;
         impl StreamEvidence for Tls {
@@ -706,6 +717,26 @@ mod tests {
             CheckedStream::new(Tls, exchange, None).tls_group(),
             Some(0x11ec)
         );
+    }
+
+    // Without the mark, a guard around the check would judge the session again.
+    #[test]
+    fn stream_has_the_mark_of_the_guard() {
+        struct Judged(Option<GuardId>);
+        impl StreamEvidence for Judged {
+            fn observed_by(&self) -> Option<GuardId> {
+                self.0
+            }
+        }
+        let guard = crate::Guard::new(picr_core::PinPolicy::default()).expect("valid policy");
+        let id = Some(guard.guard_id());
+        let mark = |inner, own| {
+            let exchange = Exchange::Absent { unread: Vec::new() };
+            CheckedStream::new(Judged(inner), exchange, own).observed_by()
+        };
+        assert_eq!(mark(None, id), id);
+        assert_eq!(mark(id, None), id);
+        assert_eq!(mark(None, None), None);
     }
 
     #[test]

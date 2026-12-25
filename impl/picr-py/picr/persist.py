@@ -460,10 +460,11 @@ def create_pin_file(path: Pathish) -> None:
     if os.path.islink(target):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    os.close(os.open(target, flags, 0o600))
+    fd = os.open(target, flags, 0o600)
     try:
         # The path is ours now. save_pins() replaces the file as a whole
         # and syncs the directory.
+        os.close(fd)
         save_pins(target, {})
     except BaseException:
         try:

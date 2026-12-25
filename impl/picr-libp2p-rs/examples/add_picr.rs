@@ -7,7 +7,9 @@ use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
     let keypair = identity::Keypair::generate_ed25519();
-    // The default refuses a live pinned peer that weakens.
+    // The default policy refuses a peer that comes back weaker than its
+    // pin. PinPolicy::report_only() only logs it, for a migration that
+    // measures first.
     let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
     let tls_guard = guard.clone();
     let quic_guard = guard.clone();

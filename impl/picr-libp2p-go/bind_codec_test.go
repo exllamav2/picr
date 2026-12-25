@@ -199,6 +199,9 @@ func TestOfferCarrierMalformedFailsClosed(t *testing.T) {
 			if tc.wantSentinel != nil && !errors.Is(err, tc.wantSentinel) {
 				t.Fatalf("decode %x: error %v does not match %v", payload, err, tc.wantSentinel)
 			}
+			if tc.wantSentinel != nil && !strings.Contains(err.Error(), tc.wantSentinel.Error()) {
+				t.Fatalf("decode %x: %q does not say %q", payload, err, tc.wantSentinel)
+			}
 		})
 	}
 }

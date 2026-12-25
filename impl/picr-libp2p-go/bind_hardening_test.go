@@ -110,6 +110,19 @@ func TestBindUnknownSuiteIsNotBindingVerified(t *testing.T) {
 		if session.proof != (picr.VerifiedBinding{}) {
 			t.Fatalf("%s session verified with an unknown suite; want unverified", name)
 		}
+		// Then the guard asks the mapper of the host.
+		if suite, known := session.validatedSuite(); known {
+			t.Fatalf("%s session reports the suite %#x; want none", name, suite)
+		}
+	}
+}
+
+// Without the error, the host would send no offer and not know it.
+func TestBindNoiseRefusesAnOfferThatCannotBeSent(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	offer := picr.NewOffer(picr.MaxPQLevel+1, []picr.SuiteID{picr.GroupX25519})
+	if _, err := newBindNoise(noise.ID, generateIdentity(t), nil, offer, guard, bindOptions{}); err == nil {
+		t.Fatal("got a transport for an offer with the minimum level 6")
 	}
 }
 

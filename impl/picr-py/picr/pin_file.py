@@ -193,11 +193,14 @@ def _cmd_reset(args: argparse.Namespace) -> int:
         _usage_fail("reset needs a PEER, or --all to remove every pin")
     if args.peer is not None and args.all:
         _usage_fail("reset takes a PEER or --all, not both")
+    given = _path(args.file)
+    print(f"picr pin_file: {_STOPPED}", file=sys.stderr)
+    # The system looks for the file first: realpath accepts a path that goes
+    # through a file, such as "pins/../other".
+    pins, stamp = _load(given)
     # A save replaces the file and not a link to it (pin-files.md), so
     # every operation below works on the real path.
-    path = os.path.realpath(_path(args.file))
-    print(f"picr pin_file: {_STOPPED}", file=sys.stderr)
-    pins, stamp = _load(path)
+    path = os.path.realpath(given)
     metadata = os.stat(path)
     if args.all:
         removed = dict(pins)

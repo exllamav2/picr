@@ -90,6 +90,18 @@
       "comment": "128 bytes, the smallest two-byte length"
     },
     {
+      "name": "two_byte_length",
+      "role": "listener",
+      "protocols": [
+        "/noise-mlkem768-hfs/0.2.0",
+        "/tls/1.0.0",
+        "/noise",
+        "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "hex": "ca012f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973652d6d6c6b656d3736382d6866732f302e322e302c2f746c732f312e302e302c2f6e6f6973652c2f7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a",
+      "comment": "202 bytes, so both bytes of the length count"
+    },
+    {
       "name": "largest_message",
       "role": "dialer",
       "protocols": [

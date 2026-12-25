@@ -217,6 +217,15 @@ class CheckTest(unittest.TestCase):
                 out.splitlines()[-1], f"{path}: 1 pins (1 ahead of the clock)"
             )
 
+    def test_a_record_of_this_second_is_not_ahead_of_the_clock(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=False, last_refreshed=T0)})
+            for now, ahead in ((T0, ""), (T0 - 1, " (1 ahead of the clock)")):
+                with unittest.mock.patch("time.time", return_value=now):
+                    _, out, _ = run("show", path)
+                self.assertEqual(out.splitlines()[-1], f"{path}: 1 pins{ahead}")
+
     def test_check_names_the_needed_capacity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -301,6 +310,20 @@ class ResetTest(unittest.TestCase):
             pins, _ = picr.load_pins(real, 10)
             self.assertEqual(pins, {})
 
+    @unittest.skipIf(os.name == "nt", "Windows removes '..' from the text")
+    def test_reset_refuses_a_path_through_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            other = os.path.join(directory, "other")
+            for file in (path, other):
+                seed(file, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            for bad in (f"{path}/", f"{path}/../other"):
+                code, _, err = run("reset", bad, "--all")
+                self.assertEqual(code, 1, bad)
+                self.assertIn(bad, err)
+            for file in (path, other):
+                self.assertIn(PEER, picr.load_pins(file, 10)[0])
+
     def test_reset_refuses_bad_or_missing_peers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")
@@ -339,7 +362,8 @@ class ResetTest(unittest.TestCase):
                 ):
                     code, _, _ = run("reset", path, PEER)
             self.assertEqual(code, 0)
-            self.assertEqual(calls, [(path, *owner)])
+            # On macOS the path to the temporary folder goes through a link.
+            self.assertEqual(calls, [(os.path.realpath(path), *owner)])
 
     @unittest.skipUnless(os.name == "posix", "Windows has no root")
     def test_reset_as_root_says_when_the_owner_is_lost(self) -> None:
@@ -440,6 +464,29 @@ class RobustnessTest(unittest.TestCase):
                 code, out, err = run(*arguments, "", *extra)
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err, "picr pin_file: empty file path\n")
+
+    def test_a_call_without_a_command_shows_the_usage(self) -> None:
+        code, out, err = run()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("usage: python -m picr.pin_file", err)
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "needs a device that is full")
+    def test_output_that_cannot_be_written_is_an_error(self) -> None:
+        # Only a closed pipe ends the program without an error.
+        with tempfile.TemporaryDirectory() as directory, open("/dev/full", "w") as full:
+            path = os.path.join(directory, "pins")
+            seed(path, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            impl = Path(__file__).resolve().parents[1]
+            done = subprocess.run(
+                [sys.executable, "-m", "picr.pin_file", "show", path],
+                stdout=full,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=dict(os.environ, PYTHONPATH=str(impl)),
+                timeout=30,
+            )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("No space left on device", done.stderr)
 
     def test_the_module_runs_as_a_program(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

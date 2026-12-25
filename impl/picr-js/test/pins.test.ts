@@ -6,7 +6,7 @@ import * as path from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
 
-import { GROUP, PinStore, defaultPinPolicy } from "../src/index.ts";
+import { GROUP, PinStore, ZeroCapacityError, defaultPinPolicy } from "../src/index.ts";
 import type { Pin } from "../src/index.ts";
 import {
   PinSnapshotChangedError,
@@ -85,6 +85,7 @@ test("loadPins has the errors of loadPinStore and applies the capacity", async (
   await savePins(file, records(3));
   assert.throws(() => loadPins(file, 2), { reason: "count_over_capacity" });
   assert.equal(loadPins(file, 3).pins.length, 3);
+  assert.throws(() => loadPins(file, 0), ZeroCapacityError);
   assert.throws(() => loadPins(file, -1), RangeError);
   assert.throws(() => loadPins(file, "3" as unknown as number), TypeError);
   fs.truncateSync(file, 30);

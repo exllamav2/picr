@@ -19,7 +19,7 @@ machine-readable conformance cases are in
 **v0.1 to v0.2.** Draft v0.2 starts with the list. [Research note
 011](../docs/research/011-v0.2-redesign.md) has the reasons.
 
-**v0 to v0.1.** Research notes 003 to 010 in
+**v0 to v0.1.** Research notes 003 to 009 in
 [`docs/research/`](../docs/research/README.md) have the reasons.
 
 - `PicrSelection` was removed. Each peer computes the selection; nobody sends it.
@@ -29,7 +29,8 @@ machine-readable conformance cases are in
 - The state machine for the migration became part of the protocol, with one
   record for each peer. The state CLASSICAL was removed, because a weak session
   says nothing about what a peer can do.
-- The check also enforces the floor of both peers and needs sorted offers.
+- The check also enforces the lowest level that each offer accepts, and it
+  needs sorted offers.
 - The threat model added withheld messages and attacks on the control flow, and
   names Terrapin and KNOB as examples.
-- The conformance cases grew from 6 to 21.
+- The conformance cases grew from 6 to 22.

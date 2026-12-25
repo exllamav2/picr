@@ -29,6 +29,13 @@ type keyNetworkConn struct {
 
 func (c keyNetworkConn) RemotePublicKey() crypto.PubKey { return c.key }
 
+var sessionKeyTypes = map[string]int{
+	"Ed25519":   crypto.Ed25519,
+	"Secp256k1": crypto.Secp256k1,
+	"ECDSA":     crypto.ECDSA,
+	"RSA":       crypto.RSA,
+}
+
 // sessionKeys returns a function that makes a public key object as a handshake
 // does: a new one for every session.
 func sessionKeys(t *testing.T, keyType int) func() crypto.PubKey {
@@ -51,12 +58,7 @@ func sessionKeys(t *testing.T, keyType int) func() crypto.PubKey {
 }
 
 func TestObservedMarkBelongsToOneSession(t *testing.T) {
-	for name, keyType := range map[string]int{
-		"Ed25519":   crypto.Ed25519,
-		"Secp256k1": crypto.Secp256k1,
-		"ECDSA":     crypto.ECDSA,
-		"RSA":       crypto.RSA,
-	} {
+	for name, keyType := range sessionKeyTypes {
 		t.Run(name, func(t *testing.T) {
 			guard := newTestGuard(t, picr.DefaultPinPolicy())
 			newKey := sessionKeys(t, keyType)
@@ -103,9 +105,11 @@ func TestObservedMarkDoesNotPassToANewSession(t *testing.T) {
 
 func TestObservedMarksOfDeadSessionsAreRemoved(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
-	newKey := sessionKeys(t, crypto.Ed25519)
-	for i := 0; i < 1000; i++ {
-		guard.markObserved(keySecureConn{key: newKey()})
+	for _, keyType := range sessionKeyTypes {
+		newKey := sessionKeys(t, keyType)
+		for i := 0; i < 250; i++ {
+			guard.markObserved(keySecureConn{key: newKey()})
+		}
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		runtime.GC()
@@ -184,8 +188,10 @@ func TestObservedMarksOfOneKeyObjectAreCounted(t *testing.T) {
 
 	secure()
 	secure()
-	if !upgrade() || !upgrade() {
-		t.Fatal("a judged session was refused")
+	for range 2 {
+		if !upgrade() {
+			t.Fatal("a judged session was refused")
+		}
 	}
 	// The gater judges this one by the name of the protocol, which it does not
 	// know, against the pin of the two sessions above.

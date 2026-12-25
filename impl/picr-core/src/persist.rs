@@ -845,6 +845,29 @@ fn a_save_that_waits_keeps_newer_pins() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+// The check right before the rename finds a file that another save has just
+// replaced. That is not a failed write.
+#[test]
+fn a_change_right_before_the_rename_is_reported_as_one() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-changed")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    fs::write(&path, b"newer").unwrap();
+    let error = write_atomic(&path, b"older", close_snapshot, || {
+        let path = path.clone();
+        Err(save_check_io(PinStoreSaveError::Changed { path }))
+    })
+    .unwrap_err();
+    let error = save_write_error(&path, error);
+    assert!(
+        matches!(&error, PinStoreSaveError::Changed { path: named } if *named == path),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"newer");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
 #[test]
 fn bare_file_name_stages_in_working_directory() {
     assert_eq!(parent_dir(Path::new("pins.bin")), Path::new("."));

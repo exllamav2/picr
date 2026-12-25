@@ -454,6 +454,31 @@ func TestGaterQUICFamilyConnWithoutQUICConnIsNotAllowedUnobserved(t *testing.T) 
 	}
 }
 
+// looseConn has no remote address, and says yes to As without a look at what it
+// has. go-libp2p has no such transport, but a host can bring its own.
+type looseConn struct {
+	fakeUpgradedConn
+	quic *quic.Conn
+}
+
+func (c *looseConn) As(target any) bool {
+	found, ok := target.(**quic.Conn)
+	if ok {
+		*found = c.quic
+	}
+	return ok
+}
+
+// A session that counts as QUIC by mistake is not judged by the name of its
+// security protocol, and then a weaker one could pass.
+func TestOnlyAQUICConnMakesASessionWithoutAnAddressQUIC(t *testing.T) {
+	for _, conn := range []*looseConn{{}, {quic: new(quic.Conn)}} {
+		if got, want := directQUICFamilyConn(conn), conn.quic != nil; got != want {
+			t.Errorf("counts as QUIC: %t, want %t", got, want)
+		}
+	}
+}
+
 func newGaterOnlyTCPHost(t *testing.T, guard *Guard) host.Host {
 	t.Helper()
 	gater, err := NewGater(guard, nil)

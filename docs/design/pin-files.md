@@ -65,6 +65,12 @@ store could have (`level_above_maximum`, `no_evidence`).
 - Static pins, counters and audit events are not in the file.
 - Open follows links once and then uses the real absolute path. A save
   therefore replaces the file and not a link to it.
+- A save writes a new file beside the old one and renames it, so the guard must
+  be able to write in the folder. A file that is itself mounted cannot be
+  replaced: with `docker run -v ./pins:/app/pins`, or a `subPath` of Kubernetes
+  that names the file, every save fails with `EBUSY`. Mount the folder instead.
+- Create and open must mean the same file. For the system, `link/..` is the
+  parent of the link's target. Windows removes both words before it looks.
 
 ### Create and open
 
@@ -99,10 +105,13 @@ store could have (`level_above_maximum`, `no_evidence`).
 - The delays use a clock that no time service changes.
 - Flush saves at once. Close saves at once and ends the automatic saves. The
   guard then still works in memory. Both do nothing without a pin file.
-- A JavaScript or Python program that ends without close first saves a new pin
-  or a reset that is due. That holds up its end for a second, or for up to ten
-  seconds after a slow save. With close it ends at once. A Go or Rust program
-  does not wait, so it loses such a change.
+- A JavaScript or Python program that ends by itself, without close, first saves
+  a new pin or a reset that is due. That holds up its end for a second, or for up
+  to ten seconds after a slow save. With close it ends at once. A Go or Rust
+  program does not wait, so it loses such a change.
+- A signal that nobody handles ends a program at once, and such a change is lost:
+  SIGTERM, and Ctrl-C except in Python. In JavaScript `process.exit()` and an
+  uncaught error lose it too. A service handles its signals and calls close.
 
 ### Locks
 
@@ -135,8 +144,8 @@ is in the temporary folder of the system, so `TMPDIR` chooses the disk.
 
 With many pins an open takes longer than a save, because it checks that every key is
 a peer ID in base58. It runs once, before the node listens. A pin takes 110 to 130
-bytes of memory in Go, Rust and JavaScript, and about 290 in Python. So a full store of
-100,000 pins takes 11 to 29 MB.
+bytes of memory in Go, Rust and JavaScript, and about 300 in Python. So a full store of
+100,000 pins takes 11 to 30 MB.
 
 ### When a save fails
 
@@ -187,6 +196,8 @@ sessions for which that happened (`StoreFull`, `store_full`, `storeFull`).
 A guard writes to the usual log of its language: `log/slog`, `tracing`,
 `logging` and `console`. Go and JavaScript have an option for another
 target. Everything is a warning, except a failed save, which is an error.
+[When a session is refused](../add-picr-to-a-node.md#when-a-session-is-refused)
+says what a refusal means and what to do.
 
 | Line | Fields | When |
 | --- | --- | --- |
@@ -239,7 +250,7 @@ policy only logs get no line. The counters and the audit events have them.
 
 ## Tests
 
-Every guard has these seven tests. They use the public functions and real
+Every guard has these eight tests. They use the public functions and real
 files.
 
 | | Test | It passes when |
@@ -251,6 +262,7 @@ files.
 | 5 | Two guards on one file, both learn, both save | The second save fails with `PinSnapshotChangedError`, and the first guard's pin is in the file |
 | 6 | Learn, restart with the clock in 1970, learn from another peer, save, correct the clock, restart | The weaker session is refused at every step |
 | 7 | Observe, reset and flush from several threads at once, then close | The file has exactly the pins in memory. In Go the race detector runs |
+| 8 | Create and open `link/../pins`, where the link leads to another folder | Both mean the same file |
 
 [`tools/interop`](../../tools/interop/README.md#pin-files) also starts every
 guard with the file of every other guard.
@@ -280,6 +292,9 @@ shorten the pauses.
   it.
 - Another program can still change the file between the last check and the
   rename. There is nothing but these two system calls between them.
+- The sync of the folder after the rename is best effort. If it fails, the save
+  counts as done, but a power failure in the next seconds can bring back the file
+  from before it.
 - A process that is killed while it saves can leave a temporary file with a
   name like `.pins.tmp-123` next to the pin file. Delete it when the node is
   stopped.

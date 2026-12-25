@@ -31,7 +31,7 @@ import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 
 import { comparePeers, copyPolicy, impossibleRecord, validatePinRecord } from "./inputs.ts";
-import { PinStore, validatePinPolicy } from "./pin.ts";
+import { PinStore, ZeroCapacityError, validatePinPolicy } from "./pin.ts";
 import type { Pin, PinPolicy, Time } from "./pin.ts";
 import { requireString, requireU64, requireUsize } from "./validation.ts";
 
@@ -722,6 +722,9 @@ export async function savePins(
 export function loadPins(targetPath: string, capacity: number): LoadedPins {
   requireSnapshotPath(targetPath);
   requireUsize("capacity", capacity);
+  if (capacity === 0) {
+    throw new ZeroCapacityError();
+  }
   let input: Buffer;
   try {
     input = readCappedRegularFile(targetPath);

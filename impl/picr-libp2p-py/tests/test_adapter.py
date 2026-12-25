@@ -782,6 +782,179 @@ class AdapterTest(unittest.TestCase):
             run(wrapped.upgrade_connection(conn, pid("peer-fwd"))), "muxed"
         )
 
+    def test_a_failed_offer_check_names_the_peer_and_the_reason(self) -> None:
+        peer = pid("peer-offer-error")
+        conn = FakeSecureConn(NOISE, peer, picr_offers="not a tuple")
+        wrapped, _ = self.wrap(conn, Guard(clock=lambda: T0))
+        with self.assertRaises(OfferVerificationError) as ctx:
+            run(wrapped.upgrade_security(object(), False))
+        self.assertEqual(ctx.exception.peer_id, peer)
+        self.assertIsInstance(ctx.exception.error, picr.NegoError)
+        self.assertEqual(
+            str(ctx.exception),
+            f"offer verification failed for {peer}: {ctx.exception.error}",
+        )
+
+    def test_an_upgrader_made_without_install_counts_no_quic_transport(
+        self,
+    ) -> None:
+        wrapped, _ = self.wrap(FakeSecureConn(NOISE, pid("peer")), Guard())
+        self.assertEqual(wrapped.quic_transports, 0)
+
+    def test_missing_remote_peer_rejected_without_an_identity_proof(
+        self,
+    ) -> None:
+        """Also a session that proves nothing must name its peer."""
+        conn = FakeSecureConn(
+            TLS, None, conn=FakeTlsIo(None), picr_tls_group=X25519_MLKEM768
+        )
+        guard = Guard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertRaises(ValueError):
+            run(wrapped.upgrade_security(object(), True, pid("peer")))
+        self.assertTrue(conn.closed)
+        self.assertEqual(guard.stats().accepted, 0)
+
+    def test_a_tls_group_is_any_16_bit_value(self) -> None:
+        for group in (0, 0xFFFF):
+            with self.subTest(group=group):
+                peer = pid(f"peer-group-{group}")
+                conn = FakeSecureConn(
+                    TLS,
+                    peer,
+                    picr_tls_group=group,
+                    picr_identity_authenticated=True,
+                )
+                guard = RecordingGuard(clock=lambda: T0)
+                wrapped, _ = self.wrap(conn, guard)
+                with self.assertNoLogs("picr_libp2p.adapter", "WARNING"):
+                    run(wrapped.upgrade_security(object(), True, peer))
+                self.assertEqual(guard.observations[0][1]["tls_group"], group)
+        for group in (-1, 0x10000, True):
+            with self.subTest(group=group):
+                peer = pid(f"peer-group-{group}")
+                conn = FakeSecureConn(
+                    TLS,
+                    peer,
+                    picr_tls_group=group,
+                    picr_identity_authenticated=True,
+                )
+                guard = RecordingGuard(clock=lambda: T0)
+                wrapped, _ = self.wrap(conn, guard)
+                with self.assertLogs("picr_libp2p.adapter", "WARNING") as logs:
+                    run(wrapped.upgrade_security(object(), True, peer))
+                self.assertIn("malformed picr_tls_group", logs.output[0])
+                observed = guard.observations[0][1]
+                self.assertIsNone(observed["tls_group"])
+                self.assertTrue(observed["group_reported"])
+
+    def test_tls_in_the_authenticating_set_needs_no_certificate(self) -> None:
+        """An operator who names /tls/1.0.0 trusts it without the check."""
+        peer = pid("peer-tls-trusted")
+        conn = FakeSecureConn(TLS, peer, picr_tls_group=X25519_MLKEM768)
+        guard = Guard(clock=lambda: T0)
+        wrapped = GuardedUpgrader(
+            FakeUpgrader(conn),
+            guard,
+            authenticating=frozenset({NOISE, HYBRID, TLS}),
+        )
+        run(wrapped.upgrade_security(object(), True, peer))
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
+    def test_tls_certificate_on_the_session_itself_is_checked(self) -> None:
+        peer, cert = make_tls_peer()
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            get_peer_certificate=lambda: cert,
+            picr_tls_group=X25519_MLKEM768,
+        )
+        guard = Guard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        pin = guard.pin(peer, now=T0)
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin.level, 3)
+
+    def test_a_failing_certificate_getter_is_no_proof(self) -> None:
+        class BrokenTlsIo:
+            def get_peer_certificate(self):
+                raise RuntimeError("the handshake state is gone")
+
+        peer = pid("peer-tls-broken-getter")
+        conn = FakeSecureConn(
+            TLS, peer, conn=BrokenTlsIo(), picr_tls_group=X25519_MLKEM768
+        )
+        guard = Guard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        run(wrapped.upgrade_security(object(), False))
+        self.assertFalse(conn.closed)
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_picr_offers_take_the_role_as_a_string_too(self) -> None:
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        for role, local, remote in (
+            ("initiator", initiator, responder),
+            ("responder", responder, initiator),
+        ):
+            with self.subTest(role=role):
+                peer = pid(f"peer-role-{role}")
+                conn = FakeSecureConn(
+                    NOISE, peer, picr_offers=(role, local, remote)
+                )
+                guard = Guard(clock=lambda: T0)
+                wrapped, _ = self.wrap(conn, guard)
+                run(wrapped.upgrade_security(object(), role == "initiator", peer))
+                pin = guard.pin(peer, now=T0)
+                self.assertIsNotNone(pin)
+                self.assertTrue(pin.binding)
+
+    def test_a_bad_role_aborts_on_tls_too(self) -> None:
+        """TLS has no binding profile, but malformed offers still abort,
+        and no other text than the two names counts as a role."""
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        for role in (None, 0, "dialer"):
+            with self.subTest(role=role):
+                peer = pid(f"peer-tls-role-{role}")
+                conn = FakeSecureConn(
+                    TLS,
+                    peer,
+                    picr_tls_group=X25519_MLKEM768,
+                    picr_identity_authenticated=True,
+                    picr_offers=(role, responder, initiator),
+                )
+                guard = Guard(clock=lambda: T0)
+                wrapped, _ = self.wrap(conn, guard)
+                with self.assertRaises(OfferVerificationError):
+                    run(wrapped.upgrade_security(object(), False))
+                self.assertTrue(conn.closed)
+                self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_offers_without_a_binding_profile_are_logged(self) -> None:
+        initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
+        responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        peer = pid("peer-tls-offers-logged")
+        conn = FakeSecureConn(
+            TLS,
+            peer,
+            picr_tls_group=X25519_MLKEM768,
+            picr_identity_authenticated=True,
+            picr_offers=(picr.Role.Initiator, initiator, responder),
+        )
+        guard = Guard(clock=lambda: T0)
+        wrapped, _ = self.wrap(conn, guard)
+        with self.assertLogs("picr_libp2p.adapter", "WARNING") as logs:
+            run(wrapped.upgrade_security(object(), True, peer))
+        self.assertTrue(
+            any("cannot be verified" in line and peer in line for line in logs.output)
+        )
+        self.assertFalse(guard.pin(peer, now=T0).binding)
+
 
 if __name__ == "__main__":
     unittest.main()

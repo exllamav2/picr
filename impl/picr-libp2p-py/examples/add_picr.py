@@ -1,4 +1,4 @@
-"""Wrap a py-libp2p host with the PICR learned-floor guard."""
+"""Wrap a py-libp2p host with a PICR guard."""
 
 from libp2p import new_host
 from libp2p.crypto.ed25519 import create_new_key_pair
@@ -21,9 +21,9 @@ host = new_host(
         NOISE: NoiseTransport(key_pair, noise_privkey=noise_key),
     },
 )
-# The default refuses a live pinned peer that weakens. Pass
-# policy=picr.PinPolicy(on_weakened=picr.Action.Log) explicitly for a
-# measurement-only migration.
+# The default policy refuses a peer that comes back weaker than its pin.
+# Guard(policy=picr.PinPolicy.report_only()) only logs it, for a migration
+# that measures first.
 guard = Guard()
 wrapped = install(host.get_network(), guard)
 assert wrapped.guard is guard

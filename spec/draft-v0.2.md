@@ -24,12 +24,13 @@ machine is replaced by a pin store.
   shared append-only registry maps each suite id to `pq_level` and
   `hybrid`.
 - The per-peer state machine (DISCOVER, HYBRID, PQ_ONLY, DEGRADED,
-  epochs, hysteresis, `max_age` refresh) is replaced by `PinStore`, a
-  per-peer watermark with expiry and capacity rules.
-- Live pinned-peer weakening is fail-closed by default. Unknown-suite
-  and binding-loss findings are detection by default. Additional refusal
-  comes from static pins, `Refuse` actions, or a dialer that raises its
-  own `min_pq_level`.
+  epochs, hysteresis, `max_age` refresh) is replaced by `PinStore`. It
+  keeps one record per peer, the pin, with the highest level that the peer
+  reached, and has rules for expiry and capacity.
+- A session below a pin that has not expired is refused by default.
+  Unknown-suite and binding-loss findings are detection by default.
+  Additional refusal comes from static pins, `Refuse` actions, or a dialer
+  that raises its own `min_pq_level`.
 - `picr_version` is now 2. Offers with any other version are rejected.
 
 Revision note (December 2026, second review). Three sections changed
@@ -37,7 +38,7 @@ without changing the design: §3 now names the IANA TLS Supported Groups
 registry as the codepoint source and adds its standard table; §6 BP-C
 now states exactly what must be authenticated inside the channel and
 notes that no BP-C profile is specified yet; §7 removes the
-confirmation delay for raising the watermark and rewrites the evidence
+confirmation delay for raising a pin and rewrites the evidence
 rules, findings and persistence checks to match the reference
 implementation.
 

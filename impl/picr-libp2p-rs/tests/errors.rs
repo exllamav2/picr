@@ -1,5 +1,6 @@
-//! `RefusedError::find` with the errors of a complete host. Every layer of the
-//! `SwarmBuilder` wraps the error of the guard in another way.
+//! The errors that a host gets. `RefusedError::find` runs with a complete host,
+//! because every layer of the `SwarmBuilder` wraps the error of the guard in
+//! another way.
 
 use std::error::Error;
 use std::time::Duration;
@@ -7,9 +8,12 @@ use std::time::Duration;
 use libp2p::futures::StreamExt;
 use libp2p::identity::Keypair;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
-use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, quic, relay, tcp, yamux};
+use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, noise, quic, relay, tcp, yamux};
 use picr_core::PinPolicy;
-use picr_libp2p::{Guard, RefusedError, noise_config, quic_transport, security_config, tls_config};
+use picr_libp2p::{
+    CheckedSecurity, Guard, RefusedError, SecurityConfigError, SecurityPair, noise_config,
+    quic_transport, security_config, tls_config,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -130,4 +134,26 @@ async fn a_refusal_is_found_in_the_errors_of_a_complete_host() {
                 .unwrap_or_else(|_| panic!("no refusal over {listen}"));
         }
     }
+}
+
+#[test]
+fn a_configuration_error_says_what_failed() {
+    let error = SecurityConfigError::Noise(noise::Error::AuthenticationFailed);
+    assert_eq!(
+        error.to_string(),
+        "Noise configuration failed: Authentication failed"
+    );
+    assert!(error.source().expect("the cause").is::<noise::Error>());
+
+    let key = Keypair::generate_ed25519();
+    let noise = || noise::Config::new(&key).expect("Noise configuration");
+    let guard = Guard::new(PinPolicy::default()).expect("valid policy");
+    let twice = CheckedSecurity::new(SecurityPair::new(noise(), noise()), guard)
+        .err()
+        .expect("a list with the same protocol twice");
+    let text = "picr negotiation check: protocol \"/noise\" is listed twice";
+    assert_eq!(twice.to_string(), text);
+    let error = SecurityConfigError::Protocols(twice);
+    assert_eq!(error.to_string(), text);
+    assert!(error.source().is_none());
 }

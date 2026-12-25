@@ -69,6 +69,6 @@ The `check_*` scripts next to notes 017 to 020 check the numbers in them.
 - `016-py-libp2p-quic.md`: py-libp2p QUIC on aioquic, negotiated-group
   visibility, and the pre-dispatch connection hook used by the prototype.
 
-Notes 003 to 010 fed `../../spec/draft-v0.1.md`; 011 drove
+Notes 003 to 009 fed `../../spec/draft-v0.1.md`; 011 drove
 `../../spec/draft-v0.2.md`. The rules that the tests protect are in
 `../testing.md`.
