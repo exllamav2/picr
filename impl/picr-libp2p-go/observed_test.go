@@ -188,8 +188,10 @@ func TestObservedMarksOfOneKeyObjectAreCounted(t *testing.T) {
 
 	secure()
 	secure()
-	if !upgrade() || !upgrade() {
-		t.Fatal("a judged session was refused")
+	for range 2 {
+		if !upgrade() {
+			t.Fatal("a judged session was refused")
+		}
 	}
 	// The gater judges this one by the name of the protocol, which it does not
 	// know, against the pin of the two sessions above.
