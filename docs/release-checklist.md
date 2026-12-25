@@ -96,8 +96,9 @@ Only the second job may write releases and attestations. It never publishes.
   module.
 - Both npm packages set `"private": true`, and the guard uses
   `file:../picr-js`. Node does not load `.ts` files from `node_modules`, so
-  the npm tarballs contain JavaScript. The guard in them needs exactly the
-  `picr-js` of the same version, and `npm install` gets both files at once.
+  the npm tarballs contain JavaScript. The guard in them names the `picr-js` of
+  the same version as a peer, because the program installs both files at once and
+  both have to use one copy. As a normal dependency only npm would find it.
 
 ## Before a registry upload
 

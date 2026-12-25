@@ -65,8 +65,11 @@ manifest.files = ["dist"];
 delete manifest.scripts;
 delete manifest.devDependencies;
 if (manifest.dependencies?.["picr-js"]) {
-  // Both packages are released together under one version.
-  manifest.dependencies["picr-js"] = manifest.version;
+  // The program installs picr-js of the same release next to the guard, and both
+  // have to use that copy. As a dependency of the guard, only npm would find it:
+  // pnpm, Yarn and Bun would ask the npm registry, which does not have it.
+  delete manifest.dependencies["picr-js"];
+  manifest.peerDependencies = { "picr-js": manifest.version };
 }
 fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
 JS

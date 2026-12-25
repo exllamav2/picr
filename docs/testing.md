@@ -23,7 +23,7 @@ the code.
 | Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Eight tests](design/pin-files.md#tests) in each guard |
 | libp2p versions | Each guard passes its tests with older and newer versions of its libp2p packages. | `python3 tools/try_libp2p_version.py GUARD NAME=VERSION`, by hand, with the network; [the results](add-picr-to-a-node.md#tested-libp2p-versions) |
 | Oldest versions | Each package passes its tests with the oldest language version that the [README](../README.md#requirements) names. | CI runs Go 1.22 and 1.26, builds with Rust 1.88, and runs Python 3.11 without py-libp2p. By hand, on 25 December 2026: the tests with Rust 1.88, Node 26.0 and 26.5, and Python 3.11 with py-libp2p. |
-| Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
+| Packages | A new project can install each package and use it. | `tools/release/consumers.sh all`. By hand, on 25 December 2026: the npm packages with pnpm 10 and 12, Yarn 1 and 4, and Bun 1.5. |
 | Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
 | Real programs | Four existing programs work with a guard, together with nodes that have none. | By hand; [what it took](ADOPTION.md#tried-with-real-programs) |
 | Long runs | Thousands of hostile peers, restarts, killed processes and power losses leave no leak and no wrong pin. | By hand; [the results](#long-runs) |

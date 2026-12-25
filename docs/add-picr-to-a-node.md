@@ -240,7 +240,8 @@ npm install \
 The first line is for npm 12, which refuses a package from a web address with
 `EALLOWREMOTE`. It allows the addresses that your own `package.json` names. It
 writes that into the `.npmrc` of the project. Commit this file, because `npm ci`
-needs it too.
+needs it too. pnpm, Yarn and Bun need no such line. Use their `add` with the same
+addresses, and for Yarn write the name in front of each: `picr-js@https://…`.
 
 The program imports the last three packages itself; leave them out if your
 project has them already. It is an ES module, so `package.json` needs
