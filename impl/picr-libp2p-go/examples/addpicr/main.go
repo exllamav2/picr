@@ -1,4 +1,4 @@
-// Command addpicr wraps a libp2p host with a PICR guard.
+// Command addpicr protects a libp2p host with a PICR guard.
 package main
 
 import (
@@ -9,9 +9,6 @@ import (
 	picrlibp2p "github.com/exllamav2/picr/impl/picr-libp2p-go"
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
-	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 )
@@ -30,11 +27,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	// Pass the application's own gater as the second argument.
-	gater, err := picrlibp2p.NewGater(guard, nil)
-	if err != nil {
-		panic(err)
-	}
 
 	h, err := libp2p.New(
 		libp2p.Identity(key),
@@ -44,10 +36,9 @@ func main() {
 		),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
-		libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-		libp2p.ConnectionGater(gater),
+		// The last option. The guard then judges every connection, over TCP
+		// with TLS or Noise, which are the defaults of go-libp2p, and over QUIC.
+		picrlibp2p.Protect(guard),
 	)
 	if err != nil {
 		panic(err)

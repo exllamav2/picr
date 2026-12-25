@@ -49,18 +49,18 @@ func newGuardedHost(t *testing.T, key crypto.PrivKey, guard *Guard, setup securi
 	options := baseHostOptions(key)
 	switch setup {
 	case tlsOnly:
-		options = append(options, libp2p.Security(libp2ptls.ID, TLSConstructor(guard)))
+		options = append(options, guardedTLS(guard))
 	case noiseOnly:
-		options = append(options, libp2p.Security(noise.ID, NoiseConstructor(guard)))
+		options = append(options, guardedNoise(guard))
 	case tlsThenNoise:
-		options = append(options,
-			libp2p.Security(libp2ptls.ID, TLSConstructor(guard)),
-			libp2p.Security(noise.ID, NoiseConstructor(guard)),
-		)
+		options = append(options, guardedTLS(guard), guardedNoise(guard))
 	default:
 		t.Fatalf("unknown security setup %d", setup)
 	}
 	options = append(options, extraOptions...)
+	if protectHosts {
+		options = append(options, Protect(guard))
+	}
 	h, err := libp2p.New(options...)
 	if err != nil {
 		t.Fatalf("new host: %v", err)

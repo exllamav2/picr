@@ -130,6 +130,27 @@ earlier hook such as `InterceptSecured`, the connection never reaches
 has to write its own composition, and then a refusal by the application can hide a
 session from PICR.
 
+## One option for the whole host
+
+`Protect` changes the `libp2p.Config` that the options before it have filled. It wraps
+the constructors in `SecurityTransports` and sets `ConnectionGater`.
+
+- **It calls the constructor of the host and wraps the result.** So a TLS transport
+  with settings of your own stays as it is. What this guard has already wrapped is
+  not wrapped again.
+- **It knows constructors only by their type.** fx fills in the parameters of a
+  constructor, whatever they are. `Protect` accepts the parameters of `tls.New`, and
+  as a result a stock transport, a `Transport` or a `sec.SecureTransport`, together
+  with an error. It returns an error for everything else.
+- **A check at the end.** An option cannot see what the next one does. So `Protect`
+  adds a check with `libp2p.WithFxOption`. fx calls it when every option has been
+  applied. The check is in an `fx.Module`, because fx calls the functions of modules
+  first, so no swarm exists yet when the start fails. It looks for a constructor that
+  does not have the type `protectedConstructor`, and for another gater. When an option
+  adds a protocol that is there already, fx reports that before the check.
+- **AutoNAT** dials with hosts of its own. go-libp2p gives them the same constructors
+  and the same gater, but another key.
+
 ## Bytes before the refusal
 
 Can a remote peer open a stream and deliver application bytes before

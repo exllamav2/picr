@@ -48,14 +48,14 @@ because its js-libp2p does not read the certificates of py-libp2p.
   JavaScript, holds such a session against every pin of the peer that it claims,
   as level 0. A session of plaintext, or of a protocol that the gater cannot
   name, changes no pin, and its log line says to wrap every protocol. Without the
-  gater, nothing sees such a session. `Security(guard)` in Go and
-  `checkedEncrypters(guard)` in JavaScript wrap every protocol, and a host with
-  another one does not start.
+  gater, nothing sees such a session. The new `Protect(guard)` in Go does all of
+  this in one line. `Security(guard)` in Go and `checkedEncrypters(guard)` in
+  JavaScript wrap every protocol, and a host with another one does not start.
   - Go knows Noise by its name, so such a session counts as classical Noise. TLS
     that is not wrapped stays unobservable, because its group does not show. One
     path is left: a host whose guard wraps no TLS does not hold a dial through a
     relay against the learned pin, because go-libp2p does not show which
-    protocol ran there.
+    protocol ran there. A host with `Protect` does not have this gap.
   - js-libp2p does not tell the gater which encrypter ran. So TLS that is not
     wrapped counts as level 0 too, even when it was hybrid. WebRTC through a relay
     needs wrapped encrypters for a peer with a pin, because its signalling
@@ -196,6 +196,13 @@ true, and in TypeScript `undefined`.
   one of its files open. It stops when the pin file has changed by then: with a
   stamp it reports the change, without one the error of the rename. Without a
   stamp, save the newest records again after such an error.
+- **Go guard: one option for the whole host.** `picrlibp2p.Protect(guard)`, as the
+  last option of `libp2p.New`, wraps every security protocol of the host and
+  installs the gater. If it cannot do that, the host does not start: when a later
+  option adds a protocol, when a constructor has a type that it does not know, or
+  when the host allows plaintext. Installing each part by hand still works, but
+  nothing tells you when you forget one. The guard now needs `go.uber.org/fx`
+  directly, in the version that go-libp2p already uses.
 - **Negotiation check (experimental, off by default).** An attacker can remove TLS
   from the plaintext choice between TLS and Noise. The pin store notices that only
   when it knows the peer. Two peers that both run the check send each other their
