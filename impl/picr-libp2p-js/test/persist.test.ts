@@ -478,7 +478,9 @@ test("a session that teaches nothing needs no save", async (t) => {
   const guard = await open(file, { logger });
   observe(guard, "a", HYBRID);
   await guard.flush();
-  const before = fs.statSync(file, { bigint: true });
+  // Without the time of the last access, which on some systems changes when a program only looks.
+  const version = () => ({ ...fs.statSync(file, { bigint: true }), atimeMs: 0n, atimeNs: 0n });
+  const before = version();
 
   assert.equal(observe(guard, "a", HYBRID), Verdict.Accept, "the same second");
   assert.equal(observe(guard, "a", CLASSICAL), Verdict.Refuse);
@@ -490,7 +492,7 @@ test("a session that teaches nothing needs no save", async (t) => {
   guard.setStaticPin(pid("c"), 3);
   assert.equal(guard.pinFileStatus().unsaved, false);
   await guard.close();
-  assert.deepEqual(fs.statSync(file, { bigint: true }), before);
+  assert.deepEqual(version(), before);
   assert.deepEqual(lines.map(({ message }) => message), [
     "picr: refused session",
     "picr: cannot see the key exchange",
