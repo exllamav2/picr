@@ -852,6 +852,16 @@ mod tests {
         guard.flush().unwrap();
         learn(&guard, peer);
         assert_eq!(due(&guard), None, "nothing is new in the same second");
+        let nobody = PeerId::random();
+        assert!(guard.reset(&nobody).is_none());
+        let impossible = Pin {
+            level: 0,
+            binding: false,
+            last_refreshed: 1_000,
+            last_suite: None,
+        };
+        assert!(!guard.restore_pin(nobody, impossible));
+        assert_eq!(due(&guard), None, "the pins are the same as before");
 
         clock.store(1_100, Ordering::Relaxed);
         assert_planned(&guard, refresh, || learn(&guard, peer));
@@ -1014,7 +1024,7 @@ mod tests {
             last_suite: None,
         };
         // The clock shows 1000, and a pin lasts for 10.
-        let pins = [0, 990, 991, 1_000, 1_001, u64::MAX].map(|last_refreshed| {
+        let pins = [0, 989, 990, 991, 1_000, 1_001, u64::MAX].map(|last_refreshed| {
             let pin = Pin {
                 last_refreshed,
                 ..pin
@@ -1023,15 +1033,15 @@ mod tests {
         });
         save_pins(&path, &BTreeMap::from(pins), None).unwrap();
         let policy = PinPolicy {
-            capacity: 7,
+            capacity: 8,
             max_age: 10,
             ..PinPolicy::default()
         };
         let guard = Guard::open_with_clock(&path, policy, || 1_000).expect("open pin file");
         let status = guard.pin_file_status();
-        assert_eq!(status.pins, 6);
-        assert_eq!(status.capacity, 7);
-        assert_eq!(status.expired, 2);
+        assert_eq!(status.pins, 7);
+        assert_eq!(status.capacity, 8);
+        assert_eq!(status.expired, 3);
         assert_eq!(status.future, 2);
         assert!(status.last_saved.is_none());
 
