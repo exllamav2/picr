@@ -245,10 +245,10 @@ how to end the wait.
 
 **Power loss.** On 25 December 2026 every core and guard created a pin file and
 saved pins on a simulated disk that can lose everything not yet synced. The power
-went off after each call, which could leave 16,639 states, and 1,600 times at
+went off after each call, which could leave 12,597 states, and 1,600 times at
 random. The file always had every pin from the last finished save. Before `create`
 returns, the file can be missing or damaged, and open refuses both. The Go core
-also passed 1,328 states of a real ext4. A drive that loses synced data was not
+also passed 1,328 power losses on a real ext4. No drive that loses synced data was
 tried.
 
 ## Planted faults
