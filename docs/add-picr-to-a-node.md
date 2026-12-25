@@ -133,7 +133,10 @@ func main() {
   your node calls them.
 - `picr_libp2p::Behaviour` judges the connections that no wrapped part has
   judged, for example one over a security protocol that you did not wrap. Make
-  it the first field of your behaviour.
+  it the first field of your behaviour. Its only event is a `RefusedError`, when
+  it closes a connection that it had let in. Give your event loop an arm for it:
+  some programs, such as the file-sharing example of rust-libp2p, panic on an
+  event that they do not know.
 
 QUIC has its own wrapper, `quic_transport`, shown below. Without it the
 `Behaviour` still judges QUIC, but only after the dial has chosen the
