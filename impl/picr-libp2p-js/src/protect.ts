@@ -63,7 +63,8 @@ class ProtectedEncrypter extends GuardedEncrypter implements Startable {
  *   - The encrypters or the gater were replaced after `protect`.
  *
  * If both were replaced, nothing of the guard is left in the node, and it starts
- * without protection. So put `protect` around all options.
+ * without protection. With an empty list of encrypters, a replaced gater is enough for
+ * that. So put `protect` around all options.
  *
  * What this package has made for the same guard stays as it is. So `protect` also
  * works with `checkedEncrypters`, `guardedTls` or `guardedGater`.
