@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import errno
 import os
+import secrets
 import stat
 import struct
 import sys
-import tempfile
 import time
 import zlib
 from dataclasses import dataclass, replace
@@ -47,6 +47,7 @@ TAG_SUITE = 1
 MIN_RECORD_LEN = 8 + 1 + 1 + 8 + 1
 CRC_LEN = 4
 MIN_SNAPSHOT_LEN = len(MAGIC) + 4 + 8 + CRC_LEN
+_TEMP_ATTEMPTS = 1024
 
 # Version of the binary pin-store snapshot format written by this package.
 PIN_SNAPSHOT_VERSION = 1
@@ -399,6 +400,24 @@ def _rename(temp: str, target: str, check: Callable[[], None]) -> None:
         pause *= 2
 
 
+def _create_temp(directory: str, base: str) -> Tuple[int, str]:
+    """A new file beside the snapshot, and its name. Another name is tried only
+    when one is taken.
+
+    Not tempfile.mkstemp: before Python 3.13.13 and 3.14.4 it tries two billion
+    names on Windows when the folder takes no new files, so that a save never
+    returns.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(_TEMP_ATTEMPTS):
+        temp = os.path.join(directory, f".{base}.tmp-{secrets.token_hex(4)}")
+        try:
+            return os.open(temp, flags, 0o600), temp
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no free name for a temporary file", directory)
+
+
 def _write_atomic(
     target: str, data: bytes, check: Callable[[], None] = lambda: None
 ) -> None:
@@ -414,13 +433,12 @@ def _write_atomic(
     if not base:
         raise ValueError("pin snapshot path has no file name")
 
-    # mkstemp applies abspath, which collapses symlink/.. lexically.
-    # Resolve only the parent so replace still replaces a final symlink.
-    directory = os.path.realpath(directory, strict=True)
-    fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{base}.tmp-")
+    # The directory stays as given: the system resolves symlink/.. in it the same
+    # way for the new file, the rename and the sync. abspath would not.
+    fd, temp = _create_temp(directory, base)
     try:
-        # mkstemp already creates the file owner-only. os.fchmod is missing
-        # on Windows before Python 3.13.
+        # A umask can take rights of the owner away. os.fchmod is missing on
+        # Windows before Python 3.13.
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
         fileobj = os.fdopen(fd, "wb")

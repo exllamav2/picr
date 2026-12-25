@@ -132,6 +132,15 @@ def exported(store: picr.PinStore[str]) -> list[tuple[str, picr.Pin]]:
     return sorted(store.iter(), key=lambda item: item[0].encode("utf-8"))
 
 
+class _AsOnWindows:
+    """The os module as tempfile sees it on Windows."""
+
+    name = "nt"
+
+    def __getattr__(self, attribute: str) -> object:
+        return getattr(os, attribute)
+
+
 class PinSnapshotTests(unittest.TestCase):
     def test_reload_enforces_future_pin_under_current_policy(self) -> None:
         path = Path(self.tempdir()) / "pins"
@@ -595,6 +604,39 @@ picr.save_pin_store(sys.argv[1], picr.PinStore(picr.PinPolicy()))
         self.assertTrue(path.is_dir())
         self.assertEqual((path / "occupied").read_bytes(), b"keep")
         require_no_temp_files(self, directory)
+
+    def test_a_folder_that_takes_no_new_file_ends_the_save_at_once(self) -> None:
+        path = Path(self.tempdir()) / "pins.bin"
+        write_snapshot(path, REFERENCE_SNAPSHOT)
+        tried = []
+        real_open = os.open
+
+        def refuse_new_files(name, flags, *args, **kwargs):
+            if flags & os.O_CREAT:
+                tried.append(name)
+                raise PermissionError(errno.EACCES, "no new files here")
+            return real_open(name, flags, *args, **kwargs)
+
+        # tempfile takes such an error for a taken name on Windows, and before
+        # Python 3.13.13 and 3.14.4 it then tries about two billion names.
+        with patch.object(tempfile, "_os", _AsOnWindows()):
+            with patch.object(os, "open", refuse_new_files):
+                with self.assertRaises(PermissionError):
+                    picr.save_pin_store(path, seed_store(150, 140))
+        self.assertEqual(len(tried), 1)
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+
+    def test_a_taken_temporary_name_is_passed_over(self) -> None:
+        directory = Path(self.tempdir())
+        path = directory / "pins.bin"
+        taken = directory / ".pins.bin.tmp-00000000"
+        taken.write_bytes(b"not ours")
+
+        with patch("secrets.token_hex", side_effect=["00000000", "11111111"]):
+            picr.save_pin_store(path, seed_store(100, 90))
+
+        self.assertEqual(path.read_bytes(), REFERENCE_SNAPSHOT)
+        self.assertEqual(taken.read_bytes(), b"not ours")
 
     def test_successful_overwrite_replaces_old_snapshot(self) -> None:
         directory = self.tempdir()
