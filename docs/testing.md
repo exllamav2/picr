@@ -15,7 +15,7 @@ the code.
 | Random histories with rules | Random operations never break the rules [below](#the-pin-store), also when the clock goes backwards. | `cargo test -p picr-core --test pin_fuzz` in `impl` |
 | Models of the messages | Every codec agrees with an independent model on valid and damaged input. | `tools/check_codec_properties.py` with `snapshots`, `noise` or `negotiation` |
 | Model of the negotiation check | For every pair of short protocol lists, no change to the plaintext negotiation leads to a wrong result. | `python3 -m unittest tools/test_negotiation_check.py` |
-| Fuzzing | The decoders survive hostile bytes and give the same answer as the model. | The `fuzz` job in [`ci.yml`](../.github/workflows/ci.yml) lists the commands. |
+| Fuzzing | The decoders survive hostile bytes and give the same answer as the model. | The jobs `fuzz` and `go` in [`ci.yml`](../.github/workflows/ci.yml) list the commands. |
 | Real connections | Each guard refuses a weaker session before the muxer or the application uses it. | The tests of each guard |
 | Between the languages | Nodes of all four stacks connect, send data both ways, pin each other and refuse a downgrade, with and without the negotiation check. Every guard starts with the pin file of every other guard. | [`tools/interop/run.sh`](../tools/interop/README.md) |
 | Under attack | A proxy removes TLS between real Go and Rust nodes. The result fits the policy in every case, and a classical peer causes no alarm. | [`tools/mitm/run.sh`](../tools/mitm/README.md) |

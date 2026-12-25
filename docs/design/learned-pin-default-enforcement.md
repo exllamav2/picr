@@ -126,7 +126,7 @@ under test. The first two dialers use the default policy. The third opts into lo
 
 | Subtest | Transport | Expected | Observed |
 |---|---|---|---|
-| `NoiseOnlyRefused` | TCP + `/noise` (classical X25519, 0x001d), default policy (`ActionRefuse`) | refused: dial error unwraps to `ErrRefused`; `SuiteWeakened{Pinned: 3, Actual: 0}` with `Refuse` | refused as expected: `picr pin store refused session ... negotiated as /noise: picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)`; TCP wrapper recorded 0x001d; pin still level 3 |
+| `NoiseOnlyRefused` | TCP + `/noise` (classical X25519, 0x001d), default policy (`ActionRefuse`) | refused: dial error unwraps to `ErrRefused`; `SuiteWeakened{Pinned: 3, Actual: 0}` with `Refuse` | refused as expected: `picr pin store refused session with ... negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]`; the gater saw 0x001d; pin still level 3 |
 | `TLSHybridAccepted` | TCP + `/tls/1.0.0` negotiating X25519MLKEM768 (0x11ec) | accepted; no `SuiteWeakened` finding; pin still level 3 | accepted as expected; wrapper observed 0x11ec; no `SuiteWeakened` event; pin still level 3 |
 | `ReportOnlyAcceptsAndLogs` | TCP + `/noise`, dialer policy `OnWeakened = ActionLog` | accepted; `SuiteWeakened{Pinned: 3, Actual: 0}` logged with `Log`; pin still level 3 | accepted as expected; `SuiteWeakened{Pinned:3 Actual:0}` with `Log` logged; pin still level 3 |
 
