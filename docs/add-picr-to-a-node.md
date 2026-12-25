@@ -392,7 +392,7 @@ file. That takes three calls:
 - Open takes the place of the constructor (`NewGuard`, `Guard::new`,
   `new Guard`, `Guard()`). The rest of the program stays as it is. In
   JavaScript both functions come from `picr-libp2p-js/persist`.
-- If you keep pins in storage of your own, as with v0.2.0-alpha, move them once:
+- If your node has kept its pins in storage of its own until now, move them once:
   open the guard, call `RestorePin` (`restore_pin`, `restorePin`) for each one,
   and flush.
 - Open fails when the file is missing or damaged. Then stop the start. A node
