@@ -330,6 +330,8 @@ shorten the pauses.
 - The file shows which peers the node had sessions with, and when.
 - File modes are promised on Unix only. On Windows the file has the rights of
   its folder, also after each save. So protect the folder, not the file.
+- Windows does not replace a file that has the read-only attribute. While the pin
+  file has it, every save fails. On Unix a save replaces such a file.
 - Windows does not rename or replace a file that another program has open, unless
   that program allows it. A virus scanner may open every new file for a moment,
   so a save tries again there for about a second, unless the pin file changes in
