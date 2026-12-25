@@ -152,7 +152,7 @@ npm install \
 ```sh
 pip install \
   "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr-libp2p[libp2p] @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
 
 <!-- changes from: impl/picr-libp2p-py/examples/add_picr.py -->
@@ -219,9 +219,9 @@ protection of production traffic.
   versions that the tests passed with. Kubo, Helia and two example programs of
   libp2p were [tried with a guard](docs/ADOPTION.md#tried-with-real-programs).
 - **What a guard can see.** Some transports do not report their key exchange,
-  for example WebRTC, QUIC in rust-libp2p and inbound TLS on Node.js. Floors
-  and static pins apply there, learned pins do not. The [threat
-  model](docs/threat-model.md) lists every transport.
+  for example WebRTC, QUIC in rust-libp2p, inbound TLS on Node.js, and TLS over
+  TCP with a Python older than 3.15. Floors and static pins apply there, learned
+  pins do not. The [threat model](docs/threat-model.md) lists every transport.
 - **Packages.** Every package has the same version, `0.3.0-alpha`, in Python
   written as `0.3.0a0`. Nothing is on crates.io, npm or PyPI, so install a guard
   together with its core, as above. On its own, pip or npm looks for the core
