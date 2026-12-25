@@ -12,22 +12,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 import picr
+from hosts import (
+    HAS_LIBP2P,
+    NOISE,
+    TLS,
+    TLS_GROUP_REPORTED,
+    TLS_SESSION,
+    HostTestCase,
+    Peer,
+    checked,
+    noise,
+    running,
+    tls,
+    trio_test,
+    wait_until,
+)
 from picr_libp2p import (
-    DowngradeGuard,
-    DowngradeRefused,
-    GuardStats,
+    Guard,
+    RefusedError,
     NegotiationError,
     NegotiationErrorKind,
     install,
 )
 
-try:
+if HAS_LIBP2P:
     import trio
     from libp2p import new_host
     from libp2p.crypto.ed25519 import create_new_key_pair
-    from libp2p.crypto.x25519 import create_new_key_pair as create_noise_key
     from libp2p.network.exceptions import SwarmDialAllFailedError
     from libp2p.peer.peerinfo import PeerInfo
     from libp2p.security.exceptions import HandshakeFailure
@@ -36,118 +51,10 @@ try:
     from libp2p.security.tls.transport import TLSTransport
     from multiaddr import Multiaddr
 
-    HAS_LIBP2P = True
-except ImportError:
-    HAS_LIBP2P = False
-
-TLS = "/tls/1.0.0"
-NOISE = "/noise"
-ECHO = "/picr-negotiation-echo/1.0.0"
 HEADER = b"\x13/multistream/1.0.0\n"
 TLS_EXPECTED = (
     f"both peers support {TLS}, but the connection was secured with {NOISE}"
 )
-# Python cannot read the group of a TLS connection.
-TLS_SESSION = {"suite_unknown": 1, "transport_unobserved": 1}
-
-
-def tls(key_pair):
-    return TLSTransport(key_pair)
-
-
-def noise(key_pair, transport=None):
-    transport = NoiseTransport if transport is None else transport
-    return transport(key_pair, noise_privkey=create_noise_key().private_key)
-
-
-def trio_test(test):
-    """Run an async test. No test needs a minute."""
-
-    @functools.wraps(test)
-    def run(self):
-        async def limited():
-            with trio.fail_after(60):
-                await test(self)
-
-        trio.run(limited)
-
-    return run
-
-
-async def wait_until(predicate, message):
-    with trio.move_on_after(20):
-        while not predicate():
-            await trio.sleep(0.01)
-        return
-    raise AssertionError(message)
-
-
-class Peer:
-    """A host on loopback TCP that offers TLS and then Noise. guard is
-    None for a stock host. errors has what the upgrader raised, because
-    py-libp2p does not report the errors of a listener."""
-
-    def __init__(self, *, transports=None, guard=True, **options):
-        key_pair = create_new_key_pair()
-        transports = {TLS: tls, NOISE: noise} if transports is None else transports
-        self.host = new_host(
-            key_pair=key_pair,
-            sec_opt={
-                protocol: create(key_pair)
-                for protocol, create in transports.items()
-            },
-        )
-        self.id = self.host.get_id()
-        self.network = self.host.get_network()
-        # The tests count single attempts.
-        self.network.retry_config.max_retries = 0
-        self.guard = DowngradeGuard() if guard else None
-        if guard:
-            install(self.network, self.guard, **options)
-        self.errors = []
-        upgrader = self.network.upgrader
-        upgrade_security = upgrader.upgrade_security
-
-        async def recording(*args):
-            try:
-                return await upgrade_security(*args)
-            except BaseException as error:
-                self.errors.append(error)
-                raise
-
-        upgrader.upgrade_security = recording
-        self.host.set_stream_handler(ECHO, self.echo)
-
-    @staticmethod
-    async def echo(stream):
-        await stream.write(await stream.read(8))
-        await stream.close()
-
-    @property
-    def address(self):
-        return self.host.get_addrs()[0]
-
-    def is_disconnected(self):
-        return not any(self.network.connections.values())
-
-    async def dial(self, remote, address=None):
-        address = remote.address if address is None else address
-        await self.host.connect(PeerInfo(remote.id, [address]))
-        [connection] = self.network.connections[remote.id]
-        return connection.muxed_conn.negotiated_security_protocol
-
-
-def checked(**options):
-    return Peer(negotiation_check=True, **options)
-
-
-@contextlib.asynccontextmanager
-async def running(*peers):
-    async with contextlib.AsyncExitStack() as stack:
-        for peer in peers:
-            listen = [Multiaddr("/ip4/127.0.0.1/tcp/0")]
-            await stack.enter_async_context(peer.host.run(listen_addrs=listen))
-        yield
 
 
 @contextlib.asynccontextmanager
@@ -203,20 +110,7 @@ async def steered(target, refused, wanted):
 
 
 @unittest.skipUnless(HAS_LIBP2P, "py-libp2p not installed")
-class NegotiationIntegrationTest(unittest.TestCase):
-    async def assert_connects(self, dialer, listener, ran, address=None):
-        """Connect and send application data in both directions."""
-        self.assertEqual(await dialer.dial(listener, address), ran)
-        stream = await dialer.host.new_stream(listener.id, [ECHO])
-        await stream.write(b"question")
-        self.assertEqual(await stream.read(8), b"question")
-        await dialer.host.disconnect(listener.id)
-        await self.assert_disconnected(dialer, listener)
-
-    async def assert_disconnected(self, *peers):
-        for peer in peers:
-            await wait_until(peer.is_disconnected, "a connection stayed open")
-
+class NegotiationIntegrationTest(HostTestCase):
     async def assert_fails(self, dialer, listener, address=None):
         """Dial and expect that both peers end without a connection."""
         with self.assertRaises(SwarmDialAllFailedError) as caught:
@@ -239,14 +133,6 @@ class NegotiationIntegrationTest(unittest.TestCase):
             f"picr negotiation check refused connection with {remote.id}: "
             f"{reason}",
         )
-
-    async def assert_stats(self, peer, **stats):
-        want = GuardStats(**stats)
-        # The listener finishes later than the dialer.
-        with trio.move_on_after(20):
-            while peer.guard.stats() != want:
-                await trio.sleep(0.01)
-        self.assertEqual(peer.guard.stats(), want)
 
     @trio_test
     async def test_honest_peers_are_verified(self) -> None:
@@ -291,11 +177,29 @@ class NegotiationIntegrationTest(unittest.TestCase):
     async def test_both_peers_refuse_an_attack(self) -> None:
         dialer, listener = checked(), checked()
         async with running(dialer, listener):
-            async with steered(listener, TLS, NOISE) as address:
-                failure = await self.assert_fails(dialer, listener, address)
-            # This is where an application finds the refusal.
-            [attempt] = failure.__cause__.errors
-            self.assertIs(attempt.__cause__, dialer.errors[0])
+            with self.assertLogs("picr_libp2p.refusal", "WARNING") as logs:
+                async with steered(listener, TLS, NOISE) as address:
+                    failure = await self.assert_fails(
+                        dialer, listener, address
+                    )
+            # Each side writes one line.
+            self.assertEqual(len(logs.records), 2)
+            for record in logs.records:
+                line = record.getMessage()
+                self.assertTrue(
+                    line.startswith("picr: refused negotiation check peer="),
+                    line,
+                )
+                self.assertIn(" protocol=/noise ", line)
+                self.assertIn("but the connection was secured with", line)
+                self.assertIn(
+                    'advice="a reset does not help against a refused '
+                    'negotiation check"',
+                    line,
+                )
+            # This is how an application gets at the refusal.
+            self.assertIs(NegotiationError.find(failure), dialer.errors[0])
+            self.assertIsNone(RefusedError.find(failure))
             for local, remote in ((dialer, listener), (listener, dialer)):
                 await self.assert_refused(
                     local,
@@ -336,7 +240,8 @@ class NegotiationIntegrationTest(unittest.TestCase):
             async with running(stock, peer):
                 await self.assert_connects(stock, peer, protocol)
                 await self.assert_connects(peer, stock, protocol)
-                unknown = 2 if protocol == TLS else 0
+                measured = protocol == NOISE or TLS_GROUP_REPORTED
+                unknown = 0 if measured else 2
                 await self.assert_stats(
                     peer,
                     accepted=2,
@@ -391,11 +296,30 @@ class NegotiationIntegrationTest(unittest.TestCase):
             with contextlib.suppress(SwarmDialAllFailedError):
                 await dialer.dial(listener)
             await wait_until(lambda: listener.errors, "nothing was refused")
-            self.assertIsInstance(listener.errors[0], DowngradeRefused)
+            self.assertIsInstance(listener.errors[0], RefusedError)
             await self.assert_stats(
                 listener, refused=1, suite_weakened=1, negotiation_verified=1
             )
             await self.assert_disconnected(dialer, listener)
+
+    @trio_test
+    async def test_an_application_finds_the_refusal(self) -> None:
+        for listen in ("/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/tcp/0/ws"):
+            dialer = Peer(transports={NOISE: noise}, listen=listen)
+            listener = Peer(listen=listen)
+            peer = str(listener.id)
+            dialer.guard.set_static_pin(peer, 3)
+            async with running(dialer, listener):
+                with self.assertRaises(SwarmDialAllFailedError) as caught:
+                    await dialer.dial(listener)
+            refused = RefusedError.find(caught.exception)
+            self.assertIs(refused, dialer.errors[0])
+            self.assertEqual((refused.peer_id, refused.protocol), (peer, NOISE))
+            self.assertEqual(
+                str(refused),
+                f"picr pin store refused session with {peer} negotiated as "
+                "/noise: level 0 is below the static pin 3 [BelowStaticPin]",
+            )
 
     @trio_test
     async def test_broken_peers_are_refused(self) -> None:
@@ -521,7 +445,7 @@ class NegotiationIntegrationTest(unittest.TestCase):
             }
             network = new_host(key_pair=key_pair, sec_opt=sec_opt).get_network()
             upgrader = network.upgrader
-            guard = DowngradeGuard()
+            guard = Guard()
             with self.assertRaises(ValueError) as caught:
                 install(network, guard, negotiation_check=True)
             self.assertEqual(

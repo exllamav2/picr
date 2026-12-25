@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "description": "The one text form of a peer ID is base58, as go-libp2p peer.ID.String() writes it. A guard that takes a peer ID as text accepts it in that form, converts the CIDv1 form (codec libp2p-key, base32 or base36) to it, and rejects anything else. The keys of a pin file have only the base58 form. The public keys are libp2p PublicKey messages in hex. The keys, peer IDs and CIDs were made with go-libp2p 0.52.0.",
+  "peers": [
+    {
+      "keyType": "Ed25519",
+      "publicKey": "0801122094bf61b98257350afde8e085fb3a561eec7e8ac0a83eed540d5ce61143982f24",
+      "peerId": "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV",
+      "cids": [
+        "bafzaajaiaejcbff7mg4yevzvbl66ryef7m5fmhxmp2fmbkb65vka2xhgcfbzqlze",
+        "k51qzi5uqu5djw1yzulg9nl58gu5vh2abn5o9e1zwsbkdu9y5u93xkfyk9ku90"
+      ]
+    },
+    {
+      "keyType": "Secp256k1",
+      "publicKey": "08021221035f448d6f5f544b7bb8fad698261aa3cd61b31193a114e23a37f8bf24f0fd311c",
+      "peerId": "16Uiu2HAmK4si8xA8UJTKoUGmDVKorVnrB3Q6rNtkJCBBVCQpWyWK",
+      "cids": [
+        "bafzaajiiaijcca27isgw6x2ujn53r6wwtatbvi6nmgzrde5bctrdun7yx4spb7jrdq",
+        "kzwfwjn5ji4pusfe56b1ymrj6qj3p1fc68d4yqlik7epfi8jow811vulsx6d15o"
+      ]
+    },
+    {
+      "keyType": "ECDSA",
+      "publicKey": "0803125b3059301306072a8648ce3d020106082a8648ce3d03010703420004401a4f73e9298ecb576d7557ca1052dafe2d990571b4eaab1fa0b924416e827c3999e1768b90dd9e41ee58148edeacf077506634085bc2498959641fb4fdb50f",
+      "peerId": "QmbtphmSSRgYbLMTpDqYvRubjnjGrvFb1g2ZCyWjpv3Lzf",
+      "cids": [
+        "bafzbeigjmxipykvvm3xgx7wqtfyqsql7pfipsgdto5zo4gsbiuxotqkmxq",
+        "k2k4r8ofpyinwho389nuhrwdvap8neombpn45dq3zc3r7jvtiuxleuv0"
+      ]
+    },
+    {
+      "keyType": "RSA",
+      "publicKey": "080012a60230820122300d06092a864886f70d01010105000382010f003082010a0282010100e5b4591682f91a7af2a446f9fc19f844e797ef138e912f2472c636b8629f9b9b4459a2ac1b498a70a17e8bb9b1818e4e6334be49106860306b1886fe36f00a5918926d44f40a0f229762d463ecb8c5074d881e4f3774ec5423be1de776802ede0bddafefa2361a7a0a2971010837f6d92ab1f7b42bb5dc04ebc436a31fb8f53550feef6243255d74d0bcecb7a718c546ce701f288b9483fda9ed10ba59971cc134f260ecb4453046bc76dff2c6b724e3ad8227e33d721ce116afae83e413b51644c57ba1bd530fedc804fb09d0b4433658c150f3ed200e79d18a18766c31a1be1de0cfcd379dc8256d1f420be153a1f71a4b673cf88a54957fcb4b6190cdfab90203010001",
+      "peerId": "QmNog4W2QrqFQG8DSZTd8arxJKFEZU6LVSEXxjwGi3HfMi",
+      "cids": [
+        "bafzbeiag5q24xk6msw3vw274qgr3jd4ml5pjk3h7knhipihr6c2kl7pqbe",
+        "k2k4r8jl854wt7j3opzdtegw10cloq59egehiqe8td606tn2l53bltl5"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "text": "",
+      "why": "empty"
+    },
+    {
+      "text": "peer",
+      "why": "not an encoding of a multihash"
+    },
+    {
+      "text": " 12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV",
+      "why": "leading space"
+    },
+    {
+      "text": "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV ",
+      "why": "trailing space"
+    },
+    {
+      "text": "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV\n",
+      "why": "trailing newline"
+    },
+    {
+      "text": "/p2p/12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV",
+      "why": "a multiaddr, not a peer ID"
+    },
+    {
+      "text": "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2B",
+      "why": "cut off"
+    },
+    {
+      "text": "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV1",
+      "why": "one character too many"
+    },
+    {
+      "text": "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2B0",
+      "why": "0 is not a base58 character"
+    },
+    {
+      "text": "QmNog4W2QrqFQG8DSZTd8arxJKFEZU6LVSEXxjwGi3HfM",
+      "why": "sha2-256 multihash, cut off"
+    },
+    {
+      "text": "00240801122094bf61b98257350afde8e085fb3a561eec7e8ac0a83eed540d5ce61143982f24",
+      "why": "the multihash in hex"
+    },
+    {
+      "text": "bafkqajaiaejcbff7mg4yevzvbl66ryef7m5fmhxmp2fmbkb65vka2xhgcfbzqlze",
+      "why": "CID with the raw codec, not libp2p-key"
+    },
+    {
+      "text": "bafybeiag5q24xk6msw3vw274qgr3jd4ml5pjk3h7knhipihr6c2kl7pqbe",
+      "why": "CID with the dag-pb codec, not libp2p-key"
+    },
+    {
+      "text": "bafzaajaiaejcbff7mg4yevzvbl66ryef7m5fmhxmp2fmbkb65vka2xhgcfbzq",
+      "why": "CID, cut off"
+    },
+    {
+      "text": "z12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV",
+      "why": "base58 multihash with a multibase prefix"
+    },
+    {
+      "text": "11",
+      "why": "an empty key"
+    },
+    {
+      "text": "1EzUyBtihNYiNj2UjRx9bd6fGy9yeAinGBwjFLXzxJJtrnR3YwDacK5gwyVaP",
+      "why": "a key of 43 bytes, too long to be stored whole"
+    },
+    {
+      "text": "bafzbeiag5q24xk6msw3vw274qgr3jd4ml5pjk3h7knhipihr6c2kl7pqbf",
+      "why": "CID with unused bits set in its last character, a second spelling"
+    },
+    {
+      "text": "bafzbehyg5q24xk6msw3vw274qgr3jd4ml5pjk3h7knhipihr6c2kl7pq",
+      "why": "CID with a sha2-256 multihash of 31 bytes"
+    },
+    {
+      "text": "6PDpS5XsDkHMmX2qrsoYi5EJnVYfGfbU4FSiEgtjf8CVM",
+      "why": "sha2-256 multihash of 31 bytes"
+    },
+    {
+      "text": "bafzbmift6xakskjq45kmdfgtucxhvtovssln5isz4yqygzdivo2gtscbey",
+      "why": "CID with a sha3-256 multihash, not sha2-256"
+    },
+    {
+      "text": "W1mZUZ6Yqb1Xn3hdZrH5npfsjA76sDYk77ntkcPczs7Q7X",
+      "why": "sha3-256 multihash, not sha2-256"
+    },
+    {
+      "text": "Qm2BY316D2Rs7t8ZszusxsqwXFizfJhWRAcTXqXUiB628Xkj",
+      "why": "multihash of another function whose text begins with Qm too"
+    },
+    {
+      "text": "z5AanNVJCxnQr2rKNDmE3Lnx1yjtA7gengh5gojirsCqtsQBkvHqiP5",
+      "why": "CID in base58btc, not in base32 or base36"
+    },
+    {
+      "text": "x51qzi5uqu5djw1yzulg9nl58gu5vh2abn5o9e1zwsbkdu9y5u93xkfyk9ku90",
+      "why": "CID in base36 with the prefix of no encoding"
+    }
+  ]
+}

@@ -22,15 +22,11 @@ import (
 
 func newQUICHost(t *testing.T, key crypto.PrivKey, guard *Guard, delegate connmgr.ConnectionGater) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, delegate)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/quic-v1"),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.ConnectionGater(gater),
+		guardedGater(t, guard, delegate),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	)
@@ -66,12 +62,12 @@ func TestRealQUICHybridPinsDialer(t *testing.T) {
 		t.Fatalf("listener guard: %v", err)
 	}
 	var mappedSuite atomic.Uint32
-	quicMapper := func(conn network.Conn) (picr.SuiteID, bool) {
-		suite, ok := DefaultQUICSuiteMapper(conn)
-		if ok {
+	quicMapper := func(conn network.Conn) SuiteReport {
+		report := DefaultQUICSuiteMapper(conn)
+		if suite, measured := report.Measured(); measured {
 			mappedSuite.Store(uint32(suite))
 		}
-		return suite, ok
+		return report
 	}
 	dialerGuard, err := NewGuard(picr.DefaultPinPolicy(), WithQUICSuiteMapper(quicMapper))
 	if err != nil {
@@ -194,7 +190,11 @@ func TestRealQUICHybridPinMakesLaterClassicalQUICRefuse(t *testing.T) {
 
 	listenerKey := generateIdentity(t)
 	dialerKey := generateIdentity(t)
-	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	// The listener has a pin too. If it refused first, the dial could end before
+	// the guard under test sees the session.
+	listenerPolicy := picr.DefaultPinPolicy()
+	listenerPolicy.OnWeakened = picr.ActionLog
+	listenerGuard, err := NewGuard(listenerPolicy)
 	if err != nil {
 		t.Fatalf("listener guard: %v", err)
 	}
@@ -258,15 +258,11 @@ func TestRealQUICHybridPinMakesLaterClassicalQUICRefuse(t *testing.T) {
 
 func newWebTransportHost(t *testing.T, key crypto.PrivKey, guard *Guard, delegate connmgr.ConnectionGater) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, delegate)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/quic-v1/webtransport"),
 		libp2p.Transport(libp2pwebtransport.New),
-		libp2p.ConnectionGater(gater),
+		guardedGater(t, guard, delegate),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	)

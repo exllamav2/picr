@@ -3,7 +3,8 @@
 This is an upstream design study. The
 [JavaScript guard](../../impl/picr-libp2p-js/README.md) wraps Noise and
 TLS. It treats a missing server-side group on Node 26 as unobservable.
-The browser transports discussed below are unguarded.
+The browser transports discussed below pass through `guardedGater`, as
+unobservable sessions.
 
 Date: 2026-12-11. Based on a read of libp2p/js-libp2p `main` at
 `10bcfec23330f7ff2aaf92dbf1b137f4924ceab5` (shallow clone). Noise lives

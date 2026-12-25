@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { PinStore } from "../src/index.ts";
-import { compareJsonValues } from "../src/json_replay.ts";
+import {
+  compareJsonValues,
+  observeRecorded,
+  recordedSession,
+} from "../src/json_replay.ts";
 import type { JsonValue } from "../src/json_replay.ts";
 import {
   asArray,
@@ -16,7 +20,6 @@ import {
   pinsToJson,
   policyFromJson,
   registryFromJson,
-  sessionFromJson,
 } from "./vector_helpers.ts";
 
 function assertJsonMatches(want: JsonValue, actual: JsonValue, context: string): void {
@@ -54,11 +57,8 @@ test("pin adversarial vectors", async (t) => {
           const context = `${name} step ${stepIndex} (${op})`;
           const expect = asObject(step.expect, `${context} expect`);
           if (op === "observe") {
-            const outcome = store.observe(
-              asString(step.peer, `${context}.peer`),
-              sessionFromJson(step.session),
-              registry,
-            );
+            const recorded = recordedSession(step.session, registry);
+            const outcome = observeRecorded(store, asString(step.peer, `${context}.peer`), recorded, registry);
             assertJsonMatches(expect, {
               verdict: outcome.verdict,
               events: eventsToJson(outcome.events),
@@ -76,7 +76,6 @@ test("pin adversarial vectors", async (t) => {
               ok: store.restore(
                 asString(step.peer, `${context}.peer`),
                 pinFromJson(step.pin),
-                asU64(step.time, `${context}.time`),
               ),
             }, context);
           } else if (op === "query") {

@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import picr
-from picr import Action, InvalidActionType, PinPolicy, PinStore, Session, SuiteInfo, SuiteRegistry
+from picr import Action, InvalidActionError, PinPolicy, PinStore, Session, SuiteInfo, SuiteRegistry
 
 CLASSICAL = 0x001D
 HYBRID3 = 0x11EC
@@ -24,12 +24,7 @@ def registry() -> SuiteRegistry:
 
 
 def session(time: int, suite: int) -> Session:
-    return Session(
-        time=time,
-        identity_authenticated=True,
-        suite=suite,
-        binding_verified=False,
-    )
+    return Session.unbound(time, suite)
 
 
 def weakened_store(policy: PinPolicy) -> PinStore:
@@ -93,7 +88,7 @@ class NamedPoliciesTests(unittest.TestCase):
         for field in ("on_weakened", "on_binding_lost", "on_unknown_suite"):
             for bad in (None, "Log", "Refuse", 0, 1, True, False):
                 with self.subTest(field=field, value=bad):
-                    with self.assertRaises(InvalidActionType) as cm:
+                    with self.assertRaises(InvalidActionError) as cm:
                         PinPolicy(**{field: bad})
                     self.assertIsInstance(cm.exception, TypeError)
                     self.assertEqual(cm.exception.field, field)
@@ -101,7 +96,7 @@ class NamedPoliciesTests(unittest.TestCase):
     def test_invalid_action_rejected_at_store_construction(self) -> None:
         policy = PinPolicy()
         setattr(policy, "on_weakened", "Refuse")
-        with self.assertRaises(InvalidActionType):
+        with self.assertRaises(InvalidActionError):
             PinStore(policy)
 
     def test_invalid_action_valid_members_accepted(self) -> None:

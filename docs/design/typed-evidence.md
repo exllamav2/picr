@@ -1,11 +1,9 @@
 # Typed session evidence
 
-Status: implemented in the Rust core; implementation design note, not
-normative spec language. Python, Go, and TypeScript still expose the
-legacy portable session shape described by spec draft v0.2. This note
-records the Rust API semantics independently of the development process
-that produced them. The migration recipe is in
-`../../impl/picr-core/MIGRATION.md`.
+Status: implemented in all four cores; implementation design note, not
+normative spec language. This note uses the Rust names. Rust has had these
+types since v0.2.0-alpha. [TypeScript](#typescript), [Go](#go) and
+[Python](#python) got them later and list the old calls below.
 
 ## Problem
 
@@ -38,14 +36,14 @@ Peer identity is separate. `AuthenticatedPeer::authenticate_with` must
 wrap the transport's own identity verification. The authenticated
 `PinStore::observe` path requires that token;
 `observe_unauthenticated` remains for sessions whose identity was not
-authenticated and neither reads nor writes per-peer state.
+authenticated and neither reads nor writes per-peer state. Such a session
+must not pass for the peer that it claims (section 7.6).
 
 `Unobservable` cannot be `Bound`: a verified binding is minted only from
-an observed suite. Legacy data claiming `binding_verified=true` with no
-registry-known suite is therefore not representable. Typed runners
-translate it to unbound evidence, matching how the legacy logic treated
-it for findings and pin state; the claim is recorded as dropped input,
-not as a produced event.
+an observed suite. No session can claim a binding for a missing suite or
+for one that the registry does not know. The specification forbids such a
+claim (section 7), so the shared vectors do not contain one, and the
+runners of all four cores reject it.
 
 ## Policy mapping
 
@@ -61,7 +59,7 @@ the observation registry does not count as a binding.
 | `SuiteUnknown` | Never | Emitted when no registry-known suite is available | Emitted |
 | Global floor | Applies | Applies | Applies |
 | Static pin | Applies | Applies | Applies; inability to observe cannot waive a host-configured floor |
-| Learned-pin findings (`SuiteWeakened`, `BindingLost`, post-expiry findings) | None, even below the learned level | Below the learned level or missing a previously pinned binding | Never minted from unobservable evidence |
+| Learned-pin findings (`SuiteWeakened`, `BindingLost`, post-expiry findings) | `SuiteWeakened` below the learned level, `PostExpiryBelowPrior` below an expired one. Never a lost binding | Below the learned level or missing a previously pinned binding | Never minted from unobservable evidence |
 | Learned-pin state | Can refresh, raise, pin binding, and update `last_suite` | Can refresh only according to the normal learned-pin rules | Neither read nor written |
 | Lazy expiry | Applies normally | Applies normally | Does not trigger or consume expiry |
 | Additional audit | Normal learned-pin events | Normal learned-pin events | `TransportUnobserved` marks host provenance |
@@ -88,10 +86,76 @@ pins without a live `VerifiedBinding`. A forged level or binding flag can
 change later verdicts. A forged `last_suite` alone can only change the
 audit trail. Protect the snapshot and its directory.
 
+## TypeScript
+
+The compiler checks the types, and the package checks them again at run
+time, because plain JavaScript callers have no compiler. A `Session` and
+a `VerifiedBinding` have private constructors and cannot be changed. The
+pin store throws a `TypeError` for everything else, including the plain
+objects of version 0.2.0-alpha:
+
+| Before | Now |
+|---|---|
+| `verifyAs(...)`, then `bindingVerified: true` | `Session.bound(time, verifyBindingAs(...))` |
+| `bindingVerified: false` | `Session.unbound(time, suite)` |
+| `unobservable: true` | `Session.unobservable(time)` |
+| `observe` with `identityAuthenticated: true` | `observe` |
+| `observe` with `identityAuthenticated: false` | `observeUnauthenticated` |
+
+There is no `AuthenticatedPeer` in TypeScript. A host that must choose
+between two methods has to answer the same question, and a peer ID stays
+a string.
+
+## Go
+
+`Session` and `VerifiedBinding` are structs with private fields. The
+compiler finds every place that still sets the old fields:
+
+| Before | Now |
+|---|---|
+| `VerifyAs(...)`, then `BindingVerified: true` | `binding, err := VerifyBindingAs(...)`, then `SessionBound(now, binding)` |
+| `BindingVerified: false` | `SessionUnbound(now, suite)` |
+| `Unobservable: true` | `SessionUnobservable(now)` |
+| `Observe` with `IdentityAuthenticated: true` | `Observe` |
+| `Observe` with `IdentityAuthenticated: false` | `ObserveUnauthenticated` |
+| `session.Suite == nil` | `_, ok := session.Suite()` |
+
+Go code can always write `VerifiedBinding{}`. That value is no proof.
+`SessionBound` makes an unbound session without a suite from it, which is
+level 0. So a host that ignores a failed check gains nothing: a peer with
+a learned level is refused.
+
+There is no `AuthenticatedPeer` in Go either, for the same reason as in
+TypeScript.
+
+## Python
+
+Python has no private constructors. `Session(...)` raises `TypeError`,
+and the store takes only an object whose type is exactly `Session`, made
+by `Session.bound`, `Session.unbound` or `Session.unobservable`. `bound`
+takes only a `VerifiedBinding`, which `verify_binding` and
+`verify_binding_as` return:
+
+| Before | Now |
+|---|---|
+| `verify_as(...)`, then `binding_verified=True` | `Session.bound(time, verify_binding_as(...))` |
+| `binding_verified=False` | `Session.unbound(time, suite)` |
+| `unobservable=True` | `Session.unobservable(time)` |
+| `observe` with `identity_authenticated=True` | `observe` |
+| `observe` with `identity_authenticated=False` | `observe_unauthenticated` |
+
+This stops mistakes, not a host that wants to lie: `object.__new__` and
+`object.__setattr__` still build a proof. There is no `AuthenticatedPeer`,
+for the same reason as in TypeScript.
+
+In the libp2p guard, `check_offers` returns the proof and
+`after_handshake` takes it, or `None`, as `binding`. A proof for another
+suite than the transport reports raises `ValueError`. A transport that ran
+the check itself hands the proof to the adapter as `picr_binding`.
+
 ## Port and vector status
 
 All four ports run the shared `"unobservable": true` cases in
 [the pin vectors](../../tests/vectors/pin.json) and differential traces.
-Python, Go and TypeScript use boolean fields. Rust uses separate
-session constructors and an authenticated peer token. These API choices
-do not change the wire format.
+All four use separate session constructors. These API choices do not change
+the wire format.

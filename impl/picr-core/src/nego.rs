@@ -53,15 +53,21 @@ impl VerifiedBinding {
     }
 }
 
+/// Why [`expected`] or [`verify_binding`] failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NegoError {
+    /// The initiator's offer is not valid.
     InitiatorMalformed(OfferError),
+    /// The responder's offer is not valid.
     ResponderMalformed(OfferError),
     /// No suite is in both offers and at or above both minimum PQ levels.
     NoMutualSuite,
     /// The transport negotiated something other than `expected`.
     Mismatch {
+        /// The suite that follows from the two offers.
         expected: SuiteId,
+        /// The suite that the transport negotiated.
         actual: SuiteId,
     },
 }
@@ -69,14 +75,25 @@ pub enum NegoError {
 /// The suite negotiation must produce absent an attacker: the first
 /// suite in the initiator's order that the responder also offered and
 /// whose PQ level meets both peers' minimum.
-pub fn expected(i: &Offer, r: &Offer, reg: &SuiteRegistry) -> Result<SuiteId, NegoError> {
-    i.validate().map_err(NegoError::InitiatorMalformed)?;
-    r.validate().map_err(NegoError::ResponderMalformed)?;
-    let floor = i.min_pq_level.max(r.min_pq_level);
-    i.suites
+pub fn expected(
+    initiator: &Offer,
+    responder: &Offer,
+    registry: &SuiteRegistry,
+) -> Result<SuiteId, NegoError> {
+    initiator
+        .validate()
+        .map_err(NegoError::InitiatorMalformed)?;
+    responder
+        .validate()
+        .map_err(NegoError::ResponderMalformed)?;
+    let floor = initiator.min_pq_level.max(responder.min_pq_level);
+    initiator
+        .suites
         .iter()
         .copied()
-        .find(|&s| r.suites.contains(&s) && reg.pq_level(s).is_some_and(|l| l >= floor))
+        .find(|&s| {
+            responder.suites.contains(&s) && registry.pq_level(s).is_some_and(|l| l >= floor)
+        })
         .ok_or(NegoError::NoMutualSuite)
 }
 
@@ -87,22 +104,19 @@ pub fn expected(i: &Offer, r: &Offer, reg: &SuiteRegistry) -> Result<SuiteId, Ne
 /// side calls it. Hosts should normally call [`verify_binding_as`], which
 /// takes the local role and orders them correctly.
 pub fn verify_binding(
-    i: &Offer,
-    r: &Offer,
+    initiator: &Offer,
+    responder: &Offer,
     actual: SuiteId,
-    reg: &SuiteRegistry,
+    registry: &SuiteRegistry,
 ) -> Result<VerifiedBinding, NegoError> {
-    let e = expected(i, r, reg)?;
-    if e == actual {
+    let expected = expected(initiator, responder, registry)?;
+    if expected == actual {
         Ok(VerifiedBinding {
-            suite: e,
-            picr_version: i.picr_version,
+            suite: expected,
+            picr_version: initiator.picr_version,
         })
     } else {
-        Err(NegoError::Mismatch {
-            expected: e,
-            actual,
-        })
+        Err(NegoError::Mismatch { expected, actual })
     }
 }
 
@@ -115,12 +129,12 @@ pub fn verify_binding(
 /// to a [`crate::PinStore`], call [`verify_binding_as`] instead and keep
 /// its token.
 pub fn verify(
-    i: &Offer,
-    r: &Offer,
+    initiator: &Offer,
+    responder: &Offer,
     actual: SuiteId,
-    reg: &SuiteRegistry,
+    registry: &SuiteRegistry,
 ) -> Result<SuiteId, NegoError> {
-    verify_binding(i, r, actual, reg).map(|binding| binding.suite())
+    verify_binding(initiator, responder, actual, registry).map(|binding| binding.suite())
 }
 
 impl std::fmt::Display for NegoError {
@@ -141,8 +155,11 @@ impl std::error::Error for NegoError {}
 
 /// Which side of the handshake this host played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "a host has to handle every case")]
 pub enum Role {
+    /// This host started the handshake.
     Initiator,
+    /// The peer started the handshake.
     Responder,
 }
 
@@ -156,11 +173,11 @@ pub fn verify_binding_as(
     local: &Offer,
     remote: &Offer,
     actual: SuiteId,
-    reg: &SuiteRegistry,
+    registry: &SuiteRegistry,
 ) -> Result<VerifiedBinding, NegoError> {
     match role {
-        Role::Initiator => verify_binding(local, remote, actual, reg),
-        Role::Responder => verify_binding(remote, local, actual, reg),
+        Role::Initiator => verify_binding(local, remote, actual, registry),
+        Role::Responder => verify_binding(remote, local, actual, registry),
     }
 }
 
@@ -175,7 +192,7 @@ pub fn verify_as(
     local: &Offer,
     remote: &Offer,
     actual: SuiteId,
-    reg: &SuiteRegistry,
+    registry: &SuiteRegistry,
 ) -> Result<SuiteId, NegoError> {
-    verify_binding_as(role, local, remote, actual, reg).map(|binding| binding.suite())
+    verify_binding_as(role, local, remote, actual, registry).map(|binding| binding.suite())
 }

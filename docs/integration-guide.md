@@ -1,32 +1,32 @@
 # PICR integration guide
 
-For an engineer adding PICR to a transport or a libp2p implementation.
-Read `spec/draft-v0.2.md` first; this guide is the practical half. It
-covers where the two PICR calls sit in a handshake, how to build an
-offer, how to fill a `Session`, policy choices, a conformance
-checklist, and per-stack notes. The reference code is `impl/picr-core`
+For an engineer who adds PICR to a transport or to a libp2p implementation.
+For a node on go-libp2p, rust-libp2p, js-libp2p or py-libp2p a guard has
+already done this work; see [Add PICR to a node](add-picr-to-a-node.md).
+
+Read the [specification](../spec/draft-v0.2.md) first; this guide is the
+practical half. It covers where the two PICR calls sit in a handshake, how to
+build an offer, how to fill a `Session`, policy choices, how to keep the pins, a
+conformance checklist, and notes for each stack. The reference code is `impl/picr-core`
 (Rust), with ports in `impl/picr-py` (Python), `impl/picr-go` (Go),
 and `impl/picr-js` (TypeScript). If ports disagree, check the draft and shared vectors
 and report the conflicting case.
 
-The Rust core is currently ahead of the portable API in one
-implementation detail: it uses typed session evidence
-(`AuthenticatedPeer`, `VerifiedBinding`, and `Session::unobservable`).
-The spec text and the Python/Go/TypeScript ports still use the legacy
-session fields, now including the portable unobservable marker used by
-shared vector entries. `docs/design/typed-evidence.md` records the
-Rust-only typed design and `impl/picr-core/MIGRATION.md` documents the
-exact translation. This is an implementation/API split, not a second
-wire protocol.
+All four cores use typed session evidence: a host can claim a verified
+binding only with the result of the check. The shared vectors and the audit
+events record the binding as a plain flag.
+[Typed session evidence](design/typed-evidence.md) records the design and the
+change for TypeScript, Go and Python hosts. The APIs differ, but the wire
+protocol is the same.
 
 ## 1. The two calls and where they go
 
 PICR adds two calls to a transport's handshake path.
 
-- The binding check is per handshake. In Rust, call
-  `verify_binding_as` when the result will become pin store evidence;
-  `verify_as` remains for callers that need only the suite. Python calls
-  `verify_as`, Go calls `VerifyAs` and TypeScript calls `verifyAs`.
+- The binding check is per handshake. When the result will become pin
+  store evidence, call `verify_binding_as` in Rust and Python,
+  `verifyBindingAs` in TypeScript and `VerifyBindingAs` in Go. `verify_as`,
+  `verifyAs` and `VerifyAs` remain for callers that need only the suite.
   Use the local offer for this handshake and the authenticated remote
   offer. Check before the first application byte in either direction
   (spec §5). On the initiator it runs as soon as the
@@ -39,9 +39,11 @@ PICR adds two calls to a transport's handshake path.
   window before application data. It is keyed by the authenticated
   peer identity and returns a verdict plus audit events. Rust passes
   that identity in an `AuthenticatedPeer` token; when identity was not
-  authenticated, `observe_unauthenticated` applies only the global
-  checks and touches no per-peer state. On `Refuse` the host closes
-  the connection.
+  authenticated, `observe_unauthenticated` (TypeScript
+  `observeUnauthenticated`, Go `ObserveUnauthenticated`) applies only the
+  global checks and touches no per-peer state, so its verdict says nothing
+  about the pins of the peer that the connection claims (spec §7.6). On
+  `Refuse` the host closes the connection.
 
 **Check where the offers came from.** `verify`, `verify_as` and
 `verify_binding_as` check selection. The host authenticates the remote
@@ -61,8 +63,8 @@ verifies after message 3.
 
 From the repository root, run `tools/check_docs.sh --examples` with Rust,
 Go, Python and Node installed as in the [README](../README.md). It runs
-the four programs below against the local cores. No registry install or
-network peer is needed.
+the four programs below and those in the READMEs of the cores, against the
+local cores. Nothing is installed, and no network peer is needed.
 
 Each program plays the initiator in two **simulated** handshakes. The
 authenticated peer is `peer-a`. Its first offer is vector E2 from §10.1.
@@ -85,6 +87,7 @@ opening sockets.
 The explicit `report_only` policy logs learned weakening. Both sessions
 are accepted. Static pins and the global floor still apply.
 
+<!-- run -->
 ```rust
 use picr_core::*;
 
@@ -123,6 +126,7 @@ refused. Verification exceptions stop the example before the store is
 called. Python requires real booleans for flags and integers for suite
 IDs (u16) and times (u64).
 
+<!-- run -->
 ```python
 import picr
 from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group
@@ -130,19 +134,16 @@ from picr import Offer, PinPolicy, PinStore, Role, Session, Verdict, group
 reg = picr.SuiteRegistry.standard()
 pins = PinStore(PinPolicy.enforce())
 suites = [group.X25519_MLKEM768, group.X25519]
-if reg.check_own_offer(suites) is not None:
-    raise ValueError("unknown local suite")
+reg.check_own_offer(suites)
 local = Offer.new(0, suites)
 payload = local.encode()
 remote = Offer.decode(bytes.fromhex("0002030111ec"))
 actual = group.X25519_MLKEM768
-suite = picr.verify_as(Role.Initiator, local, remote, actual, reg)
+binding = picr.verify_binding_as(Role.Initiator, local, remote, actual, reg)
 
 for session, expected in [
-    (Session(time=1, identity_authenticated=True, suite=suite,
-             binding_verified=True), Verdict.Accept),
-    (Session(time=2, identity_authenticated=True, suite=group.X25519,
-             binding_verified=False), Verdict.Refuse),
+    (Session.bound(1, binding), Verdict.Accept),
+    (Session.unbound(2, group.X25519), Verdict.Refuse),
 ]:
     out = pins.observe("peer-a", session, reg)
     print(out.events)
@@ -157,6 +158,7 @@ has unset actions and fails validation. The example runs sequentially.
 If goroutines share a store, protect **all** calls with one mutex,
 including queries, resets, exports and saves.
 
+<!-- run -->
 ```go
 package main
 
@@ -192,14 +194,14 @@ func run() error {
 		return err
 	}
 	actual := picr.GroupX25519MLKEM768
-	suite, err := picr.VerifyAs(picr.RoleInitiator, local, remote, actual, reg)
+	binding, err := picr.VerifyBindingAs(picr.RoleInitiator, local, remote, actual, reg)
 	if err != nil {
 		return err
 	}
 	classical := picr.GroupX25519
 	for i, session := range []picr.Session{
-		{Time: 1, IdentityAuthenticated: true, Suite: &suite, BindingVerified: true},
-		{Time: 2, IdentityAuthenticated: true, Suite: &classical},
+		picr.SessionBound(1, binding),
+		picr.SessionUnbound(2, &classical),
 	} {
 		out := pins.Observe("peer-a", session, reg)
 		for _, event := range out.Events {
@@ -217,12 +219,14 @@ func run() error {
 #### TypeScript, enforcement
 
 Run from `impl/picr-js` so Node can resolve the package by its own name.
-Times are `bigint` seconds. A failed `verifyAs` throws before observation.
+Times are `bigint` seconds. A failed `verifyBindingAs` throws before
+observation.
 
+<!-- run -->
 ```ts
 import {
-  GROUP, PinStore, Role, Verdict, decodeOffer, defaultPinPolicy,
-  encodeOffer, newOffer, standardRegistry, verifyAs,
+  GROUP, PinStore, Role, Session, Verdict, decodeOffer, defaultPinPolicy,
+  encodeOffer, newOffer, standardRegistry, verifyBindingAs,
 } from "picr-js";
 
 const reg = standardRegistry();
@@ -233,12 +237,11 @@ const local = newOffer(0, suites);
 const payload = encodeOffer(local);
 const remote = decodeOffer(Uint8Array.of(0, 2, 3, 1, 0x11, 0xec));
 const actual = GROUP.X25519_MLKEM768;
-const suite = verifyAs(Role.Initiator, local, remote, actual, reg);
+const binding = verifyBindingAs(Role.Initiator, local, remote, actual, reg);
 
 for (const [session, expected] of [
-  [{ time: 1n, identityAuthenticated: true, suite, bindingVerified: true }, Verdict.Accept],
-  [{ time: 2n, identityAuthenticated: true, suite: GROUP.X25519,
-     bindingVerified: false }, Verdict.Refuse],
+  [Session.bound(1n, binding), Verdict.Accept],
+  [Session.unbound(2n, GROUP.X25519), Verdict.Refuse],
 ] as const) {
   const out = pins.observe("peer-a", session, reg);
   console.dir(out.events, { depth: null });
@@ -248,32 +251,41 @@ for (const [session, expected] of [
 }
 ```
 
-**Lockout under enforce.** With `on_weakened = Refuse`, once a peer has a
-live pin, a later unbound session below the pinned level is refused and the
-host closes the connection. A verified binding avoids
-`SuiteWeakened`. Global and static floors can still refuse the session. A refused session changes
+### When a peer is locked out
+
+For a node with a libp2p guard, [When a session is
+refused](add-picr-to-a-node.md#when-a-session-is-refused) says what a refusal
+looks like and what to do. With `on_weakened = Refuse`, once a peer has a pin
+that has not expired, a later session below the pinned level is refused and the
+host closes the connection, also when its offers were bound and verified.
+The global floor and static pins refuse it too. A refused session changes
 nothing, so it does not refresh the pin. An honest peer whose transport
 moved to a weaker group therefore stays refused until its pin expires after
 `max_age` (180 days by default) or an operator resets it.
 
-**Reset steps.** Reset only after verifying the peer out of band.
+### Reset a pin
+
+Reset a pin only after you have verified the peer another way.
 
 1. Call the reset method on the store that holds the pin. Rust
    `PinStore::reset(&peer, now)`, Python `PinStore.reset(peer, now)`, Go
    `PinStore.Reset(peer, now)`, TypeScript `PinStore.reset(peer, now)`.
-   Through the libp2p guards: Rust `PicrHandle::reset(&peer_id)`, Go
+   Through the libp2p guards: Rust `Guard::reset(&peer_id)`, Go
    `Guard.Reset(peerID)`, Python `guard.reset(peer_id)`, js-libp2p
    `guard.reset(peer)`. Each returns the `Reset` audit event, or reports that
    there was no record.
 2. Persist that audit event like any other event.
 3. Replace the persisted pin set so the reset survives a restart. A merge
    that only adds or updates records would resurrect the deleted pin.
-   See [snapshot handling](ADOPTION.md#file-backed-pin-persistence).
+   See [section 5](#5-keep-the-pins-over-a-restart). A libp2p guard with a
+   [pin file](design/pin-files.md) does this by itself.
 
 Static pins are configuration and survive a reset.
 
-**Guard statistics.** All four libp2p guards expose a `GuardStats`
-snapshot: Go `Guard.Stats()`, Rust `PicrHandle::stats()`, js-libp2p
+### Counters
+
+All four libp2p guards expose a `GuardStats`
+snapshot: Go `Guard.Stats()`, Rust `Guard::stats()`, js-libp2p
 `guard.stats()`, and py-libp2p `guard.stats()`. Accepted and refused fields
 count sessions; finding fields count finding events, so one session can
 increase several fields; the transport-unobserved field counts those
@@ -292,16 +304,18 @@ peer, time, suite, or evidence detail needed for incident response.
   `SuiteRegistry::standard_with`, and only for private use codepoints
   in `group::PRIVATE_USE_START` to `group::PRIVATE_USE_END` or for
   newly assigned public groups. Private use ids are never used between
-  organisations.
+  organisations. To stop using a suite, take it out with
+  `SuiteRegistry::without`; see [Withdrawing a
+  suite](ADOPTION.md#withdrawing-a-suite).
 - Run `check_own_offer(&suites)` at startup against the exact list you
   will advertise. A host MUST NOT offer a suite its own registry does
   not know (spec §5): the skip rule in `expected` only works when both
   registries know every suite in the intersection, and a host that
   breaks the rule aborts honest handshakes. Ship registry updates no
   later than the transport support they describe.
-- `min_pq_level` is your floor. 0 means the offer itself never refuses
-  a suite. For prevention on the dialer side, set it from
-  `pins.required_pq_level(&peer, now)` before dialing (spec §7.4);
+- `min_pq_level` is the lowest level that your offer accepts. 0 means the
+  offer itself never refuses a suite. For prevention on the dialer side, set
+  it from `pins.required_pq_level(&peer, now)` before dialing (spec §7.4);
   `expected` then cannot settle below that requirement. This works
   only when the offers are bound and checked. A host permitting an
   absent offer still needs the store check.
@@ -309,9 +323,9 @@ peer, time, suite, or evidence detail needed for incident response.
   preferred first. The order is the preference: any permutation is a
   different offer, and the initiator's order picks among mutually
   acceptable suites. Order by descending `pq_level` where you can
-  (spec §5): an unbound session below a pin is flagged regardless of
-  whose preference caused it, so do not make your own ordering the
-  reason a weaker suite ran.
+  (spec §5): a session below a pin is flagged regardless of whose
+  preference caused it, even when both offers are bound and verified,
+  so do not make your own ordering the reason a weaker suite ran.
 - The advertised offer MUST equal what was actually offered on the
   wire (R2). Build it from the same list the transport proposes, not
   from a separate config that can drift.
@@ -319,9 +333,7 @@ peer, time, suite, or evidence detail needed for incident response.
 ## 3. Filling session evidence correctly
 
 Every session fact is a host security assertion, not a transport claim
-(spec §7.6). Rust makes the two sensitive facts typed evidence. The
-Python, Go and TypeScript ports still expose them as boolean fields,
-with the same meaning.
+(spec §7.6). All four cores make the two sensitive facts typed evidence.
 
 - Peer identity authentication: in Rust, transport adapter code calls
   `AuthenticatedPeer::authenticate_with` only with the transport's own
@@ -329,16 +341,20 @@ with the same meaning.
   token. In libp2p this is the peer ID check inside the handshake,
   never "we dialed this peer". If the identity was not authenticated,
   call `observe_unauthenticated`; it reads and writes no per-peer
-  state. Use the same transport result for Python `identity_authenticated`,
-  Go `IdentityAuthenticated` and TypeScript `identityAuthenticated`.
-- Offer binding: in Rust, `verify_binding` and `verify_binding_as`
-  return the only `VerifiedBinding` values. Use the token returned by
-  this handshake in `Session::bound`; do not save one connection's
-  token and present it as evidence for another. If an offer is present but
-  malformed or verification fails,
-  abort immediately. Use `Session::unbound` only for an allowed unbound
-  handshake, such as a peer that sent no offer. Set Python `binding_verified`,
-  Go `BindingVerified` or TypeScript `bindingVerified` only after success.
+  state. Then close the connection, or hold it against the pins of the
+  peer that it claims yourself (spec §7.6): an attacker can claim any
+  peer. In TypeScript the same transport result decides between
+  `observe` and `observeUnauthenticated`, in Python between `observe` and
+  `observe_unauthenticated`, and in Go between `Observe` and
+  `ObserveUnauthenticated`.
+- Offer binding: only the binding check returns `VerifiedBinding` values.
+  It is `verify_binding` and `verify_binding_as` in Rust and Python,
+  `verifyBinding` and `verifyBindingAs` in TypeScript, and `VerifyBinding`
+  and `VerifyBindingAs` in Go. Use the token returned by this handshake in
+  `Session::bound`; do not save one connection's token and present it as
+  evidence for another. If an offer is present but malformed or
+  verification fails, abort immediately. Use `Session::unbound` only for an
+  allowed unbound handshake, such as a peer that sent no offer.
   In every implementation this means both offers rode inside the authenticated transcript
   and the recomputed selection matched what ran.
 - `suite`: `Some(id)` only for the suite the transport reports
@@ -347,12 +363,12 @@ with the same meaning.
   unknown id according to the implementation API; either way it is
   measured as level 0/unknown evidence. If the runtime or transport
   class cannot report what ran for this session, mark the session
-  unobservable (`Session::unobservable` in Rust or the portable
-  unobservable field/marker in Python, Go, and TypeScript). Global
-  floors, static pins, and unknown-suite policy still apply, but the
-  learned record is neither read nor written. Do not use unobservable
-  for a measured unknown or unmapped suite, and do not report `None`
-  as a substitute for an unobservable transport.
+  unobservable (`Session::unobservable` in Rust, `Session.unobservable`
+  in TypeScript and Python, `SessionUnobservable` in Go). The global floor,
+  static pins, and unknown-suite policy still apply, but the learned record
+  is neither read nor written. Do not use unobservable for a measured
+  unknown or unmapped suite, and do not report `None` as a substitute for
+  an unobservable transport.
 - `time`: a clock that does not go backwards, including across
   restarts.
 
@@ -361,10 +377,9 @@ Common mistakes, each a real failure mode:
 - **Treating offer presence as verification.** Presence is not
   verification. A malformed offer aborts (R4), a mismatched one
   aborts, and an unattacked session still has to pass the binding
-  check. In Rust, bound evidence comes only from the token that check
-  returned for this handshake. In Python, Go and TypeScript, setting
-  the binding-verified field from presence records binding evidence
-  the store then trusts, and a later honest peer that never binds
+  check. Bound evidence comes only from the token that check returned for
+  this handshake. The token of another connection records binding evidence
+  that the store then trusts, and a later honest peer that never binds
   reports `BindingLost` while that pin is live.
 - **Calling `verify` with own offer first on the responder.**
   `verify` takes `(initiator, responder)` on both sides, because the
@@ -373,21 +388,25 @@ Common mistakes, each a real failure mode:
   abort an honest handshake (spec §5). Use the role-aware functions in §1.
 - **Reporting unauthenticated sessions as authenticated.** In Rust,
   do not construct `AuthenticatedPeer` unless the transport identity
-  check passed; use `observe_unauthenticated` otherwise. In Python,
-  Go and TypeScript, the identity-authenticated field must be false
-  in that case. The unauthenticated path skips all per-peer state
-  (spec §7.2 rule 1).
+  check passed; use `observe_unauthenticated` otherwise, also in Python.
+  In TypeScript use `observeUnauthenticated`, and in Go
+  `ObserveUnauthenticated`. The unauthenticated path skips all per-peer
+  state (spec §7.2 rule 1), so its verdict says nothing about the pins of
+  the peer that the connection claims (spec §7.6).
   Reporting authenticated lets an impostor who completed a handshake
   under the wrong key write into the victim's pin, which is exactly
   the store poisoning T10 rules out.
 - **Reporting the offered suite instead of the negotiated one.**
   Evidence is what ran, not what was offered. Reporting the offer
-  inflates the watermark on a session that never ran the stronger
+  raises the pin on a session that never ran the stronger
   suite, and hides the downgrade the pin exists to catch.
 - **Using a wall clock that can jump.** Backwards time is treated as
   no time passing, so pins stop refreshing. A forward jump expires
   pins early, and a far future timestamp makes a pin last until the
   clock catches up; the store cannot detect either (spec §7.6, §9).
+  A start with a clock that is behind does not weaken restored pins,
+  because they keep their stored time. A pin that is first learned then
+  can expire as soon as the clock is corrected.
 
 ### Reported suite, absent suite, or unobservable
 
@@ -418,7 +437,7 @@ the other ports follow the same order.
 | Check | Reported suite or no suite | Unobservable |
 | --- | --- | --- |
 | `SuiteUnknown`, governed by `on_unknown_suite` (default `Log`) | Only if unknown or absent | Yes |
-| `BelowGlobalFloor` (level below the floor) | Yes | Yes |
+| `BelowGlobalFloor` (level below the global floor) | Yes | Yes |
 | `BelowStaticPin` | Yes | Yes |
 | `SuiteWeakened`, `BindingLost`, post-expiry findings | Yes | No |
 | Learned pin read, refresh, expiry, or creation | Yes | No |
@@ -434,48 +453,21 @@ Per-port API:
 - Rust: `Session::unobservable(time)` (`impl/picr-core/src/pin.rs`).
   A reported suite, or none, uses `Session::unbound(time, suite)` on
   the same file.
-- Go: set `Session.Unobservable` and leave `Suite` nil
-  (`impl/picr-go/pin.go`). Go silently drops `Suite` and
-  `BindingVerified` when `Unobservable` is set.
-- Python: `Session(..., unobservable=True)` (`impl/picr-py/picr/pin.py`).
-  It raises `ValueError` if `suite` or `binding_verified` is set.
-- TypeScript: `Session.unobservable` (`impl/picr-js/src/pin.ts`). It
-  must come with `suite: null` and `bindingVerified: false`, or
-  `observe` throws `TypeError`.
-- js-libp2p: the default mapper returns the `UNOBSERVABLE` value
-  (`impl/picr-libp2p-js/src/mapping.ts`); `guard.ts` turns it into
-  `unobservable: true` and `suite: null`. A custom `suiteMapper` can
-  return the same value.
-- Python libp2p: `impl/picr-libp2p-py/picr_libp2p/guard.py` marks a
-  per-session protocol unobservable by default when the group is
-  unavailable. Review `require_group_capture` for stricter QUIC handling.
-- Go libp2p: `impl/picr-libp2p-go/mapping.go` (`groupUnobservable`)
-  and `guard.go` (`observeQUIC`).
-- Rust libp2p observes sessions through `quic_transport` as unobservable
-  by default. `with_observe_unguarded_transports(false)` disables that
-  observation. Ordinary libp2p QUIC without the hook is unguarded.
+- Go: `SessionUnobservable(now)` (`impl/picr-go/session.go`). A reported
+  suite, or none, uses `SessionUnbound(now, suite)`.
+- Python: `Session.unobservable(time)` (`impl/picr-py/picr/pin.py`). A
+  reported suite, or none, uses `Session.unbound(time, suite)`.
+- TypeScript: `Session.unobservable(time)`
+  (`impl/picr-js/src/session.ts`). A reported suite, or none, uses
+  `Session.unbound(time, suite)`.
 
-Two port details to keep in mind:
-
-- Go measures a reported `CurveID` of `0` as suite 0 on TCP TLS, QUIC
-  and WebTransport. See `TestReportedZeroQUICGroupAfterPinIsRefused`
-  in `impl/picr-libp2p-go/mapping_test.go`. Missing TLS state on the
-  TCP wrapper is unobservable. The default QUIC mapper needs
-  `Conn.As` to expose a non-nil `*quic.Conn` to measure the group.
-  The [gater fallback](../impl/picr-libp2p-go/README.md#what-it-does)
-  can still recognize a QUIC-family address and apply global and
-  static floors without a measurement.
-- js-libp2p on Node 26 cannot report the server side of TLS.
-  `getEphemeralKeyInfo()` returns `null` on every server socket, so
-  inbound `/tls/1.0.0` is unobservable (`impl/picr-libp2p-js/README.md`,
-  "An unobservable session" and the Node 26 notes). A js-libp2p
-  listener does not enforce learned pins on inbound TLS; floors and
-  static pins still apply. Outbound TLS is measured. Setting
-  `onUnknownSuite` to `Refuse` refuses every inbound TLS session on
-  Node 26, so use that only where that lockout is acceptable. A
-  reported finite-field DH group or a non-ephemeral exchange is level 0,
-  not unobservable (`impl/picr-libp2p-js/src/mapping.ts`,
-  `tlsGroupSuite`).
+The four guards had to decide this for every transport of their stack. Their
+`INTERNALS.md` files say how: [Rust](../impl/picr-libp2p-rs/INTERNALS.md#quic),
+[Go](../impl/picr-libp2p-go/INTERNALS.md#suite-mapping),
+[Python](../impl/picr-libp2p-py/INTERNALS.md#quic-and-webtransport) and
+[JavaScript](../impl/picr-libp2p-js/INTERNALS.md#the-tls-group-on-node-26). A
+runtime can also differ from side to side: Node 26 tells the client of a TLS
+session which group ran, but not the server.
 
 ## 4. Policy choices
 
@@ -485,20 +477,22 @@ Two port details to keep in mind:
 `BelowStaticPin` always refuse. The exact decision and rationale are in
 [the enforcement decision](design/learned-pin-default-enforcement.md).
 
-- `on_weakened`: `Refuse` by default, enforcing the learned watermark.
-  This also refuses a peer that honestly rolled back or whose transports
-  differ before offer binding is available. Set it explicitly to `Log`
-  for measurement-first migration, and pair enforcement with `reset` as
-  the operator escape.
+- `on_weakened`: `Refuse` by default, enforcing the learned pin.
+  This also refuses a peer that honestly rolled back, or that comes back
+  over a transport with a lower level. A verified binding does not change
+  that (spec §7.2 rule 3). Set it explicitly to `Log` for
+  measurement-first migration, and pair enforcement with `reset` as the
+  operator escape.
 - `on_binding_lost`: `Log` by default. Setting it to `Refuse` refuses a
   peer that stops binding its offer. That locks out peers whose
   transports differ in binding support unless you key by
   `(peer, transport)`; see below.
 - `on_unknown_suite`: `Log` by default. Setting it to `Refuse` refuses
-  unknown-suite and unobservable sessions. On stacks where some
-  transports cannot report a suite (Rust QUIC, stdlib-ssl TLS in
-  py-libp2p, inbound Node TLS on v26), this refuses those paths even
-  though they did not weaken a learned pin.
+  unknown-suite and unobservable sessions. Where a transport cannot
+  report its suite, this refuses all of its sessions, even though they
+  did not weaken a learned pin. [Withdrawing a
+  suite](ADOPTION.md#withdrawing-a-suite) lists these transports for each
+  stack.
 - `global_min_pq_level` applies to every observation. A positive value
   refuses classical, unknown and unobservable sessions.
 - `set_static_pin(peer, level)` applies from first contact with an
@@ -506,27 +500,188 @@ Two port details to keep in mind:
   refuses a violation. This is the answer for peers that matter before any
   history exists; first contact is otherwise unprotected (spec §9). For the
   choice between TLS and Noise, the experimental negotiation check of
-  [section 6](#6-per-stack-notes) is another one.
+  [section 7](#7-the-guards-as-examples) is another one.
 - `max_age` and `capacity`: pins expire lazily after `max_age`
   unrefreshed; a longer value protects longer and also keeps lockout
   risk longer. Identities are cheap, so an attacker can fill the
-  store: capacity bounds memory, live pins are never evicted, and a
-  full store just stops pinning new peers (`StoreFull`, spec §7.2
-  rule 6).
-- Persistence: `pins.iter()` yields every `(&peer, &Pin)` record and
-  `pins.restore(peer, pin, now)` loads them back. `restore` rejects
+  store: capacity bounds memory, pins that have not expired are never
+  evicted, and a full store just stops pinning new peers (`StoreFull`,
+  spec §7.2 rule 6).
+- Persistence: the libp2p guards can keep their pins in a
+  [pin file](design/pin-files.md). For other storage, `pins.iter()` yields
+  every `(&peer, &Pin)` record and `pins.restore(peer, pin)` loads them
+  back. `restore` rejects
   records the store could never produce (level above 5, level 0 with
-  no binding, `last_refreshed` in the future, over capacity) and
-  otherwise trusts the storage: anyone who can write it can lower
-  pins (spec §7.5, §9). Without persistence, protection ends at
-  restart.
+  no binding) and new peers over the capacity. It keeps a
+  `last_refreshed` that is ahead of the clock as stored. Otherwise it
+  trusts the storage: anyone who can write it can lower pins (spec
+  §7.5, §9). Without persistence, protection ends at restart.
 - A single key per peer lets a pin learned over TLS cover a later
-  observable, unbound Noise session. It can also block a legitimate
+  observable Noise session, bound or not. It can also block a legitimate
   change of transport. A separate key per `(peer, transport)` avoids that
   lockout but stops the comparison across transports. Neither choice
   extends enforcement to a path that bypasses the guard.
 
-## 5. Conformance checklist
+## 5. Keep the pins over a restart
+
+A libp2p guard that is opened from a [pin file](design/pin-files.md) saves its
+pins by itself. [Keep the pins over a
+restart](add-picr-to-a-node.md#keep-the-pins-over-a-restart) shows the calls.
+This section is for a host that calls a core directly.
+
+All four cores write the same format, [PICRPINS
+v1](../tests/vectors/README.md#pin_snapshotjson), for stores whose keys are
+strings. If your peers are libp2p peers, use the base58 text of the peer ID as
+the key. Then the guards and `python -m picr.pin_file` can read the file too.
+
+- **Create the file once**, in the step that creates the identity key of the
+  host: `create_pin_file` in Rust and Python, `CreatePinFile` in Go,
+  `createPinFile` in TypeScript. It makes an empty file with mode 0600 and never
+  replaces one. Do not call it at every start.
+- **One writer for each path**, also across processes. A save replaces the
+  whole file, so it can undo what another writer saved.
+- **A private directory and a fixed path.** Load follows symbolic links. Save
+  replaces a link at the path with a file and leaves its target alone. A link
+  that leads nowhere can look like a missing file.
+- **A save is atomic on a local file system.** It writes a temporary file with
+  mode 0600 next to the target, syncs it and renames it, so a reader sees the
+  old file or the new one. The sync of the directory is best effort: a power
+  loss can undo the rename. A crash can leave the temporary file. Never use one
+  automatically.
+- **The checksum finds damage, not an attacker.** Whoever can write the file can
+  lower pins, and an older copy of the file is valid too.
+- **Static pins are configuration** and are not in the file.
+
+In TypeScript the functions are in `picr-js/persist`, because they need the
+file system modules of Node. The main entry `picr-js` imports none.
+
+### Loading
+
+A load checks the whole file before it builds a store, so a damaged file never
+gives half of the pins. It refuses a path that is not a regular file, a file
+above 64 MiB, a wrong checksum, a key above 1024 bytes, and keys that are not in
+ascending order.
+
+A pin whose time is ahead of the clock is kept as stored. A host can start
+before its clock is right, for example a board without a battery clock that
+starts in 1970, and it keeps all its pins this way. Rust
+`load_from_file_with_report`, Go `LoadPinStoreWithReport`, TypeScript
+`loadPinStoreWithReport` and Python `load_pin_store_with_report` return the
+number of these pins. If it is not zero, the clock of this host, or of the host
+that wrote the file, is or was wrong. Check it. A pin dated far in the future
+lasts until the clock has passed that time by `max_age`; `reset` removes it
+earlier.
+
+Start the node after the time service if you can. A pin that is first learned
+while the clock is behind can expire as soon as the clock is corrected.
+
+### Load errors
+
+[Shared vectors](../tests/vectors/pin_snapshot.json) test the kinds that depend
+only on the bytes, listed there in `canonical_error_kinds`. The tests of each
+port also cover the file system and the capacity.
+
+| Kind | Meaning |
+| --- | --- |
+| `checksum_mismatch` | the CRC-32 trailer does not match the preceding bytes; checked before parsing |
+| `bad_magic` | the `PICRPINS` magic is wrong |
+| `unsupported_version` | the format version is not supported |
+| `truncated` | the file ends before the minimum header/trailer or a declared field |
+| `trailing_bytes` | bytes remain after the declared records |
+| `unsorted` | keys are not in strictly ascending UTF-8 byte order; duplicates are the same kind |
+| `key_too_long` | a peer key exceeds 1024 UTF-8 bytes |
+| `count_over_remaining` | the declared record count cannot fit in the remaining input |
+| `count_over_capacity` | the declared record count exceeds the configured pin-store capacity |
+| `invalid_utf8` | a peer key is not valid UTF-8 |
+| `binding_not_boolean` | a binding flag is neither 0 nor 1 |
+| `invalid_suite_tag` | a suite tag is neither 0 nor 1 |
+| `level_above_maximum` | a pin level exceeds the maximum PQ level |
+| `no_evidence` | a record has level 0 without verified binding evidence |
+| `not_regular_file` | the opened path is not a regular file |
+| `too_large` | the input or encoded output exceeds the 64 MiB cap |
+
+Each language reports them in its own way:
+
+| Condition | Rust | Go | TypeScript | Python |
+| --- | --- | --- | --- | --- |
+| missing file | `PinStoreLoadError::NotFound` | `errors.Is(err, fs.ErrNotExist)` | `PinSnapshotNotFoundError`, `code === "ENOENT"` | `FileNotFoundError` |
+| non-regular file | `PinStoreLoadError::NotRegularFile` | `ErrPinSnapshotNotRegularFile` | `PinSnapshotNotRegularFileError` | `PinSnapshotNotRegularFileError` |
+| oversize input | `PinStoreLoadError::TooLarge` | `ErrPinSnapshotTooLarge` | `PinSnapshotTooLargeError` | `PinSnapshotTooLargeError` |
+| unsupported version | `PinStoreLoadError::UnsupportedVersion` | `ErrPinSnapshotUnsupportedVersion` | `PinSnapshotUnsupportedVersionError` | `PinSnapshotUnsupportedVersionError` |
+| corrupt structural input | `PinStoreLoadError::Corrupt { reason, .. }` | `PinSnapshotCorruptError.Reason` | `PinSnapshotCorruptError.reason` | `PinSnapshotCorruptError.reason` |
+
+Rust exposes encode-cap failures as typed `PinStoreEncodeError` values inside
+its `io::Result` save API. For these size limits TypeScript and Python
+use `PinSnapshotEncodeError` with `reason` equal to `key_too_long` or
+`too_large`. In Go an overlong key is a `PinSnapshotCorruptError`
+with reason `key_too_long`, while encoded output over the cap is
+`ErrPinSnapshotTooLarge`.
+
+### Recovery after a failed load
+
+Initialize an empty store only on a known first start or after an
+explicit operator reset. On a normal restart, stop on **any** load
+error, including a missing file. Leave the original intact and alert
+the operator. This also prevents an automatic restart from overwriting
+the file after a failed attempt to quarantine it.
+
+- For `count_over_capacity` check the configured capacity. A lower limit
+  can reject a valid snapshot. Restore the previous limit and retry.
+- For an unsupported version or an oversized file, check the producing
+  software and its limits before treating the file as damaged.
+- For I/O, path or policy failures, correct the configuration and retry.
+- For confirmed damage, stop all writers. Preserve the original in a
+  new private directory before restoring a trusted backup. If creating
+  the directory or moving the file fails, stop. Keep any existing
+  quarantine copy. Do not claim a successful move until it succeeds.
+
+These restart fragments use the host's path and current time. Propagate
+errors to the operator. They intentionally have no empty-store fallback.
+Drop the explicit save if no observations changed the store.
+
+Rust (inside a function returning `Result<(), Box<dyn std::error::Error>>`,
+with `path: &Path`, `now: u64` and a host alert function):
+
+```rust
+let policy = picr_core::PinPolicy::default();
+let report = picr_core::PinStore::<String>::load_from_file_with_report(path, policy, now)?;
+if report.future_records != 0 {
+    alert_operator(&format!("{} pins are dated in the future, check the clock", report.future_records));
+}
+let pins = report.store;
+// Process observations under the store lock, then commit the new state.
+pins.save_to_file(path)?;
+```
+
+Go (inside a function returning `error`, with `path string`, `policy
+picr.PinPolicy`, `now uint64` and a host alert function):
+
+```go
+report, err := picr.LoadPinStoreWithReport(path, policy, now)
+if err != nil {
+	return fmt.Errorf("cannot restore learned pins: %w", err)
+}
+if report.FutureRecords != 0 {
+	alertOperator(fmt.Sprintf("%d pins are dated in the future, check the clock", report.FutureRecords))
+}
+store := report.Store
+// Process observations and save under the same store mutex.
+if err := picr.SavePinStore(path, store); err != nil {
+	return err
+}
+```
+
+Starting empty opens a downgrade window: until fresh positive evidence
+is learned, a peer that had a stronger learned pin can be accepted at a
+weaker level under learned-pin policy. Treat the quarantine alert as a
+security-relevant incident and prefer operator review before reconnecting
+high-value peers.
+
+Static pins are configuration and are not included. Treat a valid snapshot
+as trusted input, keep it in host-protected state, and use a clock that
+does not move backwards across restarts.
+
+## 6. Conformance checklist
 
 Host obligations, one line each. Section numbers are spec draft v0.2.
 
@@ -566,7 +721,8 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
 - Call `observe` once per completed handshake, before application
   data; close the connection on `Refuse`. In Rust the authenticated
   call takes an `AuthenticatedPeer`; otherwise use
-  `observe_unauthenticated` (§7.2).
+  `observe_unauthenticated` (§7.2), and never treat the connection as the
+  peer that it claims (§7.6).
 - Serialize all calls on one store, not only `observe` calls for one
   peer; the store is not internally synchronized. `observe` can purge
   other peers' records (the capacity purge runs inside it in all four
@@ -580,12 +736,11 @@ Host obligations, one line each. Section numbers are spec draft v0.2.
   for a measurable/reporting path whose suite is absent or unknown
   (§7.6).
 - Create authenticated peer and bound session evidence only from the
-  transport's and binding check's own results. In Python, Go and
-  TypeScript the same rule applies to the identity-authenticated and
-  binding-verified session fields (§7.6).
-- To retain protection across restarts use the
-  [snapshot helpers](ADOPTION.md#file-backed-pin-persistence) or export
-  and restore the records (§7.6). Reapply static pins separately.
+  transport's and binding check's own results (§7.6).
+- To retain protection across restarts open the libp2p guard with a
+  [pin file](design/pin-files.md), use the
+  [snapshot helpers](#5-keep-the-pins-over-a-restart), or export and restore
+  the records (§7.6). Reapply static pins separately.
 
 Then run the conformance vectors in `tests/vectors/`
 (`tests/vectors/offer.json`, `tests/vectors/nego.json`,
@@ -602,25 +757,27 @@ the negotiation check cases of `tests/vectors/bp_c_libp2p.json`. Run
 new port needs its own replayer. `docs/testing.md` summarizes the invariants
 behind the adversarial, fuzz, mutation, and guard-edge coverage.
 
-## 6. Per-stack notes
+## 7. The guards as examples
 
-Install the wrapper for each enabled transport. Share one guard across
-connections for the same peer. An unguarded path bypasses the store,
-including global floors. An unobservable path reaches the store with
-the limits in [section 3](#3-filling-session-evidence-correctly).
+Each libp2p guard is a complete integration. Its `INTERNALS.md` says where it
+hooks into the stack, what it can observe there, and what it cannot:
 
-| Guard | Where to install it | What the host can observe |
+| Guard | Where it judges a session | What it can observe |
 |---|---|---|
-| [Rust](../impl/picr-libp2p-rs/README.md) | Wrap the TCP security upgrade with `PicrSecurity`. Use `quic_transport` for QUIC. | Noise uses the protocol id. TLS uses the rustls group. QUIC is unobservable by default. Disabling that observation bypasses the checks. WebRTC is unguarded. |
-| [Go](../impl/picr-libp2p-go/README.md) | Wrap Noise and TLS with the guard constructors. Install `NewGater` for QUIC and WebTransport, composing any existing gater. | TLS uses `ConnectionState().CurveID`. The default QUIC mapper reads the group through `Conn.As`. WebRTC is unguarded. |
-| [Python](../impl/picr-libp2p-py/README.md) | Call `install(host.get_network(), guard)` before starting the host. This wraps the security upgrader and `Swarm.add_conn`. | Stock TLS is unobservable. QUIC group capture depends on private aioquic methods. Review `require_group_capture` before relying on it. WebTransport and WebRTC are unguarded. |
-| [JavaScript](../impl/picr-libp2p-js/README.md) | Register `guardedTls` and `guardedNoise` in `connectionEncrypters`. | On the tested Node 26 release, the client can read the TLS group and the server cannot. Browser WebTransport and WebRTC bypass the wrapper. |
+| [Rust](../impl/picr-libp2p-rs/INTERNALS.md) | Around the security upgrade. Around the transport for QUIC and WebRTC. | Noise from the protocol id, TLS from rustls. QUIC and WebRTC are unobservable. |
+| [Go](../impl/picr-libp2p-go/INTERNALS.md) | Around the security transports. In the connection gater for QUIC, WebTransport and WebRTC. | Noise from the protocol id. TLS, QUIC and WebTransport from `ConnectionState().CurveID`. WebRTC is unobservable. |
+| [Python](../impl/picr-libp2p-py/INTERNALS.md) | Around the upgrader. In `Swarm.add_conn` for QUIC, WebTransport and WebRTC. | Noise from the protocol id, TLS from Python 3.15 on, QUIC and WebTransport from private parts of aioquic. WebRTC is unobservable. |
+| [JavaScript](../impl/picr-libp2p-js/INTERNALS.md) | Around the connection encrypters. In the connection gater for QUIC, WebTransport and WebRTC. | Noise from the protocol id, TLS on the client side. Everything else is unobservable. |
+
+Share one store across all transports, and leave no path without a judge. A path
+that bypasses the store bypasses the global floor too.
 
 Stock guards do not carry offers. The experimental Go
 [BP-T Noise constructor](../impl/picr-libp2p-go/README.md#experimental-bp-t-noise-profile)
 can verify offers within Noise. It cannot bind a choice between Noise
-and TLS. A verified classical Noise session can therefore pass below a
-learned TLS level. Use a static pin or global floor if that must fail.
+and TLS. A verified classical Noise session below a learned TLS level is
+still refused by default, like an unbound one
+([draft v0.2 §7.2](../spec/draft-v0.2.md#72-rules) rule 3).
 The Rust codec alone supplies no handshake hook.
 
 The experimental [negotiation check](../spec/bp-c-libp2p.md) covers the
@@ -635,6 +792,11 @@ shows how to turn it on. An adapter of your own has to follow these rules:
   Every protocol in it has to authenticate the peer. Run the check whichever
   protocol was selected.
 - Do not offer muxers inside the security handshake.
+- After the exchange, let the muxer negotiation continue the same
+  multistream-select negotiation, whatever the result. Hide the exchange
+  from the local muxer negotiation as
+  [section 6.3](../spec/bp-c-libp2p.md#63-the-muxer-negotiation-after-the-exchange)
+  of the profile says.
 - Count peers that do not run the check. Report them as absent, not as
   verified.
 
@@ -643,12 +805,8 @@ For the timing of refusal see the
 [research notes](research/README.md) describe the upstream revisions and
 alternatives considered when building the guards.
 
-The implemented guard rows are pinned together by
-`tests/vectors/guard_mapping.json`. Every guard test suite reads that
-file: fixed rows, negotiated-group rows and explicit unknown rows must
-match production behavior, production protocol rows must be present in
-the file, and unlisted protocols or TLS group names must map to unknown.
-The file records whether a row is observed per-session evidence or an
-assertion from a protocol id/specification row. Noise HFS 0.2.0 and
-0.3.0 are explicit unknown rows until the draft ids settle; this changes
-only suite credit, not whether those transports authenticate identity.
+All four guards map protocols and TLS groups to the same suites. The list is
+[`guard_mapping.json`](../tests/vectors/guard_mapping.json), and the tests of
+each guard compare it with the code in both directions. The hybrid Noise ids
+0.2.0 and 0.3.0 are in it as unknown until their drafts settle. Such a session
+still authenticates the peer, but it gets no credit for its suite.

@@ -9,6 +9,7 @@ exactly and in order.
 import sys
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,15 +19,50 @@ import picr
 
 
 
-def _session(spec) -> picr.Session:
-    suite = spec["suite"]
-    return picr.Session(
-        time=spec["time"],
-        identity_authenticated=spec["identity_authenticated"],
-        suite=None if suite is None else common.suite_id(suite),
-        binding_verified=spec["binding_verified"],
-        unobservable=spec.get("unobservable", False),
+class Recorded(NamedTuple):
+    """The session of a recorded observe step."""
+
+    session: picr.Session
+    authenticated: bool
+
+
+def _recorded(spec, reg: picr.SuiteRegistry) -> Recorded:
+    """A record claims a verified binding only for a suite that reg knows
+    (draft-v0.2 section 7). No Session can claim one for another suite, so
+    such a record is an error.
+    """
+    authenticated = spec["identity_authenticated"]
+    claimed = spec["binding_verified"]
+    unobservable = spec.get("unobservable", False)
+    for flag in (authenticated, claimed, unobservable):
+        if not isinstance(flag, bool):
+            raise TypeError(f"session flags must be booleans, not {flag!r}")
+    time = spec["time"]
+    suite = None if spec["suite"] is None else common.suite_id(spec["suite"])
+    if unobservable:
+        if suite is not None or claimed:
+            raise ValueError("an unobservable session has no suite or binding")
+        session = picr.Session.unobservable(time)
+    elif claimed:
+        if suite is None or reg.pq_level(suite) is None:
+            raise ValueError(
+                "a binding claim needs a suite that the registry knows"
+            )
+        offer = picr.Offer.new(0, [suite])
+        binding = picr.verify_binding(offer, offer, suite, reg)
+        session = picr.Session.bound(time, binding)
+    else:
+        session = picr.Session.unbound(time, suite)
+    return Recorded(session, authenticated)
+
+
+def _observe(store, peer, recorded: Recorded, reg):
+    observe = (
+        store.observe
+        if recorded.authenticated
+        else store.observe_unauthenticated
     )
+    return observe(peer, recorded.session, reg)
 
 
 def _pin_from_json(spec) -> picr.Pin:
@@ -69,13 +105,13 @@ def _policy(spec) -> picr.PinPolicy:
 
 
 def _config_error_json(exc: picr.ConfigError) -> dict:
-    if isinstance(exc, picr.GlobalMinAboveMax):
+    if isinstance(exc, picr.GlobalMinAboveMaxError):
         return {"kind": "GlobalMinAboveMax", "level": exc.level}
-    if isinstance(exc, picr.StaticPinAboveMax):
+    if isinstance(exc, picr.StaticPinAboveMaxError):
         return {"kind": "StaticPinAboveMax", "level": exc.level}
-    if isinstance(exc, picr.ZeroMaxAge):
+    if isinstance(exc, picr.ZeroMaxAgeError):
         return {"kind": "ZeroMaxAge"}
-    if isinstance(exc, picr.ZeroCapacity):
+    if isinstance(exc, picr.ZeroCapacityError):
         return {"kind": "ZeroCapacity"}
     raise AssertionError(f"unsupported config error type {type(exc).__name__}")
 
@@ -102,13 +138,16 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
             op = step["op"]
             expect = step.get("expect", {})
             if op == "observe":
-                outcome = store.observe(
-                    step["peer"], _session(step["session"]), reg
-                )
+                recorded = _recorded(step["session"], reg)
+                outcome = _observe(store, step["peer"], recorded, reg)
                 tc.assertEqual(
                     outcome.verdict.name, expect["verdict"]
                 )
-                common.check_events(tc, expect["events"], outcome.events)
+                common.check_events(
+                    tc,
+                    expect["events"],
+                    outcome.events,
+                )
             elif op == "reset":
                 ev = store.reset(step["peer"], step["time"])
                 want = expect["events"]
@@ -119,11 +158,7 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
                 else:
                     tc.assertIsNone(ev)
             elif op == "restore":
-                ok = store.restore(
-                    step["peer"],
-                    _pin_from_json(step["pin"]),
-                    step["time"],
-                )
+                ok = store.restore(step["peer"], _pin_from_json(step["pin"]))
                 tc.assertEqual(ok, expect["ok"])
             elif op == "query":
                 peer, now = step["peer"], step["time"]
@@ -138,7 +173,6 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
             elif op == "check_pins":
                 tc.assertEqual(_export_pins(store), expect["pins"])
             elif op == "export_restore":
-                now = step["time"]
                 exported = _export_pins(store)
                 tc.assertEqual(exported, expect["exported"])
 
@@ -148,24 +182,23 @@ def _run_case(tc: unittest.TestCase, reg: picr.SuiteRegistry, case) -> None:
 
                 restore_results = []
                 for peer in sorted(exported):
-                    ok = migrated.restore(
-                        peer, _pin_from_json(exported[peer]), now
-                    )
+                    ok = migrated.restore(peer, _pin_from_json(exported[peer]))
                     restore_results.append({"peer": peer, "ok": ok})
                 for item in step["extra_pins"]:
-                    ok = migrated.restore(
-                        item["peer"], _pin_from_json(item["pin"]), now
-                    )
+                    ok = migrated.restore(item["peer"], _pin_from_json(item["pin"]))
                     restore_results.append({"peer": item["peer"], "ok": ok})
                 tc.assertEqual(restore_results, expect["restore"])
 
-                outcome = migrated.observe(
-                    step["probe_peer"], _session(step["probe"]), reg
-                )
+                probe = _recorded(step["probe"], reg)
+                outcome = _observe(migrated, step["probe_peer"], probe, reg)
                 tc.assertEqual(
                     outcome.verdict.name, expect["verdict"]
                 )
-                common.check_events(tc, expect["events"], outcome.events)
+                common.check_events(
+                    tc,
+                    expect["events"],
+                    outcome.events,
+                )
                 tc.assertEqual(_export_pins(migrated), expect["pins"])
                 store = migrated
             else:
@@ -179,6 +212,21 @@ class PinVectors(unittest.TestCase):
         for case in data["cases"]:
             with self.subTest(name=case["name"]):
                 _run_case(self, reg, case)
+
+    def test_a_binding_claim_needs_a_suite_that_the_registry_knows(
+        self,
+    ) -> None:
+        reg = common.registry_from_json(common.load("pin.json")["registry"])
+        for suite in (None, "0x9999"):
+            spec = {
+                "time": 0,
+                "identity_authenticated": True,
+                "suite": suite,
+                "binding_verified": True,
+            }
+            with self.subTest(suite=suite):
+                with self.assertRaisesRegex(ValueError, "registry knows"):
+                    _recorded(spec, reg)
 
 
 if __name__ == "__main__":

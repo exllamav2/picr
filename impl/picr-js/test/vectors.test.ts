@@ -27,7 +27,9 @@ import {
   bytesToHex,
   compareJsonValues,
   hexToBytes,
+  observeRecorded,
   parseSuiteHex,
+  recordedSession,
 } from "../src/json_replay.ts";
 import type { JsonValue } from "../src/json_replay.ts";
 import {
@@ -44,7 +46,6 @@ import {
   pinsToJson,
   policyFromJson,
   registryFromJson,
-  sessionFromJson,
   suiteList,
 } from "./vector_helpers.ts";
 
@@ -253,11 +254,8 @@ test("pin store vectors", async (t) => {
           const context = `${name} step ${stepIndex} (${op})`;
           const expect = asObject(step.expect, `${context} expect`);
           if (op === "observe") {
-            const outcome = store.observe(
-              asString(step.peer, `${context}.peer`),
-              sessionFromJson(step.session),
-              registry,
-            );
+            const recorded = recordedSession(step.session, registry);
+            const outcome = observeRecorded(store, asString(step.peer, `${context}.peer`), recorded, registry);
             assertJsonMatches(expect, {
               verdict: outcome.verdict,
               events: eventsToJson(outcome.events),
@@ -275,7 +273,6 @@ test("pin store vectors", async (t) => {
               ok: store.restore(
                 asString(step.peer, `${context}.peer`),
                 pinFromJson(step.pin),
-                asU64(step.time, `${context}.time`),
               ),
             }, context);
           } else if (op === "query") {
@@ -295,4 +292,15 @@ test("pin store vectors", async (t) => {
     });
   }
   assert.notEqual(stepCount, 0, "pin.json yielded zero steps");
+});
+
+test("a recorded binding claim needs a suite that the registry knows", () => {
+  const root = asObject(loadVector("pin.json"), "pin.json");
+  const registry = registryFromJson(asArray(root.registry, "pin registry"));
+  for (const suite of [null, "0x9999"]) {
+    assert.throws(
+      () => recordedSession({ time: 0, identity_authenticated: true, suite, binding_verified: true }, registry),
+      { message: "a binding claim needs a suite that the registry knows" },
+    );
+  }
 });

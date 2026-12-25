@@ -23,9 +23,6 @@ PYTHON_HELPER = ROOT / "impl/picr-libp2p-py/tests/interop.py"
 TLS = "/tls/1.0.0"
 NOISE = "/noise"
 RESULTS = ("verified", "absent", "refused")
-# js-libp2p 3.5.6 rejects the TLS certificates of py-libp2p 0.8.3. It reads only
-# the first certificate extension, and that is not the one with the peer's key.
-NO_TLS = {"js", "python"}
 
 
 @dataclass(frozen=True)
@@ -78,6 +75,7 @@ def connect(
                 dial,
                 implementation,
                 directory / "registered",
+                ping=role == "dialer",
             )
             if checks:
                 command.append("--negotiation-check")
@@ -86,16 +84,17 @@ def connect(
         listener = start_helper(
             listener_impl, "listener", case.listener_mode, case.listener is not None
         )
-        address = listener.wait_ready(20.0)["addr"]
+        address = listener.wait_ready()["addr"]
         if case.attacked:
             [port] = re.findall(r"^/ip4/127\.0\.0\.1/tcp/(\d+)/p2p/", address)
             proxy = [sys.executable, str(PROXY), "--mode", "strip"]
-            proxy += ["--target-host", "127.0.0.1", "--target-port", port, "--timeout", "30"]
-            attacker = start("attacker", proxy).wait_ready(20.0)
+            proxy += ["--target-host", "127.0.0.1", "--target-port", port]
+            proxy += ["--timeout", str(interop.SESSION_TIMEOUT)]
+            attacker = start("attacker", proxy).wait_ready()
             address = address.replace(f"/tcp/{port}/", f"/tcp/{attacker['listen_port']}/")
         dialer = start_helper(dialer_impl, "dialer", "both", case.dialer is not None, address)
-        dialer.wait_exit(30.0)
-        listener.wait_exit(30.0)
+        dialer.wait_exit()
+        listener.wait_exit()
         return PairResult(
             case.name, interop.side_result(listener.finish()), interop.side_result(dialer.finish())
         )
@@ -107,8 +106,10 @@ def check_side(case: Case, found: str | None, local: SideResult, remote: SideRes
     require(local.summary is not None, f"{name}: no summary")
     refused = found == "refused"
     remote_peer = remote.ready["peer"]
+    pinged = True if local.ready["role"] == "dialer" and not refused else None
     expected = {
         "connected": not refused,
+        "pinged": pinged,
         "refused": refused,
         "security": case.security,
         "remote_peer": remote_peer,
@@ -190,7 +191,6 @@ def main() -> int:
             )
             for case in CASES
             for dialer, listener in itertools.permutations(commands, 2)
-            if case.security != TLS or {dialer, listener} != NO_TLS
         ]
         for label, run in runs:
             problem = run.result()

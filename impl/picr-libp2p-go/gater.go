@@ -11,24 +11,32 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-// Gater is a connmgr.ConnectionGater that observes QUIC-family connections
-// in the shared guard. QUIC authenticates the peer identity through its TLS
-// certificate handshake. WebTransport completes its inner Noise identity
-// upgrade before returning a capable connection. Both bypass the
-// sec.SecureTransport wrapper, so this is the hook that gives the guard the
-// same evidence on those transports.
+// Gater is a connmgr.ConnectionGater that judges every connection which the
+// wrapped security transports have not judged. QUIC, WebTransport and WebRTC
+// secure themselves and never reach a sec.SecureTransport. A TCP or relayed
+// connection gets here unjudged when the host does not wrap the security
+// protocol that ran.
+//
+// A direct QUIC or WebTransport connection reports its TLS group, and /noise is
+// X25519 by its name. WebRTC and TLS that is not wrapped do not show their key
+// exchange here, so they are unobservable: the global floor, the static pin of
+// the peer and OnUnknownSuite apply, and the learned pin is neither read nor
+// written.
+//
+// Any other security protocol that is not wrapped, such as plaintext, says
+// nothing about its suite, nor whether it proves who the peer is. It counts as
+// level 0 against every pin of the peer that it claims, and it never changes a
+// pin. go-libp2p hides the protocol of a relayed connection from the peer that
+// dialed it. That connection counts as one of these when the guard wraps TLS,
+// and as unobservable otherwise.
+//
+// The wrapped transport leaves a mark for each session that it has accepted, so
+// no session is judged twice. A connection through a QUIC relay is a session of
+// its own, although its remote address starts with the address of the relay.
 //
 // The go-libp2p gater slot is single-tenant: libp2p.ConnectionGater rejects a
 // second gater. NewGater therefore composes the PICR check with one optional
 // application gater. Install only the returned gater on the host.
-//
-// InterceptUpgraded first looks for an underlying quic-go connection through
-// network.Conn.As. When that capability probe fails, a QUIC-family remote
-// multiaddr still marks a bypassing transport, which is observed as
-// unobservable evidence. TCP connections already observed by the wrapped
-// security transport have neither capability nor a QUIC-family multiaddr, so
-// they are only delegated and are not observed here. No per-connection
-// tracking is needed.
 //
 // PICR evidence is observed before the delegate's InterceptUpgraded decision.
 // The authenticated handshake has already completed, and a later application
@@ -42,10 +50,10 @@ type Gater struct {
 
 var _ connmgr.ConnectionGater = (*Gater)(nil)
 
-// NewGater constructs the QUIC-family observing gater. The delegate may be
-// nil. When it is non-nil, the other hooks are delegated, and InterceptUpgraded
-// is delegated when the PICR guard does not refuse first. The composition is
-// therefore a logical AND ordered with PICR evidence first.
+// NewGater constructs the observing gater. The delegate may be nil. When it is
+// non-nil, the other hooks are delegated, and InterceptUpgraded is delegated
+// when the PICR guard does not refuse first. The composition is therefore a
+// logical AND ordered with PICR evidence first.
 func NewGater(guard *Guard, delegate connmgr.ConnectionGater) (*Gater, error) {
 	if guard == nil {
 		return nil, errors.New("picr guard must not be nil")
@@ -83,12 +91,13 @@ func (g *Gater) InterceptSecured(direction network.Direction, p peer.ID, conn ne
 	return g.delegate == nil || g.delegate.InterceptSecured(direction, p, conn)
 }
 
-// InterceptUpgraded observes QUIC and WebTransport sessions and refuses them
-// when the pin store refuses. go-libp2p closes the connection with ConnGated
-// when this method returns false, so the gater does not close it itself.
+// InterceptUpgraded observes a session that no wrapped security transport has
+// observed, and refuses it when the pin store refuses. go-libp2p closes the
+// connection with ConnGated when this method returns false, so the gater does
+// not close it itself.
 func (g *Gater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectReason) {
-	if quicFamilyConn(conn) {
-		outcome := g.guard.observeQUIC(conn)
+	if !g.guard.takeObserved(conn) {
+		outcome := g.guard.observeUpgraded(conn)
 		if outcome.Verdict == picr.VerdictRefuse {
 			return false, 0
 		}
@@ -97,6 +106,26 @@ func (g *Gater) InterceptUpgraded(conn network.Conn) (bool, control.DisconnectRe
 		return g.delegate.InterceptUpgraded(conn)
 	}
 	return true, 0
+}
+
+// relayedTransport is what go-libp2p calls the transport of a connection that
+// it has dialed through a relay.
+const relayedTransport = "p2p-circuit"
+
+// directQUICFamilyConn reports whether conn is a QUIC or WebTransport
+// connection with the peer itself. The remote address of a relayed connection
+// starts with the address of the relay.
+func directQUICFamilyConn(conn network.Conn) bool {
+	if conn == nil {
+		return false
+	}
+	addr := conn.RemoteMultiaddr()
+	if addr != nil {
+		if _, err := addr.ValueForProtocol(ma.P_CIRCUIT); err == nil {
+			return false
+		}
+	}
+	return quicFamilyConn(conn)
 }
 
 func quicFamilyConn(conn network.Conn) bool {

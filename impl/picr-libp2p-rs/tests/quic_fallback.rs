@@ -1,21 +1,21 @@
 use std::time::Duration;
 
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, tcp, yamux};
 use picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
-use picr_libp2p::{PicrHandle, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Guard, RefusedError, noise_config, quic_transport, tls_config};
 
 type TestSwarm = Swarm<dummy::Behaviour>;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn noise_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
+fn noise_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
     SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            move |keypair: &identity::Keypair| noise_config(keypair, handle.clone()),
+            move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
             yamux::Config::default,
         )
         .expect("noise security config")
@@ -24,12 +24,12 @@ fn noise_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
         .build()
 }
 
-fn tls_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
+fn tls_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
     SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            move |keypair: &identity::Keypair| tls_config(keypair, handle.clone()),
+            move |keypair: &identity::Keypair| tls_config(keypair, guard.clone()),
             yamux::Config::default,
         )
         .expect("tls security config")
@@ -38,11 +38,11 @@ fn tls_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
         .build()
 }
 
-fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
+fn quic_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
     SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_other_transport(move |keypair| {
-            quic_transport(libp2p::quic::Config::new(keypair), handle)
+            quic_transport(libp2p::quic::Config::new(keypair), guard)
         })
         .expect("quic transport")
         .with_behaviour(|_| dummy::Behaviour)
@@ -50,16 +50,16 @@ fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
         .build()
 }
 
-fn strict_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::enforce()).expect("valid policy")
+fn strict_guard() -> Guard {
+    Guard::new(PinPolicy::enforce()).expect("valid policy")
 }
 
-fn default_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::default()).expect("valid policy")
+fn default_guard() -> Guard {
+    Guard::new(PinPolicy::default()).expect("valid policy")
 }
 
-fn report_only_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::report_only()).expect("valid policy")
+fn report_only_guard() -> Guard {
+    Guard::new(PinPolicy::report_only()).expect("valid policy")
 }
 
 async fn listen_addr(swarm: &mut TestSwarm, quic: bool) -> Multiaddr {
@@ -108,14 +108,17 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm, quic: bool) {
     .expect("connection was not established");
 }
 
-async fn outgoing_error_while_driving(listener: &mut TestSwarm, dialer: &mut TestSwarm) -> String {
+async fn outgoing_error_while_driving(
+    listener: &mut TestSwarm,
+    dialer: &mut TestSwarm,
+) -> DialError {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             tokio::select! {
                 _event = listener.select_next_some() => {}
                 event = dialer.select_next_some() => {
                     if let SwarmEvent::OutgoingConnectionError { error, .. } = event {
-                        return format!("{error} {error:?}");
+                        return error;
                     }
                 }
             }
@@ -185,8 +188,8 @@ fn assert_quic_unobserved(events: &[AuditEvent<PeerId>], peer: &PeerId) {
     );
 }
 
-fn assert_level_three_pin(handle: &PicrHandle, peer: &PeerId) {
-    let pin = handle.pin(peer).expect("level 3 pin");
+fn assert_level_three_pin(guard: &Guard, peer: &PeerId) {
+    let pin = guard.pin(peer).expect("level 3 pin");
     assert_eq!(pin.level, 3);
     assert!(!pin.binding);
 }
@@ -204,30 +207,30 @@ async fn quic_session_is_unobservable_and_later_tcp_noise_is_not_a_downgrade() {
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
     let dialer_peer = dialer_key.public().to_peer_id();
-    let listener_handle = strict_handle();
-    let dialer_handle = strict_handle();
+    let listener_guard = strict_guard();
+    let dialer_guard = strict_guard();
 
-    let mut listener = quic_swarm(listener_key.clone(), listener_handle.clone());
-    let mut dialer = quic_swarm(dialer_key.clone(), dialer_handle.clone());
+    let mut listener = quic_swarm(listener_key.clone(), listener_guard.clone());
+    let mut dialer = quic_swarm(dialer_key.clone(), dialer_guard.clone());
     connect(&mut listener, &mut dialer, true).await;
 
-    assert!(listener_handle.pin(&dialer_peer).is_none());
-    assert!(dialer_handle.pin(&listener_peer).is_none());
-    assert_quic_unobserved(&listener_handle.drain_events(), &dialer_peer);
-    assert_quic_unobserved(&dialer_handle.drain_events(), &listener_peer);
+    assert!(listener_guard.pin(&dialer_peer).is_none());
+    assert!(dialer_guard.pin(&listener_peer).is_none());
+    assert_quic_unobserved(&listener_guard.drain_events(), &dialer_peer);
+    assert_quic_unobserved(&dialer_guard.drain_events(), &listener_peer);
 
     drop(listener);
     drop(dialer);
 
-    let mut listener = noise_swarm(listener_key, listener_handle);
-    let mut dialer = noise_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = noise_swarm(listener_key, listener_guard);
+    let mut dialer = noise_swarm(dialer_key, dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
 
     assert!(
-        dialer_handle.pin(&listener_peer).is_none(),
+        dialer_guard.pin(&listener_peer).is_none(),
         "unobservable QUIC must not create a pin that makes Noise a downgrade"
     );
-    assert_no_suite_weakened(&dialer_handle.drain_events(), &listener_peer);
+    assert_no_suite_weakened(&dialer_guard.drain_events(), &listener_peer);
 }
 
 /// Real-transport analogue of Go's NoiseOnlyRefused case. The level 3 pin
@@ -239,34 +242,31 @@ async fn tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = default_handle();
-    let dialer_handle = strict_handle();
+    let listener_guard = default_guard();
+    let dialer_guard = strict_guard();
 
-    let mut listener = tls_swarm(listener_key.clone(), listener_handle);
-    let mut dialer = tls_swarm(dialer_key.clone(), dialer_handle.clone());
+    let mut listener = tls_swarm(listener_key.clone(), listener_guard);
+    let mut dialer = tls_swarm(dialer_key.clone(), dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    let _ = dialer_handle.drain_events();
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    let _ = dialer_guard.drain_events();
 
     drop(listener);
     drop(dialer);
 
-    let mut listener = noise_swarm(listener_key, default_handle());
-    let mut dialer = noise_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = noise_swarm(listener_key, default_guard());
+    let mut dialer = noise_swarm(dialer_key, dialer_guard.clone());
     let address = listen_addr(&mut listener, false).await;
     dialer.dial(address).expect("dial listener");
     let error = outgoing_error_while_driving(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
+    let refused = RefusedError::find(&error).unwrap_or_else(|| panic!("no refusal: {error:?}"));
+    assert_eq!(
+        (refused.peer, &*refused.protocol),
+        (listener_peer, "/noise")
     );
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    assert_suite_weakened(
-        &dialer_handle.drain_events(),
-        &listener_peer,
-        Action::Refuse,
-    );
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    assert_suite_weakened(&dialer_guard.drain_events(), &listener_peer, Action::Refuse);
 }
 
 /// Real-transport analogue of Go's TLSHybridAccepted case. Rust has no
@@ -279,24 +279,24 @@ async fn tcp_tls_fallback_after_hybrid_pin_is_accepted_and_preserves_pin() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = default_handle();
-    let dialer_handle = strict_handle();
+    let listener_guard = default_guard();
+    let dialer_guard = strict_guard();
 
-    let mut listener = tls_swarm(listener_key.clone(), listener_handle);
-    let mut dialer = tls_swarm(dialer_key.clone(), dialer_handle.clone());
+    let mut listener = tls_swarm(listener_key.clone(), listener_guard);
+    let mut dialer = tls_swarm(dialer_key.clone(), dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    let _ = dialer_handle.drain_events();
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    let _ = dialer_guard.drain_events();
 
     drop(listener);
     drop(dialer);
 
-    let mut listener = tls_swarm(listener_key, default_handle());
-    let mut dialer = tls_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = tls_swarm(listener_key, default_guard());
+    let mut dialer = tls_swarm(dialer_key, dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
 
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    assert_no_suite_weakened(&dialer_handle.drain_events(), &listener_peer);
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    assert_no_suite_weakened(&dialer_guard.drain_events(), &listener_peer);
 }
 
 /// QUIC fallback after a learned pin is accepted because Rust QUIC is
@@ -310,29 +310,29 @@ async fn quic_fallback_after_hybrid_tls_pin_is_unobservable_and_preserves_pin() 
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
     let dialer_peer = dialer_key.public().to_peer_id();
-    let listener_handle = default_handle();
-    let dialer_handle = strict_handle();
+    let listener_guard = default_guard();
+    let dialer_guard = strict_guard();
 
-    let mut listener = tls_swarm(listener_key.clone(), listener_handle.clone());
-    let mut dialer = tls_swarm(dialer_key.clone(), dialer_handle.clone());
+    let mut listener = tls_swarm(listener_key.clone(), listener_guard.clone());
+    let mut dialer = tls_swarm(dialer_key.clone(), dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    let _ = listener_handle.drain_events();
-    let _ = dialer_handle.drain_events();
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    let _ = listener_guard.drain_events();
+    let _ = dialer_guard.drain_events();
 
     drop(listener);
     drop(dialer);
 
-    let mut listener = quic_swarm(listener_key, listener_handle.clone());
-    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = quic_swarm(listener_key, listener_guard.clone());
+    let mut dialer = quic_swarm(dialer_key, dialer_guard.clone());
     connect(&mut listener, &mut dialer, true).await;
 
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    let dialer_events = dialer_handle.drain_events();
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    let dialer_events = dialer_guard.drain_events();
     assert_quic_unobserved(&dialer_events, &listener_peer);
     assert_no_suite_weakened(&dialer_events, &listener_peer);
-    assert_level_three_pin(&listener_handle, &dialer_peer);
-    let listener_events = listener_handle.drain_events();
+    assert_level_three_pin(&listener_guard, &dialer_peer);
+    let listener_events = listener_guard.drain_events();
     assert_quic_unobserved(&listener_events, &dialer_peer);
     assert_no_suite_weakened(&listener_events, &dialer_peer);
 }
@@ -346,22 +346,22 @@ async fn report_only_tcp_noise_fallback_is_accepted_logged_and_preserves_pin() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = default_handle();
-    let dialer_handle = report_only_handle();
+    let listener_guard = default_guard();
+    let dialer_guard = report_only_guard();
 
-    let mut listener = tls_swarm(listener_key.clone(), listener_handle);
-    let mut dialer = tls_swarm(dialer_key.clone(), dialer_handle.clone());
+    let mut listener = tls_swarm(listener_key.clone(), listener_guard);
+    let mut dialer = tls_swarm(dialer_key.clone(), dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    let _ = dialer_handle.drain_events();
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    let _ = dialer_guard.drain_events();
 
     drop(listener);
     drop(dialer);
 
-    let mut listener = noise_swarm(listener_key, default_handle());
-    let mut dialer = noise_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = noise_swarm(listener_key, default_guard());
+    let mut dialer = noise_swarm(dialer_key, dialer_guard.clone());
     connect(&mut listener, &mut dialer, false).await;
 
-    assert_level_three_pin(&dialer_handle, &listener_peer);
-    assert_suite_weakened(&dialer_handle.drain_events(), &listener_peer, Action::Log);
+    assert_level_three_pin(&dialer_guard, &listener_peer);
+    assert_suite_weakened(&dialer_guard.drain_events(), &listener_peer, Action::Log);
 }

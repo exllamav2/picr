@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Sequence, Tuple
 
+from ._errors import FindableError
+
 # Starts the message of every version.
 _FAMILY = b"/picr/negotiation/"
 # Starts the message of the version implemented here.
@@ -84,7 +86,7 @@ class NegotiationSession:
     ran: str
 
 
-class NegotiationError(Exception):
+class NegotiationError(FindableError):
     """The negotiation check refused a connection.
 
     The connection is closed before muxer setup or application data, and
@@ -107,8 +109,9 @@ class NegotiationError(Exception):
             f"{session.peer_id}: {reason}"
         )
         self.kind = kind
-        self.peer_id = session.peer_id
-        self.ran = session.ran
+        self.reason = reason
+        self.peer_id: str = session.peer_id
+        self.ran: str = session.ran
         self.expected: Optional[str] = (
             detail if kind is NegotiationErrorKind.Mismatch else None
         )
@@ -233,12 +236,15 @@ def _decode_remote(
         ) from error
 
 
-async def exchange(conn: Any, session: NegotiationSession) -> Optional[bytes]:
+async def exchange(
+    conn: Any, session: NegotiationSession
+) -> Tuple[bool, bytes]:
     """Run spec sections 3 and 4 on a secured channel.
 
-    Returns None when both peers ran the check. Otherwise the peer does
-    not run it, and the result is what the local muxer negotiation still
-    has to read.
+    Returns whether the peer runs the check too, and what the local muxer
+    negotiation still has to read: the peer's header, and on a listener
+    whose peer does not run the check also that peer's first proposal.
+    The muxer negotiation continues the one that the exchange started.
 
     Raises NegotiationError for a refusal. Any other exception comes from
     the connection. The caller closes the connection after every
@@ -251,7 +257,7 @@ async def exchange(conn: Any, session: NegotiationSession) -> Optional[bytes]:
         await _read_header(conn, session)
         answer = await read_frame(conn, session)
         if answer == _NA:
-            return _HEADER
+            return False, _HEADER
         if not answer.startswith(_PREFIX):
             raise _unexpected(
                 session,
@@ -259,7 +265,7 @@ async def exchange(conn: Any, session: NegotiationSession) -> Optional[bytes]:
             )
         listener = _decode_remote(answer, "listener", session)
         check_protocols(session.own, listener, session)
-        return None
+        return True, _HEADER
 
     await _read_header(conn, session)
     # py-libp2p dialers wait for this header before they send a proposal.
@@ -272,21 +278,21 @@ async def exchange(conn: Any, session: NegotiationSession) -> Optional[bytes]:
             # both sides can report the reason.
             await conn.write(message)
             check_protocols(dialer, session.own, session)
-            return None
+            return True, _HEADER
         if not proposal.startswith(_FAMILY):
-            return _HEADER + _frame(proposal)
+            return False, _HEADER + _frame(proposal)
         # Another version of this message. The dialer may know this one
         # too.
         await conn.write(_frame(_NA))
 
 
 def replay(conn: Any, unread: bytes) -> None:
-    """Hide a finished exchange from the local muxer negotiation when the
-    peer does not run the check.
+    """Hide a finished exchange from the local muxer negotiation, which
+    continues the negotiation that the exchange started.
 
-    The bytes that the exchange read are read again. The header was
-    already sent, so the one that the local side writes is dropped. The
-    connection object stays the same and gets its own methods back
+    The bytes that the exchange read for it are read again. The header
+    was already sent, so the one that the local side writes is dropped.
+    The connection object stays the same and gets its own methods back
     afterwards.
     """
     original_read, original_write = conn.read, conn.write
@@ -322,7 +328,6 @@ def replay(conn: Any, unread: bytes) -> None:
 async def run_negotiation(conn: Any, session: NegotiationSession) -> bool:
     """Run the check on a new secured connection, before anything else
     uses it. Returns whether the peer runs the check too."""
-    unread = await exchange(conn, session)
-    if unread is not None:
-        replay(conn, unread)
-    return unread is None
+    verified, unread = await exchange(conn, session)
+    replay(conn, unread)
+    return verified

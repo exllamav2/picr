@@ -1,9 +1,11 @@
 package picrlibp2p
 
 import (
+	"errors"
 	"testing"
 
 	picr "github.com/exllamav2/picr/impl/picr-go"
+	ic "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
@@ -51,6 +53,30 @@ func TestConstructorsRejectIncompatibleKnownProtocols(t *testing.T) {
 				t.Fatalf("private unknown protocol %q rejected: %v", privateID, err)
 			}
 		})
+	}
+}
+
+// deadKey is an identity key on a device that does not answer.
+type deadKey struct{ ic.PrivKey }
+
+type deadPublicKey struct{ ic.PubKey }
+
+var errDeadKey = errors.New("the device does not answer")
+
+func (deadKey) GetPublic() ic.PubKey { return deadPublicKey{} }
+
+func (deadPublicKey) Raw() ([]byte, error) { return nil, errDeadKey }
+
+func TestConstructorsReturnTheErrorOfTheKey(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	for name, construct := range map[string]SecurityConstructor{
+		"Noise":           NoiseConstructor(guard),
+		"Noise with BP-T": BindNoiseConstructor(guard, picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519})),
+		"TLS":             TLSConstructor(guard),
+	} {
+		if _, err := construct("/private/1.0.0", deadKey{}, nil); !errors.Is(err, errDeadKey) {
+			t.Errorf("%s: got the error %v, want %v", name, err, errDeadKey)
+		}
 	}
 }
 

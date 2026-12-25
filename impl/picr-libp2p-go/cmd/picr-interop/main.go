@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -14,8 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +28,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
 	tptu "github.com/libp2p/go-libp2p/p2p/net/upgrader"
+	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
@@ -47,6 +45,7 @@ type config struct {
 	onWeakened       string
 	staticPinLevel   int
 	negotiationCheck bool
+	ping             bool
 	timeout          time.Duration
 }
 
@@ -111,6 +110,7 @@ type summaryLine struct {
 	ObservedSuite    *picr.SuiteID   `json:"observed_suite"`
 	ObservedSuiteHex string          `json:"observed_suite_hex,omitempty"`
 	Pin              *pinLine        `json:"pin"`
+	Pinged           *bool           `json:"pinged,omitempty"`
 	Negotiation      negotiationLine `json:"negotiation"`
 	Error            string          `json:"error,omitempty"`
 }
@@ -159,7 +159,7 @@ func newSessionRecorder() *sessionRecorder {
 
 func (r *sessionRecorder) record(peerID peer.ID, security protocol.ID, conn sec.SecureConn) {
 	var suite *picr.SuiteID
-	if value, ok := picrlibp2p.DefaultSuiteMapper(security, conn); ok {
+	if value, ok := picrlibp2p.DefaultSuiteMapper(security, conn).Measured(); ok {
 		copied := value
 		suite = &copied
 	}
@@ -242,8 +242,10 @@ type sessionOutcome struct {
 	remote    peer.ID
 	security  *protocol.ID
 	connected bool
-	refused   bool
-	errText   string
+	// pinged is nil if the dialer has not sent a ping.
+	pinged  *bool
+	refused bool
+	errText string
 }
 
 func main() {
@@ -276,11 +278,8 @@ func run() error {
 	} else {
 		policy.OnWeakened = picr.ActionRefuse
 	}
-	guard, err := picrlibp2p.NewGuard(policy)
+	guard, err := newGuard(cfg.pinsFile, policy)
 	if err != nil {
-		return fmt.Errorf("new guard: %w", err)
-	}
-	if err := restorePins(cfg.pinsFile, guard); err != nil {
 		return err
 	}
 	if cfg.staticPinLevel != 0 {
@@ -338,13 +337,17 @@ func run() error {
 			err = waitForMarker(ctx, cfg.registeredFile, false)
 		}
 	} else {
-		outcome, err = dialOutcome(ctx, h, cfg.dial, connected, disconnected, cfg.registeredFile)
+		outcome, err = dialOutcome(ctx, h, cfg, connected, disconnected)
 	}
 	if err != nil {
 		return err
 	}
 	if err := printOutcome(h, guard, cfg, outcome, recorder); err != nil {
 		return err
+	}
+	_ = h.Close()
+	if err := guard.Close(); err != nil {
+		return fmt.Errorf("close guard: %w", err)
 	}
 	if outcome.refused {
 		return errPicrRefused
@@ -364,12 +367,13 @@ func parseFlagArgs(args []string) (config, error) {
 	flags.StringVar(&cfg.role, "role", "", "listener or dialer")
 	flags.StringVar(&cfg.mode, "mode", "tls", "tls, noise, or auto")
 	flags.StringVar(&cfg.keyFile, "key-file", "", "private key file")
-	flags.StringVar(&cfg.pinsFile, "pins-file", "", "pin persistence file")
+	flags.StringVar(&cfg.pinsFile, "pins-file", "", "pin file of the guard, created if it is missing")
 	flags.StringVar(&cfg.dial, "dial", "", "multiaddr to dial")
 	flags.StringVar(&cfg.registeredFile, "registered-file", "", "listener registration synchronization file")
 	flags.StringVar(&cfg.onWeakened, "on-weakened", "refuse", "learned weakening action: refuse or log")
 	flags.IntVar(&cfg.staticPinLevel, "static-pin-level", 0, "required static pin level for the dialed peer")
 	flags.BoolVar(&cfg.negotiationCheck, "negotiation-check", false, "run the experimental negotiation check")
+	flags.BoolVar(&cfg.ping, "ping", false, "ping the listener and report whether the answer came back")
 	flags.DurationVar(&cfg.timeout, "timeout", 12*time.Second, "session timeout")
 	flags.Usage = func() {
 		fmt.Fprintln(&usage, "Usage of picr-interop:")
@@ -399,6 +403,9 @@ func parseFlagArgs(args []string) (config, error) {
 	}
 	if cfg.staticPinLevel != 0 && cfg.role != "dialer" {
 		return cfg, errors.New("static pin level is supported for dialers")
+	}
+	if cfg.ping && cfg.role != "dialer" {
+		return cfg, errors.New("ping is supported for dialers")
 	}
 	if cfg.timeout <= 0 {
 		return cfg, fmt.Errorf("timeout must be positive, got %s", cfg.timeout)
@@ -467,96 +474,24 @@ func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
 	return nil
 }
 
-func restorePins(path string, guard *picrlibp2p.Guard) error {
+// newGuard opens the guard with the pin file at path. It creates the file if
+// there is none, so that a check needs no extra step for the first start.
+func newGuard(path string, policy picr.PinPolicy) (*picrlibp2p.Guard, error) {
 	if path == "" {
-		return nil
+		guard, err := picrlibp2p.NewGuard(policy)
+		if err != nil {
+			return nil, fmt.Errorf("new guard: %w", err)
+		}
+		return guard, nil
 	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if err := picrlibp2p.CreatePinFile(path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("create pin file: %w", err)
 	}
+	guard, err := picrlibp2p.OpenGuard(path, policy)
 	if err != nil {
-		return fmt.Errorf("read pins %s: %w", path, err)
+		return nil, fmt.Errorf("open guard: %w", err)
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	lineNumber := 0
-	sawHeader := false
-	for scanner.Scan() {
-		lineNumber++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		if !sawHeader {
-			if line != "picr-pins-v1" {
-				return fmt.Errorf("pins %s has unsupported header %q", path, line)
-			}
-			sawHeader = true
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 4 {
-			return fmt.Errorf("pins %s line %d has %d fields, want 4", path, lineNumber, len(fields))
-		}
-		peerID, err := peer.Decode(fields[0])
-		if err != nil {
-			return fmt.Errorf("pins %s line %d peer: %w", path, lineNumber, err)
-		}
-		level, err := strconv.ParseUint(fields[1], 10, 8)
-		if err != nil {
-			return fmt.Errorf("pins %s line %d level: %w", path, lineNumber, err)
-		}
-		var binding bool
-		switch fields[2] {
-		case "0":
-		case "1":
-			binding = true
-		default:
-			return fmt.Errorf("pins %s line %d binding must be 0 or 1", path, lineNumber)
-		}
-		lastRefreshed, err := strconv.ParseUint(fields[3], 10, 64)
-		if err != nil {
-			return fmt.Errorf("pins %s line %d time: %w", path, lineNumber, err)
-		}
-		pin := picr.Pin{Level: uint8(level), Binding: binding, LastRefreshed: lastRefreshed}
-		if !guard.RestorePin(peerID, pin) {
-			return fmt.Errorf("pins %s line %d was refused by the pin store", path, lineNumber)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("scan pins %s: %w", path, err)
-	}
-	if !sawHeader {
-		return fmt.Errorf("pins %s has no picr-pins-v1 header", path)
-	}
-	return nil
-}
-
-func exportPins(path string, guard *picrlibp2p.Guard) error {
-	if path == "" {
-		return nil
-	}
-	pins := guard.ExportPins()
-	peers := make([]peer.ID, 0, len(pins))
-	for peerID := range pins {
-		peers = append(peers, peerID)
-	}
-	sort.Slice(peers, func(i, j int) bool { return peers[i] < peers[j] })
-
-	var text strings.Builder
-	text.WriteString("picr-pins-v1\n")
-	for _, peerID := range peers {
-		pin := pins[peerID]
-		binding := 0
-		if pin.Binding {
-			binding = 1
-		}
-		fmt.Fprintf(&text, "%s %d %d %d\n", peerID, pin.Level, binding, pin.LastRefreshed)
-	}
-	if err := writeFileAtomic(path, []byte(text.String()), 0o600); err != nil {
-		return fmt.Errorf("write pins %s: %w", path, err)
-	}
-	return nil
+	return guard, nil
 }
 
 func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, cfg config, recorder *sessionRecorder) (host.Host, error) {
@@ -566,7 +501,6 @@ func newHost(key crypto.PrivKey, guard *picrlibp2p.Guard, cfg config, recorder *
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
 		libp2p.DisableRelay(),
-		libp2p.Ping(false),
 	}
 	var protocols []picrlibp2p.SecurityProtocol
 	if cfg.mode != "noise" {
@@ -673,8 +607,18 @@ func waitForMarker(ctx context.Context, path string, exists bool) error {
 	}
 }
 
-func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan connectionNotice, disconnected <-chan peer.ID, registeredFile string) (sessionOutcome, error) {
-	address, err := ma.NewMultiaddr(dial)
+// pingPeer reports whether a ping came back over the connection that is there. A
+// dialer can have its connection before the listener has answered the muxer
+// proposal, so only data that comes back shows that both peers can use it.
+func pingPeer(ctx context.Context, h host.Host, peerID peer.ID) bool {
+	ctx, cancel := context.WithCancel(network.WithNoDial(ctx, "ping"))
+	defer cancel()
+	result, ok := <-ping.Ping(ctx, h, peerID)
+	return ok && result.Error == nil
+}
+
+func dialOutcome(ctx context.Context, h host.Host, cfg config, connected <-chan connectionNotice, disconnected <-chan peer.ID) (sessionOutcome, error) {
+	address, err := ma.NewMultiaddr(cfg.dial)
 	if err != nil {
 		return sessionOutcome{}, fmt.Errorf("parse dial multiaddr: %w", err)
 	}
@@ -693,9 +637,6 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 		if refused, ok := asRefusal(err); ok {
 			outcome.refused = true
 			outcome.security = observedSecurity(refused.security)
-		} else if strings.Contains(outcome.errText, "picr pin store refused session") {
-			outcome.refused = true
-			outcome.security = protocolFromRefusalText(outcome.errText)
 		}
 		return outcome, nil
 	}
@@ -712,35 +653,21 @@ func dialOutcome(ctx context.Context, h host.Host, dial string, connected <-chan
 	if len(conns) != 0 {
 		outcome.security = observedSecurity(conns[0].ConnState().Security)
 	}
-	if registeredFile != "" {
-		if err := waitForMarker(ctx, registeredFile, true); err != nil {
+	if cfg.ping {
+		pinged := pingPeer(ctx, h, info.ID)
+		outcome.pinged = &pinged
+	}
+	if cfg.registeredFile != "" {
+		if err := waitForMarker(ctx, cfg.registeredFile, true); err != nil {
 			return sessionOutcome{}, err
 		}
-		if err := os.Remove(registeredFile); err != nil {
+		if err := os.Remove(cfg.registeredFile); err != nil {
 			return sessionOutcome{}, fmt.Errorf("remove registration marker: %w", err)
 		}
 	} else {
 		waitForPeerClose(ctx, info.ID, disconnected, 2*time.Second)
 	}
 	return outcome, nil
-}
-
-func protocolFromRefusalText(text string) *protocol.ID {
-	marker := "negotiated as "
-	start := strings.Index(text, marker)
-	if start < 0 {
-		return nil
-	}
-	tail := text[start+len(marker):]
-	end := strings.IndexAny(tail, ":) \t\r\n")
-	if end < 0 {
-		end = len(tail)
-	}
-	value := protocol.ID(strings.TrimSpace(tail[:end]))
-	if value == "" {
-		return nil
-	}
-	return &value
 }
 
 func observedSecurity(security protocol.ID) *protocol.ID {
@@ -795,6 +722,7 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 		ObservedSuite:    observed,
 		ObservedSuiteHex: suiteHex,
 		Pin:              pin,
+		Pinged:           outcome.pinged,
 		Negotiation: negotiationLine{
 			Verified: stats.NegotiationVerified,
 			Absent:   stats.NegotiationAbsent,
@@ -805,7 +733,7 @@ func printOutcome(h host.Host, guard *picrlibp2p.Guard, cfg config, outcome sess
 	if err := json.NewEncoder(os.Stdout).Encode(line); err != nil {
 		return fmt.Errorf("print summary: %w", err)
 	}
-	return exportPins(cfg.pinsFile, guard)
+	return nil
 }
 
 func makeAuditLine(event picr.AuditEvent[peer.ID]) auditLine {

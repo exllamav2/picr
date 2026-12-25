@@ -20,10 +20,18 @@ ROOT = Path(__file__).resolve().parents[2]
 PROXY_SCRIPT = ROOT / "tools" / "mitm" / "multistream_strip.py"
 SUITE_HYBRID = "0x11ec"
 SUITE_CLASSICAL = "0x001d"
+# TLS between the two nodes without a post-quantum group. Since 0.23.49, rustls
+# sends a key share for its first classical group, P-384, and no longer one for
+# X25519. Go takes a group that already has a key share.
+SUITE_CLASSICAL_TLS = "0x0018"
 TLS_PROTOCOL = "/tls/1.0.0"
 NOISE_PROTOCOL = "/noise"
 REFUSAL_EXIT = 2
-CASE_TIMEOUT = 30.0
+# The guards of all languages say it in the same words.
+REFUSAL_TEXT = [
+    "picr pin store refused session with ",
+    " negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]",
+]
 DEFAULT_RUNS = 20
 FIXED_SEED_LABEL = "picr-mitm-fixed-identities-v1"
 
@@ -146,8 +154,6 @@ def helper_command(
         registered_file,
         on_weakened,
     )
-    index = command.index("--timeout")
-    command[index + 1] = "30s" if implementation == "go" else "30"
     if negotiation_check:
         command.append("--negotiation-check")
     return command
@@ -205,7 +211,7 @@ def run_connection(
     proxy = None
     proxy_rc = None
     try:
-        ready = listener.wait_ready(10.0)
+        ready = listener.wait_ready()
         listener_address = ready.get("addr", "")
         require(
             isinstance(listener_address, str) and listener_address.startswith("/ip4/127.0.0.1/tcp/"),
@@ -225,10 +231,10 @@ def run_connection(
                 "--target-port",
                 match.group(1),
                 "--timeout",
-                str(int(CASE_TIMEOUT)),
+                str(interop.SESSION_TIMEOUT),
             ]
             proxy = interop.Process(f"{label} proxy", proxy_command)
-            proxy_ready = proxy.wait_ready(10.0)
+            proxy_ready = proxy.wait_ready()
             dial_address = replace_tcp_port(listener_address, proxy_ready["listen_port"])
 
         dialer_command = helper_command(
@@ -244,10 +250,10 @@ def run_connection(
             negotiation_check,
         )
         dialer = interop.Process(f"{label} dialer", dialer_command)
-        dialer_rc = dialer.wait_exit(CASE_TIMEOUT)
+        dialer_rc = dialer.wait_exit()
 
         if expect_listener_exit:
-            listener_rc = listener.wait_exit(10.0)
+            listener_rc = listener.wait_exit()
         else:
             time.sleep(1.0)
             listener.stop()
@@ -513,13 +519,8 @@ def evaluate_strip(record, run, dialer_impl):
         not [event for event in audit_records(run) if event.get("kind") == "suite_changed"],
         "strip emitted SuiteChanged",
     )
-    check(failures, "pin store refused session" in error.lower(), "error lacks normalized refusal text")
-    check(failures, "negotiated as /noise" in error, "error lacks negotiated /noise")
-    if dialer_impl == "rust":
-        exact = "SuiteWeakened { pinned: 3, actual: 0 } (Refuse)"
-    else:
-        exact = "picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)"
-    check(failures, exact in error, f"error lacks exact implementation string {exact!r}")
+    for part in REFUSAL_TEXT:
+        check(failures, part in error, f"error lacks {part!r}")
     check(failures, run["listener"].summary is None, "listener reached ConnectionEstablished/muxer despite refusal")
     if dialer_impl == "go":
         check(failures, "failed to negotiate security protocol" in error, "Go error does not place failure in security negotiation")
@@ -644,7 +645,7 @@ def evaluate_classical(record, run):
     check(failures, record["listener_exit"] == 0, f"listener exit {record['listener_exit']}, want 0")
     check(failures, record["verdict"] == "Accept", f"verdict {record['verdict']}, want Accept")
     check(failures, record["security"] == TLS_PROTOCOL, f"security {record['security']}, want {TLS_PROTOCOL}")
-    check(failures, record["suite"] == SUITE_CLASSICAL, f"suite {record['suite']}, want {SUITE_CLASSICAL}")
+    check(failures, record["suite"] == SUITE_CLASSICAL_TLS, f"suite {record['suite']}, want {SUITE_CLASSICAL_TLS}")
     check(failures, record["level"] == 0, f"level {record['level']}, want 0")
     check(failures, record["pin_present"] is False, "classical TLS unexpectedly created a pin")
     check(failures, record["findings"] == [], f"findings {record['findings']}, want []")
@@ -691,19 +692,9 @@ def build_assertions(record, run, evaluator, dialer_impl):
             ]
         )
     if evaluator == "strip":
-        exact = (
-            "SuiteWeakened { pinned: 3, actual: 0 } (Refuse)"
-            if dialer_impl == "rust"
-            else "picr.SuiteWeakened {Pinned:3 Actual:0} (Refuse)"
-        )
         checks.extend(
             [
-                contains_assertion(
-                    "normalized_refusal_error",
-                    ["pin store refused session", "negotiated as /noise"],
-                    error.lower() if "pin store refused session" in error.lower() else error,
-                ),
-                contains_assertion("implementation_refusal_error", [exact], error),
+                contains_assertion("refusal_error", REFUSAL_TEXT, error),
                 assertion("closed_before_muxer", True, record.get("closed_before_muxer") is True),
                 assertion(
                     "no_suite_changed",
@@ -823,7 +814,7 @@ def expectations_for(evaluator):
             "expected_helper_exit": 0,
             "expected_verdict": "Accept",
             "expected_security": TLS_PROTOCOL,
-            "expected_suite": SUITE_CLASSICAL,
+            "expected_suite": SUITE_CLASSICAL_TLS,
             "expected_level": 0,
             "expected_findings": [],
         }
@@ -962,7 +953,7 @@ def write_results(out_dir, records, started, contrasts):
     payload = {
         "version": 1,
         "fixed_seed": FIXED_SEED_LABEL,
-        "case_timeout_seconds": int(CASE_TIMEOUT),
+        "case_timeout_seconds": interop.SESSION_TIMEOUT,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "summary": {
             "total": len(records),

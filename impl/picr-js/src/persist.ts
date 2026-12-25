@@ -26,13 +26,14 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setImmediate, setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 
-import { copyPolicy } from "./inputs.ts";
-import { PinStore, validatePinPolicy } from "./pin.ts";
+import { comparePeers, copyPolicy, impossibleRecord, validatePinRecord } from "./inputs.ts";
+import { PinStore, ZeroCapacityError, validatePinPolicy } from "./pin.ts";
 import type { Pin, PinPolicy, Time } from "./pin.ts";
-import { MAX_PQ_LEVEL } from "./suite.ts";
-import { requireString, requireU64 } from "./validation.ts";
+import { requireString, requireU64, requireUsize } from "./validation.ts";
 
 const MAGIC = Buffer.from("PICRPINS", "ascii");
 const TAG_NO_SUITE = 0;
@@ -42,16 +43,17 @@ const CRC_LEN = 4;
 const MIN_SNAPSHOT_LEN = MAGIC.length + 4 + 8 + CRC_LEN;
 const TEMP_ATTEMPTS = 1024;
 const READ_CHUNK = 1024 * 1024;
+const ENCODE_STEP = 1024;
 let tempCounter = 0;
 
 /** Version of the binary pin-store snapshot format written by this package. */
 export const PIN_SNAPSHOT_VERSION = 1;
 
 /** Maximum complete snapshot size accepted by all four implementations. */
-export const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+export const MAX_PIN_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 
 /** Maximum peer-key byte length in the interoperable snapshot format. */
-export const MAX_KEY_BYTES = 1024;
+export const MAX_PIN_SNAPSHOT_KEY_BYTES = 1024;
 
 /** Base class for pin snapshot encoding and validation errors. */
 export class PinSnapshotError extends Error {
@@ -68,8 +70,8 @@ export class PinSnapshotError extends Error {
 export class PinSnapshotNotFoundError extends PinSnapshotError {
   readonly code = "ENOENT";
 
-  constructor(path: string, cause: unknown) {
-    super(`pin snapshot ${path} not found`, path, { cause });
+  constructor(path: string, cause: unknown, advice = "") {
+    super(`pin snapshot ${path} not found${advice}`, path, { cause });
   }
 }
 
@@ -107,12 +109,13 @@ export class PinSnapshotTooLargeError extends PinSnapshotError {
   readonly reason = "too_large";
 
   constructor(path: string) {
-    super(`pin snapshot ${path} exceeds ${MAX_SNAPSHOT_BYTES} bytes`, path);
+    super(`pin snapshot ${path} exceeds ${MAX_PIN_SNAPSHOT_BYTES} bytes`, path);
   }
 }
 
 /** The snapshot uses a format version this implementation does not understand. */
 export class PinSnapshotUnsupportedVersionError extends PinSnapshotError {
+  /** The version that the file names. */
   readonly version: number;
   readonly reason = "unsupported_version";
 
@@ -122,10 +125,44 @@ export class PinSnapshotUnsupportedVersionError extends PinSnapshotError {
   }
 }
 
-/** Result of loading a snapshot, including repair metadata. */
+/** The snapshot is not the version that `savePins` was told to replace. */
+export class PinSnapshotChangedError extends PinSnapshotError {
+  readonly reason = "changed";
+
+  constructor(path: string) {
+    super(`pin snapshot ${path} was changed by another program`, path);
+  }
+}
+
+/**
+ * Recognizes one version of a snapshot by its content: the length of the file
+ * and the CRC-32 at its end. A copy of the file has the same stamp.
+ */
+export interface PinSnapshotStamp {
+  /** The length of the file in bytes. */
+  readonly size: number;
+  /** The CRC-32 at the end of the file. */
+  readonly checksum: number;
+}
+
+/** The records of a snapshot, in the order of the file, and its stamp. */
+export interface LoadedPins {
+  /** The peers with their pins. */
+  pins: Array<[string, Pin]>;
+  /** Recognizes this version of the file, see `savePins`. */
+  stamp: PinSnapshotStamp;
+}
+
+/** Result of loading a snapshot. */
 export interface PinStoreLoadReport {
+  /** The store with the pins of the file. */
   store: PinStore;
-  clampedRecords: number;
+  /**
+   * Records with a `lastRefreshed` after the supplied `now`. They are kept as
+   * stored. A count above zero means that this clock or the clock of the host
+   * that wrote the file was wrong.
+   */
+  futureRecords: number;
 }
 
 function requireSnapshotPath(value: string): void {
@@ -136,46 +173,83 @@ function requireSnapshotPath(value: string): void {
   }
 }
 
-function encodeSnapshot(pathName: string, store: PinStore): Buffer {
-  // export() already orders valid strings by Unicode scalar value, which
-  // is UTF-8 byte order. Check the total before allocating the wire bytes.
-  // Read the store's own records even if a subclass overrides export().
-  const records = PinStore.prototype.export.call(store);
-  let size = MIN_SNAPSHOT_LEN;
-  for (const [peer, pin] of records) {
-    if (!peer.isWellFormed()) {
-      throw new PinSnapshotEncodeError(pathName, "peer key is not valid UTF-8");
+// Encodes records that are sorted by key, in parts of ENCODE_STEP records. A
+// part is checked and written without a pause, so a record that its owner
+// changes between two parts cannot damage the snapshot.
+function* encodeParts(
+  pathName: string,
+  records: ReadonlyArray<readonly [string, Pin]>,
+): Generator<Buffer, void, void> {
+  const header = Buffer.alloc(MAGIC.length + 4 + 8);
+  let offset = MAGIC.copy(header);
+  offset = header.writeUInt32LE(PIN_SNAPSHOT_VERSION, offset);
+  header.writeBigUInt64LE(BigInt(records.length), offset);
+  let checksum = crc32(header);
+  yield header;
+
+  let total = MIN_SNAPSHOT_LEN;
+  let previous: string | null = null;
+  for (let start = 0; start < records.length; start += ENCODE_STEP) {
+    const part = records.slice(start, start + ENCODE_STEP);
+    let size = 0;
+    for (const [peer, pin] of part) {
+      requireString("peer", peer);
+      validatePinRecord(pin);
+      if (!peer.isWellFormed()) {
+        throw new PinSnapshotEncodeError(pathName, "peer key is not valid UTF-8");
+      }
+      if (previous !== null && comparePeers(peer, previous) <= 0) {
+        throw new PinSnapshotEncodeError(pathName, "unsorted");
+      }
+      previous = peer;
+      const impossible = impossibleRecord(pin);
+      if (impossible !== null) {
+        throw new PinSnapshotEncodeError(pathName, impossible);
+      }
+      const length = Buffer.byteLength(peer, "utf8");
+      if (length > MAX_PIN_SNAPSHOT_KEY_BYTES) {
+        throw new PinSnapshotEncodeError(pathName, "key_too_long");
+      }
+      size += MIN_RECORD_LEN + length + (pin.lastSuite == null ? 0 : 2);
     }
-    const length = Buffer.byteLength(peer, "utf8");
-    if (length > MAX_KEY_BYTES) {
-      throw new PinSnapshotEncodeError(pathName, "key_too_long");
-    }
-    size += MIN_RECORD_LEN + length + (pin.lastSuite == null ? 0 : 2);
-    if (size > MAX_SNAPSHOT_BYTES) {
+    // Check the total before allocating the wire bytes.
+    total += size;
+    if (total > MAX_PIN_SNAPSHOT_BYTES) {
       throw new PinSnapshotEncodeError(pathName, "too_large");
     }
+
+    const out = Buffer.alloc(size);
+    offset = 0;
+    for (const [peer, pin] of part) {
+      const length = Buffer.byteLength(peer, "utf8");
+      offset = out.writeBigUInt64LE(BigInt(length), offset);
+      offset += out.write(peer, offset, length, "utf8");
+      offset = out.writeUInt8(pin.level, offset);
+      offset = out.writeUInt8(pin.binding ? 1 : 0, offset);
+      offset = out.writeBigUInt64LE(pin.lastRefreshed, offset);
+      if (pin.lastSuite == null) {
+        offset = out.writeUInt8(TAG_NO_SUITE, offset);
+      } else {
+        offset = out.writeUInt8(TAG_SUITE, offset);
+        offset = out.writeUInt16LE(pin.lastSuite, offset);
+      }
+    }
+    checksum = crc32(out, checksum);
+    yield out;
   }
 
-  const out = Buffer.alloc(size);
-  let offset = MAGIC.copy(out);
-  offset = out.writeUInt32LE(PIN_SNAPSHOT_VERSION, offset);
-  offset = out.writeBigUInt64LE(BigInt(records.length), offset);
-  for (const [peer, pin] of records) {
-    const length = Buffer.byteLength(peer, "utf8");
-    offset = out.writeBigUInt64LE(BigInt(length), offset);
-    offset += out.write(peer, offset, length, "utf8");
-    offset = out.writeUInt8(pin.level, offset);
-    offset = out.writeUInt8(pin.binding ? 1 : 0, offset);
-    offset = out.writeBigUInt64LE(pin.lastRefreshed, offset);
-    if (pin.lastSuite == null) {
-      offset = out.writeUInt8(TAG_NO_SUITE, offset);
-    } else {
-      offset = out.writeUInt8(TAG_SUITE, offset);
-      offset = out.writeUInt16LE(pin.lastSuite, offset);
-    }
-  }
-  out.writeUInt32LE(crc32(out.subarray(0, offset)), offset);
-  return out;
+  const trailer = Buffer.alloc(CRC_LEN);
+  trailer.writeUInt32LE(checksum);
+  yield trailer;
+}
+
+function encodeSnapshot(pathName: string, store: PinStore): Buffer {
+  // Read the store's own records even if a subclass overrides export().
+  return Buffer.concat([...encodeParts(pathName, PinStore.prototype.export.call(store))]);
+}
+
+function stampOf(snapshot: Buffer): PinSnapshotStamp {
+  return { size: snapshot.length, checksum: snapshot.readUInt32LE(snapshot.length - CRC_LEN) };
 }
 
 class ValidationFailure extends Error {
@@ -225,16 +299,7 @@ class Reader {
   }
 }
 
-interface DecodedSnapshot {
-  records: Array<[string, Pin]>;
-  clampedRecords: number;
-}
-
-function decodeSnapshot(
-  input: Buffer,
-  now: Time,
-  capacity: number,
-): DecodedSnapshot {
+function decodeSnapshot(input: Buffer, capacity: number): Array<[string, Pin]> {
   if (input.length < MIN_SNAPSHOT_LEN) {
     throw new ValidationFailure("truncated");
   }
@@ -267,11 +332,10 @@ function decodeSnapshot(
   // overwrite the record of a different peer.
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let previousKey: Buffer | null = null;
-  let clampedRecords = 0;
 
   for (let index = 0; index < count; index++) {
     const keyLengthWide = reader.u64();
-    if (keyLengthWide > BigInt(MAX_KEY_BYTES)) {
+    if (keyLengthWide > BigInt(MAX_PIN_SNAPSHOT_KEY_BYTES)) {
       throw new ValidationFailure("key_too_long");
     }
     if (keyLengthWide > BigInt(reader.remaining())) {
@@ -295,7 +359,7 @@ function decodeSnapshot(
       throw new ValidationFailure("binding_not_boolean");
     }
     const binding = bindingByte === 1;
-    let lastRefreshed = reader.u64();
+    const lastRefreshed = reader.u64();
     const suiteTag = reader.u8();
     let lastSuite: number | null = null;
     if (suiteTag === TAG_SUITE) {
@@ -304,22 +368,17 @@ function decodeSnapshot(
       throw new ValidationFailure("invalid_suite_tag");
     }
 
-    if (level > MAX_PQ_LEVEL) {
-      throw new ValidationFailure("level_above_maximum");
+    const pin = { level, binding, lastRefreshed, lastSuite };
+    const impossible = impossibleRecord(pin);
+    if (impossible !== null) {
+      throw new ValidationFailure(impossible);
     }
-    if (level === 0 && !binding) {
-      throw new ValidationFailure("no_evidence");
-    }
-    if (lastRefreshed > now) {
-      lastRefreshed = now;
-      clampedRecords += 1;
-    }
-    records.push([peer, { level, binding, lastRefreshed, lastSuite }]);
+    records.push([peer, pin]);
   }
   if (reader.remaining() !== 0) {
     throw new ValidationFailure("trailing_bytes");
   }
-  return { records, clampedRecords };
+  return records;
 }
 
 function tempPath(target: string): string {
@@ -356,48 +415,182 @@ function syncDirectory(directory: string): void {
   } catch {
     // Best effort only: some platforms cannot open or fsync a directory.
   } finally {
-    if (dir !== null) {
-      try {
-        fs.closeSync(dir);
-      } catch {
-        // Best effort only.
+    closeDirectory(dir);
+  }
+}
+
+async function syncDirectoryAsync(directory: string): Promise<void> {
+  let dir: number | null = null;
+  try {
+    dir = fs.openSync(directory, "r");
+    await promisify(fs.fsync)(dir);
+  } catch {
+    // Best effort only, as in syncDirectory.
+  } finally {
+    closeDirectory(dir);
+  }
+}
+
+function closeDirectory(dir: number | null): void {
+  if (dir !== null) {
+    try {
+      fs.closeSync(dir);
+    } catch {
+      // Best effort only.
+    }
+  }
+}
+
+function requireFileName(target: string): void {
+  if (path.basename(target) === "") {
+    throw new Error("pin snapshot path has no file name");
+  }
+}
+
+// Runs after a failure. Its own errors must not hide that failure.
+function discardTempFile(file: number | null, temp: string): void {
+  if (file !== null) {
+    try {
+      fs.closeSync(file);
+    } catch {
+      // Preserve the original write failure.
+    }
+  }
+  try {
+    fs.rmSync(temp, { force: true });
+  } catch {
+    // Preserve the original write failure.
+  }
+}
+
+/**
+ * Tells the versions of a file apart by their size and time. Unlike the stamp,
+ * this needs no right to read the file.
+ */
+function fileVersion(target: string): string | undefined {
+  try {
+    const { size, mtimeNs } = fs.statSync(target, { bigint: true });
+    return `${size} ${mtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Replaces `target` with `temp`. Yields the milliseconds to wait before the
+ * next try: Windows refuses the rename while another program has one of the two
+ * files open, and a virus scanner may open every new file for a moment. So
+ * there this tries again for about a second. It stops when `target` has changed
+ * by then, because another save can have put newer pins there.
+ */
+function* renameSteps(
+  temp: string,
+  target: string,
+  last: PinSnapshotStamp | undefined,
+): Generator<number, void> {
+  const before = fileVersion(target);
+  for (let pause = 10; ; pause *= 2) {
+    try {
+      // Synchronous, so that nothing else in this process runs in between.
+      requireUnchanged(target, last);
+      fs.renameSync(temp, target);
+      return;
+    } catch (error) {
+      if (process.platform !== "win32" || error instanceof PinSnapshotError || pause > 1000) {
+        throw error;
+      }
+      yield pause;
+      if (fileVersion(target) !== before) {
+        requireUnchanged(target, last);
+        throw error;
       }
     }
   }
 }
 
 function writeAtomic(target: string, data: Buffer): void {
-  if (path.basename(target) === "") {
-    throw new Error("pin snapshot path has no file name");
-  }
-  const directory = path.dirname(target);
+  requireFileName(target);
   const { file, temp } = createTempFile(target);
   let openFile: number | null = file;
-  let renamed = false;
   try {
     fs.fchmodSync(file, 0o600);
     fs.writeFileSync(file, data);
     fs.fsyncSync(file);
     openFile = null;
     fs.closeSync(file);
-    fs.renameSync(temp, target);
-    renamed = true;
-    syncDirectory(directory);
+    for (const pause of renameSteps(temp, target, undefined)) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
+    }
+  } catch (error) {
+    discardTempFile(openFile, temp);
+    throw error;
+  }
+  syncDirectory(path.dirname(target));
+}
+
+/** `writeAtomic` that lets other work run while the disk writes. */
+async function writeAtomicAsync(
+  target: string,
+  data: Buffer,
+  last: PinSnapshotStamp | undefined,
+): Promise<void> {
+  requireFileName(target);
+  // Checked twice: here to save the work, and below because of the time between.
+  try {
+    requireUnchanged(target, last);
+  } catch (error) {
+    // The second check decides about any other error, which can be gone by then.
+    if (error instanceof PinSnapshotError) {
+      throw error;
+    }
+  }
+  const { file, temp } = createTempFile(target);
+  let openFile: number | null = file;
+  try {
+    fs.fchmodSync(file, 0o600);
+    await promisify(fs.writeFile)(file, data);
+    await promisify(fs.fsync)(file);
+    openFile = null;
+    fs.closeSync(file);
+    for (const pause of renameSteps(temp, target, last)) {
+      await setTimeout(pause);
+    }
+  } catch (error) {
+    discardTempFile(openFile, temp);
+    throw error;
+  }
+  await syncDirectoryAsync(path.dirname(target));
+}
+
+function requireUnchanged(target: string, last: PinSnapshotStamp | undefined): void {
+  if (last === undefined) {
+    return;
+  }
+  let file: number;
+  try {
+    // Opening a FIFO for reading would block.
+    if (!fs.statSync(target).isFile()) {
+      throw new PinSnapshotNotRegularFileError(target);
+    }
+    file = fs.openSync(target, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  try {
+    const { size } = fs.fstatSync(file);
+    const trailer = Buffer.alloc(CRC_LEN);
+    if (
+      size !== last.size ||
+      fs.readSync(file, trailer, 0, CRC_LEN, size - CRC_LEN) !== CRC_LEN ||
+      trailer.readUInt32LE() !== last.checksum
+    ) {
+      throw new PinSnapshotChangedError(target);
+    }
   } finally {
-    if (openFile !== null) {
-      try {
-        fs.closeSync(openFile);
-      } catch {
-        // Preserve the original write failure.
-      }
-    }
-    if (!renamed) {
-      try {
-        fs.rmSync(temp, { force: true });
-      } catch {
-        // Preserve the original write failure.
-      }
-    }
+    fs.closeSync(file);
   }
 }
 
@@ -415,7 +608,7 @@ function readCappedRegularFile(target: string): Buffer {
     if (!metadata.isFile()) {
       throw new PinSnapshotNotRegularFileError(target);
     }
-    if (metadata.size > MAX_SNAPSHOT_BYTES) {
+    if (metadata.size > MAX_PIN_SNAPSHOT_BYTES) {
       throw new PinSnapshotTooLargeError(target);
     }
     // A short read must not retain an entire new chunk per call. Keep
@@ -423,8 +616,8 @@ function readCappedRegularFile(target: string): Buffer {
     // to detect a file that grew after fstat.
     const chunks: Buffer[] = [];
     let total = 0;
-    while (total <= MAX_SNAPSHOT_BYTES) {
-      const size = total === 0 ? metadata.size + 1 : MAX_SNAPSHOT_BYTES + 1 - total;
+    while (total <= MAX_PIN_SNAPSHOT_BYTES) {
+      const size = total === 0 ? metadata.size + 1 : MAX_PIN_SNAPSHOT_BYTES + 1 - total;
       const chunk = Buffer.alloc(Math.min(READ_CHUNK, size));
       let used = 0;
       while (used < chunk.length) {
@@ -453,7 +646,9 @@ function readCappedRegularFile(target: string): Buffer {
  * over the target. The replacement path is always a regular file with
  * mode 0600, replacing any prior mode or symlink. A failure before or
  * during the rename removes the temporary file and leaves any prior
- * snapshot untouched.
+ * snapshot untouched. On Windows the call blocks for about a second at most
+ * while another program has one of the two files open. `savePins` does not
+ * block then.
  *
  * `PinStore` itself is not synchronized. If the store can be mutated
  * concurrently, the caller must hold the same lock it uses for every other
@@ -468,26 +663,68 @@ export function savePinStore(targetPath: string, store: PinStore): void {
 }
 
 /**
- * Load a learned-pin snapshot and return the store plus clamping metadata.
- *
- * The checksum is verified before structural parsing. The complete file is
- * then validated before the store is constructed, so corrupt, truncated,
- * malformed, wrong-version, unsorted, duplicate-key, over-capacity, or
- * impossible records reject the load without producing a partially restored
- * store. A missing file raises `PinSnapshotNotFoundError` with `code` equal
- * to `ENOENT`. Records refreshed after `now` are clamped to `now` and
- * counted in `PinStoreLoadReport.clampedRecords`. Static pins are
- * configuration and are not restored.
+ * Write an empty snapshot to a new file with mode 0600. Fails with the code
+ * `EEXIST` when `targetPath` exists, so it cannot replace stored pins.
  */
-export function loadPinStoreWithReport(
-  targetPath: string,
-  policy: PinPolicy,
-  now: Time,
-): PinStoreLoadReport {
+export async function createPinFile(targetPath: string): Promise<void> {
   requireSnapshotPath(targetPath);
-  const fixedPolicy = copyPolicy(policy);
-  validatePinPolicy(fixedPolicy);
-  requireU64("now", now);
+  // On Windows, "wx" follows a link that leads nowhere.
+  if (fs.lstatSync(targetPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    const error = new Error(`EEXIST: file already exists, open '${targetPath}'`);
+    throw Object.assign(error, { code: "EEXIST", syscall: "open", path: targetPath });
+  }
+  const file = fs.openSync(targetPath, "wx", 0o600);
+  let openFile: number | null = file;
+  try {
+    fs.fchmodSync(file, 0o600);
+    await promisify(fs.writeFile)(file, Buffer.concat([...encodeParts(targetPath, [])]));
+    await promisify(fs.fsync)(file);
+    openFile = null;
+    fs.closeSync(file);
+  } catch (error) {
+    discardTempFile(openFile, targetPath);
+    throw error;
+  }
+  await syncDirectoryAsync(path.dirname(targetPath));
+}
+
+/**
+ * Atomically save plain pin records, like `savePinStore`, and return the stamp
+ * of the new file. Other work can run while the records are encoded and while
+ * the disk writes.
+ *
+ * `pins` must be sorted like the result of `PinStore.export`. With `last`, the
+ * stamp of an earlier load or save, a file with other content is not replaced.
+ * The call then fails with `PinSnapshotChangedError`. A missing file is
+ * written again.
+ */
+export async function savePins(
+  targetPath: string,
+  pins: Iterable<readonly [string, Pin]>,
+  last?: PinSnapshotStamp,
+): Promise<PinSnapshotStamp> {
+  requireSnapshotPath(targetPath);
+  const parts: Buffer[] = [];
+  for (const part of encodeParts(targetPath, [...pins])) {
+    parts.push(part);
+    await setImmediate();
+  }
+  const data = Buffer.concat(parts);
+  await writeAtomicAsync(targetPath, data, last);
+  return stampOf(data);
+}
+
+/**
+ * Load the records of a snapshot without a store. The checks and errors are
+ * those of `loadPinStore`. A snapshot with more than `capacity` records is
+ * rejected.
+ */
+export function loadPins(targetPath: string, capacity: number): LoadedPins {
+  requireSnapshotPath(targetPath);
+  requireUsize("capacity", capacity);
+  if (capacity === 0) {
+    throw new ZeroCapacityError();
+  }
   let input: Buffer;
   try {
     input = readCappedRegularFile(targetPath);
@@ -498,9 +735,8 @@ export function loadPinStoreWithReport(
     throw error;
   }
 
-  let decoded: DecodedSnapshot;
   try {
-    decoded = decodeSnapshot(input, now, fixedPolicy.capacity);
+    return { pins: decodeSnapshot(input, capacity), stamp: stampOf(input) };
   } catch (error) {
     if (error instanceof ValidationFailure) {
       if (error.version !== null) {
@@ -510,22 +746,48 @@ export function loadPinStoreWithReport(
     }
     throw error;
   }
+}
 
+function load(targetPath: string, policy: PinPolicy): [PinStore, Array<[string, Pin]>] {
+  requireSnapshotPath(targetPath);
+  const fixedPolicy = copyPolicy(policy);
+  validatePinPolicy(fixedPolicy);
+  const { pins } = loadPins(targetPath, fixedPolicy.capacity);
   const store = new PinStore(fixedPolicy);
-  for (const [peer, pin] of decoded.records) {
-    if (!store.restore(peer, pin, now)) {
+  for (const [peer, pin] of pins) {
+    if (!store.restore(peer, pin)) {
       throw new PinSnapshotCorruptError(targetPath, "validated snapshot record was rejected");
     }
   }
-  return { store, clampedRecords: decoded.clampedRecords };
+  return [store, pins];
 }
 
 /**
  * Load a learned-pin snapshot from `targetPath` into a fresh store.
  *
- * Use `loadPinStoreWithReport` when the count of records clamped because
- * their refresh timestamp was in the future is needed.
+ * The checksum is verified before structural parsing. The complete file is
+ * then validated before the store is constructed, so corrupt, truncated,
+ * malformed, wrong-version, unsorted, duplicate-key, over-capacity, or
+ * impossible records reject the load without producing a partially restored
+ * store. Every timestamp is kept as stored, also when it is ahead of the
+ * host's clock. A missing file raises `PinSnapshotNotFoundError` with `code`
+ * equal to `ENOENT`. Static pins are configuration and are not restored.
  */
-export function loadPinStore(targetPath: string, policy: PinPolicy, now: Time): PinStore {
-  return loadPinStoreWithReport(targetPath, policy, now).store;
+export function loadPinStore(targetPath: string, policy: PinPolicy): PinStore {
+  return load(targetPath, policy)[0];
+}
+
+/**
+ * Load a snapshot like `loadPinStore` and count the records dated after
+ * `now`, see `PinStoreLoadReport.futureRecords`.
+ */
+export function loadPinStoreWithReport(
+  targetPath: string,
+  policy: PinPolicy,
+  now: Time,
+): PinStoreLoadReport {
+  requireU64("now", now);
+  const [store, records] = load(targetPath, policy);
+  const futureRecords = records.filter(([, pin]) => pin.lastRefreshed > now).length;
+  return { store, futureRecords };
 }

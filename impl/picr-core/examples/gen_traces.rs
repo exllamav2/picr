@@ -602,9 +602,9 @@ fn session_from_spec(spec: &SessionSpec, reg: &SuiteRegistry) -> Session {
             .expect("a known suite in a matching offer must verify");
         return Session::bound(spec.time, binding);
     }
-    // random_session does not emit a binding claim without a known suite.
-    // This fallback is defensive: such a legacy claim was already treated
-    // as unbound for decisions, but its audit metadata has no typed form.
+    // random_session does not emit a binding claim without a known suite,
+    // and the replays of the other languages reject one. This fallback is
+    // defensive.
     Session::unbound(spec.time, spec.suite)
 }
 
@@ -659,8 +659,8 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
                     events: canonical_events(&events),
                 });
             }
-            StepSpec::Restore { peer, time, pin } => {
-                let ok = store.restore(peer.clone(), *pin, *time);
+            StepSpec::Restore { peer, pin, .. } => {
+                let ok = store.restore(peer.clone(), *pin);
                 outcomes.push(StepOutcome::Restore { ok });
             }
             StepSpec::Query { peer, time } => {
@@ -675,10 +675,10 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
                 });
             }
             StepSpec::ExportRestore {
-                time,
                 probe_peer,
                 probe,
                 extra_pins,
+                ..
             } => {
                 let exported = sorted_store_pins(&store);
                 let mut migrated = PinStore::<String>::new(spec.policy.clone())
@@ -691,11 +691,11 @@ fn simulate_case(spec: &CaseSpec, reg: &SuiteRegistry) -> Vec<StepOutcome> {
 
                 let mut restore_results = Vec::new();
                 for (peer, pin) in &exported {
-                    let ok = migrated.restore(peer.clone(), *pin, *time);
+                    let ok = migrated.restore(peer.clone(), *pin);
                     restore_results.push((peer.clone(), ok));
                 }
                 for (peer, pin) in extra_pins {
-                    let ok = migrated.restore(peer.clone(), *pin, *time);
+                    let ok = migrated.restore(peer.clone(), *pin);
                     restore_results.push((peer.clone(), ok));
                 }
 
@@ -734,6 +734,7 @@ fn config_error_json(error: &ConfigError) -> Value {
         }),
         ConfigError::ZeroMaxAge => json!({ "kind": "ZeroMaxAge" }),
         ConfigError::ZeroCapacity => json!({ "kind": "ZeroCapacity" }),
+        other => panic!("no JSON form for this error: {other}"),
     }
 }
 
@@ -856,9 +857,8 @@ fn random_session(rng: &mut Rng, time: u64, unobservable: bool) -> SessionSpec {
         70..=84 => Some(UNKNOWN_SUITES[rng.usize_below(UNKNOWN_SUITES.len())]),
         _ => None,
     };
-    // Keep every true claim inside the typed Rust evidence universe. Python
-    // and Go echo the legacy claim in audit metadata, so emitting an
-    // inconsistent claim would make exact cross-language replay impossible.
+    // Claim a binding only for a suite that the registry knows. No session
+    // can claim one for another suite, and every replay rejects such a step.
     let binding_verified =
         rng.percent(55) && suite.is_some_and(|suite| KNOWN_SUITES.contains(&suite));
     SessionSpec {
@@ -970,6 +970,11 @@ fn hostile_roundtrip_entries(
     let mut stale = random_valid_pin(rng, now, max_age, mode);
     stale.last_refreshed = now.saturating_sub(max_age);
     entries.push(("peer-import-stale".to_string(), stale));
+
+    // F3b: a record ahead of the clock is accepted and keeps its time.
+    let mut ahead = random_valid_pin(rng, now, max_age, mode);
+    ahead.last_refreshed = now.saturating_add(1 + rng.below(100));
+    entries.push(("peer-import-ahead".to_string(), ahead));
 
     // F3b: enough fresh new-peer records to overflow capacity no matter how
     // many live records the exported half of the round trip carried. Restore
@@ -1433,6 +1438,9 @@ fn edge_case(seed: u64, index: usize, ordinal: usize) -> CaseSpec {
             vec![
                 edge_restore("peer-restore-equal", 50, 5, true, 50, Some(0x0202)),
                 edge_restore("peer-restore-future", 50, 5, true, 51, Some(0x0202)),
+                edge_query("peer-restore-future", 50),
+                edge_query("peer-restore-future", 60),
+                edge_query("peer-restore-future", 61),
                 edge_restore("peer-restore-empty", 50, 0, false, 0, None),
                 edge_restore("peer-restore-max-level", 50, 5, true, 0, Some(0x0202)),
                 edge_restore("peer-restore-bad-level", 50, 6, true, 0, Some(0x0202)),
@@ -1627,6 +1635,7 @@ fn offer_error_json(error: &OfferError) -> Value {
             "kind": "MinPqLevelOutOfRange",
             "level": level,
         }),
+        other => panic!("no JSON form for this error: {other}"),
     }
 }
 
@@ -1646,6 +1655,7 @@ fn nego_error_json(error: &NegoError) -> Value {
             "kind": "ResponderMalformed",
             "error": offer_error_json(error),
         }),
+        other => panic!("no JSON form for this error: {other}"),
     }
 }
 

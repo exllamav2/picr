@@ -2,7 +2,7 @@ package picrlibp2p
 
 // EXPERIMENTAL. This is the BP-T Noise transport of spec/bp-t-noise.md. It
 // runs the stock Noise handshake with a custom EarlyDataHandler, which
-// carries the PICR offer as field 100 (bind_codec.go) next to the muxer
+// carries the PICR offer as field 1561 (bind_codec.go) next to the muxer
 // list. It is not normative and is not part of draft-v0.2.
 //
 // Stock noise.Transport and noise.SessionTransport do not set
@@ -63,8 +63,8 @@ type bindEDH struct {
 	receivedMuxers []protocol.ID
 	binding        bindingEvidence
 	offer          picr.Offer
-	// verified is set by Received when the peer's offer passes verify.
-	verified bool
+	// proof is set by Received when the peer's offer passes verify.
+	proof picr.VerifiedBinding
 }
 
 var _ noise.EarlyDataHandler = (*bindEDH)(nil)
@@ -86,7 +86,7 @@ func (e *bindEDH) Send(context.Context, net.Conn, peer.ID) *pb.NoiseExtensions {
 // an error, which aborts the handshake in every mode (spec §6, R4). A missing
 // picr_offer records bindingAbsent and does not abort.
 func (e *bindEDH) Received(_ context.Context, _ net.Conn, extensions *pb.NoiseExtensions) error {
-	e.binding, e.offer, e.verified = bindingAbsent, picr.Offer{}, false
+	e.binding, e.offer, e.proof = bindingAbsent, picr.Offer{}, picr.VerifiedBinding{}
 	if extensions == nil {
 		return nil
 	}
@@ -106,12 +106,8 @@ func (e *bindEDH) Received(_ context.Context, _ net.Conn, extensions *pb.NoiseEx
 		return nil
 	}
 	e.binding, e.offer = bindingPresent, offer
-	verified, err := e.verify()
-	if err != nil {
-		return err
-	}
-	e.verified = verified
-	return nil
+	e.proof, err = e.verify()
+	return err
 }
 
 // matchMuxers returns the first muxer of the initiator's list that the
@@ -249,10 +245,10 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 	// suite, the session must report the same one, or the handshake is refused.
 	// Otherwise verify and observe could disagree on what was bound.
 	if edh.suiteKnown {
-		observed, known := b.guard.mapper(b.id, sconn)
-		if !known || observed != edh.suite {
+		observed, measured := b.guard.mapper(b.id, sconn).Measured()
+		if !measured || observed != edh.suite {
 			_ = sconn.Close()
-			return nil, fmt.Errorf("%w: verified suite %#x, session reports %#x (known %t)", ErrBindingSuite, edh.suite, observed, known)
+			return nil, fmt.Errorf("%w: verified suite %#x, session reports %#x (measured %t)", ErrBindingSuite, edh.suite, observed, measured)
 		}
 	}
 	session := &bindSession{
@@ -260,7 +256,7 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 		muxer:      edh.matchMuxers(),
 		binding:    edh.binding,
 		offer:      edh.offer,
-		verified:   edh.verified,
+		proof:      edh.proof,
 	}
 	if edh.suiteKnown {
 		session.observedSuite, session.observedSuiteKnown = edh.suite, true
@@ -273,25 +269,22 @@ func (b *bindNoise) wrap(sconn sec.SecureConn, err error, edh *bindEDH) (sec.Sec
 
 // bindSession is a secured Noise connection that reports the muxer chosen
 // during the handshake. SessionTransport does not set it when a custom
-// handler is used. verified is true only when the peer's offer passed
-// verify (bind.go), and Transport passes it to the guard.
+// handler is used. proof is set only when the peer's offer passed verify
+// (bind.go).
 type bindSession struct {
 	sec.SecureConn
 	muxer              protocol.ID
 	binding            bindingEvidence
 	offer              picr.Offer
-	verified           bool
+	proof              picr.VerifiedBinding
 	observedSuite      picr.SuiteID
 	observedSuiteKnown bool
 }
 
 var _ bindingReporter = (*bindSession)(nil)
-var _ validatedSuiteReporter = (*bindSession)(nil)
-var _ bindingAbsentReporter = (*bindSession)(nil)
 
-// bindingVerified reports whether the peer's offer passed verify.
-func (s *bindSession) bindingVerified() bool {
-	return s.verified
+func (s *bindSession) verifiedBinding() picr.VerifiedBinding {
+	return s.proof
 }
 
 func (s *bindSession) bindingOfferAbsent() bool {

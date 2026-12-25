@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const modules = resolve(process.argv[2] ?? resolve(root, 'impl/picr-libp2p-js/node_modules'))
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
-for (const [name, version] of [['@libp2p/noise', '17.0.13'], ['libp2p', '3.5.6']]) {
+for (const [name, version] of [['@libp2p/noise', '17.0.16'], ['libp2p', '3.6.2']]) {
   assert.equal(json(resolve(modules, name, 'package.json')).version, version)
 }
 const load = path => import(pathToFileURL(resolve(modules, path)).href)
@@ -32,7 +32,7 @@ for (const name of ['t1_message3_initiator', 'malformed_no_suites',
   assert.deepEqual(extensions(name), absent)
 }
 assert.deepEqual(extensions('unknown_extension_sibling_fields').streamMuxers, ['y'])
-console.log('Stock decoder keeps the muxer and loses field 100 in four carrier cases')
+console.log('Stock decoder keeps the muxer and loses field 1561 in four carrier cases')
 
 // Feed a synthetic successful encrypter result into the real upgrade step.
 // Test the boundary on both sides, without constructing a live connection.

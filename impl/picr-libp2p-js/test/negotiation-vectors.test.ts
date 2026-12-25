@@ -1,3 +1,4 @@
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -160,6 +161,8 @@ test("negotiation exchange vectors", async () => {
       }
       assert.equal(await run, result === "verified", name);
       assert.deepEqual(sent(), fromHex(send), `${name}: sent bytes`);
+      // The muxer negotiation follows every exchange that does not refuse.
+      assert.notEqual(replay, undefined, `${name}: no replay`);
       let unread = after;
       if (replay !== undefined) {
         // The local muxer negotiation does not notice the exchange.
@@ -186,6 +189,23 @@ test("the replay refuses a muxer negotiation without a header", () => {
       message: "picr negotiation check: the local muxer negotiation did not start with a multistream-select header",
     });
     assert.equal(sent().length, 0);
+  }
+});
+
+test("the replay sends nothing in place of the header", () => {
+  const header = Buffer.from("\x13/multistream/1.0.0\n");
+  const muxer = Buffer.from("\x0d/yamux/1.0.0\n");
+  for (const size of [1, header.length]) {
+    const [connection] = multiaddrConnectionPair({ capacity: Infinity });
+    const sent: string[] = [];
+    connection.send = (data) => sent.push(Buffer.from(data.subarray()).toString()) > 0;
+    replayNegotiation(connection, new Uint8Array());
+    for (const piece of pieces(header, size)) {
+      assert.equal(connection.send(piece), true);
+    }
+    assert.deepEqual(sent, []);
+    connection.send(muxer);
+    assert.deepEqual(sent, [muxer.toString()]);
   }
 });
 

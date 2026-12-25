@@ -3,6 +3,7 @@ package picrlibp2p
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -69,38 +70,47 @@ func TestBindNoiseAcceptsRegisteredPrivateOwnOfferSuite(t *testing.T) {
 }
 
 func TestBindingAbsentFirstContactIsAudited(t *testing.T) {
-	guard := newTestGuard(t, picr.DefaultPinPolicy())
-	initiator, err := BindNoiseConstructor(guard, picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519}))(noise.ID, generateIdentity(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	responderKey := generateIdentity(t)
-	responder, err := noise.New(noise.ID, responderKey, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	responderID := peerIDFromKey(t, responderKey)
-	out, in := handshakeTransports(t, initiator, responder, responderID)
-	if out.err != nil || in.err != nil {
-		t.Fatalf("dial %v listen %v", out.err, in.err)
-	}
+	for _, dials := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the BP-T side dials: %t", dials), func(t *testing.T) {
+			guard := newTestGuard(t, picr.DefaultPinPolicy())
+			boundKey, stockKey := generateIdentity(t), generateIdentity(t)
+			bound, err := BindNoiseConstructor(guard, picr.NewOffer(0, []picr.SuiteID{picr.GroupX25519}))(noise.ID, boundKey, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stock, err := noise.New(noise.ID, stockKey, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stockID := peerIDFromKey(t, stockKey)
+			var out, in secureResult
+			if dials {
+				out, in = handshakeTransports(t, bound, stock, stockID)
+			} else {
+				out, in = handshakeTransports(t, stock, bound, peerIDFromKey(t, boundKey))
+			}
+			if out.err != nil || in.err != nil {
+				t.Fatalf("dial %v listen %v", out.err, in.err)
+			}
 
-	if events := guard.DrainEvents(); len(events) != 0 {
-		t.Fatalf("absent first contact produced learned-pin audit events: %#v", events)
-	}
-	events := guard.DrainTransportEvents()
-	if len(events) != 1 {
-		t.Fatalf("absent offer on first contact produced %d transport audit entries, stats=%+v", len(events), guard.Stats())
-	}
-	event := events[0]
-	if event.Kind != TransportAuditBindingAbsent || event.Peer != responderID || event.Protocol != noise.ID {
-		t.Fatalf("wrong BindingAbsent audit entry: %+v", event)
-	}
-	if event.Time != testTime || event.BindingVerified {
-		t.Fatalf("wrong BindingAbsent time or verification state: %+v", event)
-	}
-	if event.Suite == nil || *event.Suite != picr.GroupX25519 {
-		t.Fatalf("wrong BindingAbsent suite: %#v", event.Suite)
+			if events := guard.DrainEvents(); len(events) != 0 {
+				t.Fatalf("absent first contact produced learned-pin audit events: %#v", events)
+			}
+			events := guard.DrainTransportEvents()
+			if len(events) != 1 {
+				t.Fatalf("absent offer on first contact produced %d transport audit entries, stats=%+v", len(events), guard.Stats())
+			}
+			event := events[0]
+			if event.Kind != TransportAuditBindingAbsent || event.Peer != stockID || event.Protocol != noise.ID {
+				t.Fatalf("wrong BindingAbsent audit entry: %+v", event)
+			}
+			if event.Time != testTime || event.BindingVerified {
+				t.Fatalf("wrong BindingAbsent time or verification state: %+v", event)
+			}
+			if event.Suite == nil || *event.Suite != picr.GroupX25519 {
+				t.Fatalf("wrong BindingAbsent suite: %#v", event.Suite)
+			}
+		})
 	}
 }
 
@@ -108,7 +118,7 @@ func TestSessionsWithoutBindingLeaveNoBindingAbsentEvent(t *testing.T) {
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	peerID := randomPeerID(t)
 	guard.observe(newFakeSecureConn(peerID), noise.ID)
-	guard.observeQUIC(&fakeNetConn{remote: peerID})
+	guard.observeUpgraded(&fakeNetConn{remote: peerID})
 	if stats := guard.Stats(); stats.Accepted != 2 {
 		t.Fatalf("stats %+v; want 2 accepted sessions", stats)
 	}
@@ -126,7 +136,7 @@ func TestTransportAuditQueueDropsOldestEvents(t *testing.T) {
 			SecureConn: newFakeSecureConn(peerID),
 			binding:    bindingAbsent,
 		}
-		guard.observeBindingSuite(conn, noise.ID, false, picr.GroupX25519, true)
+		guard.observe(conn, noise.ID)
 	}
 
 	events := guard.DrainTransportEvents()
@@ -185,6 +195,35 @@ func TestGuardFreezesRegistryAtConstruction(t *testing.T) {
 	observeForTest(guard, peerID, hybridNoiseProtocol)
 	if got := guard.RequiredPQLevel(peerID); got != 3 {
 		t.Fatalf("required level %d after replacing caller registry; want 3", got)
+	}
+}
+
+// docs/ADOPTION.md, "Withdrawing a suite".
+func TestAWithdrawnSuiteIsRefusedOnFirstContact(t *testing.T) {
+	registry, err := picr.StandardRegistry().Without([]picr.SuiteID{picr.GroupX25519MLKEM768})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := picr.DefaultPinPolicy()
+	policy.OnUnknownSuite = picr.ActionRefuse
+	guard := newTestGuard(t, policy, WithRegistry(registry))
+	peerID := randomPeerID(t)
+
+	outcome := observeForTest(guard, peerID, hybridNoiseProtocol)
+	if outcome.Verdict != picr.VerdictRefuse || len(outcome.Events) != 1 {
+		t.Fatalf("the withdrawn suite: verdict %v, events %#v", outcome.Verdict, outcome.Events)
+	}
+	finding, ok := outcome.Events[0].Kind.(picr.FindingEvent)
+	if _, unknown := finding.Finding.(picr.SuiteUnknown); !ok || !unknown {
+		t.Fatalf("the withdrawn suite: %#v, want SuiteUnknown", outcome.Events[0].Kind)
+	}
+	if pin, ok := guard.Pin(peerID); ok {
+		t.Fatalf("the withdrawn suite made the pin %+v", pin)
+	}
+
+	// X25519 is still known.
+	if outcome := observeForTest(guard, peerID, plainNoiseProtocol); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("X25519: verdict %v, events %#v", outcome.Verdict, outcome.Events)
 	}
 }
 

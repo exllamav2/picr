@@ -4,15 +4,18 @@ import {
   OfferMinPqLevelOutOfRangeError,
   OfferTooManySuitesError,
   OfferUnsupportedVersionError,
+  newOffer,
 } from "./offer.ts";
 import {
   InitiatorMalformedError,
   MismatchError,
   NegoError,
   ResponderMalformedError,
+  verifyBinding,
 } from "./nego.ts";
-import type { AuditEvent, Finding } from "./pin.ts";
-import type { SuiteId } from "./suite.ts";
+import type { AuditEvent, Finding, Outcome, PinStore } from "./pin.ts";
+import { Session } from "./session.ts";
+import type { SuiteId, SuiteRegistry } from "./suite.ts";
 
 export type JsonValue =
   | null
@@ -503,6 +506,56 @@ function findingToJson(finding: Finding, out: { [key: string]: JsonValue }): voi
     out.actual = finding.actual;
   }
 }
+
+/** The session of a recorded `observe` step. */
+export interface RecordedSession {
+  session: Session;
+  authenticated: boolean;
+}
+
+/**
+ * Read a recorded session. A record claims a verified binding only for a suite
+ * that `registry` knows (draft-v0.2 section 7). No `Session` can claim one for
+ * another suite, so such a record is an error.
+ */
+export function recordedSession(value: JsonValue, registry: SuiteRegistry): RecordedSession {
+  if (!isObject(value)) {
+    throw new Error("session must be an object");
+  }
+  const { identity_authenticated: authenticated, binding_verified: claimed, unobservable = false } = value;
+  if (typeof authenticated !== "boolean" || typeof claimed !== "boolean" || typeof unobservable !== "boolean") {
+    throw new Error("session flags must be booleans");
+  }
+  // Session checks the type and the range of the time.
+  const time = (typeof value.time === "number" ? BigInt(value.time) : value.time) as bigint;
+  const suite = value.suite === null ? null : parseSuiteHex(value.suite as string);
+  if (unobservable) {
+    if (suite !== null || claimed) {
+      throw new Error("an unobservable session has no suite and no binding");
+    }
+    return { session: Session.unobservable(time), authenticated };
+  }
+  if (!claimed) {
+    return { session: Session.unbound(time, suite), authenticated };
+  }
+  if (suite === null || registry.pqLevel(suite) === undefined) {
+    throw new Error("a binding claim needs a suite that the registry knows");
+  }
+  const offer = newOffer(0, [suite]);
+  return { session: Session.bound(time, verifyBinding(offer, offer, suite, registry)), authenticated };
+}
+
+export function observeRecorded(
+  store: PinStore,
+  peer: string,
+  recorded: RecordedSession,
+  registry: SuiteRegistry,
+): Outcome {
+  return recorded.authenticated
+    ? store.observe(peer, recorded.session, registry)
+    : store.observeUnauthenticated(peer, recorded.session, registry);
+}
+
 
 export function auditEventToJson(event: AuditEvent): { [key: string]: JsonValue } {
   const out: { [key: string]: JsonValue } = {

@@ -37,7 +37,7 @@
 //! The typed evidence API decides which binding claims are representable:
 //! a generated binding flag becomes `Session::bound` only for a suite the
 //! registry knows; a missing or unknown suite necessarily yields
-//! `Session::unbound`, matching the shared-vector translation. This is an
+//! `Session::unbound`, because no session can claim a binding for it. This is an
 //! observable-session harness. `Session::unobservable` is covered by the
 //! exhaustive model check, the typed JSON-vector runner, and the Rust
 //! guard tests rather than being folded into this legacy operation shape.
@@ -85,7 +85,7 @@ fn registry() -> SuiteRegistry {
 /// Build the strongest session evidence the typed API can represent for
 /// this generated claim. A binding claim is meaningful only for a suite
 /// the registry knows; otherwise the typed API represents the session as
-/// unbound, just as the shared-vector translation does.
+/// unbound.
 fn typed_session(
     time: Time,
     suite: Option<SuiteId>,
@@ -509,9 +509,8 @@ proptest! {
                     // Spec 7.5 acceptance predicate, independently stated.
                     let spec_accept = !(level > MAX_PQ_LEVEL
                         || (level == 0 && !binding)
-                        || lr > time
                         || (absent && before.len() >= policy.capacity));
-                    let ok = store.restore(peer, pin, time);
+                    let ok = store.restore(peer, pin);
                     prop_assert_eq!(
                         ok, spec_accept,
                         "{}: restore acceptance diverges from spec 7.5", ctx
@@ -595,7 +594,7 @@ proptest! {
                     let mut fresh = PinStore::<u8>::new(policy.clone()).expect("valid policy");
                     for (peer, pin) in &exported {
                         prop_assert!(
-                            fresh.restore(*peer, *pin, time.max(pin.last_refreshed)),
+                            fresh.restore(*peer, *pin),
                             "{}: round-trip restore refused a live export for peer {}: {:?}",
                             ctx, peer, pin
                         );

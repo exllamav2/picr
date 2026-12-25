@@ -5,7 +5,7 @@ from itertools import product
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl/picr-py"))
-from picr import Action, Pin, PinPolicy, PinStore, Session, Verdict
+from picr import Action, Offer, Pin, PinPolicy, PinStore, Session, Verdict, verify_binding
 from picr.pin import (
     BindingLost, BindingPinned, Expired, FindingEvent, PostExpiryBelowPrior,
     StoreFull, SuiteChanged, SuiteWeakened,
@@ -17,8 +17,18 @@ H, PQ, TOP, C = group.X25519_MLKEM768, group.MLKEM768, group.MLKEM1024, group.X2
 AGE = 3
 
 
+def bound_session(time, suite):
+    """A session with a real proof: both peers offer only this suite."""
+    offer = Offer.new(0, [suite])
+    return Session.bound(time, verify_binding(offer, offer, suite, REG))
+
+
 def observe(store, time, suite, bound=False, peer="p", blind=False):
-    out = store.observe(peer, Session(time, True, suite, bound, blind), REG)
+    if blind:
+        session = Session.unobservable(time)
+    else:
+        session = bound_session(time, suite) if bound else Session.unbound(time, suite)
+    out = store.observe(peer, session, REG)
     kinds = [e.kind.finding if isinstance(e.kind, FindingEvent) else e.kind
              for e in out.events]
     return out.verdict, tuple(type(x) for x in kinds)
@@ -31,7 +41,7 @@ def suite_changes():
                                       (False, True), (False, True)):
         store = PinStore(PinPolicy(max_age=AGE))
         if initial:
-            assert store.restore("p", initial, 0)
+            assert store.restore("p", initial)
         first, _ = observe(store, 0, H, b1)
         second, events = observe(store, t, PQ, b2)
         count += 1
@@ -42,7 +52,7 @@ def suite_changes():
             visible += SuiteChanged in events
     print("Q1 cases:", count, "accepted H->PQ:", drops, "with SuiteChanged:", visible)
     store = PinStore(PinPolicy())
-    assert store.restore("p", Pin(3, False, 0), 0)
+    assert store.restore("p", Pin(3, False, 0))
     assert observe(store, 1, PQ) == (Verdict.Accept, ())
     assert observe(store, 2, PQ) == (Verdict.Accept, ())
 
@@ -60,7 +70,7 @@ def binding():
         before = store.pin("p", 0)
         verdict, events = observe(store, 1, x, bound, blind=blind)
         assert (BindingLost in events) == (not bound and not blind)
-        weak = prior == H and x != H and not bound and not blind
+        weak = prior == H and x != H and not blind
         assert (verdict == Verdict.Refuse) == (weak or (strict and not bound and not blind))
         if verdict == Verdict.Refuse or blind:
             assert store.pin("p", 1) == before
@@ -76,13 +86,20 @@ def binding():
     assert store.pin("q", 2) is None
     print("Classical binding detects loss but can fill the last slot.")
 
+    # A narrow binding (Noise only) cannot attest to the earlier choice
+    # between TLS and Noise, so it is compared against the level too.
     store = PinStore(PinPolicy())
     observe(store, 0, H)
-    assert observe(store, 1, C, True) == (Verdict.Accept, (BindingPinned,))
+    assert observe(store, 1, C, True) == (Verdict.Refuse, (SuiteWeakened,))
+    assert store.pin("p", 1) == Pin(3, False, 0, H)
+    store = PinStore(PinPolicy(on_weakened=Action.Log))
+    observe(store, 0, H)
+    assert observe(store, 1, C, True) == (Verdict.Accept, (SuiteWeakened, BindingPinned))
     assert store.pin("p", 1) == Pin(3, True, 0, H)
     store.set_static_pin("p", 3)
     assert observe(store, 2, C, True)[0] == Verdict.Refuse
-    print("Bound classical below live 3 sets latch without refresh. Static 3 refuses.")
+    print("Bound classical below live 3 is SuiteWeakened: refused by default, "
+          "logged with a latch and no refresh under a log policy. Static 3 refuses.")
 
 
 def expiry():
@@ -106,7 +123,7 @@ def expiry():
             elif action == "r":
                 assert observe(store, t, C)[0] == Verdict.Refuse
             elif action == "b":
-                assert observe(store, t, C, True)[0] == Verdict.Accept
+                assert observe(store, t, C, True)[0] == Verdict.Refuse
             elif action == "u":
                 observe(store, t, None, blind=True)
         count += 1

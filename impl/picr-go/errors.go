@@ -38,6 +38,7 @@ var (
 	ErrPinSnapshotUnsupportedVersion = errors.New("unsupported pin snapshot version")
 	ErrPinSnapshotNotRegularFile     = errors.New("pin snapshot is not a regular file")
 	ErrPinSnapshotTooLarge           = errors.New("pin snapshot is too large")
+	ErrPinSnapshotChanged            = errors.New("pin snapshot was changed by another program")
 )
 
 // RegistryDuplicateSuiteError is returned when a registry table lists a
@@ -69,8 +70,8 @@ func (e *RegistryLevelAboveMaxError) Is(target error) bool {
 	return target == ErrRegistryLevelAboveMax
 }
 
-// UnknownSuiteError is returned by CheckOwnOffer for the first offered
-// suite the local registry does not know.
+// UnknownSuiteError is returned by CheckOwnOffer and Without for the
+// first given suite the local registry does not know.
 type UnknownSuiteError struct {
 	Suite SuiteID
 }
@@ -232,7 +233,7 @@ type GlobalMinAboveMaxError struct {
 }
 
 func (e *GlobalMinAboveMaxError) Error() string {
-	return fmt.Sprintf("global_min_pq_level %d above %d", e.Level, MaxPQLevel)
+	return fmt.Sprintf("GlobalMinPQLevel %d above %d", e.Level, MaxPQLevel)
 }
 
 func (e *GlobalMinAboveMaxError) Is(target error) bool {
@@ -255,7 +256,7 @@ func (e *StaticPinAboveMaxError) Is(target error) bool {
 // ZeroMaxAgeError reports a zero max age.
 type ZeroMaxAgeError struct{}
 
-func (e *ZeroMaxAgeError) Error() string { return "max_age must be above zero" }
+func (e *ZeroMaxAgeError) Error() string { return "MaxAge must be above zero" }
 func (e *ZeroMaxAgeError) Is(target error) bool {
 	return target == ErrZeroMaxAge
 }
@@ -263,7 +264,7 @@ func (e *ZeroMaxAgeError) Is(target error) bool {
 // ZeroCapacityError reports a zero or negative capacity.
 type ZeroCapacityError struct{}
 
-func (e *ZeroCapacityError) Error() string { return "capacity must be above zero" }
+func (e *ZeroCapacityError) Error() string { return "Capacity must be above zero" }
 func (e *ZeroCapacityError) Is(target error) bool {
 	return target == ErrZeroCapacity
 }
@@ -358,6 +359,20 @@ func (e *PinSnapshotTooLargeError) Error() string {
 
 func (e *PinSnapshotTooLargeError) Is(target error) bool {
 	return target == ErrPinSnapshotTooLarge
+}
+
+// PinSnapshotChangedError reports that the file no longer has the content of
+// the stamp that was passed to SavePins. Nothing was written.
+type PinSnapshotChangedError struct {
+	Path string
+}
+
+func (e *PinSnapshotChangedError) Error() string {
+	return "pin snapshot " + e.Path + " was changed by another program, so it was not overwritten"
+}
+
+func (e *PinSnapshotChangedError) Is(target error) bool {
+	return target == ErrPinSnapshotChanged
 }
 
 func errorString(err error) string {

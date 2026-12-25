@@ -24,12 +24,13 @@ machine is replaced by a pin store.
   shared append-only registry maps each suite id to `pq_level` and
   `hybrid`.
 - The per-peer state machine (DISCOVER, HYBRID, PQ_ONLY, DEGRADED,
-  epochs, hysteresis, `max_age` refresh) is replaced by `PinStore`, a
-  per-peer watermark with expiry and capacity rules.
-- Live pinned-peer weakening is fail-closed by default. Unknown-suite
-  and binding-loss findings are detection by default. Additional refusal
-  comes from static pins, `Refuse` actions, or a dialer that raises its
-  own `min_pq_level`.
+  epochs, hysteresis, `max_age` refresh) is replaced by `PinStore`. It
+  keeps one record per peer, the pin, with the highest level that the peer
+  reached, and has rules for expiry and capacity.
+- A session below a pin that has not expired is refused by default.
+  Unknown-suite and binding-loss findings are detection by default.
+  Additional refusal comes from static pins, `Refuse` actions, or a dialer
+  that raises its own `min_pq_level`.
 - `picr_version` is now 2. Offers with any other version are rejected.
 
 Revision note (December 2026, second review). Three sections changed
@@ -37,7 +38,7 @@ without changing the design: §3 now names the IANA TLS Supported Groups
 registry as the codepoint source and adds its standard table; §6 BP-C
 now states exactly what must be authenticated inside the channel and
 notes that no BP-C profile is specified yet; §7 removes the
-confirmation delay for raising the watermark and rewrites the evidence
+confirmation delay for raising a pin and rewrites the evidence
 rules, findings and persistence checks to match the reference
 implementation.
 
@@ -46,6 +47,27 @@ fixes the libp2p suite mapping, notes that TLS group selection needs
 its own binding profile, aligns the pin rules and findings with
 `PinStore`, and corrects the store filling and cross-transport binding
 guidance.
+
+Revision note (December 2026, fourth review). The wire format is
+unchanged. One pin store rule changed: `restore` keeps a record whose
+`last_refreshed` is ahead of the clock (§7.5). §5 says what the check
+of a host's own offer reports, §7.4 warns about unsigned 64-bit
+values, and §11 decides Q1 to Q4. Q5 stays open.
+
+Revision note (24 December 2026). One pin store rule changed: a verified
+binding no longer exempts a session from the learned level (§6, §7.2
+rules 3 and 5). A binding covers only the choices its offers list, and
+the BP-T profile for Noise made a host accept classical Noise below a
+learned hybrid TLS level that it refused without the profile. A binding
+claim for a missing or unknown suite, and a suite or binding on an
+unobservable session, must now be rejected; implementations may no
+longer discard them (§7, §7.2 rule 8). The text now also states two
+rules that every implementation already followed: a suite id must not
+appear twice in an offer (§4), and a bound session whose suite the
+registry of the store does not know counts as unbound, with an unknown
+suite (§7, §7.2 rule 2). §7.6 has a new host obligation: a session that
+does not prove its peer is held against the pins of the peer that it
+claims.
 
 ## 1. Scope
 
@@ -56,8 +78,8 @@ selection inconsistent with them. Without a binding, that check cannot
 tell what the peer could have offered.
 
 A learned floor requires prior evidence. By default the store refuses
-an authenticated, observable, unbound session below a live learned
-level (§7). Operator floors can apply from first contact. Section 9
+an authenticated, observable session below a live learned level, bound
+or not (§7). Operator floors can apply from first contact. Section 9
 describes the limits of each mechanism.
 
 Non-goals unchanged from v0: no new primitives, no TLS internals, no
@@ -201,7 +223,7 @@ describes the key exchange only, not symmetric strength. Level 0 means no PQ com
 post-quantum security categories. The level alone does not guarantee
 confidentiality of recorded traffic. `hybrid` is recorded for audit; it
 does not participate in `expected` or in any floor (see Q1 in §11 for
-why a same-level hybrid to PQ-only move is currently invisible).
+why a same-level hybrid to PQ-only move is not a finding).
 
 There is no rank policy or policy id. Offer order expresses preference
 and the initiator's order decides among mutually acceptable suites (§5).
@@ -244,7 +266,7 @@ Validation rules, applied identically by encoder and decoder:
 - `min_pq_level` MUST be in 0 to 5.
 - `n_suites` MUST be in 1 to 64. Zero and values above 64 are
   rejected.
-- No suite id may appear twice in one offer.
+- A suite id MUST NOT appear twice in one offer.
 - Suite ids are NOT required to be known to the local registry. A
   newer peer may offer suites an older one has never heard of; they
   simply never match in `expected` (§5). This is what lets the
@@ -339,20 +361,23 @@ Design choices, stated so they can be argued with:
   key share availability. A BP-T profile for TLS MUST define how
   `expected` is computed; no such profile exists yet.
 - **Offer strongest first where possible.** Hosts SHOULD order offers
-  by descending `pq_level` where they can, because an unbound session
-  below a pin is flagged regardless of whose preference caused it.
+  by descending `pq_level` where they can, because a session below a
+  pin is flagged regardless of whose preference caused it, also when
+  both offers are bound and verified (§7.2 rule 3).
 - **Unknown suites are skipped, not fatal.** `expected` requires the
   registry to know a suite before selecting it. A host MUST NOT offer
-  a suite its own registry does not know (the reference code checks
-  this with `SuiteRegistry::check_own_offer`). Given that rule the two
-  sides cannot disagree: a suite can only be selected if it is in
-  both offers, so both registries know it, and since the table is
-  shared they agree on its attributes. Suites only the other side
-  knows are never in both offers and never match. A host that breaks
-  the rule (its transport supports a suite its PICR registry has not
-  caught up with) will compute a different `expected` from its peer
-  and abort honest handshakes, so registry updates MUST ship no later
-  than the transport support they describe.
+  a suite its own registry does not know. The check of an offer before
+  it is sent (`check_own_offer` in the cores) reports the first suite
+  id, in offer order, that the registry does not know. That is a
+  mistake of the host, and none of the offer errors of §4. Given that
+  rule the two sides cannot disagree: a suite can only be selected if
+  it is in both offers, so both registries know it, and since the
+  table is shared they agree on its attributes. Suites only the other
+  side knows are never in both offers and never match. A host that
+  breaks the rule (its transport supports a suite its PICR registry
+  has not caught up with) will compute a different `expected` from its
+  peer and abort honest handshakes, so registry updates MUST ship no
+  later than the transport support they describe.
 - **Learned pins are not in `expected`.** The watermark a peer has
   learned about the other side is local state the other side never
   sees, so it cannot be part of a shared computation. `expected` and
@@ -380,8 +405,9 @@ Two notes on usage:
 
 - `verify` takes the initiator's offer first and the responder's
   second, because the initiator's order decides the selection. Callers
-  SHOULD use `verify_as(role, local, remote, actual, reg)`, which puts
-  `local` and `remote` in the right order for the caller's role.
+  SHOULD use `verify_as(role, local, remote, actual, reg)`, or
+  `verify_binding_as` when they need the proof of §7. Both put `local`
+  and `remote` in the right order for the caller's role.
   Passing `(mine, theirs)` on both sides can change the result. For
   example, swapping the roles in N2 selects 0x0301 instead of 0x11ec.
 - Each sender needs to know the ids in its own offer. The receiver can
@@ -416,7 +442,8 @@ PICR does not specify one wire encoding. It specifies the invariant
   for this profile and MUST be documented per transport. No BP-C
   profile is part of this draft. A separate
   [experimental profile](bp-c-libp2p.md) checks the choice between TLS
-  and Noise in libp2p.
+  and Noise in libp2p. Despite its file name it is not a BP-C binding:
+  it carries no offers and produces no binding evidence.
 - **BP-P (pre-positioned)**: non-interactive settings (DTN, mesh,
   store-and-forward). Signed capability bulletins with monotone
   serials, valid_from/valid_to windows, dual-carry migration
@@ -425,6 +452,16 @@ PICR does not specify one wire encoding. It specifies the invariant
 
 v0's pattern P4 (hash commitments) is dropped: it adds no class beyond
 these three (005 §6.1).
+
+**The scope of a binding.** A verified binding shows that both peers saw
+the same offers and that the result follows from them. It says nothing
+about a choice the offers do not list. The Noise profile lists only
+Noise suites, so it cannot show that the peers chose Noise over a TLS
+with a stronger suite, or one transport over another. The pin store
+therefore compares a bound session with the learned level like an
+unbound one (§7.2 rule 3). A binding that covered every choice on which
+a level can be learned could lift that comparison. No profile in this
+draft does.
 
 An authenticated BP-T message from a previous session does not verify
 against the new transcript. The same offer encoded again and freshly
@@ -468,20 +505,27 @@ Per peer the store keeps:
   the pin's level can be attacker influenced just like the level
   itself.
 
-A session is described to the store by a `Session` record with four
-fields: the time, the suite that actually ran (if the transport can
-report one), `identity_authenticated`, and `binding_verified`. A
-transport class that cannot report the suite at all produces an
-unobservable session instead (§7.2 rule 8). Every
-field is a host security assertion, not a transport claim: set
-`identity_authenticated` from the transport's verification result of
-the peer identity, and set `binding_verified` from the result of
-`verify`, never from the mere presence of an offer.
+A session is described to the store in one of three forms. An unbound
+session has the time and the suite that actually ran, if the transport
+can report one. A bound session has the time and the proof that
+`verify_binding` returns: the result of `verify`, with the suite that
+ran. An unobservable session has only the time; a transport class that
+cannot report the suite at all produces one (§7.2 rule 8). The host
+passes the session to `observe` when the transport authenticated the
+peer identity, and to `observe_unauthenticated` otherwise. Each of these
+is a host security assertion, not a transport claim: decide
+authentication from the transport's verification result of the peer
+identity, and make a bound session only from the proof of
+`verify_binding`, never from the mere presence of an offer.
 
-A session counts as bound only when `binding_verified` is true and
-the registry knows the suite that ran. `verify` cannot pass otherwise,
-so `binding_verified` with an unreported or unknown suite is a host
-bug and the session is treated as unbound.
+`verify` passes only for a suite that its registry knows, so the
+suite of a bound session is always known to the registry of that
+check. An interface SHOULD make any other binding claim impossible;
+otherwise the implementation MUST reject the input. The registry of
+the store can know fewer suites. If it does not know the suite of a
+proof, the store counts the session as unbound, with an unknown suite
+(§7.2 rule 2). Audit events and the shared vectors still record the
+binding as a flag, `binding_verified`.
 
 ### 7.1 Policy
 
@@ -545,28 +589,31 @@ handshake, before any application data, and returns `Accept` or
    attacker writing to our store.
 2. **Evidence is what ran, and it takes effect immediately.** A
    session is evidence if its suite maps through the shared registry
-   to a `pq_level` above 0, or if it is bound. An unreported or
-   unknown suite is level 0 and produces `SuiteUnknown`; a
-   `binding_verified` claim without a known suite is a host bug and
-   is treated as unbound. There is no confirmation delay; see below
-   for why it was removed. The pin level is the highest level seen,
+   to a `pq_level` above 0, or if it is bound and that registry knows
+   its suite. An unreported or unknown suite is level 0 and produces
+   `SuiteUnknown`. There is no confirmation delay; see below for why
+   it was removed. The pin level is the highest level seen,
    and `binding` is set by any bound session, including one on a
    classical suite. That last case covers a peer that once bound its
    offer and later shows up without it, the stripped extension case
-   (py-libp2p #1310).
+   (py-libp2p #1310). A bound session is still compared with a live
+   level first (rule 3); if that refuses it, rule 4 applies and
+   `binding` is not set.
 3. **Refresh requires evidence at or above the pin level.**
    `last_refreshed` moves only forward. On a live pin, only an
    evidence session whose level is at or above the pin level
    refreshes it; an unbound classical session is never evidence and
-   so never refreshes a binding-only pin. A bound, verified session
-   below the pin is not a weakening finding: both offers are
-   authenticated, so the result is what the two peers honestly
-   offered. For example, if Alice offers `[X25519,
-   X25519MLKEM768]` and Bob offers `[X25519MLKEM768, X25519]`, Bob's
-   offer decides when Bob dials and produces the hybrid, while
-   Alice's offer decides when Alice dials and produces classical.
-   Only an unbound session below the level can produce
-   `SuiteWeakened` (or `PostExpiryBelowPrior` after expiry).
+   so never refreshes a binding-only pin. Every authenticated,
+   observable session below a live pin produces `SuiteWeakened`,
+   bound or not. A verified binding covers only the choices its
+   offers list (§6), so it cannot show that a lower result was the
+   peers' own choice. Under the default policy this refuses one
+   honest case. If Alice offers `[X25519, X25519MLKEM768]` and Bob
+   offers `[X25519MLKEM768, X25519]`, Bob's offer decides when Bob
+   dials and produces the hybrid, while Alice's offer decides when
+   Alice dials and produces classical. Once the hybrid is pinned,
+   Alice's direction is refused. Offers ordered strongest first (§5)
+   avoid this.
    `binding` is a latch for the life of the record: once set it
    stays set until expiry or `reset`. `last_refreshed` and
    `last_suite` move under this rule: a refreshing session whose
@@ -586,12 +633,12 @@ handshake, before any application data, and returns `Accept` or
    `Expired` event carries the record's level and binding. If the
    expired record had `binding` and this session is unbound, the
    store emits `PostExpiryBindingLost`, a best effort finding that is
-   always `Log` and never refused. If this session is unbound and
-   below the old level, it emits `PostExpiryBelowPrior`, also always
+   always `Log` and never refused. If this session is below the old
+   level, bound or not, it emits `PostExpiryBelowPrior`, also always
    `Log` and never refused: the peer may have genuinely downgraded,
    or the pin may have been starved on purpose. A bound session below
-   the old level is the peers' honest choice and produces neither
-   post-expiry finding. The `Expired` event and the post-expiry
+   the old level therefore produces `PostExpiryBelowPrior` but not
+   `PostExpiryBindingLost`. The `Expired` event and the post-expiry
    findings are reported by every authenticated, observable session
    that finds the record stale, including one that is refused; only the
    deletion waits for an `Accept`. Until then each new session that
@@ -641,18 +688,13 @@ handshake, before any application data, and returns `Accept` or
      time, `suite` null, and `binding_verified` false. It is an
      observation about the transport, not a finding about the peer.
 
-   An unobservable session that carries a non-null `suite` or a true
-   `binding_verified` is malformed. Implementations MUST NOT use such
-   a claim. They SHOULD reject the session input as malformed. Where
-   the API cannot report an error, they MAY instead discard the claim
-   and handle the session as unobservable, with `suite` null and
-   `binding_verified` false.
+   An unobservable session that names a suite or claims a binding is
+   malformed. An interface SHOULD make such a session impossible;
+   otherwise the implementation MUST reject the input.
 
-   *Implementation note.* Rust's `Session::unobservable` has no suite
-   or binding argument. Python's `Session` raises `ValueError` for a
-   conflicting claim. TypeScript's `validateSession` throws `TypeError`
-   when `observe` receives one. Go's `Observe` has no error return and
-   discards `Suite` and `BindingVerified` when `Unobservable` is set.
+   *Implementation note.* `Session::unobservable` in Rust,
+   `Session.unobservable` in TypeScript and Python, and
+   `SessionUnobservable` in Go have no suite or binding argument.
 
    The verdict is `Refuse` exactly when a finding refused: a global
    floor (`BelowGlobalFloor`), a static pin (`BelowStaticPin`), or
@@ -678,10 +720,10 @@ session sets the pin, which `reset` and static pins exist to correct.
 |---|---|---|
 | `BelowGlobalFloor` | session level below `global_min_pq_level` | Refuse, always |
 | `BelowStaticPin` | authenticated session below this peer's static pin | Refuse, always |
-| `SuiteWeakened` | live pin says the peer reached a higher level, and this unbound session is below it | Refuse |
+| `SuiteWeakened` | live pin says the peer reached a higher level, and this session is below it, bound or not | Refuse |
 | `BindingLost` | live pin says offers were bound and verified, this session is unbound | Log |
 | `SuiteUnknown` | transport ran a suite the registry does not know, or could not report one | Log |
-| `PostExpiryBelowPrior` | pin had expired and this unbound session is below what it said | Log, always |
+| `PostExpiryBelowPrior` | pin had expired and this session is below what it said, bound or not | Log, always |
 | `PostExpiryBindingLost` | pin had expired with binding set, and this session is unbound | Log, best effort |
 
 *Implementation note on audit order.* The core implementations
@@ -704,18 +746,14 @@ The level fields on `BelowGlobalFloor` are `floor` and `actual`.
 `BelowStaticPin` and `SuiteWeakened` carry `pinned` and `actual`.
 `PostExpiryBelowPrior` carries `prior` and `actual`.
 
-A bound, verified session below a learned pin is the peers' honest
-choice and is not `SuiteWeakened` or `PostExpiryBelowPrior`.
+A verified binding does not exempt a session from `SuiteWeakened` or
+`PostExpiryBelowPrior` (§7.2 rule 3).
 
 Every audit event carries the peer, time, suite and binding flag.
 
-*Implementation note.* A session event copies the input flag. The
-boolean APIs can record `true` alongside `SuiteUnknown` for a bad host
-claim even though the session is treated as unbound for decisions
-(§7.2 rule 2). The Rust vector runner translates claims it cannot
-represent to unbound sessions before observation, so those events
-carry `false`. Purge and reset events use the affected peer, operation
-time, no suite and `false`.
+*Implementation note.* The binding flag of a session event is `true`
+exactly when the session is bound. Purge and reset events use the
+affected peer, operation time, no suite and `false`.
 
 The event kinds include a `Finding`,
 which also records the action applied to it (`Log` or `Refuse`);
@@ -743,7 +781,7 @@ host's job, not the store's.
 Before connecting, a dialer that wants prevention can ask:
 
 - `required_pq_level(peer, now)`: the lowest level an authenticated,
-  observable unbound session can run at without a level finding (`BelowGlobalFloor`,
+  observable session can run at without a level finding (`BelowGlobalFloor`,
   `BelowStaticPin` or `SuiteWeakened`), the maximum of the global floor, the live
   learned pin, and the static pin. Put it in the offer's
   `min_pq_level` to constrain a verified exchange. A legacy session
@@ -757,26 +795,38 @@ reads as absent. `binding_expected` is true exactly when the live
 record has `binding` set.
 
 *Implementation note on time.* The four ports use unsigned 64-bit
-whole seconds. A day is 86,400 seconds. At `max(0, now − last_refreshed)
-≥ max_age` a pin is stale. This comparison uses elapsed time, so a
-deadline beyond the largest timestamp cannot wrap. A query leaves the
-record intact. For example, a record refreshed at 0 with `max_age = 10`
-is absent at 10 but visible to a later query at 9 if still stored.
-Hosts supply a consistent clock across calls and restarts (§7.6).
-A qualifying refresh takes the greater of the old and session times.
-The last qualifying call in serialized order supplies `last_suite`,
-even on a tie. A verified lower-level session can set the binding latch without
+whole seconds. A day is 86,400 seconds. Times in the vectors, and
+times, lengths and counts in the snapshot format, are unsigned 64-bit
+values too. In a language without that type, a value of 2^63 or more
+must not turn negative, for example in a check that a length fits the
+remaining input. At `max(0, now − last_refreshed) ≥ max_age` a pin is
+stale. This comparison uses elapsed time, so a deadline beyond the
+largest timestamp cannot wrap. A query leaves the record intact. For
+example, a record refreshed at 0 with `max_age = 10` is absent at 10
+but visible to a later query at 9 if still stored. Hosts supply a
+consistent clock across calls and restarts (§7.6). A qualifying
+refresh takes the greater of the old and session times. The last
+qualifying call in serialized order supplies `last_suite`, even on a
+tie. A verified lower-level session can set the binding latch without
 refreshing the time or suite.
 
 ### 7.5 Persistence
 
 `iter` exposes all records and `restore` loads them back, for hosts
 that want protection to survive a restart. `restore` rejects a record
-the store could never have produced: a level above 5, a record with
-level 0 and no binding, or a `last_refreshed` in the future relative
-to the supplied time. It also rejects a record for a new peer when the
+the store could never have produced: a level above 5, or a record with
+level 0 and no binding. It also rejects a record for a new peer when the
 store is already at capacity. Replacing an existing peer's record does
 not increase occupancy and is not rejected for capacity.
+
+`restore` keeps `last_refreshed` as stored, also when it is ahead of
+the host's clock. A host can start before its clock is right: a board
+without a battery clock starts in 1970 until its time service answers.
+If the record were rejected, or its time moved back to such a clock,
+the peer would lose its protection, at once or when the clock is
+corrected. Keeping the stored time errs on the strict side. The pin
+lasts until the clock has passed that time by `max_age`, and `reset`
+removes it earlier.
 
 *Implementation note.* A successful individual restore replaces the
 whole record silently. A rejected restore leaves the store unchanged.
@@ -786,10 +836,9 @@ process the audit event returned by a successful `reset`.
 
 The optional [PICRPINS v1 snapshot
 format](../tests/vectors/README.md#pin_snapshotjson) stores records
-with string keys. File readers clamp future timestamps to the supplied
-time and count the changes before restoring a new store. Direct
-`restore` still rejects future timestamps. Hosts supply policy and
-static pins separately.
+with string keys. File readers keep every timestamp as stored too. They
+count the records that are ahead of the clock, so that the host can warn
+its operator. Hosts supply policy and static pins separately.
 
 `restore` never purges stale records. For a new peer, its capacity
 check counts every record already present, including stale records
@@ -817,10 +866,15 @@ pins (see §9).
   restarts. The store treats backwards time as no time passing. A
   clock that jumps forward expires pins early, and a far future
   timestamp makes a pin last until the clock catches up; the store
-  cannot detect either.
+  cannot detect either. Where possible, start after the time service
+  has set the clock. Restored pins survive a start with a clock that is
+  behind (§7.5), but a pin that is first learned at such a time carries
+  it and can expire as soon as the clock is corrected.
 - Persist pins through `iter` and `restore` if protection should
-  survive a restart. In py-libp2p the peerstore is in memory and
-  capped at 1000 peers, so this is not free.
+  survive a restart. The default peerstore of py-libp2p 0.8.3 is in
+  memory and keeps at most 1000 peers (`max_peers` in
+  `libp2p/peer/peerstore.py:151`), so it is no place for pins; the
+  package also has a persistent peerstore (`libp2p/peer/persistent/`).
 - The host MUST persist or otherwise process the audit events
   returned by `observe` before acting on its verdict. Post-expiry
   findings are one shot once an `Accept` verdict consumes the expired
@@ -831,8 +885,9 @@ pins (see §9).
   If the transport class can never say which suite ran, pass the
   session as unobservable (§7.2 rule 8) instead; reporting `None` for
   such a class refuses honest pinned peers with `SuiteWeakened`.
-  Set `identity_authenticated` and `binding_verified` only from the
-  transport's and `verify`'s own results, never from offer contents.
+  Call `observe` only when the transport authenticated the peer
+  identity, and make a bound session only from the proof that
+  `verify_binding` returns, never from offer contents.
 - Pass every authenticated session on every enabled transport to
   `observe`, as unobservable (§7.2 rule 8) when the transport class
   cannot say which one ran. A transport whose sessions never reach
@@ -845,6 +900,15 @@ pins (see §9).
   suite instead. Preserve a reported numeric id even if it is unknown
   to the registry. A path that cannot measure a suite cannot enforce a
   learned level.
+- Hold an unauthenticated session against the pins of the peer that it
+  claims. The store checks such a session against no pin (§7.2 rule 1),
+  but a network stack can hand the connection to the application under
+  the identity that it claims, and an attacker can claim any identity. A
+  host that keeps an unauthenticated session open MUST itself hold that
+  session against the pins of the claimed peer, as a session of level 0
+  without a binding: `BelowStaticPin`, and for a live pin
+  `SuiteWeakened` and `BindingLost`, apply with their usual actions,
+  and nothing is written.
 
 ## 8. Threat model
 
@@ -895,10 +959,9 @@ traffic analysis, implementation bugs.
 What PICR claims:
 
 - **Pinned-peer enforcement by default, within the granularity of
-  `pq_level`.** An authenticated, observable unbound session below
-  a live learned level produces `SuiteWeakened` and is refused by default; a bound,
-  verified session below the learned pin is the peers' honest choice
-  and produces no weakening finding. A change within a level does
+  `pq_level`.** An authenticated, observable session below a live
+  learned level produces `SuiteWeakened` and is refused by default,
+  also when its offers were bound and verified. A change within a level does
   not trigger `SuiteWeakened`. The post-expiry findings
   are best effort because a capacity purge can remove the expired record
   first, leaving only the purge's `Expired` event.
@@ -925,13 +988,14 @@ What PICR does not claim:
   it does not make identity post quantum.
 - **Coverage depends on where the host can hook in.** In py-libp2p,
   QUIC, WebTransport and WebRTC sessions skip the security upgrader,
-  so an upgrader-only integration does not cover them. Python's `ssl`
-  module cannot report the negotiated group, so TLS sessions there are
-  unobservable (§7.2 rule 8): unknown for floor/policy purposes, never
-  positive evidence, and not a learned-pin weakening measurement.
+  so an upgrader-only integration does not cover them. Before version
+  3.15, Python's `ssl` module cannot report the negotiated group, so TLS
+  sessions there are unobservable (§7.2 rule 8): unknown for floor/policy
+  purposes, never positive evidence, and not a learned-pin weakening
+  measurement.
 - **Downgrade within a PQ level is not a finding.** Floors are in
-  `pq_level`, not in fine-grained strength. An unbound, measured move from a live level 5
-  pin to a level 1 suite is caught; a move between two suites at
+  `pq_level`, not in fine-grained strength. A measured move from a live level 5
+  pin to a level 1 suite is caught, bound or not; a move between two suites at
   the same level, including hybrid to PQ-only at that level, is not
   refused or flagged as a weakening finding (Q1). On a qualifying
   refresh, `SuiteChanged` records a change between two recorded ids.
@@ -967,8 +1031,12 @@ Known weaknesses:
 - **Clock jumps forward.** The store cannot tell a jump from real
   time passing; it expires pins early.
 - **Far future timestamps.** A session or restored pin stamped far in
-  the future makes the pin last until the clock catches up. `restore`
-  only rejects a `last_refreshed` ahead of the current time.
+  the future makes the pin last until the clock has passed that time by
+  `max_age`. The store accepts both. File readers report how many
+  records are ahead of the clock, and `reset` removes such a pin.
+- **A clock that is behind.** Stored pins keep their time and stay in
+  force, but a pin that is first learned then can expire as soon as the
+  clock is corrected (§7.6). The peer is then a first contact again.
 - **PICR version rollback is unsolved.** A `Session` carries no PICR
   or binding profile version, so a future v3 peer forced back to v2
   produces sessions that look identical to honest v2 sessions. D4
@@ -1099,7 +1167,7 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
   `rank_policy_id`; offer order is preference and any order is
   valid).
 - **Replaced by the pin store**: V5, V9 and V18 map to
-  `SuiteWeakened` for observable, unbound sessions below a live pin; V20 (classical first
+  `SuiteWeakened` for observable sessions below a live pin, bound or not; V20 (classical first
   contact) is accepted with no finding, since nothing is pinned yet;
   V21 maps to `PostExpiryBelowPrior`; V22 holds because the pin only
   moves on evidence, never with the clock;
@@ -1119,24 +1187,57 @@ The v0.1 catalogue in draft-v0.1.md §10 is replaced as follows:
 
 ## 11. Open questions
 
-From the v0.2 redesign note:
+The v0.2 redesign note left five questions. The fourth review decided
+the first four and kept the current rules. Research notes
+[019](../docs/research/019-pin-policy-choices.md) (Q1 to Q3) and
+[017](../docs/research/017-suite-retirement.md) (Q4) give the
+counterexamples and the experiments.
 
-- **Q1.** Should a move from hybrid to PQ only at the same level be a
-  finding? It is not a downgrade against a quantum attacker, but it
-  drops the classical safety net if the PQ scheme breaks. `hybrid`
-  is currently recorded for audit only and does not affect `expected`
-  or pins.
-- **Q2.** Should the binding be pinned only together with PQ evidence?
-  Currently any bound session sets `binding`, including one on a
-  classical suite; that is deliberate (it covers the stripped
-  extension case) but it means a level 0 record can carry a binding.
-- **Q3.** Is one global `max_age` right, or should it scale with how
-  often a peer is seen?
-- **Q4.** Should the registry carry a "deprecated" flag so a suite
-  can be retired without changing its level?
+- **Q1. A move from hybrid to PQ only at the same level is not a
+  finding.** It is no downgrade against a quantum attacker, but it
+  drops the classical safety net if the PQ scheme breaks. The store
+  cannot tell an attack from an honest change of path, and the
+  `last_suite` it would compare can be missing or forged on restore.
+  `SuiteChanged` records the move only when both sessions were at or
+  above the pin level, so a missing event proves nothing. A host that
+  requires a classical component checks the construction that ran at
+  every admission, also on first contact and for bound sessions. A
+  level cannot express that rule.
+- **Q2. Any verified binding on a known suite sets `binding`, also on
+  a classical one.** Otherwise a peer that runs only classical suites
+  loses the evidence that its offers were once bound, and a later
+  unbound session produces no `BindingLost`. The cost is that a level
+  0 record can carry a binding, so cheap identities can fill the store
+  with such records (§9). A verified binding of a narrow offer, such
+  as one that lists only Noise, says nothing about an earlier choice
+  between Noise and TLS. So the binding sets the latch but does not
+  exempt the session from the learned level (§7.2 rule 3); the Go
+  test `TestRealTLSHybridPinMakesLaterBoundNoiseRefuse` shows the
+  refusal.
+- **Q3. One `max_age` per store.** A lifetime that grows with the
+  number or frequency of sessions gives a new pin little protection,
+  and fast retries could buy a long one. A long silence of an
+  important peer is what static pins are for. Changing `max_age`
+  reinterprets the stored times: shortening it can expire many pins at
+  once.
+- **Q4. The registry gets no "deprecated" flag.** A flag that changes
+  `expected` at one peer breaks the agreement of §3: with both offers
+  `[old, new]`, one table would pick `old` and the other `new`, and
+  honest verification fails. Withdrawing a suite is local policy:
+  remove it from the transport configuration and from the offer, and
+  refuse it at admission, also on first contact and for bound
+  sessions. Keep the pins. A pin records what ran, not a permission to
+  run it again.
+
+Still open:
+
 - **Q5.** How should PICR and binding profile versions be pinned?
   `Session` carries neither, so a peer forced to an older PICR
-  version is not detected (§9).
+  version is not detected (§9). Research note
+  [018](../docs/research/018-version-continuity.md) proposes one
+  verified mode per pin and a table of allowed successors. That needs
+  a binding profile that authenticates its mode, so it waits until a
+  second version exists.
 
 ## References
 

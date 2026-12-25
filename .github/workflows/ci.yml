@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -16,6 +20,7 @@ defaults:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,10 +29,15 @@ jobs:
         with:
           python-version: "3.x"
       - run: ../tools/check_docs.sh
+      # release.yml needs this on the tag. Here it finds a wrong version early.
+      - run: ../tools/check_release_version.sh "$(sed -n 's/^version = "\(.*\)"$/\1/p' picr-core/Cargo.toml)"
       - run: python3 -m unittest discover -s ../tools -v
+      # The research notes quote the numbers that these scripts check.
+      - run: for script in ../docs/research/check_*.py; do python3 -B "$script"; done
 
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -62,6 +72,7 @@ jobs:
 
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +88,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p picr-demo
+      - name: Build with the oldest Rust that Cargo.toml allows
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' picr-core/Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked --workspace --all-targets
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: impl/picr-go/go.mod
@@ -91,10 +107,13 @@ jobs:
           PICR_REQUIRE_ALL_REPLAYS: "1"
       - run: ../tools/check_pin_snapshot_parity.sh
       - run: python3 ../tools/check_codec_properties.py snapshots
+      # The programs in the guides and READMEs, in all four languages.
+      - run: ../tools/check_docs.sh --examples
       - run: cargo test -p picr-core -- --ignored --list
 
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ["3.11", "3.x"]
@@ -111,9 +130,36 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s tests -v
         working-directory: impl/picr-libp2p-py
+      - run: ../../tools/small_disk.sh python -m unittest discover -s tests -p test_pinfile.py -k full_disk -v
+        working-directory: impl/picr-libp2p-py
+
+  python-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: python -m pip install ruff==0.17.8 mypy==2.5.0
+      # E9 and F are the findings that indicate real defects; wider rule
+      # sets are a style decision this gate does not make.
+      - run: ruff check --select E9,F impl/picr-py impl/picr-libp2p-py tools fuzz/python docs/research
+      - run: python -m mypy picr --ignore-missing-imports
+        working-directory: impl/picr-py
+      - run: python -m mypy picr_libp2p --ignore-missing-imports
+        working-directory: impl/picr-libp2p-py
+        env:
+          MYPYPATH: ../picr-py
 
   libp2p-py:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-py
@@ -123,17 +169,44 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.15"
+      # The TLS group test adapts to what the interpreter can report; it
+      # only exercises the full learned-pin path when ssl can name the
+      # negotiated group (ssl.SSLObject.group, Python 3.15) and OpenSSL
+      # is new enough to name the hybrid groups (>= 3.5).
+      - name: Require a TLS group source
+        run: |
+          python - <<'PY'
+          import ssl
+          assert hasattr(ssl.SSLObject, "group"), "ssl.SSLObject.group() needs Python >= 3.15"
+          assert ssl.OPENSSL_VERSION_INFO >= (3, 5), f"need OpenSSL >= 3.5, got {ssl.OPENSSL_VERSION}"
+          print(ssl.OPENSSL_VERSION)
+          PY
       - run: python -m pip install libp2p==0.8.3 aioquic==1.9.3
       # The python job runs this suite without the optional packages. Here
       # every certificate and real loopback test must run, not skip.
       - run: |
           python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.log"
-          ! grep -F "... skipped" "$RUNNER_TEMP/tests.log"
+          # Two skips are fine: check_codec_properties.py generates the
+          # negotiation cases in another job, and the full-disk test needs
+          # small_disk.sh. This prints every other one. No "grep -q": it can
+          # end the pipe early, and the step would then pass.
+          ! grep -F "... skipped" "$RUNNER_TEMP/tests.log" |
+            grep -vF -e "PICR_NEGOTIATION_CASES is not set" \
+                     -e "run it with tools/small_disk.sh"
         shell: bash
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: PYTHONPATH="$PWD:$PWD/../picr-py" python examples/add_picr.py
+      # python-lint checks the types without libp2p, where everything from it
+      # is Any. Here the calls into it are checked too.
+      - run: python -m pip install mypy==2.5.0
+      - run: python -m mypy picr_libp2p examples/add_picr.py --ignore-missing-imports
+        env:
+          MYPYPATH: ../picr-py
 
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-go
@@ -151,6 +224,7 @@ jobs:
 
   js:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-js
@@ -161,10 +235,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      - run: npm ci --ignore-scripts
+      - run: npx tsc -p tsconfig.json --noEmit
       - run: node --test
 
   libp2p-go:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-go
@@ -179,9 +256,13 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: go run ./examples/addpicr
+      - run: ../../tools/small_disk.sh go test -race -run FullDisk -v .
 
   libp2p-js:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-js
@@ -195,10 +276,16 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc -p tsconfig.json --noEmit
       - run: node --test
+      - run: ../../tools/small_disk.sh node --test --test-name-pattern="full disk" test/persist.test.ts
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: node examples/add_picr.ts
+      # docs/research/020-noise-profile-decisions.md relies on these probes.
+      - run: node ../../docs/research/check_noise_js.mjs
       - run: ../../tools/release/npm_pack.sh
 
   interop:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: .
@@ -206,6 +293,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # tools/release/consumers.sh installs this checkout with pip over
+          # git. pip asks for a partial clone, and a partial clone of a
+          # shallow repository does not end (git 2.56.1).
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -225,10 +316,28 @@ jobs:
       - run: python -m pip install libp2p==0.8.3 aioquic==1.9.3
       - run: python3 -m unittest tools/mitm/test_decode_robustness.py -v
       - run: python3 tools/check_codec_properties.py noise
+      # The JavaScript replay needs the packages of picr-libp2p-js;
+      # tools/interop/run.sh installs them only later.
+      - run: npm ci --ignore-scripts
+        working-directory: impl/picr-libp2p-js
+      - run: python3 tools/check_codec_properties.py negotiation
       - run: tools/interop/run.sh
         env:
           PICR_INTEROP_PYTHON: python
+      # The guard in the Chrome of the runner image. run.sh has installed the
+      # packages of picr-libp2p-js.
+      - run: npm ci --ignore-scripts
+        working-directory: tools/interop/browser
+      - run: node tools/interop/browser/runner.mjs
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
       - run: tools/mitm/run.sh
+      # A consumer follows docs/add-picr-to-a-node.md against the release
+      # tarball; each language is a separate check that can run side by side.
+      - run: tools/release/consumers.sh go
+      - run: tools/release/consumers.sh rust
+      - run: tools/release/consumers.sh js
+      - run: tools/release/consumers.sh py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -238,6 +347,7 @@ jobs:
 
   libp2p-rs:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: impl/picr-libp2p-rs
@@ -255,3 +365,219 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: ../../tools/small_disk.sh cargo test --lib full_disk
+      # docs/add-picr-to-a-node.md shows this file word for word.
+      - run: cargo run --example add_picr
+      - name: Build with the oldest Rust that Cargo.toml allows
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked --all-targets
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      # Every fuzz target in the repository gets a short run on each pull
+      # request. Longer runs are in .github/workflows/fuzz.yml.
+      - name: Go core fuzz targets
+        run: |
+          cd impl/picr-go
+          go test -run='^$' -fuzz=FuzzDecodePinSnapshot -fuzztime=30s
+      - name: Go guard fuzz targets
+        run: |
+          cd impl/picr-libp2p-go
+          go test -run='^$' -fuzz=FuzzDecodeOfferCarrier -fuzztime=30s
+          go test -run='^$' -fuzz=FuzzDecodeNegotiation -fuzztime=30s
+          go test -run='^$' -fuzz=FuzzNegotiationExchange -fuzztime=30s
+      - name: Rust fuzz targets
+        run: |
+          tools/fuzz_rust.sh offer -max_total_time=30
+          tools/fuzz_rust.sh pin_snapshot -max_total_time=30
+          tools/fuzz_rust.sh bp_t_noise -max_total_time=30
+          tools/fuzz_rust.sh negotiation -max_total_time=30
+        env:
+          PICR_FUZZ_RUN_ROOT: fuzz/run
+      - name: Python coverage fuzz targets
+        run: |
+          python fuzz/python/coverage_fuzz.py offer --seconds 30 --run-root fuzz/run
+          python fuzz/python/coverage_fuzz.py pin_snapshot --seconds 30 --run-root fuzz/run
+          python fuzz/python/coverage_fuzz.py negotiation --seconds 30 --run-root fuzz/run
+      - name: JavaScript coverage fuzz targets
+        run: |
+          npm --prefix impl/picr-libp2p-js ci --ignore-scripts
+          node fuzz/node/coverage_fuzz.ts offer --seconds 30 --run-root fuzz/run
+          node fuzz/node/coverage_fuzz.ts pin_snapshot --seconds 30 --run-root fuzz/run
+          node fuzz/node/coverage_fuzz.ts negotiation --seconds 30 --run-root fuzz/run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: picr-fuzz-artifacts
+          path: |
+            fuzz/run/artifacts/
+            impl/picr-go/testdata/
+            impl/picr-libp2p-go/testdata/
+          if-no-files-found: ignore
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            impl
+            impl/picr-libp2p-rs
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      # Unit tests per package. Interop, mitm and the Linux-only fuzz
+      # script are out of scope; file modes are a Unix promise and macOS
+      # keeps them.
+      - name: Rust core tests
+        run: cargo test --workspace
+        working-directory: impl
+      - name: Rust guard tests
+        run: cargo test
+        working-directory: impl/picr-libp2p-rs
+      - name: Go core tests
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+        working-directory: impl/picr-go
+      - name: Go guard tests
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+        working-directory: impl/picr-libp2p-go
+      - name: JavaScript core tests
+        run: |
+          npm ci --ignore-scripts
+          npx tsc -p tsconfig.json --noEmit
+          node --test
+        working-directory: impl/picr-js
+      - name: JavaScript guard tests
+        run: |
+          npm ci --ignore-scripts
+          npx tsc -p tsconfig.json --noEmit
+          node --test
+        working-directory: impl/picr-libp2p-js
+      - name: Python core tests
+        run: python -m unittest discover -s tests -v
+        working-directory: impl/picr-py
+      - name: Python guard tests
+        run: |
+          python -m pip install libp2p==0.8.3 aioquic==1.9.3
+          python -m unittest discover -s tests -v
+        working-directory: impl/picr-libp2p-py
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # With MSVC, aws-lc-sys needs NASM or its own ready-made objects.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    defaults:
+      run:
+        working-directory: .
+        # PowerShell would go on after a command that fails.
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            impl
+            impl/picr-libp2p-rs
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: impl/picr-libp2p-go/go.mod
+          cache-dependency-path: impl/picr-libp2p-go/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      # A package that py-libp2p 0.8.3 needs has no Windows build for a newer
+      # Python.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # The same tests as on macOS. The formats are checked on Linux: git
+      # writes CRLF here, which gofmt does not accept.
+      - name: Rust core tests
+        run: cargo test --workspace
+        working-directory: impl
+      - name: Rust guard tests
+        run: cargo test
+        working-directory: impl/picr-libp2p-rs
+      - name: Go core tests
+        run: |
+          go vet ./...
+          go test ./...
+        working-directory: impl/picr-go
+      - name: Go guard tests
+        run: |
+          go vet ./...
+          go test ./...
+        working-directory: impl/picr-libp2p-go
+      - name: JavaScript core tests
+        run: |
+          npm ci --ignore-scripts
+          npx tsc -p tsconfig.json --noEmit
+          node --test
+        working-directory: impl/picr-js
+      - name: JavaScript guard tests
+        run: |
+          npm ci --ignore-scripts
+          npx tsc -p tsconfig.json --noEmit
+          node --test
+        working-directory: impl/picr-libp2p-js
+      - name: Python core tests
+        run: python -m unittest discover -s tests -v
+        working-directory: impl/picr-py
+      - name: Python guard tests
+        run: |
+          python -m pip install libp2p==0.8.3 aioquic==1.9.3
+          python -m unittest discover -s tests -v
+        working-directory: impl/picr-libp2p-py

@@ -10,7 +10,9 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/core/sec"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 type fakeSecureConn struct {
@@ -46,13 +48,27 @@ func (c *fakeTLSConn) ConnectionState() tls.ConnectionState {
 
 // fakeNetConn is a network.Conn that is not a quic-go connection: As reports
 // no target, so quicConn treats it as non-QUIC.
+var fakeQUICAddr = ma.StringCast("/ip4/127.0.0.1/udp/4001/quic-v1")
+
 type fakeNetConn struct {
 	network.Conn
-	remote peer.ID
+	remote     peer.ID
+	remoteAddr ma.Multiaddr
+}
+
+func (c *fakeNetConn) ConnState() network.ConnectionState {
+	return network.ConnectionState{Transport: "quic-v1"}
 }
 
 func (c *fakeNetConn) RemotePeer() peer.ID {
 	return c.remote
+}
+
+func (c *fakeNetConn) RemoteMultiaddr() ma.Multiaddr {
+	if c.remoteAddr != nil {
+		return c.remoteAddr
+	}
+	return fakeQUICAddr
 }
 
 func (c *fakeNetConn) As(target any) bool {
@@ -75,94 +91,73 @@ func newFakeTLSConn(remote peer.ID, curve tls.CurveID) *fakeTLSConn {
 	}
 }
 
+func requireMeasuredReport(t *testing.T, report SuiteReport, want picr.SuiteID) {
+	t.Helper()
+	got, measured := report.Measured()
+	if !measured || got != want {
+		t.Fatalf("report = %#v; want measured suite 0x%04x", report, want)
+	}
+}
+
+func requireMissingReport(t *testing.T, report SuiteReport) {
+	t.Helper()
+	if suite, measured := report.Measured(); measured || report.Unobservable() {
+		t.Fatalf("report = %#v (suite 0x%04x); want missing", report, suite)
+	}
+}
+
+func requireUnobservableReport(t *testing.T, report SuiteReport) {
+	t.Helper()
+	if !report.Unobservable() {
+		t.Fatalf("report = %#v; want unobservable", report)
+	}
+}
+
 func TestDefaultSuiteMapper(t *testing.T) {
 	remote := randomPeerID(t)
 	plain := newFakeSecureConn(remote)
 
-	if suite, ok := DefaultSuiteMapper("/noise", plain); !ok || suite != picr.GroupX25519 {
-		t.Fatalf("/noise mapped to 0x%04x, %t; want 0x%04x, true", suite, ok, picr.GroupX25519)
-	}
-	if suite, ok := DefaultSuiteMapper("/noise-mlkem768-hfs/0.1.0", plain); !ok || suite != picr.GroupX25519MLKEM768 {
-		t.Fatalf("hybrid Noise 0.1.0 mapped to 0x%04x, %t; want 0x%04x, true", suite, ok, picr.GroupX25519MLKEM768)
-	}
+	requireMeasuredReport(t, DefaultSuiteMapper("/noise", plain), picr.GroupX25519)
+	requireMeasuredReport(t, DefaultSuiteMapper("/noise-mlkem768-hfs/0.1.0", plain), picr.GroupX25519MLKEM768)
 	for _, protocolID := range []string{
 		"/noise-mlkem768-hfs/0.2.0",
 		"/noise-mlkem768-hfs/0.3.0",
 	} {
-		if suite, ok := DefaultSuiteMapper(protocol.ID(protocolID), plain); ok {
-			t.Fatalf("%s mapped to 0x%04x; want unknown", protocolID, suite)
-		}
+		requireMissingReport(t, DefaultSuiteMapper(protocol.ID(protocolID), plain))
 	}
 
 	tlsConn := newFakeTLSConn(remote, tls.X25519MLKEM768)
-	suite, ok := DefaultSuiteMapper(libp2ptls.ID, tlsConn)
-	if !ok {
-		t.Fatal("TLS connection did not report a suite")
-	}
-	if suite != picr.GroupX25519MLKEM768 {
-		t.Fatalf("TLS X25519MLKEM768 mapped to 0x%04x; want standard suite", suite)
-	}
-	if suite != 0x11ec {
-		t.Fatalf("TLS X25519MLKEM768 mapped to 0x%04x; want 0x11ec", suite)
-	}
-
-	if _, ok := DefaultSuiteMapper(libp2ptls.ID, plain); ok {
-		t.Fatal("TLS protocol without TLS state reported a suite")
-	}
-	// CurveID 0 is a report that no key exchange group ran. It is suite 0,
-	// which is unknown and level 0, not a transport that cannot report.
+	requireMeasuredReport(t, DefaultSuiteMapper(libp2ptls.ID, tlsConn), picr.GroupX25519MLKEM768)
+	requireUnobservableReport(t, DefaultSuiteMapper(libp2ptls.ID, plain))
+	// CurveID 0 is a report that no key exchange group ran. It is measured
+	// suite 0, which is unknown and level 0, not a transport that cannot report.
 	zeroCurve := newFakeTLSConn(remote, 0)
-	if suite, ok := DefaultSuiteMapper(libp2ptls.ID, zeroCurve); !ok || suite != 0 {
-		t.Fatalf("TLS CurveID 0 mapped to 0x%04x, %t; want 0x0000, true", suite, ok)
-	}
-	if _, ok := DefaultSuiteMapper("/future-security/1.0", plain); ok {
-		t.Fatal("unknown protocol reported a suite")
-	}
+	requireMeasuredReport(t, DefaultSuiteMapper(libp2ptls.ID, zeroCurve), 0)
+	requireMissingReport(t, DefaultSuiteMapper("/future-security/1.0", plain))
 }
 
 func TestTLSGroupSuiteReadsPromotedConnectionState(t *testing.T) {
 	remote := randomPeerID(t)
 	conn := newFakeTLSConn(remote, tls.SecP384r1MLKEM1024)
-	suite, ok := TLSGroupSuite(conn)
-	if !ok {
-		t.Fatal("TLS group was not read")
-	}
-	if suite != picr.GroupSECP384R1MLKEM1024 {
-		t.Fatalf("TLS group mapped to 0x%04x; want standard suite", suite)
-	}
-	if suite != 0x11ed {
-		t.Fatalf("TLS group mapped to 0x%04x; want 0x11ed", suite)
-	}
-	if _, ok := TLSGroupSuite(newFakeSecureConn(remote)); ok {
-		t.Fatal("non TLS connection reported a TLS group")
-	}
+	requireMeasuredReport(t, TLSGroupSuite(conn), picr.GroupSECP384R1MLKEM1024)
+	requireUnobservableReport(t, TLSGroupSuite(newFakeSecureConn(remote)))
 }
 
 func TestQUICGroupSuiteUnobservableOnlyWithoutQUIC(t *testing.T) {
-	if _, ok := QUICGroupSuite(nil); ok {
-		t.Fatal("nil connection reported a QUIC group")
-	}
-	if _, ok := QUICGroupSuite(&fakeNetConn{remote: randomPeerID(t)}); ok {
-		t.Fatal("non-QUIC connection reported a QUIC group")
-	}
+	requireUnobservableReport(t, QUICGroupSuite(nil))
+	requireUnobservableReport(t, QUICGroupSuite(&fakeNetConn{remote: randomPeerID(t)}))
 
 	// CurveID 0 is a reported state with no key exchange group. It is suite 0,
 	// matching TLSGroupSuite, not unobservable.
-	suite, ok := tlsStateSuite(tls.ConnectionState{CurveID: 0})
-	if !ok || suite != 0 {
-		t.Fatalf("reported CurveID 0 mapped to 0x%04x, %t; want 0x0000, true", suite, ok)
-	}
-	suite, ok = tlsStateSuite(tls.ConnectionState{CurveID: tls.X25519MLKEM768})
-	if !ok || suite != 0x11ec {
-		t.Fatalf("reported X25519MLKEM768 mapped to 0x%04x, %t; want 0x11ec, true", suite, ok)
-	}
+	requireMeasuredReport(t, tlsStateSuite(tls.ConnectionState{CurveID: 0}), 0)
+	requireMeasuredReport(t, tlsStateSuite(tls.ConnectionState{CurveID: tls.X25519MLKEM768}), 0x11ec)
 }
 
 func TestUnreportedQUICGroupPreservesBoundPin(t *testing.T) {
 	policy := picr.DefaultPinPolicy()
 	policy.OnBindingLost = picr.ActionRefuse
 	guard := newTestGuard(t, policy, WithQUICSuiteMapper(
-		func(network.Conn) (picr.SuiteID, bool) { return 0, false },
+		func(network.Conn) SuiteReport { return SuiteUnobservable() },
 	))
 	id := randomPeerID(t)
 	pin := picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime - 1}
@@ -172,7 +167,7 @@ func TestUnreportedQUICGroupPreservesBoundPin(t *testing.T) {
 
 	// No group was observable. A reported group of zero would instead
 	// trigger both weakening and binding loss against this live pin.
-	outcome := guard.observeQUIC(&fakeNetConn{remote: id})
+	outcome := guard.observeUpgraded(&fakeNetConn{remote: id})
 	if outcome.Verdict != picr.VerdictAccept {
 		t.Fatalf("unobservable QUIC session refused: %#v", outcome.Events)
 	}
@@ -188,15 +183,15 @@ func TestUnreportedQUICGroupPreservesBoundPin(t *testing.T) {
 func TestReportedZeroQUICGroupAfterPinIsRefused(t *testing.T) {
 	var reported picr.SuiteID
 	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithQUICSuiteMapper(
-		func(network.Conn) (picr.SuiteID, bool) {
-			return reported, true
+		func(network.Conn) SuiteReport {
+			return SuiteRan(reported)
 		},
 	))
 	peerID := randomPeerID(t)
 	conn := &fakeNetConn{remote: peerID}
 
 	reported = picr.GroupX25519MLKEM768
-	pinned := guard.observeQUIC(conn)
+	pinned := guard.observeUpgraded(conn)
 	if pinned.Verdict != picr.VerdictAccept {
 		t.Fatalf("pinning verdict %s; want Accept", pinned.Verdict)
 	}
@@ -204,7 +199,7 @@ func TestReportedZeroQUICGroupAfterPinIsRefused(t *testing.T) {
 	// The QUIC connection reports CurveID 0: no key exchange group ran. It is
 	// suite 0, level 0 against the live level 3 pin, so it is refused.
 	reported = 0
-	outcome := guard.observeQUIC(conn)
+	outcome := guard.observeUpgraded(conn)
 	if outcome.Verdict != picr.VerdictRefuse {
 		t.Fatalf("reported zero QUIC group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
 	}
@@ -353,5 +348,46 @@ func TestReportedUnknownTLSGroupAfterPinIsRefused(t *testing.T) {
 	}
 	if outcome.Verdict != picr.VerdictRefuse {
 		t.Fatalf("unknown reported group verdict %s; want Refuse: %#v", outcome.Verdict, outcome.Events)
+	}
+}
+
+func TestCustomSuiteMapperDistinguishesMissingFromUnobservable(t *testing.T) {
+	report := SuiteReport{} // the zero value is the strict missing answer
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(
+		func(protocol.ID, sec.SecureConn) SuiteReport { return report },
+	))
+	peerID := randomPeerID(t)
+	pin := picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime - 1}
+	if !guard.RestorePin(peerID, pin) {
+		t.Fatal("restore failed")
+	}
+	conn := newFakeSecureConn(peerID)
+
+	missing := guard.observe(conn, "/private-security/1.0")
+	if missing.Verdict != picr.VerdictRefuse {
+		t.Fatalf("missing suite verdict %s; want Refuse against the live pin: %#v", missing.Verdict, missing.Events)
+	}
+	for _, event := range missing.Events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			t.Fatalf("missing suite produced TransportUnobserved: %#v", missing.Events)
+		}
+	}
+
+	report = SuiteUnobservable()
+	unobservable := guard.observe(conn, "/private-security/1.0")
+	if unobservable.Verdict != picr.VerdictAccept {
+		t.Fatalf("unobservable suite verdict %s; want Accept: %#v", unobservable.Verdict, unobservable.Events)
+	}
+	unobserved := false
+	for _, event := range unobservable.Events {
+		if _, ok := event.Kind.(picr.TransportUnobserved); ok {
+			unobserved = true
+		}
+	}
+	if !unobserved {
+		t.Fatalf("unobservable outcome lacks TransportUnobserved: %#v", unobservable.Events)
+	}
+	if got, ok := guard.Pin(peerID); !ok || got != pin {
+		t.Fatalf("unobservable session changed pin to %+v, %t", got, ok)
 	}
 }

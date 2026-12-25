@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "impl/picr-py"))
 from picr import (
-    Action, NoMutualSuite, Offer, Pin, PinPolicy, PinStore, Role, Session,
+    Action, NoMutualSuiteError, Offer, Pin, PinPolicy, PinStore, Role, Session,
     SuiteRegistry, Verdict, verify_as,
 )
 from picr.pin import BindingLost, FindingEvent, SuiteWeakened
@@ -19,7 +19,7 @@ C = group.X25519
 H = group.X25519_MLKEM768
 AGE = 3
 OLD = 100
-EXAMPLE = 1500  # hypothetical, not allocated
+EXAMPLE = 1561  # allocated: 1025 + SHA-256("picr_offer")[:8] BE mod 1023
 
 
 def tag(number):
@@ -36,7 +36,7 @@ def transcript():
         # Just the published T1 shape with one-byte lengths and no siblings.
         row = vectors[name]
         raw = bytes.fromhex(row["payload_hex"])
-        assert raw[:5] == bytes([0x22, len(raw) - 2]) + tag(OLD) + bytes([len(raw) - 5])
+        assert raw[:5] == bytes([0x22, len(raw) - 2]) + tag(EXAMPLE) + bytes([len(raw) - 5])
         decoded = Offer.decode(raw[5:])
         assert decoded.encode() == raw[5:]
         return decoded
@@ -46,7 +46,7 @@ def transcript():
     for role, local, remote in [(Role.Initiator, i, r), (Role.Responder, r, i)]:
         try:
             verify_as(role, local, remote, C, REG)
-        except NoMutualSuite:
+        except NoMutualSuiteError:
             pass
         else:
             raise AssertionError("T1 is only a decode success")
@@ -58,7 +58,7 @@ def fields():
     # Each item represents one occurrence, even across outer wrappers.
     # Length/framing validation is a prerequisite, model only multiplicity.
     assert 1024 < EXAMPLE <= 2047
-    assert tag(OLD).hex() == "a206" and tag(EXAMPLE).hex() == "e25d"
+    assert tag(OLD).hex() == "a206" and tag(EXAMPLE).hex() == "ca61"
     alphabet = tuple(product((OLD, EXAMPLE), ("valid", "invalid")))
 
     def classify(items, recognized):
@@ -119,9 +119,9 @@ def absence():
             Action.Refuse if strict else Action.Log
         )))
         if pin is not None:
-            assert store.restore("p", pin, 0)
+            assert store.restore("p", pin)
         store.set_static_pin("p", static)
-        result = store.observe("p", Session(t, True, C, False), REG)
+        result = store.observe("p", Session.unbound(t, C), REG)
         findings = [type(e.kind.finding) for e in result.events if isinstance(e.kind, FindingEvent)]
         live = pin is not None and t < AGE
         assert (BindingLost in findings) == (live and pin.binding)

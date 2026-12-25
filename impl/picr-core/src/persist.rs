@@ -23,12 +23,14 @@
 //! constructing the returned store, so a rejected file cannot leave a
 //! half-restored store behind.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -44,12 +46,34 @@ const CRC_LEN: usize = 4;
 const MIN_RECORD_LEN: usize = 8 + 1 + 1 + 8 + 1;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Identity of one snapshot content: its length and CRC-32 trailer. The
+/// zero value belongs to no snapshot and replaces whatever is at the path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PinSnapshotStamp {
+    size: u64,
+    checksum: u32,
+}
+
+impl PinSnapshotStamp {
+    fn of(data: &[u8]) -> Self {
+        let checksum_start = data.len() - CRC_LEN;
+        Self {
+            size: data.len() as u64,
+            checksum: u32::from_le_bytes(
+                data[checksum_start..]
+                    .try_into()
+                    .expect("the checksum trailer is four bytes"),
+            ),
+        }
+    }
+}
+
 /// Version of the binary pin-store snapshot format written by this crate.
 pub const PIN_SNAPSHOT_VERSION: u32 = 1;
 /// Maximum accepted snapshot file size: 64 MiB.
-pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PIN_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum accepted UTF-8 peer-key length.
-pub const MAX_KEY_BYTES: u64 = 1024;
+pub const MAX_PIN_SNAPSHOT_KEY_BYTES: u64 = 1024;
 
 const fn crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
@@ -83,13 +107,14 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 /// Error returned when a pin store cannot be encoded as a loadable snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PinStoreEncodeError {
-    /// A peer key exceeds [`MAX_KEY_BYTES`].
+    /// A peer key exceeds [`MAX_PIN_SNAPSHOT_KEY_BYTES`].
     KeyTooLong {
         /// UTF-8 byte length of the offending key.
         len: usize,
     },
-    /// The encoded snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// The encoded snapshot exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     TooLarge {
         /// Encoded snapshot size in bytes.
         size: usize,
@@ -101,11 +126,11 @@ impl std::fmt::Display for PinStoreEncodeError {
         match self {
             Self::KeyTooLong { len } => write!(
                 f,
-                "key_too_long: peer key is {len} bytes, above the {MAX_KEY_BYTES} byte cap"
+                "key_too_long: peer key is {len} bytes, above the {MAX_PIN_SNAPSHOT_KEY_BYTES} byte cap"
             ),
             Self::TooLarge { size } => write!(
                 f,
-                "too_large: encoded pin snapshot is {size} bytes, above the {MAX_SNAPSHOT_BYTES} byte cap"
+                "too_large: encoded pin snapshot is {size} bytes, above the {MAX_PIN_SNAPSHOT_BYTES} byte cap"
             ),
         }
     }
@@ -115,6 +140,7 @@ impl std::error::Error for PinStoreEncodeError {}
 
 /// Error returned when a pin-store snapshot cannot be loaded.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PinStoreLoadError {
     /// The snapshot path does not exist.
     NotFound {
@@ -135,7 +161,7 @@ pub enum PinStoreLoadError {
         /// Path that was loaded.
         path: PathBuf,
     },
-    /// The snapshot file exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// The snapshot file exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     TooLarge {
         /// Path that was loaded.
         path: PathBuf,
@@ -174,7 +200,7 @@ impl std::fmt::Display for PinStoreLoadError {
                 f,
                 "pin snapshot {} is {size} bytes, above the {} byte cap",
                 path.display(),
-                MAX_SNAPSHOT_BYTES
+                MAX_PIN_SNAPSHOT_BYTES
             ),
             Self::Corrupt { path, reason } => {
                 write!(f, "pin snapshot {} is corrupt: {reason}", path.display())
@@ -203,12 +229,14 @@ impl std::error::Error for PinStoreLoadError {
 }
 
 /// Result metadata for a pin-store snapshot load.
+#[non_exhaustive]
 pub struct PinStoreLoadReport {
     /// The freshly constructed pin store.
     pub store: PinStore<String>,
-    /// Number of records whose future `last_refreshed` timestamps were
-    /// clamped to the supplied `now` value.
-    pub clamped_records: usize,
+    /// Number of records with a `last_refreshed` after the supplied `now`.
+    /// They are kept as stored. A count above zero means that this clock or
+    /// the clock of the host that wrote the file was wrong.
+    pub future_records: usize,
 }
 
 enum ValidationError {
@@ -258,28 +286,28 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
+fn encode_entries(entries: &[(&String, &Pin)]) -> Result<Vec<u8>, PinStoreEncodeError> {
     // Size the wire representation before allocating it. Keep the exact
-    // length for TooLarge even if the store exceeds the cap by many records.
+    // length for TooLarge even if the input exceeds the cap by many records.
     let mut size = HEADER_LEN + CRC_LEN;
-    for (peer, pin) in store.iter() {
-        if peer.len() as u64 > MAX_KEY_BYTES {
+    for (peer, pin) in entries {
+        if peer.len() as u64 > MAX_PIN_SNAPSHOT_KEY_BYTES {
             return Err(PinStoreEncodeError::KeyTooLong { len: peer.len() });
         }
         size = size.saturating_add(
             MIN_RECORD_LEN + peer.len() + if pin.last_suite.is_some() { 2 } else { 0 },
         );
     }
-    if size as u64 > MAX_SNAPSHOT_BYTES {
+    if size as u64 > MAX_PIN_SNAPSHOT_BYTES {
         return Err(PinStoreEncodeError::TooLarge { size });
     }
-    let mut entries: Vec<_> = store.iter().collect();
-    entries.sort_by_key(|(left, _)| *left);
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(|(left, _)| *left);
     let mut out = Vec::with_capacity(size);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&PIN_SNAPSHOT_VERSION.to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
-    for (peer, pin) in entries {
+    out.extend_from_slice(&(sorted.len() as u64).to_le_bytes());
+    for (peer, pin) in sorted {
         out.extend_from_slice(&(peer.len() as u64).to_le_bytes());
         out.extend_from_slice(peer.as_bytes());
         out.push(pin.level);
@@ -299,11 +327,15 @@ fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeEr
     Ok(out)
 }
 
+fn encode_snapshot(store: &PinStore<String>) -> Result<Vec<u8>, PinStoreEncodeError> {
+    let entries: Vec<_> = store.iter().collect();
+    encode_entries(&entries)
+}
+
 fn decode_snapshot_body(
     input: &[u8],
-    now: Time,
     capacity: usize,
-) -> Result<(Vec<(String, Pin)>, usize), ValidationError> {
+) -> Result<Vec<(String, Pin)>, ValidationError> {
     let mut reader = Reader { input, offset: 0 };
     let magic = reader.take(MAGIC.len())?;
     if magic != MAGIC {
@@ -326,10 +358,9 @@ fn decode_snapshot_body(
 
     let mut records = Vec::new();
     let mut previous_key: Option<&[u8]> = None;
-    let mut clamped_records = 0usize;
     for _ in 0..count {
         let key_len = reader.u64()?;
-        if key_len > MAX_KEY_BYTES {
+        if key_len > MAX_PIN_SNAPSHOT_KEY_BYTES {
             return Err(ValidationError::Corrupt("key_too_long"));
         }
         if key_len > reader.remaining() as u64 {
@@ -351,7 +382,7 @@ fn decode_snapshot_body(
             1 => true,
             _ => return Err(ValidationError::Corrupt("binding_not_boolean")),
         };
-        let mut last_refreshed = reader.u64()?;
+        let last_refreshed = reader.u64()?;
         let last_suite = match reader.u8()? {
             TAG_NO_SUITE => None,
             TAG_SUITE => Some(reader.u16()?),
@@ -362,10 +393,6 @@ fn decode_snapshot_body(
         }
         if level == 0 && !binding {
             return Err(ValidationError::Corrupt("no_evidence"));
-        }
-        if last_refreshed > now {
-            last_refreshed = now;
-            clamped_records += 1;
         }
 
         records.push((
@@ -381,14 +408,10 @@ fn decode_snapshot_body(
     if reader.remaining() != 0 {
         return Err(ValidationError::Corrupt("trailing_bytes"));
     }
-    Ok((records, clamped_records))
+    Ok(records)
 }
 
-fn decode_snapshot(
-    input: &[u8],
-    now: Time,
-    capacity: usize,
-) -> Result<(Vec<(String, Pin)>, usize), ValidationError> {
+fn decode_snapshot(input: &[u8], capacity: usize) -> Result<Vec<(String, Pin)>, ValidationError> {
     if input.len() < HEADER_LEN + CRC_LEN {
         return Err(ValidationError::Corrupt("truncated"));
     }
@@ -401,7 +424,7 @@ fn decode_snapshot(
     if crc32(&input[..body_len]) != expected {
         return Err(ValidationError::Corrupt("checksum_mismatch"));
     }
-    decode_snapshot_body(&input[..body_len], now, capacity)
+    decode_snapshot_body(&input[..body_len], capacity)
 }
 
 fn temp_path(target: &Path) -> io::Result<PathBuf> {
@@ -490,10 +513,159 @@ fn close_snapshot(file: File) -> io::Result<()> {
     Ok(())
 }
 
+/// Error returned when records cannot be saved as a pin snapshot.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PinStoreSaveError {
+    /// The snapshot at the path no longer has the content represented by the
+    /// supplied stamp. Nothing was overwritten.
+    Changed {
+        /// Path that was saved.
+        path: PathBuf,
+    },
+    /// The path exists, and [`create_pin_file`] does not replace anything.
+    AlreadyExists {
+        /// Path that was to be created.
+        path: PathBuf,
+    },
+    /// A record is not one a pin store could have produced.
+    InvalidRecord {
+        /// Path that was saved.
+        path: PathBuf,
+        /// Stable validation failure kind.
+        reason: &'static str,
+    },
+    /// The encoded snapshot exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
+    TooLarge {
+        /// Path that was saved.
+        path: PathBuf,
+        /// Encoded snapshot size in bytes.
+        size: usize,
+    },
+    /// A filesystem operation failed.
+    Io {
+        /// Path that was saved.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        source: io::Error,
+    },
+}
+
+impl std::fmt::Display for PinStoreSaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed { path } => write!(
+                f,
+                "pin snapshot {} was changed by another program, so it was not overwritten",
+                path.display()
+            ),
+            Self::AlreadyExists { path } => write!(
+                f,
+                "pin snapshot {} exists already, so it was not overwritten",
+                path.display()
+            ),
+            Self::InvalidRecord { path, reason } => {
+                write!(f, "cannot save pin snapshot {}: {reason}", path.display())
+            }
+            Self::TooLarge { path, size } => write!(
+                f,
+                "pin snapshot {} is {size} bytes, above the {} byte cap",
+                path.display(),
+                MAX_PIN_SNAPSHOT_BYTES
+            ),
+            Self::Io { path, .. } => write!(f, "could not save pin snapshot {}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for PinStoreSaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SaveCheckError(PinStoreSaveError);
+
+impl std::fmt::Display for SaveCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SaveCheckError {}
+
+fn save_check_io(error: PinStoreSaveError) -> io::Error {
+    match error {
+        PinStoreSaveError::Io { source, .. } => source,
+        error => io::Error::other(SaveCheckError(error)),
+    }
+}
+
+fn is_save_check(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<SaveCheckError>())
+}
+
+fn save_write_error(path: &Path, error: io::Error) -> PinStoreSaveError {
+    if is_save_check(&error) {
+        let inner = error
+            .into_inner()
+            .expect("checked above")
+            .downcast::<SaveCheckError>()
+            .expect("checked above");
+        return inner.0;
+    }
+    PinStoreSaveError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    }
+}
+
+/// Tells the versions of a file apart by their size and time. Unlike the stamp,
+/// this needs no right to read the file.
+fn file_version(path: &Path) -> Option<(u64, SystemTime)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// Replace `target` with `temp` unless `check` fails. Windows refuses that
+/// while another program has one of the two files open, and a virus scanner may
+/// open every new file for a moment. So there this tries again for about a
+/// second. It stops when `target` has changed by then, because another save can
+/// have put newer pins there.
+fn rename_snapshot(
+    temp: &Path,
+    target: &Path,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let before = file_version(target);
+    let mut pause = Duration::from_millis(10);
+    loop {
+        let Err(error) = check().and_then(|()| fs::rename(temp, target)) else {
+            return Ok(());
+        };
+        if !cfg!(windows) || is_save_check(&error) || pause > Duration::from_secs(1) {
+            return Err(error);
+        }
+        thread::sleep(pause);
+        if file_version(target) != before {
+            check()?;
+            return Err(error);
+        }
+        pause *= 2;
+    }
+}
+
 fn write_atomic(
     target: &Path,
     bytes: &[u8],
     close_file: impl FnOnce(File) -> io::Result<()>,
+    before_rename: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
@@ -509,7 +681,7 @@ fn write_atomic(
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         write_and_sync(&mut file, bytes)?;
         close_file(file)?;
-        fs::rename(&temp, target)?;
+        rename_snapshot(&temp, target, before_rename)?;
         // Best-effort directory durability. Some platforms cannot open
         // or fsync a directory with this API; the rename remains atomic.
         if let Ok(directory) = File::open(parent) {
@@ -530,12 +702,168 @@ fn late_close_failure_preserves_prior_file_and_removes_temporary() {
     fs::create_dir(&dir).unwrap();
     let path = dir.join("pins.bin");
     fs::write(&path, b"previous").unwrap();
-    let result = write_atomic(&path, b"replacement", |file| {
-        close_snapshot(file)?;
-        Err(io::Error::other("delayed close failure"))
-    });
+    let result = write_atomic(
+        &path,
+        b"replacement",
+        |file| {
+            close_snapshot(file)?;
+            Err(io::Error::other("delayed close failure"))
+        },
+        || Ok(()),
+    );
     assert_eq!(result.unwrap_err().to_string(), "delayed close failure");
     assert_eq!(fs::read(&path).unwrap(), b"previous");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+// A virus scanner may open every new file for a moment. Windows does not let
+// anybody rename or replace the file then.
+#[test]
+fn a_save_waits_for_a_virus_scanner() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-scanner")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    for scan_the_target in [true, false] {
+        fs::write(&path, b"previous").unwrap();
+        let mut checks = 0;
+        let check = || {
+            checks += 1;
+            if checks == 1 {
+                let scanned = fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|name| (*name == path) == scan_the_target)
+                    .unwrap();
+                let mut options = OpenOptions::new();
+                options.read(true);
+                // Others may read and write the file, but not rename it.
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+                let file = options.open(scanned).unwrap();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(100));
+                    drop(file);
+                });
+            }
+            Ok(())
+        };
+        write_atomic(&path, b"replacement", close_snapshot, check).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+        // There the first try fails, and every try has a check of its own.
+        assert!(!cfg!(windows) || checks > 1, "{checks} checks");
+    }
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+// Another program can let nobody read the file while it has it open. The stamp
+// cannot be compared then.
+#[test]
+fn a_save_waits_for_a_file_that_nobody_may_read() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-unread")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    let stamp = save_pins(&path, &BTreeMap::new(), None).unwrap();
+    #[cfg(windows)]
+    {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let file = options.open(&path).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(file);
+        });
+    }
+    save_pins(&path, &BTreeMap::new(), Some(stamp)).unwrap();
+    // Elsewhere the first failed check before the rename ends the save.
+    let mut checks = 0;
+    let check = || {
+        checks += 1;
+        if checks < 4 {
+            return Err(io::Error::other("in use"));
+        }
+        Ok(())
+    };
+    let result = write_atomic(&path, b"replacement", close_snapshot, check);
+    assert_eq!(result.is_ok(), cfg!(windows), "{result:?}");
+    assert_eq!(checks, if cfg!(windows) { 4 } else { 1 });
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap(); // Must be empty.
+}
+
+// While a save waits, another one can put newer pins into the file.
+#[test]
+fn a_save_that_waits_keeps_newer_pins() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-newer")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    let pin = Pin {
+        level: 3,
+        binding: false,
+        last_refreshed: 1,
+        last_suite: None,
+    };
+    let newer = BTreeMap::from([("peer".to_string(), pin)]);
+    for with_stamp in [true, false] {
+        let stamp = save_pins(&path, &BTreeMap::new(), None).unwrap();
+        let last = if with_stamp { Some(stamp) } else { None };
+        let older = fs::read(&path).unwrap();
+        let mut other = None;
+        let check = || {
+            if other.is_none() {
+                let scanned = fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|name| *name != path)
+                    .unwrap();
+                let mut options = OpenOptions::new();
+                options.read(true);
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+                let file = options.open(scanned).unwrap();
+                let (path, newer) = (path.clone(), newer.clone());
+                other = Some(thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(20));
+                    save_pins(path, &newer, None).unwrap();
+                    drop(file);
+                }));
+            }
+            check_snapshot_stamp(&path, last.unwrap_or_default()).map_err(save_check_io)
+        };
+        let result = write_atomic(&path, &older, close_snapshot, check);
+        other.unwrap().join().unwrap();
+        assert_eq!(result.is_err(), cfg!(windows), "{result:?}");
+        if let Err(error) = result {
+            assert_eq!(is_save_check(&error), with_stamp, "{error}");
+        }
+        assert_eq!(load_pins(&path, 10).unwrap().0, newer);
+    }
+    fs::remove_file(path).unwrap();
+    // Windows cannot remove a temporary file that is still open.
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// The check right before the rename finds a file that another save has just
+// replaced. That is not a failed write.
+#[test]
+fn a_change_right_before_the_rename_is_reported_as_one() {
+    let dir = temp_path(&std::env::temp_dir().join("picr-changed")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("pins.bin");
+    fs::write(&path, b"newer").unwrap();
+    let error = write_atomic(&path, b"older", close_snapshot, || {
+        let path = path.clone();
+        Err(save_check_io(PinStoreSaveError::Changed { path }))
+    })
+    .unwrap_err();
+    let error = save_write_error(&path, error);
+    assert!(
+        matches!(&error, PinStoreSaveError::Changed { path: named } if *named == path),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"newer");
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap(); // Must be empty.
 }
@@ -586,7 +914,7 @@ fn read_regular_file(
             path: path.to_path_buf(),
         });
     }
-    if metadata.len() > MAX_SNAPSHOT_BYTES {
+    if metadata.len() > MAX_PIN_SNAPSHOT_BYTES {
         return Err(PinStoreLoadError::TooLarge {
             path: path.to_path_buf(),
             size: metadata.len(),
@@ -594,19 +922,184 @@ fn read_regular_file(
     }
     let mut input = Vec::new();
     std::io::Read::by_ref(&mut file)
-        .take(MAX_SNAPSHOT_BYTES + 1)
+        .take(MAX_PIN_SNAPSHOT_BYTES + 1)
         .read_to_end(&mut input)
         .map_err(|source| PinStoreLoadError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-    if input.len() as u64 > MAX_SNAPSHOT_BYTES {
+    if input.len() as u64 > MAX_PIN_SNAPSHOT_BYTES {
         return Err(PinStoreLoadError::TooLarge {
             path: path.to_path_buf(),
             size: input.len() as u64,
         });
     }
     Ok(input)
+}
+
+fn check_snapshot_stamp(path: &Path, last: PinSnapshotStamp) -> Result<(), PinStoreSaveError> {
+    if last == PinSnapshotStamp::default() {
+        return Ok(());
+    }
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(PinStoreSaveError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !metadata.file_type().is_file() || metadata.len() != last.size || last.size < CRC_LEN as u64
+    {
+        return Err(PinStoreSaveError::Changed {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut file = File::open(path).map_err(|source| PinStoreSaveError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    file.seek(SeekFrom::Start(last.size - CRC_LEN as u64))
+        .map_err(|source| PinStoreSaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let mut checksum = [0; CRC_LEN];
+    file.read_exact(&mut checksum)
+        .map_err(|source| PinStoreSaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if u32::from_le_bytes(checksum) != last.checksum {
+        return Err(PinStoreSaveError::Changed {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_snapshot_pin(path: &Path, pin: &Pin) -> Result<(), PinStoreSaveError> {
+    let reason = if pin.level > MAX_PQ_LEVEL {
+        Some("level_above_maximum")
+    } else if pin.level == 0 && !pin.binding {
+        Some("no_evidence")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        return Err(PinStoreSaveError::InvalidRecord {
+            path: path.to_path_buf(),
+            reason,
+        });
+    }
+    Ok(())
+}
+
+/// Create an empty pin file with mode 0600.
+///
+/// Call it once, in the step that creates the identity key of the host, and
+/// not at every start: a host whose file got lost must not go on as if it had
+/// never met a peer.
+///
+/// It fails with [`PinStoreSaveError::AlreadyExists`] when `path` exists, also
+/// as a link that leads nowhere, and never replaces anything. When it fails
+/// half way, it removes what it made.
+pub fn create_pin_file(path: impl AsRef<Path>) -> Result<(), PinStoreSaveError> {
+    let path = path.as_ref();
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    match options.open(path) {
+        Ok(file) => drop(file),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(PinStoreSaveError::AlreadyExists {
+                path: path.to_path_buf(),
+            });
+        }
+        Err(source) => {
+            return Err(PinStoreSaveError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    // The path is ours now. save_pins replaces the file as a whole and syncs
+    // the directory.
+    let saved = save_pins(path, &BTreeMap::new(), None);
+    if saved.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    saved.map(|_| ())
+}
+
+/// Write records to `path` in the same atomic snapshot format as
+/// [`PinStore::save_to_file`], for hosts and tools that have records but no
+/// store. Records that no store could have are rejected.
+///
+/// `last` protects the work of other programs. Pass the stamp returned by
+/// [`load_pins`] or the previous `save_pins` call. If the file has another
+/// content now, nothing is written and the error is
+/// [`PinStoreSaveError::Changed`]. A missing file is written again. `None`
+/// replaces whatever is there. The new stamp is returned on success.
+pub fn save_pins(
+    path: impl AsRef<Path>,
+    pins: &BTreeMap<String, Pin>,
+    last: Option<PinSnapshotStamp>,
+) -> Result<PinSnapshotStamp, PinStoreSaveError> {
+    let path = path.as_ref();
+    for pin in pins.values() {
+        validate_snapshot_pin(path, pin)?;
+    }
+    let entries: Vec<_> = pins.iter().collect();
+    let encoded = encode_entries(&entries).map_err(|error| match error {
+        PinStoreEncodeError::KeyTooLong { .. } => PinStoreSaveError::InvalidRecord {
+            path: path.to_path_buf(),
+            reason: "key_too_long",
+        },
+        PinStoreEncodeError::TooLarge { size } => PinStoreSaveError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+        },
+    })?;
+    let last = last.unwrap_or_default();
+    // The check before the rename decides about any other error, which can be
+    // gone by then.
+    if let Err(error @ PinStoreSaveError::Changed { .. }) = check_snapshot_stamp(path, last) {
+        return Err(error);
+    }
+    let check_path = path.to_path_buf();
+    let result = write_atomic(path, &encoded, close_snapshot, || {
+        check_snapshot_stamp(&check_path, last).map_err(save_check_io)
+    });
+    result.map_err(|error| save_write_error(path, error))?;
+    Ok(PinSnapshotStamp::of(&encoded))
+}
+
+/// Read the records of the snapshot at `path`. More than `capacity` records
+/// are an error. The returned stamp is for [`save_pins`].
+pub fn load_pins(
+    path: impl AsRef<Path>,
+    capacity: usize,
+) -> Result<(BTreeMap<String, Pin>, PinSnapshotStamp), PinStoreLoadError> {
+    if capacity == 0 {
+        return Err(PinStoreLoadError::InvalidPolicy(ConfigError::ZeroCapacity));
+    }
+    let path = path.as_ref();
+    let input = read_regular_file(path, |p| fs::metadata(p))?;
+    let records = decode_snapshot(&input, capacity).map_err(|err| match err {
+        ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
+            path: path.to_path_buf(),
+            reason,
+        },
+        ValidationError::UnsupportedVersion(version) => PinStoreLoadError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            version,
+        },
+    })?;
+    Ok((records.into_iter().collect(), PinSnapshotStamp::of(&input)))
 }
 
 impl PinStore<String> {
@@ -624,68 +1117,65 @@ impl PinStore<String> {
     /// Parent directory sync after replacement is best effort.
     ///
     /// Encoding fails instead of writing a file this implementation could
-    /// not load when a peer key exceeds [`MAX_KEY_BYTES`] or the encoded
-    /// snapshot exceeds [`MAX_SNAPSHOT_BYTES`].
+    /// not load when a peer key exceeds [`MAX_PIN_SNAPSHOT_KEY_BYTES`] or the encoded
+    /// snapshot exceeds [`MAX_PIN_SNAPSHOT_BYTES`].
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let encoded = encode_snapshot(self)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        write_atomic(path.as_ref(), &encoded, close_snapshot)
+        write_atomic(path.as_ref(), &encoded, close_snapshot, || Ok(()))
     }
 
     /// Load a learned-pin snapshot from `path` into a fresh store.
     ///
-    /// This is the convenience form of [`PinStore::load_from_file_with_report`]
-    /// that discards load metadata.
-    pub fn load_from_file(
-        path: impl AsRef<Path>,
-        policy: PinPolicy,
-        now: Time,
-    ) -> Result<Self, PinStoreLoadError> {
-        Ok(Self::load_from_file_with_report(path, policy, now)?.store)
-    }
-
-    /// Load a learned-pin snapshot from `path` into a fresh store and
-    /// return validation metadata.
-    ///
     /// The checksum is verified before the complete file is parsed and
     /// validated, so corrupt, truncated, malformed, wrong-version,
     /// over-capacity, unsorted, or impossible records reject the load
-    /// without producing a partially restored store. Records with
-    /// `last_refreshed` after `now` are clamped to `now`; the number of
-    /// clamped records is returned in [`PinStoreLoadReport::clamped_records`].
-    /// A missing file returns [`PinStoreLoadError::NotFound`]. Static pins
-    /// are configuration and are not restored.
-    pub fn load_from_file_with_report(
+    /// without producing a partially restored store. Every timestamp is
+    /// kept as stored, also when it is ahead of the host's clock. A missing
+    /// file returns [`PinStoreLoadError::NotFound`]. Static pins are
+    /// configuration and are not restored.
+    pub fn load_from_file(
         path: impl AsRef<Path>,
         policy: PinPolicy,
-        now: Time,
-    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
+    ) -> Result<Self, PinStoreLoadError> {
         policy
             .validate()
             .map_err(PinStoreLoadError::InvalidPolicy)?;
         let path = path.as_ref();
         let input = read_regular_file(path, |p| fs::metadata(p))?;
-        let (records, clamped_records) =
-            decode_snapshot(&input, now, policy.capacity).map_err(|err| match err {
-                ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
-                    path: path.to_path_buf(),
-                    reason,
-                },
-                ValidationError::UnsupportedVersion(version) => {
-                    PinStoreLoadError::UnsupportedVersion {
-                        path: path.to_path_buf(),
-                        version,
-                    }
-                }
-            })?;
+        let records = decode_snapshot(&input, policy.capacity).map_err(|err| match err {
+            ValidationError::Corrupt(reason) => PinStoreLoadError::Corrupt {
+                path: path.to_path_buf(),
+                reason,
+            },
+            ValidationError::UnsupportedVersion(version) => PinStoreLoadError::UnsupportedVersion {
+                path: path.to_path_buf(),
+                version,
+            },
+        })?;
         let mut store = PinStore::new(policy).map_err(PinStoreLoadError::InvalidPolicy)?;
         for (peer, pin) in records {
-            let restored = store.restore(peer, pin, now);
+            let restored = store.restore(peer, pin);
             debug_assert!(restored, "validated snapshot record was rejected");
         }
+        Ok(store)
+    }
+
+    /// Load a snapshot like [`PinStore::load_from_file`] and count the
+    /// records dated after `now`, see [`PinStoreLoadReport::future_records`].
+    pub fn load_from_file_with_report(
+        path: impl AsRef<Path>,
+        policy: PinPolicy,
+        now: Time,
+    ) -> Result<PinStoreLoadReport, PinStoreLoadError> {
+        let store = Self::load_from_file(path, policy)?;
+        let future_records = store
+            .iter()
+            .filter(|(_, pin)| pin.last_refreshed > now)
+            .count();
         Ok(PinStoreLoadReport {
             store,
-            clamped_records,
+            future_records,
         })
     }
 }

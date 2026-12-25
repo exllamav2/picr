@@ -20,15 +20,17 @@ func addOfferCarrierFuzzSeed(f *testing.F, seed string) {
 
 func FuzzDecodeOfferCarrier(f *testing.F) {
 	for _, seed := range []string{
-		"22 0b a2 06 08 00 02 03 02 11 ec 00 1d",
-		"22 09 a2 06 06 00 02 00 01 00 1d",
+		"22 0b ca 61 08 00 02 03 02 11 ec 00 1d",
+		"22 09 ca 61 06 00 02 00 01 00 1d",
 		"22 00",
 		"",
 		"22",
-		"a2 06 08 00 02 03 02 11 ec 00 1d",
-		"22 0b a2 06 08 00 02 03 02 11 ec 11 ec",
-		"22 0c a2 06 00 a2 06 06 00 02 00 01 00 1d",
-		"2d 00 00 00 00 22 09 a2 06 06 00 02 00 01 00 1d",
+		"ca 61 08 00 02 03 02 11 ec 00 1d",
+		"22 0b ca 61 08 00 02 03 02 11 ec 11 ec",
+		"22 0c ca 61 00 ca 61 06 00 02 00 01 00 1d",
+		"2d 00 00 00 00 22 09 ca 61 06 00 02 00 01 00 1d",
+		// Pre-1561 legacy field 100: an unknown field now.
+		"22 0b a2 06 08 00 02 03 02 11 ec 00 1d",
 	} {
 		addOfferCarrierFuzzSeed(f, seed)
 	}

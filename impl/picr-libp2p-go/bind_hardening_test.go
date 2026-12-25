@@ -62,8 +62,11 @@ func TestBindNoiseConstructionValidatesGuard(t *testing.T) {
 // panic on a nil connection. The handshake still works, because the guard
 // calls the mapper with the real session.
 func TestBindNoiseConstructionNeverCallsConnMapper(t *testing.T) {
-	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(_ protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
-		return picr.GroupX25519, conn.RemotePeer() != ""
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(_ protocol.ID, conn sec.SecureConn) SuiteReport {
+		if conn.RemotePeer() == "" {
+			return SuiteMissing()
+		}
+		return SuiteRan(picr.GroupX25519)
 	}))
 	offer := newOffer(t, 0, picr.GroupX25519)
 	key := generateIdentity(t)
@@ -104,9 +107,22 @@ func TestBindUnknownSuiteIsNotBindingVerified(t *testing.T) {
 		if session.binding != bindingPresent {
 			t.Fatalf("%s binding %v; want bindingPresent", name, session.binding)
 		}
-		if session.bindingVerified() {
+		if session.proof != (picr.VerifiedBinding{}) {
 			t.Fatalf("%s session verified with an unknown suite; want unverified", name)
 		}
+		// Then the guard asks the mapper of the host.
+		if suite, known := session.validatedSuite(); known {
+			t.Fatalf("%s session reports the suite %#x; want none", name, suite)
+		}
+	}
+}
+
+// Without the error, the host would send no offer and not know it.
+func TestBindNoiseRefusesAnOfferThatCannotBeSent(t *testing.T) {
+	guard := newTestGuard(t, picr.DefaultPinPolicy())
+	offer := picr.NewOffer(picr.MaxPQLevel+1, []picr.SuiteID{picr.GroupX25519})
+	if _, err := newBindNoise(noise.ID, generateIdentity(t), nil, offer, guard, bindOptions{}); err == nil {
+		t.Fatal("got a transport for an offer with the minimum level 6")
 	}
 }
 
@@ -136,12 +152,12 @@ func TestBindNoiseFreezesOfferAtConstruction(t *testing.T) {
 
 func TestBindObservesValidatedSuiteOnce(t *testing.T) {
 	var calls atomic.Uint64
-	mapper := func(_ protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
+	mapper := func(_ protocol.ID, conn sec.SecureConn) SuiteReport {
 		calls.Add(1)
 		if _, wrapped := conn.(*bindSession); wrapped {
-			return 0, false
+			return SuiteMissing()
 		}
-		return picr.GroupX25519, true
+		return SuiteRan(picr.GroupX25519)
 	}
 	initiatorGuard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(mapper))
 	responderGuard := newTestGuard(t, picr.DefaultPinPolicy())
@@ -160,14 +176,24 @@ func TestBindObservesValidatedSuiteOnce(t *testing.T) {
 	if pin.Level != 0 || !pin.Binding {
 		t.Fatalf("pin is level %d binding %t; want level 0 binding true", pin.Level, pin.Binding)
 	}
+
+	// The same goes for a peer that sends no offer.
+	responder.opts = bindOptions{omitOffer: true}
+	requireHandshake(t, initiator, responder)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("mapper called %d times in two handshakes; want 2", got)
+	}
+	if got := initiatorGuard.Stats().SuiteUnknown; got != 0 {
+		t.Fatalf("%d sessions had no suite; want 0", got)
+	}
 }
 
 // TestBindRefusesSuiteDivergence checks that verify and observe agree. Verify
 // uses the handshake suite for noise.ID (X25519). A guard mapper that reports
 // the hybrid suite for the same session disagrees, so both sides refuse.
 func TestBindRefusesSuiteDivergence(t *testing.T) {
-	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(protocol.ID, sec.SecureConn) (picr.SuiteID, bool) {
-		return picr.GroupX25519MLKEM768, true
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithSuiteMapper(func(protocol.ID, sec.SecureConn) SuiteReport {
+		return SuiteRan(picr.GroupX25519MLKEM768)
 	}))
 	offer := newOffer(t, 0, picr.GroupX25519)
 	out, in, _ := handshake(t, newBindPeer(t, guard, offer), newBindPeer(t, guard, offer), 0, 0)

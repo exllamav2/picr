@@ -33,40 +33,54 @@ class OfferError(Exception):
     """Base class for offer encoding and validation errors."""
 
 
-class Truncated(OfferError):
+class OfferTruncatedError(OfferError):
+    """The bytes end before the offer is complete."""
+
     def __init__(self) -> None:
         super().__init__("offer truncated")
 
 
-class TrailingBytes(OfferError):
+class OfferTrailingBytesError(OfferError):
+    """There are more bytes after a complete offer."""
+
     def __init__(self) -> None:
         super().__init__("trailing bytes after offer")
 
 
-class UnsupportedVersion(OfferError):
+class OfferUnsupportedVersionError(OfferError):
+    """The version of the offer is not PICR_VERSION."""
+
     def __init__(self, version: int) -> None:
         super().__init__(f"unsupported PICR version {version}")
         self.version = version
 
 
-class NoSuites(OfferError):
+class OfferNoSuitesError(OfferError):
+    """The offer lists no suite."""
+
     def __init__(self) -> None:
         super().__init__("offer lists no suites")
 
 
-class TooManySuites(OfferError):
+class OfferTooManySuitesError(OfferError):
+    """The offer lists more than MAX_SUITES suites."""
+
     def __init__(self, count: int) -> None:
         super().__init__(f"offer lists {count} suites, more than {MAX_SUITES}")
         self.count = count
 
 
-class DuplicateSuite(OfferError):
+class OfferDuplicateSuiteError(OfferError):
+    """The offer lists one suite twice."""
+
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"suite 0x{suite:04x} listed twice")
         self.suite = suite
 
 
-class MinPqLevelOutOfRange(OfferError):
+class OfferMinPqLevelOutOfRangeError(OfferError):
+    """The minimum PQ level of the offer is above MAX_PQ_LEVEL."""
+
     def __init__(self, level: int) -> None:
         super().__init__(f"min_pq_level {level} above {MAX_PQ_LEVEL}")
         self.level = level
@@ -129,16 +143,16 @@ class Offer:
                 else:
                     # Noncontiguous multidimensional views cannot be cast
                     # to bytes without materializing the entire buffer.
-                    raise TrailingBytes()
+                    raise OfferTrailingBytesError()
         r = _Reader(buf)
         picr_version = r.u16()
         min_pq_level = r.u8()
         n = r.u8()
         if n > MAX_SUITES:
-            raise TooManySuites(n)
+            raise OfferTooManySuitesError(n)
         suites = [r.u16() for _ in range(n)]
         if r.pos != len(buf):
-            raise TrailingBytes()
+            raise OfferTrailingBytesError()
         offer = cls(
             picr_version=picr_version,
             min_pq_level=min_pq_level,
@@ -161,21 +175,21 @@ class Offer:
         require_u16("picr_version", version)
         require_u8("min_pq_level", floor)
         if version != PICR_VERSION:
-            raise UnsupportedVersion(version)
+            raise OfferUnsupportedVersionError(version)
         if floor > MAX_PQ_LEVEL:
-            raise MinPqLevelOutOfRange(floor)
+            raise OfferMinPqLevelOutOfRangeError(floor)
         count = len(suites)
         if count == 0:
-            raise NoSuites()
+            raise OfferNoSuitesError()
         if count > MAX_SUITES:
-            raise TooManySuites(count)
+            raise OfferTooManySuitesError(count)
         seen = set()
         checked = []
         for index in range(count):
             suite = suites[index]
             require_u16(f"suites[{index}]", suite)
             if suite in seen:
-                raise DuplicateSuite(suite)
+                raise OfferDuplicateSuiteError(suite)
             seen.add(suite)
             checked.append(suite)
         return Offer(version, floor, checked)
@@ -190,7 +204,7 @@ class _Reader:
         end = self.pos + n
         s = self.buf[self.pos : end]
         if len(s) != n:
-            raise Truncated()
+            raise OfferTruncatedError()
         self.pos = end
         return s
 

@@ -14,51 +14,39 @@ import type {
   SecureConnectionOptions,
 } from "@libp2p/interface";
 import { Action, Verdict } from "picr-js";
-import type { Finding, Outcome } from "picr-js";
+import type { Outcome } from "picr-js";
 
 import { Guard, peerKey } from "./guard.ts";
+import { describeRefusal } from "./refusal.ts";
 
-function formatFinding(finding: Finding): string {
-  switch (finding.kind) {
-    case "BelowGlobalFloor":
-      return `BelowGlobalFloor floor=${finding.floor} actual=${finding.actual}`;
-    case "BelowStaticPin":
-      return `BelowStaticPin pinned=${finding.pinned} actual=${finding.actual}`;
-    case "SuiteWeakened":
-      return `SuiteWeakened pinned=${finding.pinned} actual=${finding.actual}`;
-    case "SuiteUnknown":
-      return "SuiteUnknown";
-    case "BindingLost":
-      return "BindingLost";
-    case "PostExpiryBelowPrior":
-      return `PostExpiryBelowPrior prior=${finding.prior} actual=${finding.actual}`;
-    case "PostExpiryBindingLost":
-      return "PostExpiryBindingLost";
-  }
-}
-
+/** The text of a refusal, the same in the guards of all four languages. */
 function refusalMessage(peer: string, protocol: string, outcome: Outcome): string {
-  const findings: string[] = [];
-  for (const event of outcome.events) {
-    if (event.kind.kind === "Finding") {
-      findings.push(`${formatFinding(event.kind.finding)} (${event.kind.action})`);
-    }
-  }
-  const detail = findings.length === 0 ? "policy refusal" : findings.join(", ");
-  return `picr pin store refused session with ${peer} negotiated as ${protocol}: ${detail}`;
+  const names = outcome.events.flatMap(({ kind }) =>
+    kind.kind === "Finding" && kind.action === Action.Refuse ? [kind.finding.kind] : []
+  );
+  const { reason } = describeRefusal(outcome);
+  return `picr pin store refused session with ${peer} negotiated as ${protocol}: ${reason} [${names.join(", ")}]`;
 }
 
 /**
- * Typed error thrown by the wrapper after the pin store returns Refuse. The
- * secured message stream has already been aborted. js-libp2p's stock upgrader
- * currently catches encrypter errors and wraps their text in an
- * EncryptionFailedError, so applications looking at node.dial failures may
- * only see this message text rather than this class.
+ * The pin store refused an authenticated session. The connection is closed,
+ * before js-libp2p sets up the muxer.
+ *
+ * js-libp2p replaces the error of a connection encrypter by its own
+ * EncryptionFailedError, which has only the text of this one. That text starts
+ * with "picr pin store refused session", and this will not change.
  */
-export class PicrRefusedError extends Error {
+export class RefusedError extends Error {
+  /** The authenticated remote peer. */
   readonly peer: PeerId;
+  /** The base58 text of the peer ID. */
   readonly peerKey: string;
+  /**
+   * The security protocol of the session. A transport that secures itself has
+   * its own name here, such as `quic-v1`.
+   */
   readonly protocol: string;
+  /** The findings and events of the session. */
   readonly outcome: Outcome;
 
   constructor(peer: PeerId, protocol: string, outcome: Outcome) {
@@ -95,7 +83,8 @@ function abortQuietly(secured: SecuredConnection<unknown>, error: unknown): void
  * The inner encrypter must authenticate the peer identity. Never wrap
  * plaintext or another non-authenticating encrypter.
  */
-export class PicrConnectionEncrypter<Extension = unknown> implements ConnectionEncrypter<Extension> {
+export class GuardedEncrypter<Extension = unknown> implements ConnectionEncrypter<Extension> {
+  /** The protocol id of the wrapped encrypter. */
   readonly protocol: string;
   readonly [Symbol.toStringTag] = "picr-libp2p-js/connection-encrypter";
   readonly [serviceCapabilities]: string[];
@@ -119,18 +108,25 @@ export class PicrConnectionEncrypter<Extension = unknown> implements ConnectionE
     this[serviceDependencies] = stringList(Reflect.get(inner, serviceDependencies), []);
   }
 
+  /** The wrapped encrypter. */
   inner(): ConnectionEncrypter<Extension> {
     return this.#inner;
   }
 
+  /** The guard that judges its sessions. */
   guard(): Guard {
     return this.#guard;
   }
 
+  /**
+   * Secure an outbound connection and let the guard judge it. Rejects with a
+   * `RefusedError` when the guard refuses.
+   */
   async secureOutbound(connection: MessageStream, options?: SecureConnectionOptions): Promise<SecuredConnection<Extension>> {
     return this.#finish(this.#inner.secureOutbound(connection, options));
   }
 
+  /** The same for an inbound connection. */
   async secureInbound(connection: MessageStream, options?: SecureConnectionOptions): Promise<SecuredConnection<Extension>> {
     return this.#finish(this.#inner.secureInbound(connection, options));
   }
@@ -139,14 +135,14 @@ export class PicrConnectionEncrypter<Extension = unknown> implements ConnectionE
     const secured = await promise;
     try {
       // A nested wrapper has already observed this handshake for its guard.
-      for (let inner = this.#inner; inner instanceof PicrConnectionEncrypter; inner = inner.#inner) {
+      for (let inner = this.#inner; inner instanceof GuardedEncrypter; inner = inner.#inner) {
         if (inner.#guard === this.#guard) {
           return secured;
         }
       }
       const outcome = this.#guard.observeSecuredConnection(this.protocol, secured);
       if (outcome.verdict === Verdict.Refuse) {
-        throw new PicrRefusedError(secured.remotePeer, this.protocol, outcome);
+        throw new RefusedError(secured.remotePeer, this.protocol, outcome);
       }
       return secured;
     } catch (error) {
@@ -156,14 +152,19 @@ export class PicrConnectionEncrypter<Extension = unknown> implements ConnectionE
   }
 }
 
-export function wrapConnectionEncrypter<Extension>(inner: ConnectionEncrypter<Extension>, guard: Guard): PicrConnectionEncrypter<Extension> {
-  return new PicrConnectionEncrypter(inner, guard);
+/** Wrap one connection encrypter, which must authenticate the peer. */
+export function wrapConnectionEncrypter<Extension>(inner: ConnectionEncrypter<Extension>, guard: Guard): GuardedEncrypter<Extension> {
+  return new GuardedEncrypter(inner, guard);
 }
 
+/**
+ * Wrap a function that creates a connection encrypter, such as `noise()`, for the
+ * `connectionEncrypters` of js-libp2p.
+ */
 export function wrapConnectionEncrypterFactory<Components, Extension>(
   innerFactory: (components: Components) => ConnectionEncrypter<Extension>,
   guard: Guard,
-): (components: Components) => PicrConnectionEncrypter<Extension> {
+): (components: Components) => GuardedEncrypter<Extension> {
   if (typeof innerFactory !== "function") {
     throw new TypeError("innerFactory must be a function");
   }
@@ -173,13 +174,13 @@ export function wrapConnectionEncrypterFactory<Components, Extension>(
 /**
  * js-libp2p connectionEncrypters factory for Noise wrapped by guard.
  */
-export function guardedNoise(guard: Guard, init?: NoiseInit): (components: NoiseComponents) => PicrConnectionEncrypter<NoiseExtensions> {
+export function guardedNoise(guard: Guard, init?: NoiseInit): (components: NoiseComponents) => GuardedEncrypter<NoiseExtensions> {
   return wrapConnectionEncrypterFactory(noise(init), guard);
 }
 
 /**
  * js-libp2p connectionEncrypters factory for TLS wrapped by guard.
  */
-export function guardedTls(guard: Guard): (components: TLSComponents) => PicrConnectionEncrypter<unknown> {
+export function guardedTls(guard: Guard): (components: TLSComponents) => GuardedEncrypter<unknown> {
   return wrapConnectionEncrypterFactory(tls(), guard);
 }

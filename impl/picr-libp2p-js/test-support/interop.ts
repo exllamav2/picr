@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -17,12 +17,13 @@ import { noise } from "@libp2p/noise";
 import { tcp } from "@libp2p/tcp";
 import { tls } from "@libp2p/tls";
 import { yamux } from "@libp2p/yamux";
-import type { Connection, Libp2p, PrivateKey } from "@libp2p/interface";
+import { byteStream } from "@libp2p/utils";
+import type { Connection, Libp2p, PrivateKey, Stream } from "@libp2p/interface";
 import { multiaddr } from "@multiformats/multiaddr";
 import type { Multiaddr } from "@multiformats/multiaddr";
 import { createLibp2p } from "libp2p";
 import { Action, defaultPinPolicy } from "picr-js";
-import type { AuditEvent, Pin, SuiteId } from "picr-js";
+import type { AuditEvent, SuiteId } from "picr-js";
 
 import {
   Guard,
@@ -34,8 +35,10 @@ import {
   guardedTls,
 } from "../src/index.ts";
 import type { SuiteMapper } from "../src/index.ts";
+import { createPinFile, openGuard } from "../src/persist.ts";
 
-const PINS_HEADER = "picr-pins-v1";
+const PING = "/ipfs/ping/1.0.0";
+const PING_LENGTH = 32;
 
 interface Config {
   role: "listener" | "dialer";
@@ -47,6 +50,7 @@ interface Config {
   onWeakened: "refuse" | "log";
   staticPinLevel?: number;
   negotiationCheck: boolean;
+  ping: boolean;
   timeoutMs: number;
 }
 
@@ -54,6 +58,8 @@ interface SessionOutcome {
   remotePeer: string;
   security: string | null;
   connected: boolean;
+  /** Whether a ping came back. Missing if the dialer has not sent one. */
+  pinged?: boolean;
   refused: boolean;
   error?: string;
 }
@@ -110,6 +116,7 @@ function parseConfig(): Config {
       "on-weakened": { type: "string", default: "refuse" },
       "static-pin-level": { type: "string" },
       "negotiation-check": { type: "boolean", default: false },
+      ping: { type: "boolean", default: false },
       timeout: { type: "string", default: "12" },
     },
   });
@@ -132,6 +139,9 @@ function parseConfig(): Config {
   if (values.role !== "dialer" && values["static-pin-level"] !== undefined) {
     fail("static pin level is supported for dialers");
   }
+  if (values.role !== "dialer" && values.ping) {
+    fail("ping is supported for dialers");
+  }
 
   return {
     role: values.role,
@@ -145,6 +155,7 @@ function parseConfig(): Config {
       ? undefined
       : parseLevel(values["static-pin-level"]),
     negotiationCheck: values["negotiation-check"],
+    ping: values.ping,
     timeoutMs: parseTimeout(values.timeout ?? "12"),
   };
 }
@@ -183,59 +194,6 @@ async function loadOrCreateKey(path: string): Promise<PrivateKey> {
   return key;
 }
 
-function restorePins(path: string | undefined, guard: Guard): void {
-  if (path === undefined || !existsSync(path)) {
-    return;
-  }
-  const lines = readFileSync(path, "utf8").split(/\r?\n/);
-  let sawHeader = false;
-  for (const [index, raw] of lines.entries()) {
-    const line = raw.trim();
-    if (line === "") {
-      continue;
-    }
-    if (!sawHeader) {
-      if (line !== PINS_HEADER) {
-        fail(`pins ${path} has unsupported header ${JSON.stringify(line)}`);
-      }
-      sawHeader = true;
-      continue;
-    }
-    const fields = line.split(/\s+/);
-    if (fields.length !== 4) {
-      fail(`pins ${path} line ${index + 1} has ${fields.length} fields, want 4`);
-    }
-    const level = parseLevel(fields[1]);
-    if (fields[2] !== "0" && fields[2] !== "1") {
-      fail(`pins ${path} line ${index + 1} binding must be 0 or 1`);
-    }
-    if (!/^[0-9]+$/.test(fields[3])) {
-      fail(`pins ${path} line ${index + 1} time must be an unsigned integer`);
-    }
-    const pin: Pin = {
-      level,
-      binding: fields[2] === "1",
-      lastRefreshed: BigInt(fields[3]),
-    };
-    if (!guard.restorePin(fields[0], pin)) {
-      fail(`pins ${path} line ${index + 1} was refused by the pin store`);
-    }
-  }
-  if (!sawHeader) {
-    fail(`pins ${path} is empty`);
-  }
-}
-
-function exportPins(path: string | undefined, guard: Guard): void {
-  if (path === undefined) {
-    return;
-  }
-  const rows = guard.exportPins()
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([peer, pin]) => `${peer} ${pin.level} ${pin.binding ? 1 : 0} ${pin.lastRefreshed.toString()}`);
-  writeFileAtomic(path, `${PINS_HEADER}\n${rows.join("\n")}${rows.length === 0 ? "" : "\n"}`);
-}
-
 function printLine(record: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(record)}\n`);
 }
@@ -250,16 +208,6 @@ function printError(error: unknown): void {
     implementation: "js",
     error: errorMessage(error),
   });
-}
-
-function exportPinsOrReport(path: string | undefined, guard: Guard): boolean {
-  try {
-    exportPins(path, guard);
-    return true;
-  } catch (error) {
-    printError(error);
-    return false;
-  }
 }
 
 function printReady(node: Libp2p, config: Config): void {
@@ -520,6 +468,7 @@ function printOutcome(
       binding: pin.binding,
       last_refreshed: Number(pin.lastRefreshed),
     },
+    pinged: outcome.pinged,
     negotiation: {
       verified: stats.negotiationVerified,
       absent: stats.negotiationAbsent,
@@ -529,10 +478,20 @@ function printOutcome(
   });
 }
 
-function makeGuard(config: Config, suiteMapper: SuiteMapper): Guard {
+/**
+ * The guard, with the pin file if there is one. A missing file is created, so
+ * that a check needs no extra step for the first start.
+ */
+async function makeGuard(config: Config, suiteMapper: SuiteMapper): Promise<Guard> {
   const policy = defaultPinPolicy();
   policy.onWeakened = config.onWeakened === "refuse" ? Action.Refuse : Action.Log;
-  return new Guard(policy, { suiteMapper });
+  if (config.pinsFile === undefined) {
+    return new Guard(policy, { suiteMapper });
+  }
+  if (!existsSync(config.pinsFile)) {
+    await createPinFile(config.pinsFile);
+  }
+  return openGuard(config.pinsFile, policy, { suiteMapper });
 }
 
 function makeEncrypters(guard: Guard, config: Config, recorder: ObservationRecorder) {
@@ -557,7 +516,7 @@ async function makeNode(
   config: Config,
   recorder: ObservationRecorder,
 ): Promise<Libp2p> {
-  return createLibp2p({
+  const node = await createLibp2p({
     privateKey: key,
     addresses: {
       listen: ["/ip4/127.0.0.1/tcp/0"],
@@ -569,6 +528,35 @@ async function makeNode(
       enabled: false,
     },
   });
+  await node.handle(PING, answerPing);
+  return node;
+}
+
+/** Answers a ping, as every libp2p node does. */
+async function answerPing(stream: Stream): Promise<void> {
+  const bytes = byteStream(stream);
+  await bytes.write(await bytes.read({ bytes: PING_LENGTH }));
+  await stream.close();
+}
+
+/**
+ * Whether a ping came back. A dialer can have its connection before the
+ * listener has answered the muxer proposal, so only data that comes back shows
+ * that both peers can use it.
+ */
+async function ping(connection: Connection, timeoutMs: number): Promise<boolean> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const stream = await connection.newStream(PING, { signal });
+    const bytes = byteStream(stream);
+    const sent = randomBytes(PING_LENGTH);
+    await bytes.write(sent, { signal });
+    const answer = await bytes.read({ bytes: PING_LENGTH, signal });
+    await stream.close({ signal });
+    return sent.equals(answer.subarray());
+  } catch {
+    return false;
+  }
 }
 
 async function stopNode(node: Libp2p): Promise<void> {
@@ -603,7 +591,7 @@ async function runListener(
       connected: true,
       refused: false,
     }, observations);
-    return exportPinsOrReport(config.pinsFile, guard) ? 0 : 1;
+    return 0;
   }
 
   const observation = latestObservation(observations);
@@ -617,7 +605,7 @@ async function runListener(
     refused: true,
     error: observation.refusal,
   }, observations);
-  return exportPinsOrReport(config.pinsFile, guard) ? 2 : 1;
+  return 2;
 }
 
 async function runDialer(
@@ -644,6 +632,7 @@ async function runDialer(
 
   let outcome: SessionOutcome;
   if (connection !== undefined) {
+    const pinged = config.ping ? await ping(connection, config.timeoutMs) : undefined;
     if (config.registeredFile !== undefined) {
       await waitForMarker(config.registeredFile, true, config.timeoutMs);
       unlinkSync(config.registeredFile);
@@ -652,6 +641,7 @@ async function runDialer(
       remotePeer,
       security: connection.encryption ?? null,
       connected: true,
+      pinged,
       refused: false,
     };
   } else {
@@ -666,10 +656,6 @@ async function runDialer(
   }
 
   printOutcome(node, guard, config, outcome, observations);
-  const exported = exportPinsOrReport(config.pinsFile, guard);
-  if (!exported) {
-    return 1;
-  }
   return outcome.refused ? 2 : 0;
 }
 
@@ -677,17 +663,19 @@ async function main(): Promise<number> {
   const config = parseConfig();
   const key = await loadOrCreateKey(config.keyFile);
   const recorder = makeObservationRecorder();
-  const guard = makeGuard(config, recorder.suiteMapper);
-  restorePins(config.pinsFile, guard);
+  const guard = await makeGuard(config, recorder.suiteMapper);
   const node = await makeNode(key, guard, config, recorder);
+  let code: number;
   try {
     printReady(node, config);
-    return config.role === "listener"
+    code = config.role === "listener"
       ? await runListener(node, guard, config, recorder.entries)
       : await runDialer(node, guard, config, recorder.entries);
   } finally {
     await stopNode(node);
   }
+  await guard.close();
+  return code;
 }
 
 main().then((code) => {

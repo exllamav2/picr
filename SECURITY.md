@@ -2,126 +2,112 @@
 
 ## Status
 
-PICR is early research software, not a supported production security
-product. This policy describes the December 2026 prototype state. The
-specification is still a draft, the libp2p integrations are prototypes,
-no independent outside security review has happened, and no upstream
-libp2p stack currently carries PICR offers by default. The experimental
-Go Noise constructor adds carriage between participating peers. Do not
-deploy this as the only protection for production traffic.
+PICR is research software in an early state. The specification is a draft, the
+four guards are prototypes, and nobody outside the project has reviewed the
+design or the code. No release of libp2p has PICR built in. Do not make it the
+only protection of production traffic.
 
-The implementation-current security model is documented in
-[docs/threat-model.md](docs/threat-model.md). That file states what the
-code detects, what it cannot detect, which transports each guard covers,
-and which host obligations are security-critical.
+The [threat model](docs/threat-model.md) says what the code detects, what it
+cannot detect, and which connections each guard sees.
+
+## Versions
+
+A security fix goes into the next release. Older releases do not get it. The
+[changelog](CHANGELOG.md) says for each fix who is affected.
 
 ## Reporting
 
-Report suspected vulnerabilities privately through [GitHub private
+Please report a suspected vulnerability privately, with [GitHub's private
 vulnerability reporting](https://github.com/exllamav2/picr/security/advisories/new).
-If that private channel is not enabled, open only a minimal public issue
-asking for a private contact; do not include exploit details, traffic
-captures, private keys, or victim peer identifiers in that public issue.
+If that does not work, open a short public issue that only asks for a private
+contact. Leave out how the attack works, captured traffic, private keys and the
+peer IDs of other people.
 
-The volunteer maintainer target is to acknowledge a complete report within
-14 days and to publish a fix, mitigation, or reasoned non-vulnerability
-assessment within 90 days. These are response targets for this research
-project, not a paid service-level commitment. There is currently no paid
-bounty program. Reports are still useful, especially for concrete
-violations of the documented model.
+The maintainer is a volunteer. The aim is to confirm a complete report within 14
+days, and to publish within 90 days a fix, a workaround, or the reasons why it is
+no vulnerability. This is the aim of a research project and not a paid promise.
+There is no bounty.
 
-A useful report includes:
+A useful report has:
 
-- the commit hash and language port or guard affected;
-- whether the issue is in core negotiation, pin-store behavior, a libp2p
-  adapter, test vectors, or test tooling;
-- the exact security property broken;
-- a minimal reproduction or failing test;
-- whether the issue requires endpoint compromise, local storage writes,
-  or another condition outside the documented attacker model.
+- the commit or the release, and the language or the guard;
+- the part: the check of the offers, the negotiation check, the pin store, a
+  guard, the test vectors or a tool;
+- the property that is broken;
+- the smallest way to reproduce it, or a test that fails;
+- what the attacker needs beyond the
+  [attacker of the threat model](docs/threat-model.md#attacker), such as access to
+  one of the two computers or to its files.
 
 ## In scope
 
-Examples of issues that are security-relevant for this repository include:
+For example:
 
-- `verify` accepting a session whose negotiated suite differs from what
-  the authenticated offers imply;
-- two peers that both run the experimental negotiation check accepting a
-  connection whose security protocol does not follow from their two lists;
-- malformed offer input causing incorrect acceptance, panic, uncontrolled
-  allocation, or inconsistent behavior across the Rust, Python, Go, and
-  TypeScript ports;
-- unauthenticated sessions reading or writing per-peer pin state;
-- a guard using the dialed address rather than the authenticated peer
-  identity;
-- a guard reporting the configured or offered suite instead of the suite
-  that actually ran;
-- refusal verdicts not preventing normal muxer or application use on a
-  covered transport;
-- pin restore, export, reset, expiry, capacity, or aliasing behavior that
-  violates the documented store semantics;
-- one port accepting behavior another port rejects on the shared vectors
-  or differential traces.
+- `verify` accepts a session whose suite is not the one that the authenticated
+  offers call for;
+- two peers that both run the negotiation check accept a connection whose
+  security protocol does not follow from their two lists;
+- a damaged or hostile message, offer or pin file causes a wrong result, a crash,
+  the use of memory without a limit, or another result in one of the four
+  languages;
+- a session that does not prove who the peer is changes a pin, or is not held
+  against the pins of the peer that it claims;
+- the gater of the Go or the JavaScript guard, or the `Behaviour` of the Rust
+  guard, lets a session past a pin because the host has not wrapped its security
+  protocol, except where the
+  [threat model](docs/threat-model.md#what-the-current-guards-cover) says so;
+- a guard uses the address that was dialed instead of the authenticated peer;
+- a guard reports a suite that was offered or configured instead of the one that
+  ran;
+- a refused connection still gets to the muxer or the application, where the guard
+  promises to stop it;
+- the pin store or a pin file loses, changes or keeps a record against its rules,
+  also after a crash.
 
-## Out of scope or already documented
+## Known limits
 
-The following are important, but they are documented limitations rather
-than new vulnerabilities by themselves:
+These are documented, so they are not vulnerabilities by themselves:
 
-- first-contact downgrade attacks, unless both peers run the experimental
-  negotiation check;
-- honest peers that never supported stronger cryptography;
-- the absence of PICR offer carriage in current upstream libp2p stacks;
-- unguarded WebRTC/WebTransport/QUIC paths where the relevant guard
-  documents them as uncovered;
-- classical rather than post-quantum peer identity;
-- movement between suites at the same PQ level;
-- pin-storage tampering, non-monotone host clocks, endpoint compromise,
-  traffic analysis, and cryptographic primitive breaks;
-- documented audit delivery limits, including loss when a bounded audit
-  queue is full in the Go, Rust and JavaScript guards, and reliance on
-  host logging in Python;
-- the documented availability trade-off of learned-pin refusal, whether
-  left at the default or further tightened by an operator;
-- vulnerabilities in upstream libp2p, TLS, QUIC, Node, Python, Go, or
-  Rust dependencies. Those should also be reported upstream; a report
-  here is appropriate when this repository integrates or interprets the
-  dependency incorrectly.
+- a downgrade on the first contact, unless both peers run the negotiation check;
+- a peer that never had anything stronger;
+- a connection that a guard cannot see or cannot read, where the
+  [threat model](docs/threat-model.md#what-the-current-guards-cover) says so;
+- a change between two suites of the same level;
+- peer identities that rest on classical signatures;
+- a push back to an older version of PICR, once there is a newer one;
+- an attacker who can write the pin file, change the clock of the host, or has
+  taken over one of the peers;
+- an attacker who prevents every strong session until the pin expires, or who
+  fills the store with new identities, so that new peers get no pin;
+- traffic analysis, and breaks of the cryptographic algorithms;
+- audit events that were lost because the queue was full;
+- a change of the pins that is not saved yet when the program crashes, is killed
+  or ends in another way that loses it, as [when the guard
+  saves](docs/design/pin-files.md#when-the-guard-saves) and the [limits of pin
+  files](docs/design/pin-files.md#limits) say;
+- a save that a power failure undoes or damages, in the cases that those limits
+  name;
+- a refusal that an attacker causes by blocking the strong suites, and an honest
+  peer that is refused because it has really become weaker.
 
-## Operational warning
+Report a fault in libp2p, TLS, QUIC or a language to its own project. Report it
+here too when PICR uses that part wrongly.
 
-The default pin policy refuses an observable, unbound session below an
-authenticated peer's live learned level (`on_weakened = Refuse`).
-A verified binding exempts the session from that comparison. The
-experimental [Go Noise profile](spec/bp-t-noise.md) can verify classical
-Noise without authenticating the earlier choice between TLS and Noise.
-A static pin or global floor still refuses a session below its level.
+## Before you rely on it
 
-The default action for both `SuiteUnknown` and `BindingLost` is `Log`.
-For measurement, a host can also choose `on_weakened = Log`.
-
-- An unknown suite id or a missing result on a measurable path counts
-  as level 0. For an authenticated peer with a live positive learned
-  pin, this also triggers `SuiteWeakened` and refusal by default.
-- If the transport class cannot report a suite, an authenticated
-  session emits `SuiteUnknown` and `TransportUnobserved`. Global and
-  static floors still apply. The store skips the learned record, so
-  this observation cannot trigger weakening, refresh or expiry.
-
-Before relying on either posture, read the trade-offs in
-`docs/threat-model.md`, `docs/design/learned-pin-default-enforcement.md`,
-and the integration guide. Default blocking can deny service to a peer
-that honestly rolls back or whose transports differ; the operator escape
-is a deliberate log-only policy or a peer reset after verification. A
-host must also persist pins, protect that storage, use a monotone clock,
-drain audit events, and ensure every enabled transport is actually
-observed; otherwise the effective protection is weaker than the API
-shape suggests.
-
-The snapshot CRC detects accidental damage. It provides no authenticity
-or rollback protection. Use a trusted directory and one writer per path.
-[Snapshot handling](docs/ADOPTION.md#file-backed-pin-persistence) covers
-links, load failures and recovery.
+- **A refusal can hit an honest peer,** for example one that went back to an older
+  version. You can [only log weaker
+  sessions](docs/design/learned-pin-default-enforcement.md) at first, and reset the
+  pin of a peer after you have asked its operator.
+- **Keep the pins over a restart,** in a folder that nobody else can write. The
+  guards [can do that by themselves](docs/design/pin-files.md). The checksum of a
+  pin file shows damage. It does not show a change on purpose or an old copy.
+- **Wrap every security protocol and every transport of the host.** What the guard
+  does not see, it does not protect.
+- **Without a guard,** with only a core, the host needs a clock that does not go
+  back, and has to save the pins and read the audit events itself. The [checklist
+  of the integration guide](docs/integration-guide.md#6-conformance-checklist) has
+  every point.
 
 ## Known dependency disclosure
 

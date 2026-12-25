@@ -20,7 +20,7 @@ func hasAnyFinding(events []AuditEvent[string]) bool {
 func TestRestoreOverwritesLiveHigherPinWithoutLevelComparison(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(10, 100))
-	out := store.Observe("p", regressionSession(10, suitePointer(regressionHybrid5), true, true), registry)
+	out := store.Observe("p", regressionSession(10, regressionHybrid5, true), registry)
 	if out.Verdict != VerdictAccept {
 		t.Fatalf("seed verdict = %v, want Accept", out.Verdict)
 	}
@@ -30,7 +30,7 @@ func TestRestoreOverwritesLiveHigherPinWithoutLevelComparison(t *testing.T) {
 
 	// A lower-level snapshot with an earlier LastRefreshed replaces the live
 	// record outright. Restore does not compare levels, binding or times.
-	if !store.Restore("p", Pin{Level: 1, Binding: false, LastRefreshed: 5}, 20) {
+	if !store.Restore("p", Pin{Level: 1, Binding: false, LastRefreshed: 5}) {
 		t.Fatal("restore over a live pin was rejected")
 	}
 	pin, ok := store.Pin("p", 20)
@@ -51,15 +51,15 @@ func TestRestoreOverwritesLiveHigherPinWithoutLevelComparison(t *testing.T) {
 func TestRestoreLowerLevelDoesNotFlagLaterWeakenedSession(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(10, 100))
-	store.Observe("p", regressionSession(10, suitePointer(regressionHybrid5), true, true), registry)
+	store.Observe("p", regressionSession(10, regressionHybrid5, true), registry)
 
-	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 20}, 20) {
+	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 20}) {
 		t.Fatal("restore of lower level was rejected")
 	}
 
 	// The record was lowered, so an unbound session at level 1 is not a
 	// SuiteWeakened finding. The lowered snapshot is trusted as written.
-	out := store.Observe("p", regressionSession(30, suitePointer(regressionHybrid1), true, false), registry)
+	out := store.Observe("p", regressionSession(30, regressionHybrid1, false), registry)
 	if out.Verdict != VerdictAccept {
 		t.Fatalf("verdict = %v, want Accept", out.Verdict)
 	}
@@ -70,8 +70,8 @@ func TestRestoreLowerLevelDoesNotFlagLaterWeakenedSession(t *testing.T) {
 	// Control: the same unbound level 1 session against an un-lowered pin
 	// at level 5 is flagged, so the absence above comes from the restore.
 	control := newRegressionStore(t, regressionPolicy(10, 100))
-	control.Observe("q", regressionSession(10, suitePointer(regressionHybrid5), true, true), registry)
-	ctl := control.Observe("q", regressionSession(30, suitePointer(regressionHybrid1), true, false), registry)
+	control.Observe("q", regressionSession(10, regressionHybrid5, true), registry)
+	ctl := control.Observe("q", regressionSession(30, regressionHybrid1, false), registry)
 	if !hasAnyFinding(ctl.Events) {
 		t.Fatalf("control session was not flagged: %#v", eventKinds(ctl.Events))
 	}
@@ -82,7 +82,7 @@ func TestRestoreExpiredSnapshotIsStoredButNotLive(t *testing.T) {
 	store := newRegressionStore(t, regressionPolicy(10, 100))
 
 	// Age 99 is still live; age 100 is stale because expiry is age >= MaxAge.
-	if !store.Restore("p", Pin{Level: 5, Binding: true, LastRefreshed: 0}, 99) {
+	if !store.Restore("p", Pin{Level: 5, Binding: true, LastRefreshed: 0}) {
 		t.Fatal("restore of a live snapshot was rejected")
 	}
 	if _, ok := store.Pin("p", 99); !ok {
@@ -94,7 +94,7 @@ func TestRestoreExpiredSnapshotIsStoredButNotLive(t *testing.T) {
 
 	// Restoring an already-expired snapshot is accepted and stored. It is
 	// not live, so it imposes no requirement and binds nothing.
-	if !store.Restore("e", Pin{Level: 5, Binding: true, LastRefreshed: 0}, 200) {
+	if !store.Restore("e", Pin{Level: 5, Binding: true, LastRefreshed: 0}) {
 		t.Fatal("restore of an expired snapshot was rejected")
 	}
 	if store.Len() != 2 {
@@ -112,7 +112,7 @@ func TestRestoreExpiredSnapshotIsStoredButNotLive(t *testing.T) {
 
 	// The next accepted observation reports the expiry, then replaces the
 	// record with a fresh one at the session's level.
-	out := store.Observe("e", regressionSession(200, suitePointer(regressionHybrid1), true, false), registry)
+	out := store.Observe("e", regressionSession(200, regressionHybrid1, false), registry)
 	if out.Verdict != VerdictAccept {
 		t.Fatalf("verdict = %v, want Accept", out.Verdict)
 	}
@@ -131,14 +131,14 @@ func TestRestoreExpiredSnapshotIsStoredButNotLive(t *testing.T) {
 func TestRestoreStaleSnapshotOverLivePinExpiresIt(t *testing.T) {
 	registry := regressionRegistry(t)
 	store := newRegressionStore(t, regressionPolicy(10, 100))
-	store.Observe("p", regressionSession(150, suitePointer(regressionHybrid5), true, true), registry)
+	store.Observe("p", regressionSession(150, regressionHybrid5, true), registry)
 	if _, ok := store.Pin("p", 200); !ok {
 		t.Fatal("seed pin should be live at 200")
 	}
 
 	// The stale snapshot overwrites the live record, so the peer is no longer
 	// pinned at 200 even though the live record was refreshed at 150.
-	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 0}, 200) {
+	if !store.Restore("p", Pin{Level: 1, LastRefreshed: 0}) {
 		t.Fatal("restore of stale snapshot over live pin was rejected")
 	}
 	if _, ok := store.Pin("p", 200); ok {

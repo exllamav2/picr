@@ -1,476 +1,273 @@
 # picr-libp2p-rs
 
-A small Rust crate that puts the PICR learned floor inside a rust-libp2p
-security upgrade. It implements the cross-session half of PICR from
-`spec/draft-v0.2.md` section 7: for each authenticated `PeerId`, remember
-the highest post-quantum level that peer has actually run with us, then
-log or refuse a later session below that floor.
+The PICR guard for rust-libp2p, as the crate `picr-libp2p`. It remembers how strong
+the connections of each peer were and refuses a later one that is weaker. The other
+peer needs no PICR, and nothing changes on the wire.
 
-Status: prototype. It has had no independent security review.
-
-This crate is a standalone Cargo workspace. It depends on
-`impl/picr-core` by path and on the crates.io `libp2p` crate. It is not a
-member of the workspace in `impl/Cargo.toml`, so the main workspace and
-its `check` job do not build libp2p. CI tests this crate separately.
-
-## What it does
-
-`PicrSecurity<U>` wraps a libp2p security upgrade at the authenticate
-step. It delegates the advertised protocol list and the cryptographic
-handshake to the inner upgrade. After that upgrade returns `(PeerId,
-stream)`, and before muxer negotiation, the wrapper:
-
-1. reads the exact negotiated security protocol id from the upgrade
-   `info` value;
-2. uses the authenticated `PeerId` returned by Noise or TLS, never the
-   address that was dialed;
-3. maps the protocol id to a PICR suite;
-4. for `/tls/1.0.0`, reads the negotiated key exchange group from the
-   `libp2p-tls` stream through rustls;
-5. builds an `AuthenticatedPeer` from the returned `PeerId` and calls
-   `PinStore::observe` with `Session::unbound` (the authenticated
-   mapping is only correct because Noise and TLS prove the `PeerId`;
-   do not wrap a plaintext or other non authenticating upgrade with
-   `PicrSecurity`);
-6. queues the audit events on the shared handle; and
-7. returns a `PicrError::Refused` upgrade error on `Verdict::Refuse`,
-   which closes the connection before the muxer and before application
-   data.
-
-The shared `PicrHandle` exposes:
-
-- `before_dial(peer)`, returning `required_pq_level` and
-  `binding_expected`;
-- `required_pq_level(peer)` and `binding_expected(peer)` separately;
-- `pin(peer)`, `set_static_pin(peer, level)` and `reset(peer)`;
-- `drain_events()` for the audit trail, and `dropped_events()` for the
-  number of events lost to overflow;
-- `stats()` for a `GuardStats` copy of session and finding counters; and
-- `export_pins()` and `restore_pin()` so a host can persist pins.
-
-The default protocol mapping is:
-
-| libp2p security protocol id | PICR suite |
-|---|---|
-| `/noise` | `0x001d` (X25519, PQ level 0) |
-| `/noise-mlkem768-hfs/0.1.0` | `0x11ec` (X25519 plus ML-KEM-768, PQ level 3) |
-| `/noise-mlkem768-hfs/0.2.0` | unknown (unsettled draft id) |
-| `/noise-mlkem768-hfs/0.3.0` | unknown (unsettled draft id) |
-| `/tls/1.0.0` | the negotiated TLS group reported by rustls |
-| anything else | unknown, treated as level 0 and reported as `SuiteUnknown` |
-
-The shared conformance oracle for this table is
-`../../tests/vectors/guard_mapping.json`. The Rust unit tests check the
-production mapping in both directions against that file: every vector row
-must behave as listed, every production row must be present, and unlisted
-protocols and TLS group names must remain unknown. The vector also records
-whether a row is per-session observed evidence or an identifier/assertion
-mapping.
-
-## Experimental BP-T Noise codec
-
-The public `bp_t_noise` module implements the experimental offer-carrier
-byte format from `spec/bp-t-noise.md` without protobuf codegen or any new
-dependency:
-
-- `encode_offer_field` produces the exact standalone field-4 fragment
-  carrying one valid offer;
-- `decode_offer_carrier` parses serialized Noise handshake payload bytes,
-  ignores unrelated protobuf sibling fields, returns `Ok(None)` for the
-  spec's absent-carrier state, and rejects wrong wire types, duplicates,
-  non-canonical varints, truncation, groups, invalid field numbers and
-  invalid offers;
-- `verify_offer_as` runs the role-aware draft-v0.2 section 5 check and
-  returns picr-core's `VerifiedBinding` evidence token on success.
-
-The module is byte compatibility only. It does not decrypt Noise payloads,
-extract extension bytes from rust-libp2p, install a send hook, or enforce
-the message-2/message-3 timing. Those steps need the upstream libp2p-noise
-changes described in the specification. Until then the stock transport
-integration below still observes every Noise session as unbound; callers
-must not treat manual use of this codec as a completed BP-T transport.
-
-The shared oracle is `../../tests/vectors/bp_t_noise.json`. The unit tests
-run every valid, absent, malformed and verify case in that file, including
-the specification's T1/T2 transcripts, maximum-size offers, unknown
-sibling protobuf fields, duplicate fields, bad wire types and oversized or
-non-canonical lengths.
+**Status:** research prototype. No outside expert has reviewed it.
 
 ## Use
 
-The wrapped upgrades can be installed per security arm. The two clones
-share one pin store. Use these fragments inside a Tokio runtime, in
-a function returning `Result<(), Box<dyn std::error::Error>>`. Supply
-your network behaviour as `my_behaviour`, or use
-`let my_behaviour = libp2p::swarm::dummy::Behaviour;` to try the builder.
+Rust 1.88 or newer, for libp2p 0.57.1 or a newer 0.57 release ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
+
+```toml
+picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
+```
+
+The guard uses libp2p from crates.io. A program that takes libp2p from git or from a
+path does not compile with it: the compiler reports two versions of `libp2p_core`.
+A `[patch.crates-io]` entry that points `libp2p` at the same copy fixes that.
+
+One guard judges all connections of the host. Its clones share the same pins:
 
 ```rust
-use libp2p::{SwarmBuilder, tcp, yamux};
-use picr_libp2p::{noise_config, tls_config, PicrHandle};
 use picr_libp2p::picr_core::PinPolicy;
+use picr_libp2p::{Guard, quic_transport};
 
-// The default refuses a live pinned peer that weakens. Set
-// policy.on_weakened to Action::Log explicitly for a measurement-only migration.
-let policy = PinPolicy::default();
-let handle = PicrHandle::new(policy)?;
-let tls_handle = handle.clone();
-let noise_handle = handle.clone();
+#[derive(NetworkBehaviour)] // needs the feature `macros` of libp2p
+struct MyBehaviour {
+    picr: picr_libp2p::Behaviour, // the first field
+    // … your other behaviours …
+}
 
-let swarm = SwarmBuilder::with_new_identity()
+let guard = Guard::new(PinPolicy::default())?;
+
+let swarm = SwarmBuilder::with_existing_identity(keypair)
     .with_tokio()
-    .with_tcp(
-        tcp::Config::default(),
-        (
-            move |key: &libp2p::identity::Keypair| tls_config(key, tls_handle.clone()),
-            move |key: &libp2p::identity::Keypair| noise_config(key, noise_handle.clone()),
-        ),
-        yamux::Config::default,
-    )?
-    .with_behaviour(|_| my_behaviour)?
+    .with_tcp(tcp::Config::default(), guard.tls_and_noise(), yamux::Config::default)?
+    .with_other_transport(|key| quic_transport(quic::Config::new(key), guard.clone()))?
+    .with_behaviour(|_| MyBehaviour {
+        picr: picr_libp2p::Behaviour::new(guard.clone()),
+        // … your other behaviours …
+    })?
     .build();
 ```
 
-For one security protocol, wrap it directly:
+`tls_and_noise` wraps TLS and then Noise, and `quic_transport` wraps QUIC. The
+behaviour judges every connection that none of the wrappers has judged.
+
+[Add PICR to a node](../../docs/add-picr-to-a-node.md#rust) has the complete program,
+which CI runs.
+
+- **Add the behaviour, also when you wrap everything.** Nothing else notices a protocol
+  that you have forgotten. With a `noise::Config::new` next to a guarded TLS, an attacker
+  in the middle can move the session to Noise. For the behaviour such a session has level
+  0, so a pinned peer is refused. Without the behaviour no pin stops it.
+- **Use Yamux.** The behaviour does not work with `libp2p-mplex`, or with any other
+  multiplexer that polls the connection with a waker of its own: it would refuse every
+  peer that has a pin. With such a multiplexer, leave the behaviour out and wrap every
+  security protocol.
+- **Wrap all you can, also with the behaviour.** Only a wrapped TLS teaches the guard a
+  pin. And a wrapper refuses earlier: libp2p then tries the next address of the peer, and
+  no refused connection gets in [for a moment](#limits).
+- **`with_websocket` and `with_relay_client` take security protocols of their own.** Give
+  them `guard.tls_and_noise()` too.
+- **Put TLS first**, as `tls_and_noise` does. Only TLS can have a post-quantum key
+  exchange today. For a list of your own, `tls_config` and `noise_config` wrap one
+  protocol each.
+- **QUIC and WebRTC secure themselves.** `quic_transport` guards QUIC, and
+  `self_securing_transport` any other transport of this kind, such as WebRTC with the
+  protocol id `webrtc-direct`. The behaviour judges QUIC from `with_quic()` too.
+- **Wrap only that one transport.** A combined transport that also contains TCP would
+  give the guard each TCP session twice.
+- **Never wrap a transport that does not authenticate the peer**, such as plaintext.
+  Anyone could then write the pin of another peer.
+
+## What the guard sees
+
+| Connection | What the guard learns |
+|---|---|
+| TCP, WebSocket or relay with TLS | The group that ran, for example X25519MLKEM768 (level 3) |
+| TCP, WebSocket or relay with Noise | X25519 (level 0) |
+| QUIC, WebRTC | Nothing |
+| A security protocol that is not wrapped, such as Noise or plaintext | Level 0, with the behaviour. Without it, the guard does not see the connection. |
+
+- **A session of level 1 or higher makes a pin.** Noise is classical, so a host that
+  has only Noise never learns a pin.
+- **A pin counts for all transports.** A peer that ran X25519MLKEM768 over TLS is
+  refused when it comes back over Noise.
+- **When the guard learns nothing, the session is unobservable.** The global floor,
+  static pins and `on_unknown_suite` still apply, but a learned pin does not. A pinned
+  peer can therefore still connect over QUIC or WebRTC.
+- **A floor or a static pin above 0 refuses every QUIC session**, also an honest one
+  with a post-quantum key exchange, because libp2p-quic does not say which group ran. A
+  host that wants only post-quantum sessions has to leave QUIC out for now. rust-libp2p has
+  a setting that refuses classical QUIC, `Config::require_post_quantum`
+  ([#6854](https://github.com/libp2p/rust-libp2p/pull/6854)), but it is in no release yet.
+
+[Internals](INTERNALS.md#suite-mapping) has the exact mapping.
+
+## Keep the pins over a restart
+
+`Guard::new` forgets its pins when the process ends. A guard with a pin file loads
+them again and saves every change by itself:
 
 ```rust
-let security = picr_libp2p::PicrSecurity::new(
-    libp2p::noise::Config::new(&keypair)?,
-    handle.clone(),
-);
+// Once, in the step that creates the identity key of the node:
+picr_libp2p::create_pin_file(&path)?;
+
+// At every start, in place of Guard::new:
+let guard = Guard::open(&path, PinPolicy::default())?;
+
+// At the end, when the swarm has stopped:
+guard.close()?;
 ```
 
-Before dialing, query the handle:
+- `open` fails when the file is missing or damaged. Do not go on with an empty guard
+  then.
+- `flush` and `close` wait for the disk. In a Tokio task call them through
+  `tokio::task::spawn_blocking`.
+- `close` may also be called while the swarm still runs: the guard goes on judging,
+  and saves no more by itself. Dropping the guard saves nothing, so a program that
+  returns from `main` calls `close` first.
+- A new pin is saved after one second, and up to ten seconds later when saving is
+  slow, for example on a busy disk.
+- SIGTERM ends a Rust process at once, without `close`. A service that wants to keep the
+  changes that are not saved yet has to handle the signal and stop the swarm.
+- `pin_file_status()` says how many pins there are and whether the last save worked.
 
-```rust
-let advice = handle.before_dial(&peer);
-if advice.required_pq_level > 0 {
-    // Choose a transport and offer that can satisfy this floor.
-}
-```
+[Pin files](../../docs/design/pin-files.md) has the rules and limits.
 
-rust-libp2p 0.57.1 has no offer on the wire in which to place
-`required_pq_level`. The query is still useful for local policy, address
-selection and future offer support.
+## Refused connections
 
-### Experimental negotiation check
+- **The error.** The connection fails with a `RefusedError`, which has the peer, the
+  protocol and the findings. libp2p wraps it several times on the way to
+  `SwarmEvent::OutgoingConnectionError` and `IncomingConnectionError`. `find` gets it back:
 
-rust-libp2p peers choose between TLS and Noise in plaintext. An attacker who
-is present on the first connection can remove TLS, and the learned floor has
-no history to compare with. The EXPERIMENTAL negotiation check of
-[spec/bp-c-libp2p.md](../../spec/bp-c-libp2p.md) closes this gap between two
-peers that both run it. After the security handshake, each peer sends the
-protocols it was willing to use through the secured channel. If the lists
-select another protocol than the one that ran, both close the connection
-before the muxer starts.
+  ```rust
+  SwarmEvent::OutgoingConnectionError { error, .. } => {
+      if let Some(refused) = RefusedError::find(&error) {
+          // picr pin store refused session with 12D3KooW… negotiated as /noise:
+          // level 0 is below the learned pin 3 [SuiteWeakened]
+          println!("{refused}");
+      }
+  }
+  ```
 
-`security_config` replaces the pair of `tls_config` and `noise_config` in the
-example above:
+  If the behaviour has let a connection in and closes it [a moment later](#limits), the
+  refusal is its event, `MyBehaviourEvent::Picr(refused)`. Give your event loop an arm for
+  it, above all if the loop panics on an event that it does not know.
+
+- **The log.** The guard writes one `tracing` warning, `picr: refused session`, with the
+  fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
+  line in 10 minutes, and `left_out` counts the refusals without a line. If the policy
+  only logs weaker sessions, they get the line `picr: weaker session accepted` instead.
+  When the pin store is full and a new peer gets no pin, the guard writes
+  `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
+  policy then. When the guard accepts a session whose key exchange it
+  [cannot see](#what-the-guard-sees), such as one over QUIC, it writes
+  `picr: cannot see the key exchange`, once for each protocol. When the behaviour accepts
+  a connection with a security protocol that is not wrapped, it writes
+  `picr: no guard wraps the security protocol of a connection`, once for each transport.
+  A program shows these lines only if it has a `tracing` subscriber that lets warnings
+  through. With `EnvFilter::from_default_env()` that needs `RUST_LOG=warn`.
+- **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
+  finding and more. It never loses anything.
+- **The audit events.** `guard.drain_events()` returns them and empties the queue. The
+  queue holds 1024 events unless `with_audit_capacity` changes that. When it is full, the
+  oldest event is dropped and `dropped_events()` goes up.
+
+[When a session is refused](../../docs/add-picr-to-a-node.md#when-a-session-is-refused)
+says what each finding means and what to do.
+
+## Other calls
+
+| Call | Use |
+|---|---|
+| `before_dial(&peer)` | The level that this peer has to reach, and whether a binding is expected. Choose a transport that can do it. |
+| `set_static_pin(peer, level)` | Refuse this peer below the level, also on first contact |
+| `reset(&peer)` | Forget the learned pin of a peer that changed on purpose |
+| `pin(&peer)`, `required_pq_level(&peer)`, `binding_expected(&peer)` | Look at one peer |
+| `export_pins()`, `restore_pin(peer, pin)` | Keep the pins in your own storage |
+| `GuardedSecurity::new(inner, guard)` | Wrap another security upgrade that authenticates the peer |
+| `with_protocol_mapper` | Name the suites of a private protocol. A mapper must report what ran, never what was configured or offered. |
+| `with_registry`, `with_clock` | Your own suite table or clock |
+| `with_observe_unguarded_transports(false)` | Do not judge QUIC and other transports that secure themselves. They are then unprotected. |
+
+## Experimental negotiation check
+
+rust-libp2p peers choose between TLS and Noise in plaintext. An attacker who is there on
+the first connection can remove TLS, and the guard has no pin yet to compare with. The
+[negotiation check](../../spec/bp-c-libp2p.md) closes this gap between two peers that both
+run it. After the security handshake, each peer sends the protocols it was willing to use
+through the secured channel. If the lists call for another protocol than the one that ran,
+both close the connection before the muxer starts.
+
+`security_config` replaces the pair of `tls_config` and `noise_config`:
 
 ```rust
 use picr_libp2p::security_config;
 
-let security_handle = handle.clone();
-let swarm = SwarmBuilder::with_new_identity()
-    .with_tokio()
     .with_tcp(
         tcp::Config::default(),
-        // TLS and then Noise, both observed by the pin store, with the check.
-        move |key: &libp2p::identity::Keypair| security_config(key, security_handle.clone()),
+        // TLS and then Noise, both judged by the guard, with the check.
+        move |key: &identity::Keypair| security_config(key, security_guard.clone()),
         yamux::Config::default,
     )?
-    .with_behaviour(|_| my_behaviour)?
-    .build();
 ```
 
-- **A refusal is a `NegotiationError`.** It names the protocol that both peers
-  support and the one that ran. libp2p wraps it several times on the way to
-  `SwarmEvent::OutgoingConnectionError` and `IncomingConnectionError`. Follow
-  `Error::source` from the inner error of the `io::Error` and downcast, as
-  `find` in `tests/negotiation.rs` does.
-- **Peers without the check still connect.** They are counted in
-  `GuardStats::negotiation_absent`. An attacker cannot fake this state,
-  because the answer comes through the secured channel. Against such a peer,
-  first contact stays unprotected. `require_negotiation_check()` refuses these
-  peers instead. Use it when every peer of the host runs the check.
-- **The learned floor works as before.** The check adds no evidence to the
-  pin store and lifts no pin. A peer that drops TLS on purpose passes the
-  check and is still refused below its pin.
-- **`CheckedSecurity` wraps the whole security upgrade.** The check needs the
-  complete list of protocols. For another list or order, combine the upgrades
-  with `SecurityPair` and pass them to `CheckedSecurity::new`. Put post-quantum
-  protocols first, because the dialer's order decides. Do not wrap the parts in
-  `PicrSecurity`, or the pin store counts every session twice.
-- **The check costs one round trip.**
-  [`tools/interop`](../../tools/interop/README.md#cost) has measurements. It ends
-  with the connection timeout of the transport, like the handshake before it.
-- It covers transports that take a security upgrade. QUIC and WebRTC do not
-  choose their security protocol this way.
+- **A refusal is a `NegotiationError`.** It names the protocol that both peers support and
+  the one that ran. `NegotiationError::find(&error)` gets it out of the errors of libp2p.
+- **Peers without the check still connect.** `GuardStats::negotiation_absent` counts them.
+  An attacker cannot fake this, because the answer comes through the secured channel. The
+  first contact with such a peer stays unprotected. `require_negotiation_check()` refuses
+  them. Use it when every peer of the host runs the check.
+- **Pins work as before.** A peer that drops TLS on purpose passes the check and is still
+  refused below its pin.
+- **The check needs the complete list of protocols.** For another list or order, combine
+  the upgrades with `SecurityPair` and pass them to `CheckedSecurity::new`. The order of
+  the dialer decides, so put TLS first.
+- **It costs one round trip.** [`tools/interop`](../../tools/interop/README.md#cost) has
+  measurements. The connection timeout of the transport ends a check that gets no answer.
+- **It covers TCP, WebSocket and relayed connections**, if `with_websocket` and
+  `with_relay_client` get the same upgrade. The behaviour does not know of the check: over a
+  protocol that is not wrapped, a peer without a pin gets in, also with
+  `require_negotiation_check()`. QUIC and WebRTC do not choose their security protocol this
+  way.
 
-### Default unobservable QUIC observation
+## Experimental BP-T Noise codec
 
-QUIC does not use the security-upgrade wrapper: libp2p-quic authenticates
-the peer and multiplexes inside the transport itself. `quic_transport`
-wraps that transport with `Transport::and_then`. The observation happens
-after QUIC authentication and before the swarm can register the
-connection; a refusal is a transport error and the connection object is
-dropped rather than registered.
+The module `bp_t_noise` reads, writes and checks a PICR offer in the format of [the Noise
+profile](../../spec/bp-t-noise.md). It is only the format: rust-libp2p has no place to put
+the offer into the handshake, so the guard judges every Noise session without one. The [Go
+guard](../picr-libp2p-go/README.md#experimental-bp-t-noise-profile) uses the profile in real
+connections.
 
-The setting is on by default, so QUIC sessions are subject to spec section
-7.2 rule 8 (global floors, static pins and `on_unknown_suite`) without any
-extra configuration:
+## Limits
 
-```rust
-use picr_libp2p::quic_transport;
+- **A first contact is not protected by pins.** Only a global floor, a static pin or the
+  negotiation check can refuse it.
+- **An honest peer can be refused.** A peer that goes back to a classical transport stays
+  out until somebody resets its pin or the pin expires after 180 days.
+- **The guard sees what ran, not what was offered.** On first contact it cannot tell an
+  attacker from a peer that never had TLS. The negotiation check can.
+- **Bytes can arrive before the refusal.** The QUIC layer accepts data from a peer before the
+  guard is asked. Your protocol handlers never see it.
+- **The behaviour can be a moment late.** Two sessions with one peer can be finished at the
+  same moment, one of them wrapped and one not. libp2p does not say which connection has
+  which session, so the behaviour lets both in. It judges the second one as soon as the
+  first one runs, and protocol handlers can run until then. If several swarms share a guard,
+  the first one can belong to another swarm. Then the second one stays until that swarm
+  runs, however long that takes, so poll every swarm. A wrapped protocol does not have this
+  gap.
+- **The behaviour does not know what a `/dnsaddr` address leads to.** With a plain
+  `with_quic()`, a QUIC connection to such an address counts as level 0. `quic_transport`
+  does not have this problem.
+- **The clock.** Within a process the guard never lets it go backwards. A restart with a clock
+  that is behind loses no pin, but one that is far ahead can expire pins.
 
-let quic_handle = handle.clone();
-let swarm = SwarmBuilder::with_new_identity()
-    .with_tokio()
-    .with_other_transport(move |key: &libp2p::identity::Keypair| {
-        quic_transport(libp2p::quic::Config::new(key), quic_handle.clone())
-    })?
-    .with_behaviour(|_| my_behaviour)?
-    .build();
-```
-
-To opt out, call `with_observe_unguarded_transports(false)` before cloning
-the handle into transports. This disables rule 8 enforcement on QUIC: the
-pin store is not called for QUIC sessions, so global floors and static pins
-do not apply to them, and QUIC stays unguarded:
-
-```rust
-let quic_handle = handle.clone().with_observe_unguarded_transports(false);
-```
-
-The same constructor can be added with `.with_other_transport` after a
-TCP builder stage when a host enables both. Wrap only the QUIC transport;
-do not wrap a combined transport containing TCP, or TCP sessions would be
-observed twice.
-
-libp2p-quic 0.14 does not expose the inner quinn connection after
-authentication. quinn 0.11's handshake-data type can carry the negotiated
-key-exchange group only behind its private `__rustls-post-quantum-test`
-feature, so there is no supported public accessor for it here. This
-observer therefore never infers a suite from configuration or from the
-offered group list. With the setting on it reports every QUIC session as
-`Session::unobservable`, exactly once per endpoint. That is a policy
-change:
-
-- any nonzero global floor, or a static pin above level 0, refuses the
-  session (`BelowGlobalFloor` or `BelowStaticPin`);
-- the store emits `SuiteUnknown` plus a `TransportUnobserved` marker;
-- because no key-exchange evidence was observed, the session never reads
-  or writes the learned record: no `SuiteWeakened` or post-expiry finding
-  is minted, no refresh happens, and lazy expiry is not triggered.
-
-A peer reached only over observed QUIC therefore cannot keep a learned
-pin alive, but it also cannot consume or downgrade that pin. The record
-ages in place; a later observable session after `max_age` performs the
-normal lazy-expiry checks, while reset and capacity purge remain the
-other deletion paths.
-
-QUIC packets and stream bytes can reach the local QUIC stack before this
-decision. The guarantee is no normal libp2p swarm registration or
-protocol-handler dispatch after refusal, not prevention of wire input.
-When the opt-out is used the pin store is not called at all for QUIC and
-QUIC is unguarded in the spec section 7.6 sense.
-
-## What it cannot do yet
-
-These are protocol and upstream API limits, not implementation choices
-that can be patched around in this crate.
-
-### No binding exists
-
-Current rust-libp2p Noise does not carry a PICR offer in
-`NoiseHandshakePayload`, does not run `verify_binding_as` inside the XX
-message sequence, and does not surface a verification result or the
-remote Noise extensions. TLS carries no PICR offers either, and the
-negotiation check compares protocol ids, not offers. Therefore this wrapper
-always uses `Session::unbound`. The
-`bp_t_noise` module described above implements the experimental byte codec
-and verifier, but the stock rust-libp2p API never supplies the
-authenticated bytes at the required point, so the wrapper cannot use them
-safely.
-
-Consequences:
-
-- No session observed by this wrapper can set the binding latch. Unless
-  the host restores a binding pin from another integration,
-  `binding_expected` remains false and `BindingLost` cannot occur.
-- An attacker who would strip only the binding extension is
-  indistinguishable from the current honest network.
-- The learned floor cannot protect first contact. Before history exists,
-  only a static pin, a nonzero global floor or the
-  [negotiation check](#experimental-negotiation-check) prevents a downgrade.
-- The useful protection today is the learned floor: once a peer has run
-  a suite at PQ level 1 or above, a later unbound session below that
-  level produces `SuiteWeakened`, and can be refused.
-
-The per-handshake check needs libp2p-noise changes. In particular the
-offer has to be carried inside the authenticated Noise payload and the
-dialer check has to run between receiving message 2 and sending message
-3. Checking after the security upgrade returns is too late for that
-purpose. This crate deliberately does not pretend otherwise.
-
-### Plain Noise cannot create a floor
-
-`libp2p-noise` 0.47.0 offers only `/noise`, classical X25519. That is PQ
-level 0. With no binding, it is not evidence, so a Noise-only deployment
-never creates a learned pin. Only `/noise-mlkem768-hfs/0.1.0` receives
-hybrid suite credit, because that is the id named by the spec draft. The
-0.2.0 and 0.3.0 implementation draft ids are unknown until the draft and
-id settle; none of these hybrid protocols is present in this release.
-
-The real protection can be exercised today through libp2p TLS when
-rustls negotiates X25519MLKEM768. That session is level 3 evidence. A
-later plain Noise session to the same peer is then a cross-transport
-weakening. Whether pins should be keyed by `PeerId` alone or by
-`(PeerId, transport)` is a deployment choice discussed in note 012.
-This crate keys by `PeerId`, choosing the stronger cross-transport
-model; the spec also allows per-transport keys.
-
-### QUIC has no positive suite evidence
-
-QUIC is a complete libp2p transport and does not pass through the
-security upgrade authenticate step. The optional `quic_transport` hook
-above can observe it only as unobservable evidence. It cannot prove that
-X25519MLKEM768 or any other group actually ran: quinn does not expose the
-negotiated key-exchange group through a stable public API, libp2p-quic
-keeps the inner connection private, and enabling quinn's test-only
-post-quantum feature would also change the negotiation being measured.
-This crate chooses evidence over wishful labeling.
-
-In practice current libp2p-quic builds its TLS configuration with a
-rustls provider that prefers X25519MLKEM768, and TLS 1.3 authenticates
-both sides' group lists, so an on-path attacker cannot push two current
-rust-libp2p peers onto classical QUIC. That is a statement about the
-current implementation, not evidence available to the pin store. A
-classical-only peer, a different QUIC stack, or a future implementation
-change is indistinguishable here from the honest current case.
-
-A host that needs level 3 on every session should not rely on
-unobservable observation alone: with a floor or static pin it refuses
-all QUIC sessions, even honest hybrid ones. With libp2p 0.57.1 the
-stronger choices are to disable QUIC or use a rust-libp2p release containing
-`Config::require_post_quantum`, which restricts the QUIC handshake itself
-(note 012). rust-libp2p WebRTC remains unguarded by this crate.
-
-### Other limits
-
-- Pins are process-local unless the host persists values returned by
-  `export_pins()` and later calls `restore_pin()`. Audit events are also
-  held in memory until `drain_events()` is called. The queue holds at most
-  `DEFAULT_AUDIT_CAPACITY` (1024) events unless the host sets another bound
-  with `PicrHandle::with_audit_capacity`. When it is full the oldest event
-  is dropped, and `dropped_events()` counts every loss since the handle was
-  created, so a host that never drains cannot grow memory without bound and
-  can detect the loss. Drain at least as often as your session rate
-  requires. `PicrHandle::stats()` is independent of that queue: its
-  `GuardStats` copy counts accepted and refused sessions plus each finding
-  kind and `transport_unobserved`, is never dropped with audit events, and
-  never changes verdicts. Finding fields count events, so one session can
-  increase several fields. The copy is taken under the guard lock, so all
-  fields describe the same observed sessions. Stats are aggregate
-  observability, not a replacement for the detailed audit trail. This crate
-  does not choose a serialization format or storage medium.
-- The default clock clamps backward movement within this process, but no
-  in-process clock can prove monotonic time across restarts. A host that
-  persists pins must provide a clock meeting spec section 7.6.
-- Keying by peer identity makes proof on one transport a requirement on
-  all transports. That is intentional downgrade protection, and it can
-  also refuse an honest peer whose transports differ because
-  `on_weakened` is `Refuse` by default. The operator escape is `reset()`,
-  or an explicit `Action::Log` measurement policy.
-- A custom protocol mapper must report the suite that actually ran.
-  Reporting a stronger suite is store poisoning. The mapper is
-  configurable for private protocols and tests, not for wishful labeling.
+The [threat model](../../docs/threat-model.md) has the full picture.
 
 ## Tests
 
-Run inside this directory:
-
 ```sh
-cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Cargo uses the ignored `target/` directory by default. To put artifacts
-elsewhere, set `CARGO_TARGET_DIR` to a private build directory.
+[Internals](INTERNALS.md) lists what each test covers, how the guard hooks into rust-libp2p, and
+the exact versions.
 
-Test coverage:
+## License
 
-| Test | What is real | What is simulated |
-|---|---|---|
-| `handle::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
-| `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
-| `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
-| `noise_pin_lifecycle_with_simulated_suite_mapping` | Two real TCP localhost swarms, real Noise handshakes, wrapper hook, shared store, pre-dial query and upgrade failure before muxer | Suite reporting only. libp2p-noise is classical in both sessions; the first mapper reports `/noise` as `0x11ec` and the second reports it as `0x001d`. No hybrid Noise cryptography runs |
-| `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
-| `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
-| `negotiation::tests::*` | The message code, the check, one side of the exchange and the stream that hides it, against `../../tests/vectors/bp_c_libp2p.json` | The channel is a recorded byte stream, read in pieces of 1, 7 and 4096 bytes |
-| `first_contact_attack_succeeds_without_the_check`, `first_contact_attack_is_refused_by_both_peers` | Two peers that have never met, and an attacker between them on loopback TCP that removes TLS from the plaintext negotiation. Without the check they connect with Noise and exchange data over yamux. With it both refuse and give the reason | Nothing |
-| `honest_peers_are_verified`, `different_honest_lists_are_verified` | Undisturbed connections with TLS or Noise, and data over yamux, with `Version::V1` and `V1Lazy` where noted in the test | Nothing |
-| `stock_peers_still_connect`, `required_check_refuses_stock_peers` | A checked peer and an unmodified libp2p-tls or libp2p-noise peer, in both directions | Nothing |
-| `learned_floor_still_refuses_a_peer_without_tls` | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
-| `broken_peers_are_refused_and_disconnected`, `stalled_peers_end_with_the_transport_timeout`, `a_lost_connection_is_not_a_refusal` | A real Noise handshake over loopback TCP, then a peer that sends invalid data, stops or hangs up | Nothing |
-| `hosts_report_the_reason` | Two hosts from `SwarmBuilder` as in this README. Both report the refusal in their swarm events, and connect once the attacker is gone | Nothing |
-| `unusable_protocol_lists_are_rejected` | Configuration errors | No network I/O |
-| `default_static_pin_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a static pin at level 3 refuses the unobservable session before dialer swarm registration | Nothing |
-| `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default handles; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
-| `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default handles connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
-| `opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts with the opt-out connect despite a static pin, and both audit queues stay empty | Rule 8 is disabled on QUIC by the explicit opt-out |
-| `quic_session_is_unobservable_and_later_tcp_noise_is_not_a_downgrade` | Real QUIC followed by real TCP/Noise for the same peer identity; QUIC emits `SuiteUnknown` plus `TransportUnobserved`, creates no pin, and therefore cannot make the later Noise session a learned-pin downgrade | Nothing |
-| `quic_fallback_after_hybrid_tls_pin_is_unobservable_and_preserves_pin` | Real TCP/TLS creates a level 3 pin, then real QUIC connects as unobservable evidence without reading, refreshing, weakening, or erasing that pin | Nothing |
-| `tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin, a later real TCP/Noise session is refused before registration, and the pin stays at level 3 | Nothing |
-| `tcp_tls_fallback_after_hybrid_pin_is_accepted_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin and a later real TCP/TLS session meeting that floor is accepted without `SuiteWeakened` | Nothing |
-| `report_only_tcp_noise_fallback_is_accepted_logged_and_preserves_pin` | Real TCP/TLS evidence followed by real TCP/Noise under `PinPolicy::report_only`; the weakened session is accepted, the finding is logged, and the pin stays at level 3 | Nothing |
-
-The Noise test with simulated mapping exists because the requested
-Noise-only strong-to-weak sequence cannot be real in this release: there
-is no hybrid Noise implementation for the strong first session. The TLS
-test is included precisely because it exercises the same floor without
-simulated evidence.
-
-The Go guard can test the exact QUIC-learned-pin to TCP fallback sequence
-because go-libp2p exposes the QUIC TLS key-exchange group. Rust cannot
-reproduce that first half through supported upstream APIs: libp2p-quic 0.14
-hides the inner quinn connection, and quinn 0.11 exposes the group only
-behind a private test-only feature. The fallback tests therefore split the
-result honestly. One test proves that Rust QUIC remains unobservable and
-creates no pin; another proves that QUIC after a learned pin neither reads
-nor writes that pin. The remaining tests exercise the same pin-store
-fallback transitions using real TCP/TLS X25519MLKEM768 evidence. They are
-real-transport analogues, not a claim that Rust observed a QUIC suite.
-
-## Exact versions
-
-Selected with `cargo search libp2p` on 2026-12-11. The crate pins
-`libp2p = "=0.57.1"`. This is the current crates.io release that matches
-the architecture read in note 012, although the note read rust-libp2p
-`main` rather than the release tarball.
-
-Important versions in the committed `Cargo.lock`:
-
-| Crate | Version |
-|---|---|
-| `libp2p` | 0.57.1 |
-| `libp2p-core` | 0.44.0 |
-| `libp2p-noise` | 0.47.0 |
-| `libp2p-tls` | 0.7.0 |
-| `libp2p-swarm` | 0.48.0 |
-| `libp2p-tcp` | 0.45.0 |
-| `libp2p-quic` | 0.14.0 |
-| `libp2p-yamux` | 0.48.0 |
-| `quinn` | 0.11.12 |
-| `rustls` | 0.23.48 |
-| `futures-rustls` | 0.26.0 |
-| `snow` | 0.10.3 |
-| `multistream-select` | 0.14.0 |
-| `tokio` (tests only) | 1.54.1 |
-
-Note 012 read rustls 0.23.46 and the vendored multistream-select 0.15.0
-on rust-libp2p `main`. crates.io libp2p 0.57.1 uses multistream-select
-0.14.0, and semver resolution currently selects rustls 0.23.48. The
-`CommonState::negotiated_key_exchange_group()` API used here is present
-in the selected rustls release.
+Apache-2.0. See `LICENSE`.

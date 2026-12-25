@@ -90,6 +90,18 @@
       "comment": "128 bytes, the smallest two-byte length"
     },
     {
+      "name": "two_byte_length",
+      "role": "listener",
+      "protocols": [
+        "/noise-mlkem768-hfs/0.2.0",
+        "/tls/1.0.0",
+        "/noise",
+        "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "hex": "ca012f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f6e6f6973652d6d6c6b656d3736382d6866732f302e322e302c2f746c732f312e302e302c2f6e6f6973652c2f7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a",
+      "comment": "202 bytes, so both bytes of the length count"
+    },
+    {
       "name": "largest_message",
       "role": "dialer",
       "protocols": [
@@ -505,7 +517,13 @@
       "receive": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
       "send": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
       "result": "verified",
-      "comment": "both peers run the check"
+      "comment": "both peers run the check",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "0d2f79616d75782f312e302e300a",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a"
+      }
     },
     {
       "name": "listener_verified",
@@ -518,7 +536,13 @@
       "receive": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
       "send": "132f6d756c746973747265616d2f312e302e300a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
       "result": "verified",
-      "comment": "both peers run the check"
+      "comment": "both peers run the check",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "0d2f79616d75782f312e302e300a6d757865722064617461",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a6d757865722064617461"
+      }
     },
     {
       "name": "dialer_mismatch",
@@ -658,7 +682,13 @@
       "receive": "132f6d756c746973747265616d2f312e302e300a312f706963722f6e65676f74696174696f6e2f302e322e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
       "send": "132f6d756c746973747265616d2f312e302e300a036e610a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
       "result": "verified",
-      "comment": "a later version falls back to this one"
+      "comment": "a later version falls back to this one",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "0d2f79616d75782f312e302e300a6d757865722064617461",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a6d757865722064617461"
+      }
     },
     {
       "name": "listener_other_version_then_muxer",
@@ -690,7 +720,13 @@
       "receive": "132f6d756c746973747265616d2f312e302e300a182f706963722f6e65676f74696174696f6e2f302e312e300a312f706963722f6e65676f74696174696f6e2f302e312e303a6469616c65723a2f746c732f312e302e302c2f6e6f6973650a",
       "send": "132f6d756c746973747265616d2f312e302e300a036e610a332f706963722f6e65676f74696174696f6e2f302e312e303a6c697374656e65723a2f746c732f312e302e302c2f6e6f6973650a",
       "result": "verified",
-      "comment": "the version ends with a colon, so this is another version"
+      "comment": "the version ends with a colon, so this is another version",
+      "replay": {
+        "local_write": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a",
+        "channel_write": "0d2f79616d75782f312e302e300a",
+        "channel_read": "0d2f79616d75782f312e302e300a6d757865722064617461",
+        "local_read": "132f6d756c746973747265616d2f312e302e300a0d2f79616d75782f312e302e300a6d757865722064617461"
+      }
     },
     {
       "name": "dialer_other_version",

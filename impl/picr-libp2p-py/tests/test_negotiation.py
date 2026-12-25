@@ -4,19 +4,23 @@ of the adapter with fake transports."""
 
 import asyncio
 import json
+import os
 import sys
 import unittest
 from collections import OrderedDict
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 from picr_libp2p import (
     AUTHENTICATING_PROTOCOLS,
-    DowngradeGuard,
+    Guard,
     GuardedUpgrader,
     NegotiationError,
     NegotiationErrorKind,
@@ -30,6 +34,7 @@ from picr_libp2p.negotiation import (
     replay,
     run_negotiation,
 )
+from peer_ids import pid
 
 VECTORS = json.loads(
     (ROOT.parents[1] / "tests/vectors/bp_c_libp2p.json").read_text()
@@ -95,6 +100,24 @@ class VectorTest(unittest.TestCase):
                 line = run(read_frame(conn, session()))
                 self.assertEqual(conn.received, b"")
                 self.assertEqual(decode_message(line, case["role"]), protocols)
+
+    def test_a_long_message_keeps_the_low_bits_of_its_length(self) -> None:
+        """The two-byte lengths of the shared vectors are 128 and 1024,
+        whose low seven bits are zero."""
+        protocols = tuple(f"/protocol-{i:02d}/1.0.0" for i in range(9))
+        wire = encode_message("dialer", protocols)
+        self.assertEqual(len(wire), 2 + 202)
+        self.assertEqual(wire[:2], b"\xca\x01")
+        conn = FakeConn(wire, 1)
+        line = run(read_frame(conn, session()))
+        self.assertEqual(conn.received, b"")
+        self.assertEqual(decode_message(line, "dialer"), protocols)
+
+    def test_a_session_is_a_frozen_value(self) -> None:
+        value = session()
+        self.assertEqual(hash(value), hash(session()))
+        with self.assertRaises(FrozenInstanceError):
+            value.ran = TLS
 
     def test_malformed_messages(self) -> None:
         for case in VECTORS["malformed_messages"]:
@@ -167,6 +190,8 @@ class VectorTest(unittest.TestCase):
             return
         self.assertEqual(run(exchange), result == "verified")
         self.assertEqual((conn.sent, conn.received), (sent, after))
+        # The muxer negotiation follows every exchange that does not refuse.
+        self.assertIsNotNone(muxer)
         if muxer:
             # The local muxer negotiation does not notice the exchange.
             local_write = bytes.fromhex(muxer["local_write"])
@@ -274,7 +299,7 @@ def upgrader(*protocols, **attributes):
 class ConfigurationTest(unittest.TestCase):
     def wrap(self, inner, **options):
         options = options or {"negotiation_check": True}
-        return GuardedUpgrader(inner, DowngradeGuard(), **options)
+        return GuardedUpgrader(inner, Guard(), **options)
 
     def test_an_unusable_configuration_is_rejected(self) -> None:
         unknown = "is not known to authenticate the peer"
@@ -322,16 +347,57 @@ class ConfigurationTest(unittest.TestCase):
         inner.security_multistream.transports["/plaintext/2.0.0"] = object()
         for is_initiator in (True, False):
             with self.assertRaisesRegex(ValueError, "/plaintext/2.0.0"):
-                run(wrapped.upgrade_security(object(), is_initiator, "peer"))
+                run(wrapped.upgrade_security(object(), is_initiator, pid("peer")))
         self.assertEqual(inner.upgrades, 0)
 
     def test_a_rejected_repeat_changes_nothing(self) -> None:
-        guard = DowngradeGuard()
+        guard = Guard()
         wrapped = GuardedUpgrader(upgrader("/plaintext/2.0.0"), guard)
         with self.assertRaises(ValueError):
             GuardedUpgrader(wrapped, guard, require_negotiation_check=True)
         self.assertFalse(wrapped._negotiation_check)
         self.assertFalse(wrapped._require_negotiation_check)
+
+
+class GeneratedCasesTest(unittest.TestCase):
+    """Replay the decode cases that tools/check_codec_properties.py
+    negotiation writes into PICR_NEGOTIATION_CASES; the expected outcome
+    comes from the independent model in tools/test_negotiation_check.py."""
+
+    def test_generated_decode_cases(self) -> None:
+        path = os.environ.get("PICR_NEGOTIATION_CASES")
+        if not path:
+            self.skipTest("PICR_NEGOTIATION_CASES is not set")
+        cases = json.loads(Path(path).read_text())["decode"]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case["name"]):
+                wire = bytes.fromhex(case["frame_hex"])
+                conn = FakeConn(wire, 1)
+                expect = case["expect"]
+                try:
+                    line = run(read_frame(conn, session()))
+                except Exception as error:
+                    if expect["result"] == "closed":
+                        self.assertIsInstance(error, EOFError)
+                    else:
+                        self.assertEqual(expect["kind"], "Unexpected")
+                        self.assertIsInstance(error, NegotiationError)
+                        self.assertEqual(
+                            error.kind, NegotiationErrorKind.Unexpected
+                        )
+                    continue
+                raw = wire[: len(wire) - len(conn.received)]
+                self.assertEqual(raw.hex(), expect["raw_hex"])
+                if expect["result"] == "refused":
+                    self.assertEqual(expect["kind"], "Malformed")
+                    with self.assertRaises(ValueError):
+                        decode_message(line, case["role"])
+                    continue
+                self.assertEqual(expect["result"], "message")
+                protocols = decode_message(line, case["role"])
+                self.assertEqual(list(protocols), expect["protocols"])
+                self.assertEqual(encode_message(case["role"], protocols), raw)
 
 
 if __name__ == "__main__":

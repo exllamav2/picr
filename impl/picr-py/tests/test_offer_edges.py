@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import picr
-from picr.offer import DuplicateSuite as OfferDuplicateSuite
+from picr.offer import OfferDuplicateSuiteError as OfferDuplicateSuiteError
 
 U16_MAX = 0xFFFF
 
@@ -27,25 +27,25 @@ class OfferEdgeTests(unittest.TestCase):
         encoded = picr.Offer.new(3, [HYBRID, CLASSICAL]).encode()
         for end in range(len(encoded)):
             with self.subTest(length=end):
-                with self.assertRaises(picr.Truncated):
+                with self.assertRaises(picr.OfferTruncatedError):
                     picr.Offer.decode(encoded[:end])
 
     def test_bytes_after_a_complete_encoding_are_trailing(self) -> None:
         encoded = picr.Offer.new(0, [CLASSICAL]).encode()
         for extra in (b"\x00", b"\xff", encoded):
             with self.subTest(extra=extra.hex()):
-                with self.assertRaises(picr.TrailingBytes):
+                with self.assertRaises(picr.OfferTrailingBytesError):
                     picr.Offer.decode(encoded + extra)
 
     def test_non_adjacent_duplicate_is_rejected_on_decode(self) -> None:
         buf = bytes.fromhex("00020003" "11ec001d11ec")
-        with self.assertRaises(OfferDuplicateSuite) as cm:
+        with self.assertRaises(OfferDuplicateSuiteError) as cm:
             picr.Offer.decode(buf)
         self.assertEqual(cm.exception.suite, HYBRID)
 
     def test_zero_suite_id_duplicate_is_detected(self) -> None:
         offer = picr.Offer.new(0, [0, 0])
-        with self.assertRaises(OfferDuplicateSuite) as cm:
+        with self.assertRaises(OfferDuplicateSuiteError) as cm:
             offer.validate()
         self.assertEqual(cm.exception.suite, 0)
 
@@ -69,16 +69,16 @@ class OfferEdgeTests(unittest.TestCase):
         count = picr.MAX_SUITES + 1
         body = b"".join(i.to_bytes(2, "big") for i in range(count))
         buf = bytes([0x00, 0x02, 0x00, count]) + body
-        with self.assertRaises(picr.TooManySuites) as cm:
+        with self.assertRaises(picr.OfferTooManySuitesError) as cm:
             picr.Offer.decode(buf)
         self.assertEqual(cm.exception.count, count)
 
     def test_empty_list_after_construction_fails_validation(self) -> None:
         offer = picr.Offer.new(0, [CLASSICAL])
         offer.suites.clear()
-        with self.assertRaises(picr.NoSuites):
+        with self.assertRaises(picr.OfferNoSuitesError):
             offer.validate()
-        with self.assertRaises(picr.NoSuites):
+        with self.assertRaises(picr.OfferNoSuitesError):
             offer.encode()
 
     def test_new_copies_the_suite_list(self) -> None:
@@ -95,7 +95,7 @@ class OfferEdgeTests(unittest.TestCase):
 
     def test_unsupported_version_at_u16_max_is_reported_exactly(self) -> None:
         buf = bytes.fromhex("ffff" "00" "01" "001d")
-        with self.assertRaises(picr.UnsupportedVersion) as cm:
+        with self.assertRaises(picr.OfferUnsupportedVersionError) as cm:
             picr.Offer.decode(buf)
         self.assertEqual(cm.exception.version, U16_MAX)
 

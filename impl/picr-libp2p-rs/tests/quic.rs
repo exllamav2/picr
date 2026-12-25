@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity};
 use picr_core::{Action, EventKind, Finding, PinPolicy};
-use picr_libp2p::{GuardStats, PicrHandle, quic_transport};
+use picr_libp2p::{Guard, GuardStats, RefusedError, quic_transport, self_securing_transport};
 
 /// `GuardStats` is non-exhaustive, so tests set fields on a default value.
 fn guard_stats(set: impl FnOnce(&mut GuardStats)) -> GuardStats {
@@ -17,11 +17,11 @@ type TestSwarm = Swarm<dummy::Behaviour>;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
+fn quic_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
     SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_other_transport(move |keypair| {
-            quic_transport(libp2p::quic::Config::new(keypair), handle)
+            quic_transport(libp2p::quic::Config::new(keypair), guard)
         })
         .expect("quic transport")
         .with_behaviour(|_| dummy::Behaviour)
@@ -29,14 +29,29 @@ fn quic_swarm(keypair: identity::Keypair, handle: PicrHandle) -> TestSwarm {
         .build()
 }
 
-/// The default handle: QUIC sessions are observed under rule 8.
-fn default_handle_with_policy(policy: PinPolicy) -> PicrHandle {
-    PicrHandle::new(policy).expect("valid policy")
+/// A host whose transport the program wraps itself, as it must for WebRTC. The `libp2p` crate has
+/// no WebRTC, so QUIC takes its place here, under the name of WebRTC.
+fn webrtc_named_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
+    SwarmBuilder::with_existing_identity(keypair)
+        .with_tokio()
+        .with_other_transport(move |keypair| {
+            let quic = libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair));
+            self_securing_transport(quic, guard, "webrtc-direct")
+        })
+        .expect("wrapped transport")
+        .with_behaviour(|_| dummy::Behaviour)
+        .expect("dummy behaviour")
+        .build()
+}
+
+/// The default guard: QUIC sessions are observed under rule 8.
+fn default_guard_with_policy(policy: PinPolicy) -> Guard {
+    Guard::new(policy).expect("valid policy")
 }
 
 /// The explicit opt-out, which disables rule 8 enforcement on QUIC.
-fn opted_out_handle() -> PicrHandle {
-    PicrHandle::new(PinPolicy::default())
+fn opted_out_guard() -> Guard {
+    Guard::new(PinPolicy::default())
         .expect("valid policy")
         .with_observe_unguarded_transports(false)
 }
@@ -89,7 +104,7 @@ async fn connect(listener: &mut TestSwarm, dialer: &mut TestSwarm) {
 async fn dial_error_before_registration(
     listener: &mut TestSwarm,
     dialer: &mut TestSwarm,
-) -> String {
+) -> DialError {
     let address = listen_addr(listener).await;
     dialer.dial(address).expect("dial listener");
 
@@ -103,7 +118,7 @@ async fn dial_error_before_registration(
                             panic!("refused QUIC connection was registered on the dialer")
                         }
                         SwarmEvent::OutgoingConnectionError { error, .. } => {
-                            break format!("{error} {error:?}");
+                            break error;
                         }
                         _ => {}
                     }
@@ -113,6 +128,15 @@ async fn dial_error_before_registration(
     })
     .await
     .expect("dial did not fail")
+}
+
+fn assert_refused(error: &DialError, peer: PeerId, protocol: &str, reason: &str) {
+    let refused = RefusedError::find(error).unwrap_or_else(|| panic!("no refusal: {error:?}"));
+    assert_eq!((refused.peer, &*refused.protocol), (peer, protocol));
+    assert_eq!(
+        refused.to_string(),
+        format!("picr pin store refused session with {peer} negotiated as {protocol}: {reason}")
+    );
 }
 
 fn assert_suite_unknown(events: &[picr_core::AuditEvent<PeerId>], peer: &PeerId) {
@@ -146,22 +170,25 @@ async fn default_static_pin_refuses_quic_before_registration() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = default_handle_with_policy(PinPolicy::default());
-    let dialer_handle = default_handle_with_policy(PinPolicy::default());
-    assert!(dialer_handle.observe_unguarded_transports());
-    dialer_handle
+    let listener_guard = default_guard_with_policy(PinPolicy::default());
+    let dialer_guard = default_guard_with_policy(PinPolicy::default());
+    assert!(dialer_guard.observe_unguarded_transports());
+    dialer_guard
         .set_static_pin(listener_peer, 3)
         .expect("valid static pin");
 
-    let mut listener = quic_swarm(listener_key, listener_handle);
-    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = quic_swarm(listener_key, listener_guard);
+    let mut dialer = quic_swarm(dialer_key, dialer_guard.clone());
     let error = dial_error_before_registration(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
+    assert_refused(
+        &error,
+        listener_peer,
+        "quic-v1",
+        "level 0 is below the static pin 3 (the transport cannot report its key exchange) \
+         [BelowStaticPin]",
     );
-    let events = dialer_handle.drain_events();
+    let events = dialer_guard.drain_events();
     assert!(
         events.iter().any(|event| {
             event.peer == listener_peer
@@ -180,7 +207,7 @@ async fn default_static_pin_refuses_quic_before_registration() {
     );
     assert_suite_unknown(&events, &listener_peer);
     assert_eq!(
-        dialer_handle.stats(),
+        dialer_guard.stats(),
         guard_stats(|stats| {
             stats.refused = 1;
             stats.below_static_pin = 1;
@@ -195,22 +222,25 @@ async fn default_global_floor_refuses_quic_before_registration() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = default_handle_with_policy(PinPolicy::default());
+    let listener_guard = default_guard_with_policy(PinPolicy::default());
     let policy = PinPolicy {
         global_min_pq_level: 1,
         ..PinPolicy::default()
     };
-    let dialer_handle = default_handle_with_policy(policy);
+    let dialer_guard = default_guard_with_policy(policy);
 
-    let mut listener = quic_swarm(listener_key, listener_handle);
-    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = quic_swarm(listener_key, listener_guard);
+    let mut dialer = quic_swarm(dialer_key, dialer_guard.clone());
     let error = dial_error_before_registration(&mut listener, &mut dialer).await;
 
-    assert!(
-        error.contains("PICR pin store refused"),
-        "expected a PICR refusal in the dial error, got {error}"
+    assert_refused(
+        &error,
+        listener_peer,
+        "quic-v1",
+        "level 0 is below the global floor 1 (the transport cannot report its key exchange) \
+         [BelowGlobalFloor]",
     );
-    let events = dialer_handle.drain_events();
+    let events = dialer_guard.drain_events();
     assert!(
         events.iter().any(|event| {
             event.peer == listener_peer
@@ -236,17 +266,17 @@ async fn default_floor_zero_accepts_and_logs_unknown() {
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
     let dialer_peer = dialer_key.public().to_peer_id();
-    let listener_handle = default_handle_with_policy(PinPolicy::default());
-    let dialer_handle = default_handle_with_policy(PinPolicy::default());
+    let listener_guard = default_guard_with_policy(PinPolicy::default());
+    let dialer_guard = default_guard_with_policy(PinPolicy::default());
 
-    let mut listener = quic_swarm(listener_key, listener_handle.clone());
-    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = quic_swarm(listener_key, listener_guard.clone());
+    let mut dialer = quic_swarm(dialer_key, dialer_guard.clone());
     connect(&mut listener, &mut dialer).await;
 
-    assert!(listener_handle.pin(&dialer_peer).is_none());
-    assert!(dialer_handle.pin(&listener_peer).is_none());
-    let listener_events = listener_handle.drain_events();
-    let dialer_events = dialer_handle.drain_events();
+    assert!(listener_guard.pin(&dialer_peer).is_none());
+    assert!(dialer_guard.pin(&listener_peer).is_none());
+    let listener_events = listener_guard.drain_events();
+    let dialer_events = dialer_guard.drain_events();
     assert_eq!(listener_events.len(), 2, "listener observed twice");
     assert_eq!(dialer_events.len(), 2, "dialer observed twice");
     assert_suite_unknown(&listener_events, &dialer_peer);
@@ -258,8 +288,8 @@ async fn default_floor_zero_accepts_and_logs_unknown() {
         stats.suite_unknown = 1;
         stats.transport_unobserved = 1;
     });
-    assert_eq!(listener_handle.stats(), expected);
-    assert_eq!(dialer_handle.stats(), expected);
+    assert_eq!(listener_guard.stats(), expected);
+    assert_eq!(dialer_guard.stats(), expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -267,26 +297,70 @@ async fn opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store() {
     let listener_key = identity::Keypair::generate_ed25519();
     let dialer_key = identity::Keypair::generate_ed25519();
     let listener_peer = listener_key.public().to_peer_id();
-    let listener_handle = opted_out_handle();
-    let dialer_handle = opted_out_handle();
-    assert!(!dialer_handle.observe_unguarded_transports());
+    let listener_guard = opted_out_guard();
+    let dialer_guard = opted_out_guard();
+    assert!(!dialer_guard.observe_unguarded_transports());
     // A static pin would refuse an observed session; the opt-out must not apply it.
-    dialer_handle
+    dialer_guard
         .set_static_pin(listener_peer, 3)
         .expect("valid static pin");
 
-    let mut listener = quic_swarm(listener_key, listener_handle.clone());
-    let mut dialer = quic_swarm(dialer_key, dialer_handle.clone());
+    let mut listener = quic_swarm(listener_key, listener_guard.clone());
+    let mut dialer = quic_swarm(dialer_key, dialer_guard.clone());
     connect(&mut listener, &mut dialer).await;
 
     assert!(
-        listener_handle.drain_events().is_empty(),
+        listener_guard.drain_events().is_empty(),
         "listener pin store was called while observation was opted out"
     );
     assert!(
-        dialer_handle.drain_events().is_empty(),
+        dialer_guard.drain_events().is_empty(),
         "dialer pin store was called while observation was opted out"
     );
-    assert_eq!(listener_handle.stats(), GuardStats::default());
-    assert_eq!(dialer_handle.stats(), GuardStats::default());
+    assert_eq!(listener_guard.stats(), GuardStats::default());
+    assert_eq!(dialer_guard.stats(), GuardStats::default());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transport_that_the_program_wraps_is_judged_once_and_keeps_its_name() {
+    let listener_key = identity::Keypair::generate_ed25519();
+    let dialer_key = identity::Keypair::generate_ed25519();
+    let listener_peer = listener_key.public().to_peer_id();
+    let listener_guard = default_guard_with_policy(PinPolicy::default());
+    let dialer_guard = default_guard_with_policy(PinPolicy::default());
+
+    let mut listener = webrtc_named_swarm(listener_key, listener_guard.clone());
+    let mut dialer = webrtc_named_swarm(dialer_key, dialer_guard.clone());
+    connect(&mut listener, &mut dialer).await;
+
+    let expected = guard_stats(|stats| {
+        stats.accepted = 1;
+        stats.suite_unknown = 1;
+        stats.transport_unobserved = 1;
+    });
+    assert_eq!(listener_guard.stats(), expected);
+    assert_eq!(dialer_guard.stats(), expected);
+
+    dialer_guard
+        .set_static_pin(listener_peer, 3)
+        .expect("valid static pin");
+    let error = dial_error_before_registration(&mut listener, &mut dialer).await;
+
+    assert_refused(
+        &error,
+        listener_peer,
+        "webrtc-direct",
+        "level 0 is below the static pin 3 (the transport cannot report its key exchange) \
+         [BelowStaticPin]",
+    );
+    assert_eq!(
+        dialer_guard.stats(),
+        guard_stats(|stats| {
+            stats.accepted = 1;
+            stats.refused = 1;
+            stats.below_static_pin = 1;
+            stats.suite_unknown = 2;
+            stats.transport_unobserved = 2;
+        })
+    );
 }

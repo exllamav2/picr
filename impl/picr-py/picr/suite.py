@@ -41,34 +41,50 @@ class SuiteInfo:
 
     @classmethod
     def classical(cls) -> "SuiteInfo":
+        """A suite without a post-quantum component: level 0."""
         return cls(pq_level=0, is_hybrid=False)
 
     @classmethod
     def hybrid(cls, pq_level: int) -> "SuiteInfo":
+        """A suite with a post-quantum and a classical component."""
         return cls(pq_level=pq_level, is_hybrid=True)
 
     @classmethod
     def pq_only(cls, pq_level: int) -> "SuiteInfo":
+        """A suite with only a post-quantum component."""
         return cls(pq_level=pq_level, is_hybrid=False)
 
 
 class RegistryError(Exception):
-    """Base class for registry construction errors."""
+    """Base class for registry errors."""
 
 
-class DuplicateSuite(RegistryError):
+class RegistryDuplicateSuiteError(RegistryError):
+    """The table has two entries for one suite id."""
+
     def __init__(self, suite: SuiteId) -> None:
         super().__init__(f"duplicate suite id 0x{suite:04x}")
         self.suite = suite
 
 
-class LevelAboveMax(RegistryError):
+class RegistryLevelAboveMaxError(RegistryError):
+    """The table has an entry with a PQ level above MAX_PQ_LEVEL."""
+
     def __init__(self, suite: SuiteId, level: int) -> None:
         super().__init__(
             f"suite 0x{suite:04x} has pq_level {level} > {MAX_PQ_LEVEL}"
         )
         self.suite = suite
         self.level = level
+
+
+class UnknownSuiteError(RegistryError):
+    """This registry does not have the suite. check_own_offer() and
+    without() raise it."""
+
+    def __init__(self, suite: SuiteId) -> None:
+        super().__init__(f"suite 0x{suite:04x} is not in registry")
+        self.suite = suite
 
 
 class SuiteRegistry:
@@ -95,9 +111,9 @@ class SuiteRegistry:
             require_u8("pq_level", info.pq_level)
             require_bool("is_hybrid", info.is_hybrid)
             if s in seen:
-                raise DuplicateSuite(s)
+                raise RegistryDuplicateSuiteError(s)
             if info.pq_level > MAX_PQ_LEVEL:
-                raise LevelAboveMax(s, info.pq_level)
+                raise RegistryLevelAboveMaxError(s, info.pq_level)
             entries.append((s, info))
             seen.add(s)
         self._suites = entries
@@ -123,27 +139,44 @@ class SuiteRegistry:
                 return info
         return None
 
-    def get(self, s: SuiteId) -> Optional[SuiteInfo]:
-        info = self._lookup(s)
+    def get(self, suite: SuiteId) -> Optional[SuiteInfo]:
+        """The attributes of the suite, or None if this registry does not
+        know it."""
+        info = self._lookup(suite)
         return SuiteInfo(info.pq_level, info.is_hybrid) if info is not None else None
 
-    def pq_level(self, s: SuiteId) -> Optional[int]:
-        """None if this registry does not know the suite."""
-        info = self._lookup(s)
+    def pq_level(self, suite: SuiteId) -> Optional[int]:
+        """The PQ level of the suite, or None if this registry does not
+        know it."""
+        info = self._lookup(suite)
         return info.pq_level if info is not None else None
 
-    def check_own_offer(self, suites: Sequence[SuiteId]) -> Optional[SuiteId]:
+    def check_own_offer(self, suites: Sequence[SuiteId]) -> None:
         """Check an offer this host is about to send.
 
         A host MUST NOT offer a suite its own registry does not know
         (spec v0.2 section 5); that rule is what makes both peers
-        compute the same `expected`. Returns the first unknown suite,
-        or None when every suite is known.
+        compute the same `expected`. Raises UnknownSuiteError for the
+        first suite that this registry does not know.
         """
-        for s in suites:
-            if self._lookup(s) is None:
-                return s
-        return None
+        for suite in suites:
+            if self._lookup(suite) is None:
+                raise UnknownSuiteError(suite)
+
+    def without(self, suites: Iterable[SuiteId]) -> "SuiteRegistry":
+        """This table without the given suites, for a host that
+        withdraws them.
+
+        Take them out of the offer as well: `check_own_offer` rejects
+        them from then on. Raises UnknownSuiteError for a suite that this
+        registry does not have, because a wrong id would leave the
+        suite in use.
+        """
+        withdrawn = tuple(suites)
+        self.check_own_offer(withdrawn)
+        return SuiteRegistry(
+            (s, info) for s, info in self._suites if s not in withdrawn
+        )
 
     @classmethod
     def standard(cls) -> "SuiteRegistry":
@@ -223,6 +256,7 @@ class group:
 
 
 # Version of SuiteRegistry.standard(). Bumped whenever an entry is
-# added. Entries are never changed or removed; reclassifying a suite
-# after cryptanalysis is open question Q4 in the spec.
+# added. Entries are never changed or removed. A host withdraws a suite
+# in its own configuration (SuiteRegistry.without), not here (spec v0.2
+# section 11 Q4).
 STANDARD_REGISTRY_VERSION = 2

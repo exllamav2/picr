@@ -5,7 +5,7 @@
 #
 # Writes picr-js-<version>.tgz and picr-libp2p-js-<version>.tgz to OUT_DIR
 # (default: dist/npm), then installs both in an empty project, runs a
-# refusal through them and type-checks a strict consumer.
+# refusal and a pin file through them and type-checks a strict consumer.
 #
 # The source packages export .ts files. Node does not strip types from
 # files under node_modules, so those files cannot be published as they are.
@@ -65,8 +65,11 @@ manifest.files = ["dist"];
 delete manifest.scripts;
 delete manifest.devDependencies;
 if (manifest.dependencies?.["picr-js"]) {
-  // Both packages are released together under one version.
-  manifest.dependencies["picr-js"] = manifest.version;
+  // The program installs picr-js of the same release next to the guard, and both
+  // have to use that copy. As a dependency of the guard, only npm would find it:
+  // pnpm, Yarn and Bun would ask the npm registry, which does not have it.
+  delete manifest.dependencies["picr-js"];
+  manifest.peerDependencies = { "picr-js": manifest.version };
 }
 fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
 JS
@@ -105,24 +108,26 @@ fi
 
 cat >app.ts <<'TS'
 import { strict as assert } from "node:assert";
-import { GROUP, PinStore, Verdict, defaultPinPolicy, standardRegistry } from "picr-js";
-import type { Session } from "picr-js";
+import { GROUP, PinStore, Session, Verdict, defaultPinPolicy, standardRegistry } from "picr-js";
 import { loadPinStore, savePinStore } from "picr-js/persist";
 import { Guard } from "picr-libp2p-js";
+import { createPinFile, openGuard } from "picr-libp2p-js/persist";
 
-const session = (time: bigint, suite: number): Session => ({
-  time,
-  identityAuthenticated: true,
-  suite,
-  bindingVerified: false,
-});
 const registry = standardRegistry();
 const store = new PinStore(defaultPinPolicy());
-assert.equal(store.observe("peer", session(100n, GROUP.X25519_MLKEM768), registry).verdict, Verdict.Accept);
+assert.equal(store.observe("peer", Session.unbound(100n, GROUP.X25519_MLKEM768), registry).verdict, Verdict.Accept);
 savePinStore("pins.bin", store);
-const loaded = loadPinStore("pins.bin", defaultPinPolicy(), 101n);
-assert.equal(loaded.observe("peer", session(102n, GROUP.X25519), registry).verdict, Verdict.Refuse);
+const loaded = loadPinStore("pins.bin", defaultPinPolicy());
+assert.equal(loaded.observe("peer", Session.unbound(102n, GROUP.X25519), registry).verdict, Verdict.Refuse);
 assert.equal(new Guard(defaultPinPolicy()).stats().refused, 0);
+
+const peer = "12D3KooWKq1mSdk4B2ePxV4QrUfYHUxVgnECaNBpVK4KwwMST2BV";
+await createPinFile("guard.pins");
+const guard = await openGuard("guard.pins", defaultPinPolicy());
+const lastRefreshed = BigInt(Math.floor(Date.now() / 1000));
+assert.equal(guard.restorePin(peer, { level: 3, binding: false, lastRefreshed, lastSuite: null }), true);
+await guard.close();
+assert.equal((await openGuard("guard.pins", defaultPinPolicy())).requiredPqLevel(peer), 3);
 console.log("installed packages refuse a downgrade after a restart");
 TS
 # @libp2p/interface declarations use DOM types.

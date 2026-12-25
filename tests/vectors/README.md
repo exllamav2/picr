@@ -133,6 +133,20 @@ against the standard registry. It has `name`, `role` (`"initiator"` or
 `nego.json`, `actual`, and `result`. `result` uses the same exact
 negotiation error schema as `nego.json`.
 
+## peer_ids.json
+
+The text forms of a libp2p peer ID. `peers` has one record for each key
+type. `publicKey` is the protobuf `PublicKey` message in hex. `peerId` is
+the base58 form, as `peer.ID.String()` of go-libp2p writes it. `cids` has
+the same ID as a CIDv1 with the `libp2p-key` codec, in base32 and in
+base36. A guard converts every text in `cids` to `peerId`. `invalid` has
+texts that a guard rejects, each with the reason.
+
+The Python and JavaScript guards take a peer ID as text. The Go and Rust
+guards take the type of their libp2p, which is binary. All four read the keys
+of a pin file: there only `peerId` is a key, and every text in `cids` and
+`invalid` is an error.
+
 ## bp_c_libp2p.json
 
 Experimental oracle for the negotiation check in `spec/bp-c-libp2p.md`. It
@@ -159,10 +173,10 @@ the length prefix. A `role` is `"dialer"` or `"listener"`.
   `result` is `"verified"`, `"absent"` or an error. The result must not
   depend on how `receive` is split into reads.
 
-An absent result also has `replay`. It describes the muxer negotiation that
-follows (spec section 6.3). The local side writes `local_write`, and
-`channel_write` arrives in the channel. The other peer sends
-`channel_read`, and the local side reads `local_read`.
+A verified or absent result also has `replay`. It describes the muxer
+negotiation that follows (spec section 6.3). The local side writes
+`local_write`, and `channel_write` arrives in the channel. The other peer
+sends `channel_read`, and the local side reads `local_read`.
 
 Errors use `{"error": {"kind": "<kind>"}}`. The kinds are `Mismatch`, which
 also has `expected`, `NoCommonProtocol`, `Malformed` and `Unexpected`, with
@@ -217,7 +231,9 @@ Each step is one operation, named by its `op` field (`observe`, `reset`,
 - `reset` has `peer`, `time`, and `expect.events`.
 - `restore` has `peer`, `time`, `pin`, and `expect.ok`. A pin has
   `level`, `binding`, `last_refreshed`, and optionally `last_suite`
-  (a suite id string, absent meaning none).
+  (a suite id string, absent meaning none). `time` is the host's clock
+  at this step. The store does not use it: a `last_refreshed` after
+  `time` is accepted and kept.
 - `query` has `peer`, `time`, and `expect` with `required_pq_level`
   and `binding_expected`.
 - `check_pins` has `time` and `expect.pins`, the exact set of stored
@@ -259,12 +275,9 @@ also record them; Rust's `gen_traces` emits unobservable sessions only
 under its `--unobservable` flag. `TransportUnobserved` events carry
 only the common metadata fields.
 
-Legacy note for typed implementations: a session with
-`binding_verified: true` and no registry-known `suite` makes a claim
-the typed evidence API cannot represent. Ports using the typed API
-translate such a session to an unbound one and compare expected
-events with `binding_verified` rewritten to `false`; the legacy claim
-is recorded as dropped input, not as a produced event.
+A session with `binding_verified: true` names a suite that the registry
+knows. No core API can claim a binding for another suite, so the runners
+reject such a session.
 
 One capacity purge can expire several records in a single scan. Those
 `Expired` events are simultaneous victims of one hash table scan and
@@ -312,11 +325,13 @@ checksum before parsing. Each record needs at least 19 bytes, so a
 count above `floor((size − 24) / 19)` cannot fit. Check that bound
 before the configured capacity. Reject incomplete records, invalid
 flags, invalid levels, a level of zero without a binding, duplicate
-or unordered keys and trailing bytes. File loads clamp future times
-to `now` and report the count. The checksum cannot detect malicious
-replacement or rollback. See [recovery](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+or unordered keys and trailing bytes. File loads keep refresh times
+after `now` as stored and report their count. The checksum cannot detect
+malicious replacement or rollback. See [recovery](../../docs/integration-guide.md#recovery-after-a-failed-load).
 
-**Vectors.** `positive` cases contain exact complete
+**Vectors.** `max_file_bytes` and `max_key_bytes` are the two limits
+above. A runner compares them with its own constants, because a file near
+64 MiB is too large for this set. `positive` cases contain exact complete
 snapshot hex, including the little-endian IEEE CRC-32 trailer, plus the
 `now`, `capacity`, and exact expected decoded `records`. Runners must also
 re-encode those records and compare the exact bytes. `negative` cases
@@ -325,9 +340,10 @@ in `error`. The optional `capacity` selects a smaller store for a negative
 case. Check that the minimum record bytes fit after the header before
 reporting a capacity error. Structural negative cases carry a correct CRC so they exercise
 validation beyond the checksum; the two bit-flip cases deliberately retain
-the original CRC and must fail as `checksum_mismatch`. `clamp` is a valid
-snapshot containing future timestamps, with the exact post-clamp records
-and expected `clamped_records` count.
+the original CRC and must fail as `checksum_mismatch`. `future` is a valid
+snapshot with refresh times after its `now`. Its `records` are the stored
+ones, unchanged, and `future_records` is the expected count. Runners also
+save the loaded store again and compare the exact bytes.
 
 Snapshot `now` and `last_refreshed` values are decimal strings because the
 format covers the full unsigned 64-bit range. Record `last_suite` is either
@@ -358,12 +374,12 @@ transport ids, and TLS group names map to PICR suite evidence.
   one.
 - `transportProtocols` covers transports such as QUIC that bypass the
   security-upgrade interface. Their per-implementation `support` cells
-  are honest capability statements (for example Rust's
-  `unobservable` QUIC rows, which record sessions as unobservable
-  evidence by default, and JavaScript's `unguarded` browser rows), not
-  permission to guess a suite. An `unguarded` row is inventory of a
-  bypassing transport; it does not require a production mapping key in
-  that implementation.
+  are honest capability statements, not permission to guess a suite.
+  `observed` means that the guard reads the negotiated group.
+  `unobservable` means that the guard judges each session, but cannot
+  name its suite (for example all Rust rows and all JavaScript rows).
+  Only an `observed` row requires a production mapping key in that
+  implementation.
 - `tlsGroups` maps runtime TLS group names to IANA suite ids. Only a
   runtime that reports names uses this alias table; runtimes that report
   numeric IANA codepoints pass them through directly. In both cases the
@@ -387,6 +403,12 @@ or alias mapping.
 - Suite ids are strings of the form `"0x"` followed by exactly 4
   lowercase hex digits, for example `"0x11ec"`.
 - Byte strings (`hex` fields) are lowercase hex with no `0x` prefix.
+- Times, and the lengths and counts of the snapshot format, are unsigned
+  64-bit values. A value of 2^63 or more must not turn negative in a
+  language without that type. `pin_snapshot.json` writes them as decimal
+  strings. `pin.json` has plain JSON numbers of 2^53 and more. A reader
+  that turns numbers into doubles, such as `JSON.parse`, rounds them
+  without an error.
 - Errors use `{"kind": "<VariantName>"}` plus the variant's payload
   field when it has one: `version`, `level`, `count`, or `suite` for
   `OfferError`; `expected` and `actual` for `Mismatch`; and a nested

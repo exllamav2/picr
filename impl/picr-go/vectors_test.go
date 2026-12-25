@@ -63,10 +63,9 @@ func registryFromJSON(t *testing.T, entries []registryEntryJSON) *SuiteRegistry 
 	t.Helper()
 	suites := make([]SuiteEntry, len(entries))
 	for i, entry := range entries {
-		info := PQOnlySuiteInfo(entry.PQLevel)
-		if entry.Hybrid {
-			info = HybridSuiteInfo(entry.PQLevel)
-		}
+		// Not with the functions that the standard registry uses, or a fault
+		// in one of them would be on both sides.
+		info := SuiteInfo{PQLevel: entry.PQLevel, Hybrid: entry.Hybrid}
 		suites[i] = SuiteEntry{ID: parseSuiteID(t, entry.ID), Info: info}
 	}
 	registry, err := NewSuiteRegistry(suites)
@@ -536,19 +535,31 @@ func makePinPolicy(t *testing.T, spec pinPolicyJSON) PinPolicy {
 	}
 }
 
-func makeSession(t *testing.T, spec pinSessionJSON) Session {
+// recordedSession returns the session of an observe step. A step claims a
+// verified binding only for a suite that the registry knows (draft-v0.2 section
+// 7); no Session can claim one for another suite.
+func recordedSession(t *testing.T, spec pinSessionJSON, registry *SuiteRegistry) Session {
 	t.Helper()
 	var suite *SuiteID
+	known := false
 	if spec.Suite != nil {
 		id := parseSuiteID(t, *spec.Suite)
 		suite = &id
+		_, known = registry.PQLevel(id)
 	}
-	return Session{
-		Time:                  spec.Time,
-		IdentityAuthenticated: spec.IdentityAuthenticated,
-		Suite:                 suite,
-		BindingVerified:       spec.BindingVerified,
-		Unobservable:          spec.Unobservable,
+	switch {
+	case spec.Unobservable:
+		if suite != nil || spec.BindingVerified {
+			t.Fatal("an unobservable session has no suite and no binding")
+		}
+		return SessionUnobservable(spec.Time)
+	case spec.BindingVerified:
+		if !known {
+			t.Fatal("a binding claim needs a suite that the registry knows")
+		}
+		return SessionBound(spec.Time, proof(*suite))
+	default:
+		return SessionUnbound(spec.Time, suite)
 	}
 }
 
@@ -866,7 +877,12 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 		t.Run(fmt.Sprintf("step_%02d_%s", index, step.Op), func(t *testing.T) {
 			switch step.Op {
 			case "observe":
-				outcome := store.Observe(step.Peer, makeSession(t, step.Session), registry)
+				session := recordedSession(t, step.Session, registry)
+				observe := store.Observe
+				if !step.Session.IdentityAuthenticated {
+					observe = store.ObserveUnauthenticated
+				}
+				outcome := observe(step.Peer, session, registry)
 				if outcome.Verdict.String() != step.Expect.Verdict {
 					t.Fatalf("verdict = %s, want %s", outcome.Verdict.String(), step.Expect.Verdict)
 				}
@@ -897,7 +913,7 @@ func runPinCase(t *testing.T, registry *SuiteRegistry, vector pinCaseJSON) int {
 					Binding:       step.Pin.Binding,
 					LastRefreshed: step.Pin.LastRefreshed,
 					LastSuite:     lastSuite,
-				}, step.Time)
+				})
 				if step.Expect.OK == nil {
 					t.Fatal("restore vector is missing expect.ok")
 				}

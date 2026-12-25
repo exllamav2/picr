@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -280,20 +281,19 @@ func TestBindEDHReceivedCarrier(t *testing.T) {
 			}
 		}
 	})
-	t.Run("oversized muxer list is ignored, not fatal", func(t *testing.T) {
-		muxers := make([]protocol.ID, bindMaxMuxers+1)
-		for i := range muxers {
-			muxers[i] = protocol.ID("muxer")
-		}
-		edh := &bindEDH{}
-		if err := edh.Received(context.Background(), nil, receivedExtensions(muxers, validField)); err != nil {
-			t.Fatalf("oversized muxer list returned %v", err)
-		}
-		if len(edh.receivedMuxers) != 0 {
-			t.Fatalf("received %d muxers from an oversized list; want 0", len(edh.receivedMuxers))
-		}
-		if edh.binding != bindingPresent {
-			t.Fatalf("binding %v; want bindingPresent", edh.binding)
+	t.Run("more than 100 muxers are ignored, not fatal", func(t *testing.T) {
+		for sent, want := range map[int]int{100: 100, 101: 0} {
+			muxers := slices.Repeat([]protocol.ID{"muxer"}, sent)
+			edh := &bindEDH{}
+			if err := edh.Received(context.Background(), nil, receivedExtensions(muxers, validField)); err != nil {
+				t.Fatalf("a list of %d muxers returned %v", sent, err)
+			}
+			if len(edh.receivedMuxers) != want {
+				t.Fatalf("got %d muxers from a list of %d; want %d", len(edh.receivedMuxers), sent, want)
+			}
+			if edh.binding != bindingPresent {
+				t.Fatalf("binding %v; want bindingPresent", edh.binding)
+			}
 		}
 	})
 }

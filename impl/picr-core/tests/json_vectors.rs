@@ -54,10 +54,11 @@ fn registry_from(entries: &Value) -> SuiteRegistry {
             let id = suite_id(&e["id"]);
             let pq_level =
                 u8::try_from(e["pq_level"].as_u64().unwrap()).expect("vector integer exceeds u8");
-            let info = if e["hybrid"].as_bool().unwrap() {
-                SuiteInfo::hybrid(pq_level)
-            } else {
-                SuiteInfo::pq_only(pq_level)
+            // Not with the functions that the standard registry uses, or a
+            // fault in one of them would be on both sides.
+            let info = SuiteInfo {
+                pq_level,
+                hybrid: e["hybrid"].as_bool().unwrap(),
             };
             (id, info)
         })
@@ -247,7 +248,7 @@ fn pin_policy(v: &Value) -> PinPolicy {
     }
 }
 
-fn pin_session(v: &Value, reg: &SuiteRegistry) -> (Session, bool) {
+fn pin_session(v: &Value, reg: &SuiteRegistry) -> Session {
     let time = v["time"].as_u64().unwrap();
     let suite = if v["suite"].is_null() {
         None
@@ -264,41 +265,18 @@ fn pin_session(v: &Value, reg: &SuiteRegistry) -> (Session, bool) {
             !binding_claimed,
             "unobservable sessions carry no binding claim"
         );
-        return (Session::unobservable(time), false);
+        return Session::unobservable(time);
     }
-    if binding_claimed && let Some(suite) = suite {
-        let offer = Offer::new(0, vec![suite]);
-        if reg.pq_level(suite).is_some() {
-            let binding = verify_binding(&offer, &offer, suite, reg)
-                .expect("a known suite in a matching offer must verify");
-            return (Session::bound(time, binding), false);
-        }
-        assert!(
-            verify_binding(&offer, &offer, suite, reg).is_err(),
-            "the vector's unknown-suite binding claim must fail verification"
-        );
+    if !binding_claimed {
+        return Session::unbound(time, suite);
     }
-    // The shared JSON format still describes the legacy booleans because the
-    // Python and Go ports read it too. A binding claim with no known suite was
-    // already treated as unbound for findings and pin state. The typed API
-    // cannot represent the claim itself, so report whether this step's audit
-    // metadata expectation must account for the dropped claim.
-    (Session::unbound(time, suite), binding_claimed)
-}
-
-fn typed_expect_events(v: &Value, dropped_binding_claim: bool) -> Value {
-    let mut events = v.clone();
-    if dropped_binding_claim {
-        for event in events
-            .as_array_mut()
-            .expect("expect.events must be an array")
-        {
-            if let Some(binding_verified) = event.get_mut("binding_verified") {
-                *binding_verified = Value::Bool(false);
-            }
-        }
-    }
-    events
+    // A vector claims a binding only for a suite that the registry knows
+    // (draft-v0.2 section 7). No session can claim one for another suite.
+    let suite = suite.expect("a binding claim needs a suite");
+    let offer = Offer::new(0, vec![suite]);
+    let binding = verify_binding(&offer, &offer, suite, reg)
+        .expect("a binding claim needs a suite that the registry knows");
+    Session::bound(time, binding)
 }
 
 fn pin_record(v: &Value) -> Pin {
@@ -541,7 +519,7 @@ fn json_pin_store_cases() {
             match step["op"].as_str().expect("step needs an op") {
                 "observe" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
-                    let (session, dropped_binding_claim) = pin_session(&step["session"], &reg);
+                    let session = pin_session(&step["session"], &reg);
                     let authenticated =
                         step["session"]["identity_authenticated"].as_bool().unwrap();
                     let out = if authenticated {
@@ -560,14 +538,7 @@ fn json_pin_store_cases() {
                         step["expect"]["verdict"].as_str().unwrap(),
                         "{context} verdict"
                     );
-                    // The vector records the legacy input claim in audit metadata.
-                    // When that claim is unrepresentable in the typed API, the
-                    // cloned expectation follows the unbound session Rust actually
-                    // observes. Every field, including the metadata, is still
-                    // compared exactly after this input translation.
-                    let expected_events =
-                        typed_expect_events(&step["expect"]["events"], dropped_binding_claim);
-                    assert_events(&out.events, &expected_events, &context);
+                    assert_events(&out.events, &step["expect"]["events"], &context);
                 }
                 "reset" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
@@ -577,9 +548,8 @@ fn json_pin_store_cases() {
                 }
                 "restore" => {
                     let peer = step["peer"].as_str().unwrap().to_string();
-                    let time = step["time"].as_u64().unwrap();
                     let pin = pin_record(&step["pin"]);
-                    let ok = store.restore(peer, pin, time);
+                    let ok = store.restore(peer, pin);
                     assert_eq!(
                         ok,
                         step["expect"]["ok"].as_bool().unwrap(),
@@ -633,9 +603,8 @@ fn json_pin_unobservable_marker() {
         "binding_verified": false,
         "unobservable": true,
     });
-    let (session, dropped_claim) = pin_session(&session, &reg);
-    assert!(session.unobservable_evidence());
-    assert!(!dropped_claim);
+    let session = pin_session(&session, &reg);
+    assert!(session.is_unobservable());
 
     // Drive the marker through the same observe path the case runner uses:
     // an unobservable session is accepted, emits the unknown-suite global
@@ -735,6 +704,38 @@ fn json_pin_unobservable_marker_rejects_binding() {
     );
 }
 
+#[test]
+#[should_panic(expected = "a binding claim needs a suite that the registry knows")]
+fn json_pin_binding_claim_rejects_unknown_suite() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    pin_session(
+        &json!({
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": "0x9999",
+            "binding_verified": true,
+        }),
+        &reg,
+    );
+}
+
+#[test]
+#[should_panic(expected = "a binding claim needs a suite")]
+fn json_pin_binding_claim_rejects_missing_suite() {
+    let data = load("pin.json");
+    let reg = registry_from(&data["registry"]);
+    pin_session(
+        &json!({
+            "time": 0,
+            "identity_authenticated": true,
+            "suite": null,
+            "binding_verified": true,
+        }),
+        &reg,
+    );
+}
+
 /// An unobservable session on the unauthenticated path stays
 /// unobservable-typed input, but `observe_unauthenticated` returns
 /// before the evidence branch (pin.rs), so it emits `Unauthenticated`
@@ -743,7 +744,7 @@ fn json_pin_unobservable_marker_rejects_binding() {
 fn json_pin_unobservable_marker_unauthenticated() {
     let data = load("pin.json");
     let reg = registry_from(&data["registry"]);
-    let (session, _) = pin_session(
+    let session = pin_session(
         &json!({
             "time": 3,
             "identity_authenticated": false,
@@ -753,7 +754,7 @@ fn json_pin_unobservable_marker_unauthenticated() {
         }),
         &reg,
     );
-    assert!(session.unobservable_evidence());
+    assert!(session.is_unobservable());
     let mut store = PinStore::<String>::new(PinPolicy::default()).unwrap();
     let out = store.observe_unauthenticated(&"peer".to_string(), &session, &reg);
     assert_eq!(out.verdict, Verdict::Accept);

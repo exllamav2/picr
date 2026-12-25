@@ -195,13 +195,13 @@ func TestNegotiationMalformedVectors(t *testing.T) {
 func TestNegotiationCheckVectors(t *testing.T) {
 	for _, test := range loadNegotiationVectors(t).Check {
 		t.Run(test.Name, func(t *testing.T) {
-			result, err := checkNegotiation(test.Dialer, test.Listener, test.Ran)
+			err := checkNegotiation(test.Dialer, test.Listener, test.Ran)
 			if test.Result.Error != nil {
 				requireNegotiationError(t, err, *test.Result.Error)
 				return
 			}
-			if err != nil || !result.verified || test.Result.OK != test.Ran {
-				t.Fatalf("got %+v, %v; want verified", result, err)
+			if err != nil || test.Result.OK != test.Ran {
+				t.Fatalf("got %v; want %s", err, test.Result.OK)
 			}
 		})
 	}
@@ -288,11 +288,8 @@ func TestNegotiationExchangeVectors(t *testing.T) {
 				if channel.receive.Len() != 0 {
 					t.Fatalf("%d bytes were left unread", channel.receive.Len())
 				}
-				if result.verified != (state == "verified") || result.verified != (len(result.unread) == 0) {
+				if result.verified != (state == "verified") {
 					t.Fatalf("got %+v; want %s", result, state)
-				}
-				if result.verified {
-					return
 				}
 				requireReplay(t, test, result.unread, chunk)
 			})
@@ -301,9 +298,12 @@ func TestNegotiationExchangeVectors(t *testing.T) {
 }
 
 // requireReplay runs the recorded muxer negotiation of the local side over the
-// connection that an exchange with an unaware peer leaves behind.
+// connection that a finished exchange leaves behind.
 func requireReplay(t *testing.T, test negotiationExchangeCase, unread []byte, chunk int) {
 	t.Helper()
+	if test.Replay == nil {
+		t.Fatal("a finished exchange has no replay")
+	}
 	channel := newScriptedChannel(fromHex(t, test.Replay.ChannelRead), chunk, negotiationListener)
 	conn := newReplayConn(&scriptedSecureConn{ReadWriter: channel}, unread)
 	local := fromHex(t, test.Replay.LocalWrite)

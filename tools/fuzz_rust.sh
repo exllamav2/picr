@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (($# < 1)); then
-    echo "usage: $0 <offer|pin_snapshot|bp_t_noise> [libfuzzer arguments]" >&2
+    echo "usage: $0 <offer|pin_snapshot|bp_t_noise|negotiation> [libfuzzer arguments]" >&2
     exit 2
 fi
 
@@ -11,7 +11,7 @@ shift
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 case "$target" in
-    offer|pin_snapshot|bp_t_noise) ;;
+    offer|pin_snapshot|bp_t_noise|negotiation) ;;
     *)
         echo "unknown Rust fuzz target $target" >&2
         exit 2
@@ -46,15 +46,9 @@ rustc "${rustflags[@]}" --crate-type staticlib --crate-name "picr_fuzz_$target" 
     "$src" --extern picr_core="$work/libpicr_core.rlib" \
     -o "$work/libpicr_fuzz_$target.a"
 
-runtime_dir=$(clang++ -print-runtime-dir)
-runtime="$runtime_dir/libclang_rt.fuzzer.a"
-if [[ ! -f "$runtime" ]]; then
-    echo "libFuzzer runtime not found at $runtime" >&2
-    exit 1
-fi
-
+# clang knows where its libFuzzer is. The file name differs between systems.
 binary="$work/picr-fuzz-$target"
-clang++ -o "$binary" "$runtime" "$work/libpicr_fuzz_$target.a" \
+clang++ -fsanitize=fuzzer -o "$binary" "$work/libpicr_fuzz_$target.a" \
     -lpthread -ldl -lm -lrt -lutil
 
 corpus="$run_root/corpus/$target"

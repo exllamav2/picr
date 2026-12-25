@@ -1,6 +1,6 @@
 [package]
 name = "picr-libp2p"
-version = "0.2.0-alpha"
+version = "0.3.0-alpha"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -11,9 +11,10 @@ publish = false
 [workspace]
 
 [dependencies]
-picr-core = { path = "../picr-core", version = "0.2.0-alpha" }
+picr-core = { path = "../picr-core", version = "0.3.0-alpha" }
 either = "1"
-libp2p = { version = "=0.57.1", default-features = false, features = [
+tracing = "0.1"
+libp2p = { version = "0.57.1", default-features = false, features = [
     "tcp",
     "noise",
     "tls",
@@ -23,7 +24,21 @@ libp2p = { version = "=0.57.1", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+libp2p = { version = "0.57.1", default-features = false, features = [
+    "tcp",
+    "noise",
+    "tls",
+    "quic",
+    "yamux",
+    "tokio",
+    "websocket",
+    "relay",
+    "dns",
+    "ping",
+    "macros",
+] }
 serde_json = "1"
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
 tokio = { version = "1.54.1", default-features = false, features = [
     "io-util",
     "macros",
@@ -31,3 +46,8 @@ tokio = { version = "1.54.1", default-features = false, features = [
     "rt-multi-thread",
     "time",
 ] }
+
+# So that `cargo test` runs the tests inside the example too.
+[[example]]
+name = "interop"
+test = true

@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::io;
+use std::iter::successors;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::task::Poll;
@@ -11,9 +12,7 @@ use std::time::Duration;
 
 use either::Either;
 use libp2p::core::muxing::{StreamMuxerBox, StreamMuxerExt};
-use libp2p::core::transport::{
-    Boxed, DialOpts, ListenerId, PortUse, Transport, TransportError, TransportEvent,
-};
+use libp2p::core::transport::{Boxed, DialOpts, ListenerId, PortUse, Transport, TransportEvent};
 use libp2p::core::upgrade::{
     InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo, Version,
 };
@@ -21,12 +20,12 @@ use libp2p::core::{Endpoint, multiaddr::Protocol};
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt};
 use libp2p::identity::Keypair;
-use libp2p::swarm::{DialError, ListenError, SwarmEvent, dummy};
+use libp2p::swarm::{SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, noise, tcp, tls, yamux};
 use picr_core::PinPolicy;
 use picr_libp2p::{
-    CheckedSecurity, CheckedSecurityError, GuardStats, NegotiationError, NegotiationErrorKind,
-    PicrHandle, PicrSecurity, SecurityPair, security_config,
+    CheckedSecurity, CheckedSecurityError, Guard, GuardStats, GuardedSecurity, NegotiationError,
+    NegotiationErrorKind, RefusedError, SecurityPair, security_config,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -61,7 +60,7 @@ macro_rules! transport {
 struct Peer {
     key: Keypair,
     id: PeerId,
-    handle: PicrHandle,
+    guard: Guard,
 }
 
 impl Peer {
@@ -70,7 +69,7 @@ impl Peer {
         Self {
             id: key.public().to_peer_id(),
             key,
-            handle: PicrHandle::new(PinPolicy::default()).expect("valid policy"),
+            guard: Guard::new(PinPolicy::default()).expect("valid policy"),
         }
     }
 
@@ -83,18 +82,18 @@ impl Peer {
     }
 
     fn checked(&self) -> CheckedSecurity<SecurityPair<tls::Config, noise::Config>> {
-        security_config(&self.key, self.handle.clone()).expect("the default list is valid")
+        security_config(&self.key, self.guard.clone()).expect("the default list is valid")
     }
 
     fn checked_with<U: UpgradeInfo>(&self, inner: U) -> CheckedSecurity<U> {
-        CheckedSecurity::new(inner, self.handle.clone()).expect("the list is valid")
+        CheckedSecurity::new(inner, self.guard.clone()).expect("the list is valid")
     }
 
     /// The pin store without the check.
-    fn unchecked(&self) -> PicrSecurity<SecurityPair<tls::Config, noise::Config>> {
-        PicrSecurity::new(
+    fn unchecked(&self) -> GuardedSecurity<SecurityPair<tls::Config, noise::Config>> {
+        GuardedSecurity::new(
             SecurityPair::new(self.tls(), self.noise()),
-            self.handle.clone(),
+            self.guard.clone(),
         )
     }
 
@@ -102,7 +101,7 @@ impl Peer {
     fn assert_stats(&self, set: impl FnOnce(&mut GuardStats)) {
         let mut want = GuardStats::default();
         set(&mut want);
-        assert_eq!(self.handle.stats(), want);
+        assert_eq!(self.guard.stats(), want);
     }
 }
 
@@ -287,18 +286,6 @@ async fn assert_echo(dialer: Connection, listener: Connection) {
     }
 }
 
-/// Look for an error of type `T` in the causes of a transport error.
-fn find<T: Error + 'static>(error: &io::Error) -> Option<&T> {
-    let mut next = error.get_ref().map(|error| error as &(dyn Error + 'static));
-    while let Some(error) = next {
-        if let Some(found) = error.downcast_ref() {
-            return Some(found);
-        }
-        next = error.source();
-    }
-    None
-}
-
 #[track_caller]
 fn assert_refused(
     result: io::Result<Connection>,
@@ -307,7 +294,7 @@ fn assert_refused(
     kind: NegotiationErrorKind,
 ) {
     let error = result.expect_err("the connection was accepted");
-    let refused: &NegotiationError = find(&error).unwrap_or_else(|| panic!("{error:?}"));
+    let refused = NegotiationError::find(&error).unwrap_or_else(|| panic!("{error:?}"));
     assert_eq!(
         (refused.peer, refused.ran.as_str(), &refused.kind),
         (peer, ran, &kind)
@@ -337,7 +324,7 @@ async fn honest_peers_are_verified() {
                 stats.accepted = 1;
                 stats.negotiation_verified = 1;
             });
-            let pin = local.handle.pin(&remote.id).expect("TLS evidence");
+            let pin = local.guard.pin(&remote.id).expect("TLS evidence");
             assert_eq!((pin.level, pin.binding), (3, false));
         }
     }
@@ -372,7 +359,7 @@ async fn different_honest_lists_are_verified() {
             stats.accepted = 3;
             stats.negotiation_verified = 3;
         });
-        assert!(peer.handle.export_pins().is_empty());
+        assert!(peer.guard.export_pins().is_empty());
     }
 }
 
@@ -388,8 +375,8 @@ async fn first_contact_attack_succeeds_without_the_check() {
     // Both peers have TLS with X25519MLKEM768, but nothing noticed.
     for peer in [&dialer, &listener] {
         peer.assert_stats(|stats| stats.accepted = 1);
-        assert!(peer.handle.export_pins().is_empty());
-        assert!(peer.handle.drain_events().is_empty());
+        assert!(peer.guard.export_pins().is_empty());
+        assert!(peer.guard.drain_events().is_empty());
     }
 }
 
@@ -407,7 +394,7 @@ async fn first_contact_attack_is_refused_by_both_peers() {
         for peer in [&dialer, &listener] {
             // The pin store never saw the session.
             peer.assert_stats(|stats| stats.negotiation_refused = 1);
-            assert!(peer.handle.export_pins().is_empty());
+            assert!(peer.guard.export_pins().is_empty());
         }
     }
 }
@@ -439,7 +426,7 @@ async fn stock_peers_still_connect() {
             stats.negotiation_absent = 3;
         });
         // The pin store reads the TLS group of an unaware peer as before.
-        let pin = checked.handle.pin(&stock.id).expect("TLS evidence");
+        let pin = checked.guard.pin(&stock.id).expect("TLS evidence");
         assert_eq!(pin.level, 3);
 
         let (checked, stock) = (Peer::new(), Peer::new());
@@ -499,16 +486,23 @@ async fn learned_floor_still_refuses_a_peer_without_tls() {
     )
     .await;
     let error = outbound.expect_err("the connection was accepted");
-    assert!(find::<NegotiationError>(&error).is_none());
-    let text = format!("{error:?}");
-    assert!(text.contains("SuiteWeakened"), "{text}");
+    assert!(NegotiationError::find(&error).is_none());
+    let refused = RefusedError::find(&error).unwrap_or_else(|| panic!("{error:?}"));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "picr pin store refused session with {} negotiated as /noise: \
+             level 0 is below the learned pin 3 [SuiteWeakened]",
+            listener.id
+        )
+    );
     dialer.assert_stats(|stats| {
         stats.accepted = 1;
         stats.refused = 1;
         stats.suite_weakened = 1;
         stats.negotiation_verified = 2;
     });
-    let pin = dialer.handle.pin(&listener.id).expect("the pin stays");
+    let pin = dialer.guard.pin(&listener.id).expect("the pin stays");
     assert_eq!(pin.level, 3);
 }
 
@@ -671,16 +665,16 @@ async fn a_lost_connection_is_not_a_refusal() {
     let (_, inbound) = connect_directly(transport!(script()), transport!(checked.checked())).await;
     for result in [outbound, inbound] {
         let error = result.expect_err("the connection was accepted");
-        assert!(find::<NegotiationError>(&error).is_none(), "{error:?}");
-        let failed: &CheckedSecurityError<Either<tls::UpgradeError, noise::Error>> =
-            find(&error).unwrap_or_else(|| panic!("{error:?}"));
-        assert_eq!(
-            failed.to_string(),
-            format!(
-                "picr negotiation check with {}: unexpected end of file",
-                lost.id
-            )
-        );
+        assert!(NegotiationError::find(&error).is_none(), "{error:?}");
+        type Failed = CheckedSecurityError<Either<tls::UpgradeError, noise::Error>>;
+        let inside = error.get_ref().map(|error| error as &(dyn Error + 'static));
+        let failed = successors(inside, |&error| error.source())
+            .find_map(|error| error.downcast_ref::<Failed>())
+            .unwrap_or_else(|| panic!("{error:?}"));
+        // The system decides whether a lost connection ends or is reset.
+        let text = failed.to_string();
+        let start = format!("picr negotiation check with {}: ", lost.id);
+        assert!(text.starts_with(&start), "{text}");
     }
     checked.assert_stats(|_| {});
 }
@@ -699,7 +693,7 @@ impl UpgradeInfo for Names {
 
 #[test]
 fn unusable_protocol_lists_are_rejected() {
-    let handle = PicrHandle::new(PinPolicy::default()).expect("valid policy");
+    let guard = Guard::new(PinPolicy::default()).expect("valid policy");
     for (names, reason) in [
         (vec![], "the protocol list is empty"),
         (
@@ -711,7 +705,7 @@ fn unusable_protocol_lists_are_rejected() {
             "protocol \"/noise\" is listed twice",
         ),
     ] {
-        let error = CheckedSecurity::new(Names(names), handle.clone())
+        let error = CheckedSecurity::new(Names(names), guard.clone())
             .err()
             .expect("the list was accepted");
         assert_eq!(
@@ -723,12 +717,12 @@ fn unusable_protocol_lists_are_rejected() {
 
 /// A complete host, as in the README.
 fn swarm(peer: &Peer) -> Swarm<dummy::Behaviour> {
-    let handle = peer.handle.clone();
+    let guard = peer.guard.clone();
     SwarmBuilder::with_existing_identity(peer.key.clone())
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            move |key: &Keypair| security_config(key, handle.clone()),
+            move |key: &Keypair| security_config(key, guard.clone()),
             yamux::Config::default,
         )
         .expect("security config")
@@ -772,22 +766,17 @@ async fn hosts_report_the_reason() {
         }
     };
     tokio::time::timeout(TIMEOUT, both).await.expect("refusals");
-    let Some(DialError::Transport(errors)) = outbound else {
-        panic!("{outbound:?}");
-    };
-    let [(_, TransportError::Other(error))] = &errors[..] else {
-        panic!("{errors:?}");
-    };
-    let refused: &NegotiationError = find(error).unwrap_or_else(|| panic!("{error:?}"));
-    assert_eq!(
-        (refused.peer, &refused.kind),
-        (listener.id, &tls_expected())
-    );
-    let Some(ListenError::Transport(TransportError::Other(error))) = &inbound else {
-        panic!("{inbound:?}");
-    };
-    let refused: &NegotiationError = find(error).unwrap_or_else(|| panic!("{error:?}"));
-    assert_eq!((refused.peer, &refused.kind), (dialer.id, &tls_expected()));
+    let (outbound, inbound) = (outbound.expect("outbound"), inbound.expect("inbound"));
+    let errors: [(&(dyn Error + 'static), PeerId); 2] =
+        [(&outbound, listener.id), (&inbound, dialer.id)];
+    for (error, peer) in errors {
+        let refused = NegotiationError::find(error).unwrap_or_else(|| panic!("{error:?}"));
+        assert_eq!((refused.peer, &refused.kind), (peer, &tls_expected()));
+    }
+    // The text of a dial error has the causes. Each of them is there once.
+    let text = outbound.to_string();
+    let start = "picr negotiation check refused connection";
+    assert_eq!(text.matches(start).count(), 1, "{text}");
 
     // The same hosts connect when the attacker is gone.
     dialer_host.dial(address).expect("dial");
@@ -814,4 +803,33 @@ async fn hosts_report_the_reason() {
             stats.negotiation_verified = 1;
         });
     }
+}
+
+fn nested_checked(peer: &Peer) -> CheckedSecurity<GuardedSecurity<GuardedSecurity<tls::Config>>> {
+    let inner = GuardedSecurity::new(
+        GuardedSecurity::new(peer.tls(), peer.guard.clone()),
+        peer.guard.clone(),
+    );
+    CheckedSecurity::new(inner, peer.guard.clone()).expect("one valid TLS protocol")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_security_wrappers_count_real_tls_once() {
+    let dialer = Peer::new();
+    let listener = Peer::new();
+    let dialer_transport = transport!(nested_checked(&dialer));
+    let listener_transport = transport!(nested_checked(&listener));
+
+    let (outbound, inbound) = connect_directly(dialer_transport, listener_transport).await;
+    outbound.expect("outbound nested upgrade");
+    inbound.expect("inbound nested upgrade");
+
+    dialer.assert_stats(|stats| {
+        stats.accepted = 1;
+        stats.negotiation_verified = 1;
+    });
+    listener.assert_stats(|stats| {
+        stats.accepted = 1;
+        stats.negotiation_verified = 1;
+    });
 }

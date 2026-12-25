@@ -1,121 +1,118 @@
 # picr-js
 
-TypeScript port of the PICR v0.2 core for js-libp2p hosts. It mirrors the Rust reference implementation in `impl/picr-core` and is checked against the shared core vectors in `tests/vectors` plus randomized Rust traces replayed by `tools/difftest.sh`.
+The TypeScript core of PICR, which protects the choice of a cipher suite against
+downgrades. It has the suite registry, the offer, the negotiation check, the pin
+store and pin files. It follows the Rust core in
+[`impl/picr-core`](../picr-core/README.md).
 
-The package has no runtime dependencies. It uses erasable TypeScript syntax only, so Node 26 runs the `.ts` files directly with its built in type stripping. Node 26 or newer is required. No build step and no npm install are needed for use from source. Node does not load `.ts` files from `node_modules`, so `tools/release/npm_pack.sh` builds the installable JavaScript packages.
+The package has no dependencies and no cryptography, and it opens no connection.
 
-The package has two entry points:
+For a js-libp2p node, use the guard in
+[`impl/picr-libp2p-js`](../picr-libp2p-js/README.md), which needs this package.
+Use the package directly to add PICR to another transport.
 
-- `picr-js` is the core: offers, negotiation, suites, and the in-memory pin store. The main entry imports no Node modules; `test/entry_points.test.ts` checks this.
-- `picr-js/persist` adds the file-backed snapshot helpers. It needs Node, because it imports `node:crypto`, `node:fs`, `node:path`, and `node:zlib` and uses the `Buffer` and `process` globals.
+**Status:** research prototype, not audited, not on npm.
 
-For strict TypeScript checks of code that imports `picr-js/persist`,
-include `@types/node` in the consuming project's development dependencies
-and enable the `node` types. The main entry type-checks without them.
-The examples here ran on Node 26.13.1 and passed strict checking with
-TypeScript 7.0.2 and `@types/node` 26.6.12.
+## Install
 
-Run the tests:
+Node 26 or newer:
 
 ```sh
-cd impl/picr-js
+npm config set allow-remote=root --location=project # npm 12 refuses web addresses without it
+npm install https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz
+```
+
+In a checkout nothing has to be installed or built. Node runs the `.ts` files
+directly, but not from `node_modules`. `tools/release/npm_pack.sh` therefore
+builds the package above as JavaScript with type declarations.
+
+## Use
+
+The store learns how strong the sessions of a peer are and refuses a weaker one:
+
+<!-- run -->
+```ts
+import assert from "node:assert/strict";
+import { GROUP, PinStore, Session, Verdict, defaultPinPolicy, standardRegistry } from "picr-js";
+
+const registry = standardRegistry();
+const pins = new PinStore(defaultPinPolicy());
+
+// The transport authenticated the peer and ran X25519MLKEM768.
+let session = Session.unbound(1_000n, GROUP.X25519_MLKEM768);
+assert.equal(pins.observe("peer-a", session, registry).verdict, Verdict.Accept);
+
+// The next connection of the same peer ran only X25519. Close it.
+session = Session.unbound(2_000n, GROUP.X25519);
+assert.equal(pins.observe("peer-a", session, registry).verdict, Verdict.Refuse);
+```
+
+The [integration guide](../../docs/integration-guide.md) shows where the calls go
+in a transport. It also has a program with the negotiation check, which needs a
+transport that carries offers inside its handshake.
+
+- Times and `maxAge` are `bigint` seconds. Suite ids and levels are numbers.
+- `capacity` can be at most `Number.MAX_SAFE_INTEGER`.
+- The store copies its policy. Changing the object later has no effect.
+
+## Sessions
+
+| Session | Use it when |
+|---|---|
+| `Session.bound(time, binding)` | `verifyBinding` or `verifyBindingAs` passed on this connection. Its result is `binding`. |
+| `Session.unbound(time, suite)` | The handshake ran without that check. `null` means that the transport can report a suite but did not do so this time. |
+| `Session.unobservable(time)` | This transport can never say which suite ran. |
+
+Call `observe` only when the transport authenticated the peer. In all other cases
+call `observeUnauthenticated`, which reads and writes no pins. Never treat such a
+connection as the peer that it claims to be: an attacker can claim any peer. [Typed
+session evidence](../../docs/design/typed-evidence.md#typescript) has the reasons
+and lists the old calls.
+
+## Keep the pins in a file
+
+`picr-js/persist` keeps a store over a restart. It needs Node. The main entry
+`picr-js` imports no Node modules and also runs in a browser.
+
+<!-- run -->
+```ts
+import { defaultPinPolicy } from "picr-js";
+import { createPinFile, loadPinStore, savePinStore } from "picr-js/persist";
+
+// Only at the very first start:
+await createPinFile("picr-pins.bin");
+
+// At every start:
+const pins = loadPinStore("picr-pins.bin", defaultPinPolicy());
+// Observe sessions, then:
+savePinStore("picr-pins.bin", pins);
+```
+
+- `createPinFile` never replaces a file. If there is one, it throws an error with the
+  code `EEXIST`.
+- Later, a missing file (`PinSnapshotNotFoundError`) is an error that somebody has
+  to look at. Do not go on with an empty store, because it protects nobody.
+- Only one process may write a file. A save replaces the whole file.
+- `loadPinStoreWithReport` also counts the pins that are dated ahead of the clock.
+- `loadPins` and `savePins` do the same with plain records. `savePins` lets other
+  work run while the disk writes. With the stamp of the last load or save it refuses
+  to overwrite a file that another program has changed (`PinSnapshotChangedError`).
+- Keep the file on a local disk. While a network drive does not answer, a save holds
+  up the whole program, also `savePins`.
+- For a strict type check, the project needs `@types/node`.
+
+The [integration guide](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart)
+has the rules, all the errors and what to do about them.
+
+## Test
+
+```sh
 node --test
 ```
 
-Or, from `impl/picr-js`:
+The tests run the shared cases in `tests/vectors/`. `bin/difftest.ts` repeats
+random histories of the Rust core; `tools/difftest.sh` starts it.
 
-```sh
-npm test
-```
+## License
 
-Run one differential trace. `TRACE.json` is a generated file, not a
-file in the repository; from the repository root, generate one and
-replay it with:
-
-```sh
-(
-  set -e
-  cd impl
-  trace=$(mktemp)
-  trap 'rm -f "$trace"' EXIT
-  cargo run -p picr-core --example gen_traces -- --seed 0 --cases 2 >"$trace"
-  cd picr-js
-  node bin/difftest.ts "$trace"
-)
-```
-
-The replay prints `ok: 2 pin cases, 30 pin steps, 2 nego expected, 2
-nego verify, 2 decode cases` for that seed. The general usage is
-`node bin/difftest.ts TRACE.json`.
-
-Times and `maxAge` are `bigint` values in the unsigned 64 bit range. Suite ids and PQ levels are integer numbers and are range checked at runtime. Pin stores are keyed by peer identity strings.
-
-`capacity` is capped at `Number.MAX_SAFE_INTEGER`. The Rust `usize` domain allows up to 2^64 - 1 on 64 bit targets; no realistic pin store is that large, so the smaller bound is deliberate.
-
-Save each TypeScript block in a separate `.ts` file under `impl/picr-js`
-and run it with Node from that directory. The first block simulates an
-authenticated hybrid TLS session. TLS does not carry PICR offers.
-
-```ts
-import {
-  GROUP,
-  PinStore,
-  defaultPinPolicy,
-  standardRegistry,
-} from "picr-js";
-
-const registry = standardRegistry();
-const store = new PinStore(defaultPinPolicy());
-const outcome = store.observe("12D3KooWPeer", {
-  time: 1_700_000_000n,
-  identityAuthenticated: true,
-  suite: GROUP.X25519_MLKEM768,
-  bindingVerified: false,
-}, registry);
-console.log(outcome.events);
-if (outcome.verdict === "Refuse") throw new Error("close the connection");
-```
-
-## File-backed persistence
-
-Use one writer per path in a private, stable directory. Loads follow
-symlinks. Saves replace the link itself. Atomic replacement needs
-filesystem support. Directory sync is best effort and interrupted
-saves can leave temporary files. The example assumes a missing file
-means first use. If a snapshot is expected, stop on missing or invalid
-input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
-
-`savePinStore` and `loadPinStore`, exported from `picr-js/persist`, persist the learned records of a string-keyed `PinStore`. The format is the PICRPINS v1 deterministic binary snapshot shared byte-for-byte with the Rust, Go, and Python cores. Saving writes a unique mode-0600 temporary file in the target directory, flushes and fsyncs it, then atomically renames it over the target; the directory is fsynced best-effort where the platform supports it. On Unix the new file replaces any wider old mode.
-
-Loading inspects the open file handle, rejects non-regular files and inputs over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly ascending in byte order. Loading validates the complete file before constructing a fresh store. Truncated, corrupt, malformed, wrong-version, unsorted, over-capacity, or impossible records are rejected with typed `PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption errors expose the shared canonical lowercase `reason` strings such as `checksum_mismatch` and `unsorted`. A missing path raises `PinSnapshotNotFoundError` with `code` equal to `ENOENT`. Records refreshed in the future are clamped to `now`; use `loadPinStoreWithReport` when the `clampedRecords` count is needed.
-
-```ts
-import { PinStore, defaultPinPolicy } from "picr-js";
-import {
-  PinSnapshotNotFoundError,
-  loadPinStoreWithReport,
-  savePinStore,
-} from "picr-js/persist";
-
-const path = "picr-pins.bin";
-const now = 1_700_000_000n;
-let store: PinStore;
-try {
-  const report = loadPinStoreWithReport(path, defaultPinPolicy(), now);
-  if (report.clampedRecords !== 0) {
-    console.warn(`clamped ${report.clampedRecords} future pin timestamps`);
-  }
-  store = report.store;
-} catch (error) {
-  if (!(error instanceof PinSnapshotNotFoundError)) {
-    throw error;
-  }
-  store = new PinStore(defaultPinPolicy());
-}
-
-// Observe authenticated sessions, then persist while holding the same
-// lock used for every other store operation:
-savePinStore(path, store);
-```
-
-Static pins are operator configuration rather than learned evidence and are deliberately not stored in the snapshot. `PinStore` remains unsynchronized. Restoring trusts the storage, so keep the snapshot in host-protected state and use a clock that does not move backwards.
+Apache-2.0. See `LICENSE`.

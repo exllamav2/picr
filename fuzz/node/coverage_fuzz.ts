@@ -11,9 +11,10 @@ import type { Pin } from "../../impl/picr-js/src/pin.ts";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const OFFER_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/offer.ts")).href;
 const PERSIST_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/persist.ts")).href;
+const NEGOTIATION_URL = pathToFileURL(path.join(ROOT, "impl/picr-libp2p-js/src/negotiation.ts")).href;
 const PIN_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/pin.ts")).href;
 const VALIDATION_URL = pathToFileURL(path.join(ROOT, "impl/picr-js/src/validation.ts")).href;
-const MAX_KEY_BYTES = 1024;
+const MAX_PIN_SNAPSHOT_KEY_BYTES = 1024;
 
 class Rng {
   #state: number;
@@ -322,11 +323,12 @@ function snapshotTarget(data: Buffer, context: any): void {
   if (records.length > capacity) {
     throw new Error("decoded records exceed capacity");
   }
-  if (report.clampedRecords > records.length) {
-    throw new Error("clamped count exceeds decoded records");
+  const future = records.filter(([, pin]) => pin.lastRefreshed > now).length;
+  if (report.futureRecords !== future) {
+    throw new Error("wrong count of future records");
   }
   for (const [peer, pin] of records) {
-    if (Buffer.byteLength(peer, "utf8") > MAX_KEY_BYTES) {
+    if (Buffer.byteLength(peer, "utf8") > MAX_PIN_SNAPSHOT_KEY_BYTES) {
       throw new Error("decoded oversize key");
     }
     if (pin.level > context.suiteModule.MAX_PQ_LEVEL) {
@@ -335,18 +337,15 @@ function snapshotTarget(data: Buffer, context: any): void {
     if (pin.level === 0 && !pin.binding) {
       throw new Error("decoded record without evidence");
     }
-    if (pin.lastRefreshed > now) {
-      throw new Error("decoded future timestamp");
-    }
   }
   const canonical = canonicalSnapshot(records);
-  if (report.clampedRecords === 0 && !canonical.equals(snapshot)) {
-    throw new Error("unclamped snapshot round trip changed bytes");
+  if (!canonical.equals(snapshot)) {
+    throw new Error("snapshot round trip changed bytes");
   }
   fs.writeFileSync(context.roundtripPath, canonical, { mode: 0o600 });
   const reloaded = context.persistModule.loadPinStoreWithReport(context.roundtripPath, policy, now);
-  if (reloaded.clampedRecords !== 0) {
-    throw new Error("canonical snapshot clamps records");
+  if (reloaded.futureRecords !== future) {
+    throw new Error("canonical snapshot changes the count of future records");
   }
   if (!sameRecords(reloaded.store.export(), records)) {
     throw new Error("snapshot round trip changed records");
@@ -406,8 +405,8 @@ function parseArgs(argv: string[]): Options {
       throw new Error(`unknown option ${arg}`);
     }
   }
-  if (positional.length !== 1 || !["offer", "pin_snapshot"].includes(positional[0])) {
-    throw new Error("usage: coverage_fuzz.ts <offer|pin_snapshot> [options]");
+  if (positional.length !== 1 || !["offer", "pin_snapshot", "negotiation"].includes(positional[0])) {
+    throw new Error("usage: coverage_fuzz.ts <offer|pin_snapshot|negotiation> [options]");
   }
   options.target = positional[0];
   if (!Number.isFinite(options.seconds) || options.seconds < 0) {
@@ -426,7 +425,7 @@ function digest(data: Buffer): string {
 
 class CoverageFuzzer {
   #options: Options;
-  #target: (data: Buffer, context: any) => void;
+  #target: (data: Buffer, context: any) => void | Promise<void>;
   #context: any;
   #coverage: PreciseCoverage;
   #rng: Rng;
@@ -444,7 +443,7 @@ class CoverageFuzzer {
 
   constructor(
     options: Options,
-    target: (data: Buffer, context: any) => void,
+    target: (data: Buffer, context: any) => void | Promise<void>,
     context: any,
     urls: Map<string, string>,
   ) {
@@ -479,7 +478,7 @@ class CoverageFuzzer {
     let error: unknown = null;
     let failed = false;
     try {
-      this.#target(data, this.#context);
+      await this.#target(data, this.#context);
     } catch (caught) {
       error = caught;
       failed = true;
@@ -621,8 +620,59 @@ class CoverageFuzzer {
   }
 }
 
+// A ByteStream over `data` with the semantics of @libp2p/utils byteStream():
+// read({bytes: n}) waits for exactly n bytes and fails past the end.
+function inputStream(data: Buffer) {
+  let pos = 0;
+  return {
+    read: (options?: { bytes?: number }) => {
+      const want = options?.bytes ?? data.length - pos;
+      if (pos + want > data.length) {
+        return Promise.reject(new Error("the connection was closed"));
+      }
+      const chunk = data.subarray(pos, pos + want);
+      pos += want;
+      return Promise.resolve({
+        get: (index: number) => chunk[index],
+        subarray: () => chunk,
+      });
+    },
+  };
+}
+
+async function negotiationTarget(data: Buffer, context: any): Promise<void> {
+  const negotiation = context.negotiationModule;
+  const stream = inputStream(data);
+  let frame;
+  try {
+    frame = await negotiation.readNegotiationFrame(stream, context.session);
+  } catch {
+    return;
+  }
+  if (!frame.line.startsWith("/picr/negotiation/")) {
+    return;
+  }
+  for (const role of ["dialer", "listener"] as const) {
+    let protocols;
+    try {
+      protocols = negotiation.decodeNegotiation(frame.line, role);
+    } catch {
+      continue;
+    }
+    // A decoded message has exactly one encoding: its own.
+    const encoded = negotiation.encodeNegotiation(role, protocols);
+    if (!Buffer.from(encoded).equals(Buffer.from(frame.bytes))) {
+      throw new Error("message round trip changed bytes");
+    }
+    negotiation.checkNegotiation(protocols, protocols, {
+      peer: "peer",
+      ran: protocols[0],
+    });
+  }
+}
+
 async function targetParts(target: string, runRoot: string): Promise<{
-  targetFn: (data: Buffer, context: any) => void;
+  targetFn: (data: Buffer, context: any) => void | Promise<void>;
   context: any;
   urls: Map<string, string>;
 }> {
@@ -635,6 +685,17 @@ async function targetParts(target: string, runRoot: string): Promise<{
         [OFFER_URL, "offer.ts"],
         [VALIDATION_URL, "validation.ts"],
       ]),
+    };
+  }
+  if (target === "negotiation") {
+    const negotiationModule = await import("../../impl/picr-libp2p-js/src/negotiation.ts");
+    return {
+      targetFn: (data, context) => negotiationTarget(data, context),
+      context: {
+        negotiationModule,
+        session: { peer: "peer", ran: "/a" },
+      },
+      urls: new Map([[NEGOTIATION_URL, "negotiation.ts"]]),
     };
   }
   const pinModule = await import("../../impl/picr-js/src/pin.ts");

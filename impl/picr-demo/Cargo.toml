@@ -1,6 +1,6 @@
 [package]
 name = "picr-demo"
-version = "0.2.0-alpha"
+version = "0.3.0-alpha"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -9,5 +9,5 @@ description = "In-process demonstration of PICR catching a suite-stripping downg
 publish = false
 
 [dependencies]
-picr-core = { path = "../picr-core", version = "0.2.0-alpha" }
+picr-core = { path = "../picr-core", version = "0.3.0-alpha" }
 snow = { version = "0.10.3", features = ["use-pqcrypto-kyber1024"] }

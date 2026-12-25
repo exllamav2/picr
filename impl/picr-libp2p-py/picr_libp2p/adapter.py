@@ -1,11 +1,11 @@
-"""py-libp2p adapter for DowngradeGuard.
+"""py-libp2p adapter for Guard.
 
 libp2p specifics live here so picr_libp2p.guard stays free of any
 libp2p import. The adapter wraps a TransportUpgrader: after the
 security upgrade completes and before the muxer upgrade (and so before
 any application data) it feeds the negotiated protocol and the
 authenticated remote peer into the guard, and closes the connection
-with DowngradeRefused when the pin store verdicts Refuse.
+with RefusedError when the pin store verdicts Refuse.
 
 The EXPERIMENTAL negotiation check of spec/bp-c-libp2p.md is off by
 default. When it is on, it runs between the security upgrade and the
@@ -30,17 +30,19 @@ What the secure connection reports, and where it comes from:
   authenticated by the transport's binding profile, with role a
   picr.Role or the string "initiator"/"responder" and both offers
   picr.Offer instances. Anything else is malformed carriage metadata
-  and aborts with OfferVerificationFailed (spec section 5 R4): a
+  and aborts with OfferVerificationError (spec section 5 R4): a
   malformed record is never coerced into a verified binding. On a
   transport with no defined binding profile (today: /tls/1.0.0) the
   offers cannot be verified and the session is recorded unbound.
-- ``picr_binding_verified`` (optional attribute): a transport that ran
-  verify() itself reports the boolean directly. A claim on a transport
-  with no defined binding profile is ignored: nothing there can have
-  run a spec verify.
+- ``picr_binding`` (optional attribute): the picr.VerifiedBinding that a
+  transport got when it ran picr.verify_binding_as() itself. Anything
+  else is ignored with a warning, and so is a proof on a transport with
+  no defined binding profile: nothing there can have run a spec verify.
+  The boolean picr_binding_verified of version 0.2 is ignored too.
 - ``picr_tls_group`` (optional attribute): the negotiated TLS group as
-  an IANA codepoint, for /tls/1.0.0. Python's ssl module cannot report
-  it today.
+  an IANA codepoint, for /tls/1.0.0. Without it the adapter asks Python's
+  ssl module, which can report the group from Python 3.15 on
+  (picr_libp2p.tls_group).
 - ``picr_identity_authenticated`` (optional attribute): explicit
   boolean override for the identity assertion. Without it the adapter
   assumes the transports in AUTHENTICATING_PROTOCOLS authenticate the
@@ -57,9 +59,9 @@ them, so no libp2p import is needed for the wrapper itself. The one
 place a real libp2p symbol is wanted, install() checking for a Swarm,
 imports it lazily.
 
-QUIC bypasses this upgrader path entirely. install() delegates that
-transport-specific work to picr_libp2p.quic, which wraps Swarm.add_conn
-after certificate peer verification and before swarm registration.
+QUIC, WebTransport and WebRTC bypass this upgrader path entirely.
+install() delegates them to picr_libp2p.quic, which wraps Swarm.add_conn
+after peer verification and before swarm registration.
 """
 
 from __future__ import annotations
@@ -72,7 +74,8 @@ from picr import Offer, Outcome, Role, Verdict
 from picr._validation import require_bool
 
 from ._cleanup import close_best_effort
-from .guard import DowngradeGuard
+from ._errors import FindableError
+from .guard import Guard
 from .negotiation import (
     NegotiationError,
     NegotiationErrorKind,
@@ -83,8 +86,11 @@ from .negotiation import (
 )
 from .quic import check_repeat_install as check_quic_repeat_install
 from .quic import install_add_conn_hook as install_quic_add_conn_hook
+from .quic import is_reported, mark_reported
+from .refusal import protocol_name, refusal_text
+from .tls_group import negotiated_tls_group
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 # Security transports that always prove the remote peer identity inside
 # the handshake. Noise XX verifies the handshake payload signature and
@@ -116,28 +122,29 @@ AUTHENTICATING_PROTOCOLS = frozenset(
 LIBP2P_TLS_EXTENSION_OID = "1.3.6.1.4.1.53594.1.1"
 
 
-class DowngradeRefused(Exception):
+class RefusedError(FindableError):
     """The pin store refused this session; the connection was closed.
 
     Raised where py-libp2p would otherwise hand a downgraded secure
-    connection to the muxer upgrade and on to the application.
+    connection to the muxer upgrade and on to the application. protocol is
+    the security protocol of the session. A transport that secures itself
+    has its own name there, such as quic-v1.
     """
 
-    def __init__(self, peer_id: str, outcome: Outcome[str]) -> None:
-        findings = [
-            e.kind.finding
-            for e in outcome.events
-            if isinstance(e.kind, picr.FindingEvent)
-        ]
+    def __init__(
+        self, peer_id: str, protocol: str, outcome: Outcome[str]
+    ) -> None:
+        # The guards of all four languages use this text.
         super().__init__(
-            f"downgrade guard refused session with {peer_id}: "
-            f"{[type(f).__name__ for f in findings]}"
+            f"picr pin store refused session with {peer_id} negotiated as "
+            f"{protocol}: {refusal_text(outcome)}"
         )
         self.peer_id = peer_id
+        self.protocol = protocol
         self.outcome = outcome
 
 
-class OfferVerificationFailed(Exception):
+class OfferVerificationError(FindableError):
     """picr.verify_as() rejected the carried offers.
 
     The transport negotiated something other than what the two
@@ -179,10 +186,13 @@ class GuardedUpgrader:
     one, because it contains /plaintext/2.0.0.
     """
 
+    # Set by install(): registered transports that looked like QUIC then.
+    quic_transports: int = 0
+
     def __new__(
         cls,
         upgrader: Any,
-        guard: DowngradeGuard,
+        guard: Guard,
         *,
         authenticating: Optional[frozenset[str]] = None,
         negotiation_check: bool = False,
@@ -191,7 +201,7 @@ class GuardedUpgrader:
         if isinstance(upgrader, GuardedUpgrader):
             if upgrader.guard is not guard:
                 raise ValueError(
-                    "upgrader is already wrapped for a different DowngradeGuard"
+                    "upgrader is already wrapped for a different Guard"
                 )
             requested = (
                 AUTHENTICATING_PROTOCOLS
@@ -209,7 +219,7 @@ class GuardedUpgrader:
     def __init__(
         self,
         upgrader: Any,
-        guard: DowngradeGuard,
+        guard: Guard,
         *,
         authenticating: Optional[frozenset[str]] = None,
         negotiation_check: bool = False,
@@ -257,10 +267,17 @@ class GuardedUpgrader:
         except BaseException:
             await close_best_effort(secure_conn)
             raise
+        mark_reported(secure_conn, self.guard)
         return secure_conn
 
     async def upgrade_connection(self, conn: Any, peer_id: Any) -> Any:
-        return await self._upgrader.upgrade_connection(conn, peer_id)
+        """The muxer upgrade of the wrapped upgrader. The session was judged
+        in upgrade_security."""
+        muxed_conn = await self._upgrader.upgrade_connection(conn, peer_id)
+        if is_reported(conn, self.guard):
+            # The add_conn hook judges every connection without this mark.
+            mark_reported(muxed_conn, self.guard)
+        return muxed_conn
 
     def _tighten_negotiation_check(self, check: bool, required: bool) -> None:
         """Apply the settings of one more call. The strictest one stays."""
@@ -282,20 +299,9 @@ class GuardedUpgrader:
             # The message of a listener is the longer one.
             encode_message("listener", own)
             for protocol, transport in transports.items():
-                if (
-                    protocol != "/tls/1.0.0"
-                    and protocol not in self._authenticating
-                ):
-                    raise ValueError(
-                        f"{protocol} is not known to authenticate the peer"
-                    )
-                # The certificate proves the peer ID, but AutoTLS also
-                # accepts sessions without it (_tls_peer_authenticated).
-                if getattr(transport, "enable_autotls", False):
-                    raise ValueError(
-                        f"{protocol} with AutoTLS does not always "
-                        "authenticate the peer"
-                    )
+                unproven = self._why_unproven(protocol, transport)
+                if unproven is not None:
+                    raise ValueError(unproven)
                 muxers = getattr(transport, "get_preferred_muxers", None)
                 if muxers is not None and muxers():
                     raise ValueError(
@@ -304,6 +310,34 @@ class GuardedUpgrader:
         except ValueError as error:
             raise ValueError(f"picr negotiation check: {error}") from error
         return own
+
+    def _why_unproven(self, protocol: str, transport: Any) -> Optional[str]:
+        """Why a session of this security protocol may not prove who the peer
+        is. None when it always does."""
+        if protocol != "/tls/1.0.0" and protocol not in self._authenticating:
+            return f"{protocol} is not known to authenticate the peer"
+        # The certificate proves the peer ID, but AutoTLS also accepts
+        # sessions without it (_tls_peer_authenticated).
+        if getattr(transport, "enable_autotls", False):
+            return (
+                f"{protocol} with AutoTLS does not always authenticate the peer"
+            )
+        return None
+
+    def _warn_about_unproven_peers(self) -> None:
+        """Write one line for each security protocol of the host that lets an
+        attacker connect as a peer that has no pin."""
+        multistream = getattr(self._upgrader, "security_multistream", None)
+        transports = getattr(multistream, "transports", {})
+        for protocol, transport in transports.items():
+            unproven = self._why_unproven(protocol, transport)
+            if unproven is not None:
+                logger.warning(
+                    "picr: %s, so a peer without a pin could be anybody. "
+                    "Give new_host() a security list (sec_opt) in which every "
+                    "protocol authenticates the peer.",
+                    unproven,
+                )
 
     async def _negotiate(
         self, secure_conn: Any, role: NegotiationRole, own: Tuple[str, ...]
@@ -325,8 +359,8 @@ class GuardedUpgrader:
                 verified = await run_negotiation(secure_conn, session)
             if not verified and self._require_negotiation_check:
                 raise NegotiationError(NegotiationErrorKind.Absent, session)
-        except NegotiationError:
-            self.guard._count_negotiation("refused")
+        except NegotiationError as error:
+            self.guard._refused_negotiation(error)
             raise
         except Exception as error:
             # Not a refusal: the connection was lost or the peer stalled.
@@ -349,18 +383,26 @@ class GuardedUpgrader:
             secure_conn, protocol_id, remote_peer
         )
 
-        binding_verified = getattr(secure_conn, "picr_binding_verified", False)
-        if not isinstance(binding_verified, bool):
-            if binding_verified:
-                logger.warning(
-                    "ignoring non-boolean picr_binding_verified %r from %s",
-                    binding_verified,
-                    peer_str,
-                )
-            binding_verified = False
+        binding = getattr(secure_conn, "picr_binding", None)
+        if binding is not None and type(binding) is not picr.VerifiedBinding:
+            logger.warning(
+                "ignoring picr_binding %r from %s: it is not the result of "
+                "picr.verify_binding_as()",
+                binding,
+                peer_str,
+            )
+            binding = None
+        if getattr(secure_conn, "picr_binding_verified", False):
+            logger.warning(
+                "ignoring picr_binding_verified from %s: a claim is no proof; "
+                "set picr_binding to the result of picr.verify_binding_as()",
+                peer_str,
+            )
 
         tls_group = getattr(secure_conn, "picr_tls_group", None)
         group_reported = tls_group is not None
+        if not group_reported and protocol_id == "/tls/1.0.0":
+            group_reported, tls_group = negotiated_tls_group(secure_conn)
         if tls_group is not None and not (
             isinstance(tls_group, int)
             and not isinstance(tls_group, bool)
@@ -375,32 +417,34 @@ class GuardedUpgrader:
 
         offers = getattr(secure_conn, "picr_offers", None)
         if offers is not None:
-            binding_verified = self._verify_offers(
+            binding = self._verify_offers(
                 peer_str, protocol_id, offers, tls_group
             )
-        if binding_verified and not self.guard.has_binding_profile(protocol_id):
+        if binding is not None and not self.guard.has_binding_profile(
+            protocol_id
+        ):
             # No binding profile is defined for this transport, so no
-            # spec verify can have produced the claim (spec section 6).
+            # spec verify can have produced the proof (spec section 6).
             logger.warning(
-                "ignoring picr_binding_verified on %s: no binding "
-                "profile is defined for %r",
+                "ignoring picr_binding on %s: no binding profile is defined "
+                "for %r",
                 peer_str,
                 protocol_id,
             )
-            binding_verified = False
+            binding = None
 
         outcome = self.guard.after_handshake(
             peer_str,
             protocol_id,
-            authenticated,
-            binding_verified,
+            authenticated=authenticated,
+            binding=binding,
             tls_group=tls_group,
             group_reported=group_reported,
         )
         for event in outcome.events:
             logger.info("picr audit %s", event)
         if outcome.verdict is Verdict.Refuse:
-            raise DowngradeRefused(peer_str, outcome)
+            raise RefusedError(peer_str, protocol_name(protocol_id), outcome)
         return outcome
 
     def _identity_authenticated(
@@ -526,19 +570,19 @@ class GuardedUpgrader:
         protocol_id: Optional[str],
         offers: Tuple[Any, Offer, Offer],
         tls_group: Optional[int],
-    ) -> bool:
+    ) -> Optional[picr.VerifiedBinding]:
         # picr_offers must be exactly (role, local_offer, remote_offer)
         # with role a picr.Role or the strings "initiator"/"responder"
         # and both offers picr.Offer instances. Anything else is
         # malformed carriage metadata: it raises
-        # OfferVerificationFailed and aborts the connection, because
+        # OfferVerificationError and aborts the connection, because
         # spec section 5 R4 says a present-but-malformed binding aborts
         # in every policy mode. In particular a role that is not a real
         # Role is never coerced into the responder branch: without a
         # valid role the adapter cannot know which offer is the
         # initiator's, so no correct verification is possible.
         if not (isinstance(offers, tuple) and len(offers) == 3):
-            raise OfferVerificationFailed(
+            raise OfferVerificationError(
                 peer_str,
                 picr.NegoError(
                     f"malformed picr_offers {offers!r}: expected "
@@ -552,13 +596,13 @@ class GuardedUpgrader:
             elif role == "responder":
                 role = Role.Responder
         if not isinstance(role, Role):
-            raise OfferVerificationFailed(
+            raise OfferVerificationError(
                 peer_str, picr.NegoError(f"bad role {role!r} in picr_offers")
             )
         if not isinstance(local_offer, Offer) or not isinstance(
             remote_offer, Offer
         ):
-            raise OfferVerificationFailed(
+            raise OfferVerificationError(
                 peer_str,
                 picr.NegoError("picr_offers entries are not picr.Offer"),
             )
@@ -566,7 +610,7 @@ class GuardedUpgrader:
             try:
                 offer.validate()
             except (picr.OfferError, TypeError, ValueError) as error:
-                raise OfferVerificationFailed(
+                raise OfferVerificationError(
                     peer_str,
                     picr.NegoError(f"malformed {label} offer in picr_offers: {error}"),
                 ) from error
@@ -581,19 +625,18 @@ class GuardedUpgrader:
                 peer_str,
                 protocol_id,
             )
-            return False
+            return None
         try:
-            self.guard.check_offers(
+            return self.guard.check_offers(
                 role, local_offer, remote_offer, protocol_id or "", tls_group
             )
         except picr.NegoError as error:
-            raise OfferVerificationFailed(peer_str, error) from error
-        return True
+            raise OfferVerificationError(peer_str, error) from error
 
 
 def install(
     network: Any,
-    guard: DowngradeGuard,
+    guard: Guard,
     *,
     require_group_capture: bool = False,
     negotiation_check: bool = False,
@@ -608,7 +651,7 @@ def install(
 
     require_group_capture (default False) is opt-in fail-closed handling.
     When True, a QUIC connection whose handshake ran without the aioquic
-    group capture is closed with DowngradeRefused, whatever the pin state,
+    group capture is closed with RefusedError, whatever the pin state,
     and a connection that ran with the capture but recorded no group is a
     reported unknown suite (level 0), refused under a live pin by the
     default policy. The default accepts both as unobservable, as spec
@@ -639,7 +682,7 @@ def install(
         if existing_upgrader.guard is not guard:
             raise ValueError(
                 "network already has a PICR upgrader bound to a different "
-                "DowngradeGuard; a repeat install() must pass the same guard"
+                "Guard; a repeat install() must pass the same guard"
             )
         wrapped = existing_upgrader
         wrapped._tighten_negotiation_check(
@@ -652,11 +695,13 @@ def install(
             negotiation_check=negotiation_check,
             require_negotiation_check=require_negotiation_check,
         )
-        network.upgrader = wrapped
+        # It forwards everything that a TransportUpgrader has.
+        setattr(network, "upgrader", wrapped)
+        wrapped._warn_about_unproven_peers()
     wrapped.quic_transports = install_quic_add_conn_hook(
         network,
         guard,
-        DowngradeRefused,
+        RefusedError,
         require_group_capture=require_group_capture,
     )
     return wrapped

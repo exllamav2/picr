@@ -38,17 +38,17 @@ The first six rows run in Rust `json_vectors`, Go and TypeScript
 | [Adversarial pins](vectors/pin_adversarial.json) · `adv_` | `json_pin_adversarial_cases` | `TestPinAdversarialVectors` | `pin adversarial vectors` | `PinAdversarialVectors.test_cases` |
 | [Snapshots](vectors/pin_snapshot.json) · positive | `pin_snapshot_positive_vectors_round_trip_exactly` | `TestPinSnapshotPositiveVectorsRoundTripExactly` | `positive pin snapshot vectors load and re-encode exactly` | `PinSnapshotVectorTests.test_positive_vectors` |
 | Snapshots · negative | `pin_snapshot_negative_vectors_have_canonical_error_kinds` | `TestPinSnapshotNegativeVectorsHaveCanonicalErrorKinds` | `negative pin snapshot vectors produce canonical error kinds` | `PinSnapshotVectorTests.test_negative_vectors` |
-| Snapshots · clamp | `pin_snapshot_clamp_vector_clamps_and_reports_future_timestamps` | `TestPinSnapshotClampVectorClampsAndReportsFutureTimestamps` | `future timestamp vector clamps records and reports the count` | `PinSnapshotVectorTests.test_clamp_vector` |
+| Snapshots · future | `pin_snapshot_future_vector_keeps_and_counts_future_timestamps` | `TestPinSnapshotFutureVectorKeepsAndCountsFutureTimestamps` | `future timestamp vector keeps records and reports the count` | `PinSnapshotVectorTests.test_future_vector` |
 
 ## §§1–6 and §10 · negotiation
 
 | Operation and module | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
-| Registry · `suite` | `SuiteRegistry` · `standard`, `standard_with`, `try_new` | `StandardRegistry`, `StandardRegistryWith`, `NewSuiteRegistry` | `standardRegistry`, `standardRegistryWith`, `SuiteRegistry` | `SuiteRegistry` · `standard`, `standard_with`, `__init__` |
+| Registry · `suite` | `SuiteRegistry` · `standard`, `standard_with`, `without`, `try_new` | `StandardRegistry`, `StandardRegistryWith`, `Without`, `NewSuiteRegistry` | `standardRegistry`, `standardRegistryWith`, `without`, `SuiteRegistry` | `SuiteRegistry` · `standard`, `standard_with`, `without`, `__init__` |
 | Lookup · `suite` | `pq_level`, `check_own_offer` | `PQLevel`, `CheckOwnOffer` | `pqLevel`, `checkOwnOffer` | `pq_level`, `check_own_offer` |
 | Codec · `offer` | `Offer` · `validate`, `encode`, `decode` | `Offer.Validate`, `Offer.Encode`, `DecodeOffer` | `validateOffer`, `checkedOffer`, `encodeOffer`, `decodeOffer` | `Offer` · `validate`, `_validated_copy`, `encode`, `decode` |
 | Select · `nego` | `expected` | `Expected` | `expected` | `expected` |
-| Verify · `nego` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` | `Verify`, `VerifyAs` | `verify`, `verifyAs` | `verify`, `verify_as` |
+| Verify · `nego` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` | `Verify`, `VerifyAs`, `VerifyBinding`, `VerifyBindingAs` | `verify`, `verifyAs`, `verifyBinding`, `verifyBindingAs` | `verify`, `verify_as`, `verify_binding`, `verify_binding_as` |
 
 | Draft rule | Operation | Shared cases or native row below |
 | --- | --- | --- |
@@ -78,6 +78,7 @@ A trailing `*` denotes a family of tests.
 | --- | --- | --- | --- | --- |
 | Registry validation | `suite_registry_rejects_*` | `TestRegistryErrorsCarryPayloads` | `suite registry validates ids, levels, and hybrid flags` | `test_suite_registry_rejects_*` |
 | Extensions | `standard_with_accepts_*`, `standard_registry_forbids_repeats_and_hybrid_does_not_break_ties` | `TestStandardRegistryExtensionRules` | `standard registry extension rules and equal-level preference` | `test_standard_with_accepts_private_use_and_not_redefinition`, `test_repeated_standard_id_and_equal_level_preference` |
+| Withdrawn suites | `without_takes_out_the_given_suites_and_nothing_else` | `TestWithoutTakesOutTheGivenSuitesAndNothingElse` | `without takes out the given suites and nothing else` | `test_without_takes_out_the_given_suites_and_nothing_else` |
 | Local offer | `registry_check_own_offer_names_first_unknown_suite` | `TestRegistryErrorsCarryPayloads` | `standard registry extension rules and equal-level preference` | `test_registry_check_own_offer_names_first_unknown_suite` |
 | Roles | `verify_as_keeps_both_sides_on_same_expected_suite` | `TestVerifyAsKeepsBothSidesOnSameExpectedSuite` | `verifyAs keeps both sides on the same expected suite` | `test_verify_as_keeps_both_sides_on_same_expected_suite` |
 
@@ -85,14 +86,14 @@ A trailing `*` denotes a family of tests.
 
 These operations are in `pin`. Types in this table are scoped to the
 port's own module. Rust uses `AuthenticatedPeer` and `VerifiedBinding`
-to separate identity and offer evidence. The other ports take these
-assertions from the host's session fields.
+to separate identity and offer evidence. The other three use
+`VerifiedBinding` and one observe method for each case of identity.
 
 | Operation | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
 | Policy | `PinPolicy::default`, `PinPolicy::validate`, `PinStore::new` | `DefaultPinPolicy`, `PinPolicy.Validate`, `NewPinStore` | `defaultPinPolicy`, `checkedPolicy`, `PinStore` | `PinPolicy.validate`, `PinStore` |
 | Static | `set_static_pin`, `clear_static_pin` | `SetStaticPin`, `ClearStaticPin` | `setStaticPin`, `clearStaticPin` | `set_static_pin`, `clear_static_pin` |
-| Observe | `observe`, `observe_unauthenticated`, `observe_inner` | `Observe` | `observe` | `observe` |
+| Observe | `observe`, `observe_unauthenticated`, `observe_inner` | `Observe`, `ObserveUnauthenticated`, `observe` | `observe`, `observeUnauthenticated`, `#observe` | `observe`, `observe_unauthenticated`, `_observe` |
 | Learn | `learn` | `learn` | `#learn` | `_learn` |
 | Expiry | `is_stale`, `stale_at` | `isStale`, `staleAt` | `isStale`, `staleAt` | `_is_stale`, `_stale_at` |
 | Purge | `purge` | `purge` | `#purge` | `_purge` |
@@ -106,14 +107,15 @@ assertions from the host's session fields.
 The default policy has global floor 0, Refuse on weakening, Log on
 binding loss and unknown suites, 180 days of lifetime and 100,000
 records. Policy and Static reject levels above 5. Lifetime and capacity
-must be positive. For §7.2 rule 8, the draft permits either rejecting
-an inconsistent unobservable session or discarding its claims.
+must be positive. For §7.2 rule 8, an interface makes an unobservable
+session with a suite or a binding impossible, or the implementation
+rejects it.
 
 | Native coverage | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
 | Policy defaults | `pin_policy_defaults_match_spec_reference_table` | `TestPinPolicyReferenceDefaults` | `policy defaults match the entire reference table` | `test_pin_policy_reference_defaults` |
 | Policy and Static errors | `pin_policy_validation_reports_each_config_error`, `set_static_pin_rejects_level_above_max` | `TestPinPolicyConfigErrorsCarryPayloads`, `TestTypedErrorsWorkWithErrorsIsAndAs` | `pin policy validates actions, integer domains, and semantic bounds`, `pin store copies policy and validates static pins` | `test_pin_policy_validation_reports_each_config_error`, `test_set_static_pin_rejects_level_above_max` |
-| Unobservable with claims | `Session::unobservable` excludes those arguments. `json_pin_unobservable_marker_rejects_suite` and `json_pin_unobservable_marker_rejects_binding` test the input adapter | `TestUnobservableDiscardsInconsistentClaims` | `unobservable session cannot claim a suite or binding` | `test_unobservable_session_rejects_suite_or_binding_claim`, `test_observe_does_not_use_a_mutated_unobservable_claim` |
+| Unobservable with claims | `Session::unobservable` excludes those arguments. `json_pin_unobservable_marker_rejects_suite` and `json_pin_unobservable_marker_rejects_binding` test the input adapter | `SessionUnobservable` excludes those arguments. `TestMakeSessionRejectsClaimsThatNoSessionCanMake` in `cmd/picr-difftest` tests the input adapter | `Session.unobservable` excludes those arguments. `the store refuses everything that is not a session` tests the old plain objects | `test_unobservable_session_rejects_suite_or_binding_claim`, `test_observe_does_not_use_a_mutated_unobservable_claim` |
 | Expiry bound after restore and purge | `purge_bound_covers_restored_stale_record`, `purge_bound_is_recomputed_after_a_purge` | `TestPurgeBoundCoversRestoredStaleRecord`, `TestPurgeBoundIsRecomputedAfterPurge` | `purge bound covers restored stale record`, `purge bound is recomputed after purge` | `test_purge_bound_covers_restored_stale_record`, `test_purge_bound_is_recomputed_after_a_purge` |
 | §7.5 · pin values exchanged with callers do not alias the learned record | `pin_restore_getter_and_iter_do_not_alias_store_state` | `TestPinLastSuiteAlias` | `pin restore getter and exports copy state` | `test_frozen_pin_dicts_do_not_alias_store_state` |
 
@@ -125,14 +127,14 @@ Names starting with `adv_` select the adversarial runner.
 | Rule and effect | Operations | Shared cases |
 | --- | --- | --- |
 | 1 · unauthenticated stops after global checks and Unauthenticated, skipping static pins, expiry and learning | Observe, Audit | `unauthenticated_sessions_apply_only_global_findings`, `unauthenticated_sessions_skip_static_pin`, `unauthenticated_session_ignores_existing_pin` |
-| 2 · unknown or absent suite gives level 0 and cannot prove binding | Lookup, Observe | `unknown_suite_and_null_binding_claim_are_not_evidence`, `unknown_suite_is_level_zero_below_live_pin` |
+| 2 · unknown or absent suite gives level 0 and is not evidence | Lookup, Observe | `unknown_and_unreported_suites_are_not_evidence`, `unknown_suite_is_level_zero_below_live_pin` |
 | 2 · immediate evidence for positive PQ or known bound suite, including bound classical | Observe, Learn | `level_zero_unbound_is_not_evidence`, `bound_classical_creates_binding_only_pin`, `raise_updates_watermark`, `pin_level_is_max_not_min` |
-| 3 · refresh needs evidence at least at the pin, honest bound lower is allowed | Observe, Learn | `refresh_requires_evidence_at_or_above_pin`, `honest_bound_classical_below_pin_is_not_a_finding`, `bound_classical_below_pin_leaves_last_suite` |
+| 3 · refresh needs evidence at least at the pin, and a bound session below it is weakening too | Observe, Learn | `refresh_requires_evidence_at_or_above_pin`, `bound_classical_below_pin_is_weakened`, `bound_classical_below_pin_leaves_last_suite` |
 | 3 · binding latches, unbound at-level evidence can refresh while reporting loss | Learn, Audit | `binding_latch_survives_unbound_sessions`, `adv_unbound_at_level_rewrites_last_suite`, `adv_unbound_accepted_below_pin_keeps_last_suite`, `adv_truncated_evidence_cannot_satisfy_binding_or_refresh` |
 | 3 · time never decreases, last suite follows refreshing session arrival order | Learn | `adv_backwards_time_rewinds_last_suite`, `adv_equal_timestamp_suite_arrival_order_owns_last_suite`, `adv_same_timestamp_reordered_evidence_uses_arrival_order`, `adv_same_timestamp_binding_order_changes_refusal_outcome` |
 | 4 · refusal takes precedence over deletion, learning and purge | Observe | `refused_session_changes_nothing_including_stale_record`, `binding_lost_refuse_blocks_refresh`, `refused_session_does_not_trigger_store_full`, `adv_refused_session_never_touches_suite_trail`, `adv_replayed_refused_evidence_repeats_audit_without_mutation` |
 | 5 · lazy expiry starts at age ≥ max_age, repeat reports through refusal, delete on acceptance | Observe, Expiry | `adv_expiry_boundary_is_inclusive`, `strict_expiry_repeats_until_accepted`, `adv_expiry_erases_suite_trail` |
-| 5 · expired binding and lower level logged independently, bound lower suppresses both | Observe, Audit | `lazy_expiry_reports_both_post_expiry_findings`, `expired_binding_only_pin`, `lazy_expiry_post_expiry_below_prior`, `post_expiry_bound_below_prior_has_no_post_findings` |
+| 5 · expired binding and lower level logged independently, a bound lower session reports only the lower level | Observe, Audit | `lazy_expiry_reports_both_post_expiry_findings`, `expired_binding_only_pin`, `lazy_expiry_post_expiry_below_prior`, `post_expiry_bound_below_prior_is_logged` |
 | 6 · only a new insertion at capacity purges stale entries, live peers survive, StoreFull leaves new peer unpinned | Learn, Purge | `capacity_purge_one_stale_record_then_insert`, `capacity_purge_expires_three_records_at_once`, `store_full_when_nothing_is_stale`, `capacity_purge_makes_post_expiry_best_effort` |
 | 6 and §9 · earliest possible expiry skips premature scans, saturated deadline still requires the actual age check | Expiry, Purge | `capacity_at_max_time_keeps_unreachable_expiry`, `events_carry_time_near_u64_max`. The fast path is a code review check |
 | 7 · audited per-peer forget, independent permanent static minimum | Reset, Static, Audit | `reset_events`, `adv_reset_erases_suite_trail`, `static_pins_refuse_and_survive_reset`, `static_pin_keeps_required_level_after_learned_expiry`, `same_suite_latch_read_only_expiry_then_stale_reset` |
@@ -149,16 +151,15 @@ Names starting with `adv_` select the adversarial runner.
 | Session metadata and actions, maintenance events omit suite, Expired and Reset retain old level and binding | Audit, Reset, Purge | `events_carry_time_near_u64_max`, `expired_metadata_differs_on_contact_and_purge`, `reset_events`, `capacity_purge_expires_two_records_at_once` |
 | Raised and BindingPinned precede SuiteChanged, which names the old suite. No change event for an identical refresh | Learn, Audit | `adv_suite_changed_orders_after_raise_and_binding`, `suite_changed_audits_cross_suite_refresh`, `adv_replayed_identical_evidence_is_idempotent`, `adv_binding_only_pin_level0_suite_change` |
 | §7.4 · live-only pin and binding, required level is maximum of global, static and live | Query, Expiry | `query_required_level_and_binding_before_and_after_expiry`, `static_pin_keeps_required_level_after_learned_expiry`, `unobservable_preserves_binding_pin_and_query`, `same_suite_latch_read_only_expiry_then_stale_reset` |
-| §7.5 · export includes stale entries, restore rejects level >5, empty evidence or future time | Storage | `check_pins_lists_live_and_stale_records_exactly`, `restore_accepts_valid_records`, `restore_rejects_invalid_records`, `adv_export_import_roundtrip_preserves_suite_trail` |
+| §7.5 · export includes stale entries, restore rejects level >5 or empty evidence | Storage | `check_pins_lists_live_and_stale_records_exactly`, `restore_accepts_valid_records`, `restore_rejects_invalid_records`, `adv_export_import_roundtrip_preserves_suite_trail` |
+| §7.5 · restore keeps a refresh time ahead of the clock | Storage | `restore_keeps_future_refresh`, `adv_restore_boundaries_and_duplicate_last_wins` |
 | §7.5 · no purge on restore, count stale occupants, allow replacement at capacity | Storage | `adv_restore_at_capacity_with_stale_occupant`, `adv_restore_capacity_only_blocks_new_peers`, `adv_restore_boundaries_and_duplicate_last_wins`, `adv_restore_overwrites_live_pin_without_events` |
 | §7.5 · missing last suite adopts silently, unknown values retained, forged values affect audit only | Storage, Learn | `restored_pin_without_last_suite_adopts_silently`, `restored_unknown_last_suite_kept_until_refresh`, `adv_restore_level_inconsistent_last_suite`, `adv_binding_only_pin_foreign_last_suite`, `adv_forged_last_suite_suppresses_suite_changed` |
 
 [Vector conventions](vectors/README.md) allow different orders among
 victims of a single purge. The other events have sequence assertions.
-For a host claiming verified binding with an absent or unknown suite,
-Rust cannot construct the claimed verification token through its
-normal API. The raw audit flag can differ on this malformed host input.
-All four treat it as unbound for decisions and learning.
+No vector claims a verified binding for an absent or unknown suite. No
+core API can make that claim, and the runners reject such a step.
 
 Rust also checks the operation tree against an independent state model
 in [model_check.rs](../impl/picr-core/tests/model_check.rs).
@@ -197,9 +198,9 @@ that can be exercised independently in all four ports.
 
 ## Snapshot and file tests
 
-The portable snapshot contains learned pins only. Direct restore rejects
-a future timestamp. File loading first clamps it to the supplied time and
-reports the count, then restores with the caller's policy.
+The portable snapshot contains learned pins only. File loading keeps a
+timestamp ahead of the clock as stored and restores with the caller's
+policy. The report form takes the time and counts such records.
 
 | Operation in `persist` | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
@@ -214,7 +215,7 @@ reports the count, then restores with the caller's policy.
 | Strict key ordering and UTF-8 | Decode | `unsorted`, `duplicate`, `duplicate-empty-key`, `reversed-unicode-keys`, `invalid-utf8`, `overlong-utf8`, `surrogate-utf8` |
 | Check key and record sizes, compare minimum record count against remaining bytes before capacity | Decode | `oversize-key`, `wide-key-length`, `count-over-remaining-bytes`, `count-includes-header`, `valid-over-capacity` |
 | Reject invalid tags, flags and impossible records throughout the file | Decode | `invalid-binding`, `unknown-tag`, `incomplete-suite`, `invalid-level`, `empty-evidence`, `bad-final-record` |
-| Count repaired future timestamps | Decode, Read | Clamp runner and restart tests |
+| Keep and count future timestamps | Read | Future runner and restart tests |
 
 The [parity command](../tools/check_pin_snapshot_parity.sh) runs all
 writer and reader combinations and the [file checks](../tools/check_pin_snapshot_files.py).
@@ -233,7 +234,8 @@ disk-full cases in `persist_unix` and the Rust disk-full case in
 
 | File contract | Rust | Go | TypeScript | Python |
 | --- | --- | --- | --- | --- |
-| Restart with a new policy, omit static configuration, refuse until exact expiry | `reload_enforces_clamped_pin_under_current_policy` | `TestReloadEnforcesClampedPinUnderCurrentPolicy` | `reload enforces clamped pin under current policy` | `test_reload_enforces_clamped_pin_under_current_policy` |
+| Restart with a new policy, omit static configuration, refuse until exact expiry | `reload_enforces_future_pin_under_current_policy` | `TestReloadEnforcesFuturePinUnderCurrentPolicy` | `reload enforces future pin under current policy` | `test_reload_enforces_future_pin_under_current_policy` |
+| Start in 1970, save, get the right time and still refuse | `pins_survive_a_start_in_1970` | `TestPinsSurviveAStartIn1970` | `pins survive a start in 1970` | `test_pins_survive_a_start_in_1970` |
 | Serialized callers share one remaining capacity slot across observation and save | `serialized_observe_and_save_share_one_capacity_slot` | `TestSerializedObserveAndSaveShareOneCapacitySlot` | `event loop callers share one capacity slot across observe and save` | `test_serialized_observe_and_save_share_one_capacity_slot` |
 | Readers see complete versions during concurrent saves | `concurrent_save_and_load_reads_complete_snapshots` | `TestPinSnapshotConcurrentSaveAndLoad` | `concurrent save and load never observes a torn snapshot` | `test_concurrent_save_and_load_never_observes_torn_snapshot` |
 | Missing file | `missing_file_is_distinct` | `TestPinSnapshotMissingFileIsNotFound` | `missing pin snapshot is a distinct not-found error` | `test_missing_snapshot_is_file_not_found` |

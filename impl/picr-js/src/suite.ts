@@ -1,31 +1,47 @@
 import { requireBool, requireU16, requireU8 } from "./validation.ts";
 
+/** A suite id: a code point of the IANA registry of TLS supported groups. */
 export type SuiteId = number;
 
+/** The highest PQ level. The levels 1 to 5 are the NIST security categories. */
 export const MAX_PQ_LEVEL = 5;
 
+/** What a registry knows about a suite. */
 export interface SuiteInfo {
+  /**
+   * The NIST security category of the post-quantum part, 1 to 5, or 0 if the
+   * suite has none. Floors and pins are such levels.
+   */
   pqLevel: number;
+  /**
+   * Whether the suite has a classical and a post-quantum part. It is only for
+   * the audit log. Floors and pins do not depend on it.
+   */
   hybrid: boolean;
 }
 
+/** A suite without a post-quantum part. */
 export function classicalSuiteInfo(): SuiteInfo {
   return { pqLevel: 0, hybrid: false };
 }
 
+/** A suite with a classical part and a post-quantum part of this level. */
 export function hybridSuiteInfo(pqLevel: number): SuiteInfo {
   return { pqLevel, hybrid: true };
 }
 
+/** A suite with only a post-quantum part, of this level. */
 export function pqOnlySuiteInfo(pqLevel: number): SuiteInfo {
   return { pqLevel, hybrid: false };
 }
 
+/** One row of a registry. */
 export interface SuiteEntry {
   id: SuiteId;
   info: SuiteInfo;
 }
 
+/** Why a suite table is not valid, or why a registry cannot use a suite. */
 export class RegistryError extends Error {
   constructor(message: string) {
     super(message);
@@ -33,6 +49,7 @@ export class RegistryError extends Error {
   }
 }
 
+/** The table has this suite twice. */
 export class RegistryDuplicateSuiteError extends RegistryError {
   readonly kind = "DuplicateSuite";
   readonly suite: SuiteId;
@@ -43,6 +60,7 @@ export class RegistryDuplicateSuiteError extends RegistryError {
   }
 }
 
+/** This suite has a level above `MAX_PQ_LEVEL`. */
 export class RegistryLevelAboveMaxError extends RegistryError {
   readonly kind = "LevelAboveMax";
   readonly suite: SuiteId;
@@ -55,6 +73,7 @@ export class RegistryLevelAboveMaxError extends RegistryError {
   }
 }
 
+/** The registry does not have this suite. */
 export class UnknownSuiteError extends RegistryError {
   readonly kind = "UnknownSuite";
   readonly suite: SuiteId;
@@ -82,9 +101,17 @@ function checkedEntry(entry: SuiteEntry, index: number): SuiteEntry {
   return Object.freeze({ id, info: Object.freeze(info) });
 }
 
+/**
+ * The suites that a host knows, with their levels. Hosts that talk to each other
+ * need the same table. An id never gets a second meaning.
+ */
 export class SuiteRegistry {
   readonly #suites: readonly SuiteEntry[];
 
+  /**
+   * Throws a `RegistryError` for a suite that is in the table twice or has a
+   * level above `MAX_PQ_LEVEL`.
+   */
   constructor(suites: readonly SuiteEntry[] = []) {
     if (!Array.isArray(suites)) {
       throw new TypeError("suites must be an array");
@@ -105,6 +132,7 @@ export class SuiteRegistry {
     this.#suites = Object.freeze(entries);
   }
 
+  /** What this registry knows about a suite, or `undefined` if it does not know it. */
   get(suite: SuiteId): SuiteInfo | undefined {
     requireU16("suite id", suite);
     for (const entry of this.#suites) {
@@ -115,10 +143,17 @@ export class SuiteRegistry {
     return undefined;
   }
 
+  /** The level of a suite, or `undefined` if this registry does not know it. */
   pqLevel(suite: SuiteId): number | undefined {
     return this.get(suite)?.pqLevel;
   }
 
+  /**
+   * Check the suites that this host is about to offer. Throws
+   * `UnknownSuiteError` for the first one that this registry does not know. A
+   * host must not offer such a suite, because then the two peers can compute
+   * different results.
+   */
   checkOwnOffer(suites: readonly SuiteId[]): void {
     if (!Array.isArray(suites)) {
       throw new TypeError("suites must be an array");
@@ -132,11 +167,27 @@ export class SuiteRegistry {
     }
   }
 
+  /**
+   * This table without the given suites, for a host that withdraws them.
+   * Take them out of the offer as well: `checkOwnOffer` rejects them from
+   * then on. Throws `UnknownSuiteError` for a suite that this registry
+   * does not have, because a wrong id would leave the suite in use.
+   */
+  without(suites: readonly SuiteId[]): SuiteRegistry {
+    this.checkOwnOffer(suites);
+    return new SuiteRegistry(this.entries().filter(({ id }) => !suites.includes(id)));
+  }
+
+  /** A copy of all rows, in the order of the table. */
   entries(): SuiteEntry[] {
     return this.#suites.map((entry) => ({ id: entry.id, info: copyInfo(entry.info) }));
   }
 }
 
+/**
+ * The suites of the standard table, from the IANA registry of TLS supported
+ * groups, and the range for private use.
+ */
 export const GROUP = Object.freeze({
   SECP256R1: 0x0017,
   SECP384R1: 0x0018,
@@ -153,12 +204,25 @@ export const GROUP = Object.freeze({
   MLKEM512_X25519: 0x11ea,
   CURVESM2_MLKEM768: 0x11ee,
   MLKEM1024_X448: 0x11ef,
+  /**
+   * The first id for experiments without a code point. Never use this range
+   * between organisations.
+   */
   PRIVATE_USE_START: 0xfe00,
+  /** The last id of that range. */
   PRIVATE_USE_END: 0xfeff,
 } as const);
 
+/**
+ * The version of `standardRegistry`. It goes up when a suite is added. No entry
+ * is ever changed or removed.
+ */
 export const STANDARD_REGISTRY_VERSION = 2;
 
+/**
+ * The standard table: every assigned TLS group that PICR knows. Start from it, and
+ * add only private use entries with `standardRegistryWith`.
+ */
 export function standardRegistry(): SuiteRegistry {
   return new SuiteRegistry([
     { id: GROUP.SECP256R1, info: classicalSuiteInfo() },
@@ -179,6 +243,11 @@ export function standardRegistry(): SuiteRegistry {
   ]);
 }
 
+/**
+ * The standard table with more entries: private use ids for experiments, or
+ * assigned groups that it does not have yet. Throws a
+ * `RegistryDuplicateSuiteError` for a suite that it already has.
+ */
 export function standardRegistryWith(extra: readonly SuiteEntry[]): SuiteRegistry {
   return new SuiteRegistry([...standardRegistry().entries(), ...extra]);
 }

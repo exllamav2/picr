@@ -24,15 +24,18 @@ behind.
 
 from __future__ import annotations
 
+import errno
 import os
+import secrets
 import stat
 import struct
-import tempfile
+import sys
+import time
 import zlib
 from dataclasses import dataclass, replace
-from typing import List, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
-from ._validation import require_u64
+from ._validation import require_bool, require_u8, require_u16, require_u64
 from .pin import Pin, PinPolicy, PinStore, Time
 from .suite import MAX_PQ_LEVEL
 
@@ -44,15 +47,16 @@ TAG_SUITE = 1
 MIN_RECORD_LEN = 8 + 1 + 1 + 8 + 1
 CRC_LEN = 4
 MIN_SNAPSHOT_LEN = len(MAGIC) + 4 + 8 + CRC_LEN
+_TEMP_ATTEMPTS = 1024
 
 # Version of the binary pin-store snapshot format written by this package.
 PIN_SNAPSHOT_VERSION = 1
 
 # Maximum complete snapshot size accepted by all four implementations.
-MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+MAX_PIN_SNAPSHOT_BYTES = 64 * 1024 * 1024
 
 # Maximum peer-key byte length in the interoperable snapshot format.
-MAX_KEY_BYTES = 1024
+MAX_PIN_SNAPSHOT_KEY_BYTES = 1024
 
 
 class PinSnapshotError(Exception):
@@ -106,17 +110,43 @@ class PinSnapshotTooLargeError(PinSnapshotError, ValueError):
 
     def __init__(self, path: str) -> None:
         super().__init__(
-            f"pin snapshot {path} exceeds {MAX_SNAPSHOT_BYTES} bytes", path
+            f"pin snapshot {path} exceeds {MAX_PIN_SNAPSHOT_BYTES} bytes", path
         )
         self.reason = "too_large"
 
 
+class PinSnapshotChangedError(PinSnapshotError):
+    """The file no longer has the content that the records are based on,
+    because another program has written it. Nothing was overwritten."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            f"pin snapshot {path} was changed by another program, so it was "
+            "not overwritten",
+            path,
+        )
+        self.reason = "changed"
+
+
+@dataclass(frozen=True)
+class PinSnapshotStamp:
+    """The content of a snapshot, by its length and its checksum."""
+
+    size: int
+    checksum: int
+
+
 @dataclass(frozen=True)
 class PinStoreLoadReport:
-    """Result of loading a snapshot, including repair metadata."""
+    """Result of loading a snapshot.
+
+    ``future_records`` counts the records with a ``last_refreshed`` after the
+    supplied ``now``. They are kept as stored. A count above zero means that
+    this clock or the clock of the host that wrote the file was wrong.
+    """
 
     store: PinStore[str]
-    clamped_records: int
+    future_records: int
 
 
 def _path_string(path: Pathish) -> str:
@@ -130,10 +160,10 @@ def _crc32(data: bytes | bytearray) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
+def _encode_snapshot(path: str, records: Iterable[Tuple[str, Pin]]) -> bytes:
     size = MIN_SNAPSHOT_LEN
     entries: List[Tuple[bytes, Pin]] = []
-    for peer, pin in store.iter():
+    for peer, pin in records:
         if not isinstance(peer, str):
             raise PinSnapshotEncodeError(path, "peer key is not a string")
         try:
@@ -142,10 +172,10 @@ def _encode_snapshot(path: str, store: PinStore[str]) -> bytes:
             raise PinSnapshotEncodeError(
                 path, "peer key is not valid UTF-8"
             ) from exc
-        if len(key) > MAX_KEY_BYTES:
+        if len(key) > MAX_PIN_SNAPSHOT_KEY_BYTES:
             raise PinSnapshotEncodeError(path, "key_too_long")
         size += MIN_RECORD_LEN + len(key) + (2 if pin.last_suite is not None else 0)
-        if size > MAX_SNAPSHOT_BYTES:
+        if size > MAX_PIN_SNAPSHOT_BYTES:
             raise PinSnapshotEncodeError(path, "too_large")
         entries.append((key, pin))
     entries.sort(key=lambda entry: entry[0])
@@ -202,8 +232,8 @@ class _Reader:
 
 
 def _decode_snapshot(
-    path: str, data: bytes, now: Time, capacity: int
-) -> Tuple[List[Tuple[str, Pin]], int]:
+    path: str, data: bytes, capacity: int
+) -> List[Tuple[str, Pin]]:
     if len(data) < MIN_SNAPSHOT_LEN:
         raise PinSnapshotCorruptError(path, "truncated")
     body = data[:-CRC_LEN]
@@ -224,11 +254,10 @@ def _decode_snapshot(
         raise PinSnapshotCorruptError(path, "count_over_capacity")
 
     records: List[Tuple[str, Pin]] = []
-    clamped_records = 0
     previous_key: bytes | None = None
     for _ in range(count):
         key_length = reader.u64()
-        if key_length > MAX_KEY_BYTES:
+        if key_length > MAX_PIN_SNAPSHOT_KEY_BYTES:
             raise PinSnapshotCorruptError(path, "key_too_long")
         if key_length > reader.remaining():
             raise PinSnapshotCorruptError(path, "truncated")
@@ -262,9 +291,6 @@ def _decode_snapshot(
             raise PinSnapshotCorruptError(path, "level_above_maximum")
         if level == 0 and not binding:
             raise PinSnapshotCorruptError(path, "no_evidence")
-        if last_refreshed > now:
-            last_refreshed = now
-            clamped_records += 1
         records.append(
             (
                 peer,
@@ -278,7 +304,22 @@ def _decode_snapshot(
         )
     if reader.remaining() != 0:
         raise PinSnapshotCorruptError(path, "trailing_bytes")
-    return records, clamped_records
+    return records
+
+
+def _fsync(fd: int) -> None:
+    """Write a file to the drive. On macOS os.fsync() leaves it in the cache of
+    the drive. Go, Rust and Node.js empty that cache, so this does it too."""
+    os.fsync(fd)
+    if sys.platform == "darwin":
+        import fcntl
+
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except OSError as error:
+            # Not every file system can do this. But a drive can also fail.
+            if error.errno == errno.EIO:
+                raise
 
 
 def _fsync_directory(directory: str) -> None:
@@ -289,7 +330,7 @@ def _fsync_directory(directory: str) -> None:
         return
     try:
         try:
-            os.fsync(fd)
+            _fsync(fd)
         except OSError:
             pass
     finally:
@@ -301,19 +342,103 @@ def _fsync_directory(directory: str) -> None:
             pass
 
 
-def _write_atomic(target: str, data: bytes) -> None:
+def _check_unchanged(target: str, last: PinSnapshotStamp) -> None:
+    """Fail when target has another content than last. A missing file is no
+    conflict. It reads the length and the checksum, not the whole file."""
+    try:
+        metadata = os.stat(target)
+        # Do not open a FIFO, that can block.
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_size != last.size
+        ):
+            raise PinSnapshotChangedError(target)
+        fd = os.open(target, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return
+    try:
+        os.lseek(fd, last.size - CRC_LEN, os.SEEK_SET)
+        checksum = os.read(fd, CRC_LEN)
+    finally:
+        os.close(fd)
+    if checksum != struct.pack("<I", last.checksum):
+        raise PinSnapshotChangedError(target)
+
+
+def _file_version(path: str) -> Optional[Tuple[int, int]]:
+    """Tells the versions of a file apart by their size and time. Unlike the
+    stamp, this needs no right to read the file."""
+    try:
+        metadata = os.stat(path)
+    except OSError:
+        return None
+    return metadata.st_size, metadata.st_mtime_ns
+
+
+def _rename(temp: str, target: str, check: Callable[[], None]) -> None:
+    """Replace target with temp, unless check raises.
+
+    Windows refuses that while another program has one of the two files open,
+    and a virus scanner may open every new file for a moment. So there this
+    tries again for about a second. It stops when target has changed by then,
+    because another save can have put newer pins there.
+    """
+    before = _file_version(target)
+    pause = 0.01
+    while True:
+        try:
+            check()
+            os.replace(temp, target)
+            return
+        except OSError:
+            if os.name != "nt" or pause > 1:
+                raise
+            time.sleep(pause)
+            if _file_version(target) != before:
+                check()
+                raise
+        pause *= 2
+
+
+def _create_temp(directory: str, base: str) -> Tuple[int, str]:
+    """A new file beside the snapshot, and its name. Another name is tried only
+    when one is taken.
+
+    Not tempfile.mkstemp: before Python 3.13.13 and 3.14.4 it tries two billion
+    names on Windows when the folder takes no new files, so that a save never
+    returns.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(_TEMP_ATTEMPTS):
+        temp = os.path.join(directory, f".{base}.tmp-{secrets.token_hex(4)}")
+        try:
+            return os.open(temp, flags, 0o600), temp
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no free name for a temporary file", directory)
+
+
+def _write_atomic(
+    target: str, data: bytes, check: Callable[[], None] = lambda: None
+) -> None:
+    """Replace target with data, unless check raises. check runs before
+    anything is written, and again right before the rename, because writing
+    and syncing can take a while."""
+    try:
+        check()
+    except OSError:
+        pass  # The second check decides about this. It can be gone by then.
     directory = os.path.dirname(target) or "."
     base = os.path.basename(target)
     if not base:
         raise ValueError("pin snapshot path has no file name")
 
-    # mkstemp applies abspath, which collapses symlink/.. lexically.
-    # Resolve only the parent so replace still replaces a final symlink.
-    directory = os.path.realpath(directory, strict=True)
-    fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{base}.tmp-")
+    # The directory stays as given: the system resolves symlink/.. in it the same
+    # way for the new file, the rename and the sync. abspath would not.
+    fd, temp = _create_temp(directory, base)
     try:
-        # mkstemp already creates the file owner-only. os.fchmod is missing
-        # on Windows before Python 3.13.
+        # A umask can take rights of the owner away. os.fchmod is missing on
+        # Windows before Python 3.13.
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
         fileobj = os.fdopen(fd, "wb")
@@ -321,8 +446,8 @@ def _write_atomic(target: str, data: bytes) -> None:
         with fileobj as file:
             file.write(data)
             file.flush()
-            os.fsync(file.fileno())
-        os.replace(temp, target)
+            _fsync(file.fileno())
+        _rename(temp, target, check)
     except BaseException:
         if fd >= 0:
             try:
@@ -337,6 +462,34 @@ def _write_atomic(target: str, data: bytes) -> None:
 
     # The temporary name is no longer ours after replace.
     _fsync_directory(directory)
+
+
+def create_pin_file(path: Pathish) -> None:
+    """Create an empty pin file for a guard to open.
+
+    Call it once, in the step that creates the identity key of the node,
+    and not at every start: a node whose file got lost must not go on as
+    if it had never met a peer. It fails when the path exists, also as a
+    link that leads nowhere, and never replaces anything. When it fails
+    half way, it removes what it made. The file has mode 0600.
+    """
+    target = _path_string(path)
+    # On Windows, O_EXCL follows a link that leads nowhere.
+    if os.path.islink(target):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags, 0o600)
+    try:
+        # The path is ours now. save_pins() replaces the file as a whole
+        # and syncs the directory.
+        os.close(fd)
+        save_pins(target, {})
+    except BaseException:
+        try:
+            os.unlink(target)
+        except OSError:
+            pass
+        raise
 
 
 def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
@@ -357,7 +510,55 @@ def save_pin_store(path: Pathish, store: PinStore[str]) -> None:
     target = _path_string(path)
     if not isinstance(store, PinStore):
         raise TypeError(f"store must be a PinStore, got {type(store).__name__}")
-    _write_atomic(target, _encode_snapshot(target, store))
+    _write_atomic(target, _encode_snapshot(target, store.iter()))
+
+
+def _checked(pins: Mapping[str, Pin], target: str) -> Iterable[Tuple[str, Pin]]:
+    """The records, refusing those that PinStore.restore() would refuse."""
+    for peer, pin in pins.items():
+        if not isinstance(pin, Pin):
+            raise TypeError(f"pin must be a Pin, got {type(pin).__name__}")
+        require_u8("pin.level", pin.level)
+        require_bool("pin.binding", pin.binding)
+        require_u64("pin.last_refreshed", pin.last_refreshed)
+        if pin.last_suite is not None:
+            require_u16("pin.last_suite", pin.last_suite)
+        if pin.level > MAX_PQ_LEVEL:
+            raise PinSnapshotEncodeError(target, "level_above_maximum")
+        if pin.level == 0 and not pin.binding:
+            raise PinSnapshotEncodeError(target, "no_evidence")
+        yield peer, pin
+
+
+def save_pins(
+    path: Pathish,
+    pins: Mapping[str, Pin],
+    last: Optional[PinSnapshotStamp] = None,
+) -> PinSnapshotStamp:
+    """Atomically write the records ``pins`` to ``path``, for hosts and
+    tools that have the records but no store. It writes as save_pin_store()
+    does and refuses records that no store could have.
+
+    ``last`` protects the work of other programs. Pass the stamp of the
+    content that ``pins`` are based on, as load_pins() or the previous
+    save_pins() returned it. If the file has another content by now, this
+    raises PinSnapshotChangedError and writes nothing. A missing file is
+    written again. Without a stamp, whatever is there is replaced.
+
+    Returns the stamp of the new content.
+    """
+    target = _path_string(path)
+    data = _encode_snapshot(target, _checked(pins, target))
+    if last is None:
+        _write_atomic(target, data)
+    else:
+        stamp = last
+        _write_atomic(target, data, lambda: _check_unchanged(target, stamp))
+    return _stamp(data)
+
+
+def _stamp(data: bytes) -> PinSnapshotStamp:
+    return PinSnapshotStamp(len(data), struct.unpack("<I", data[-CRC_LEN:])[0])
 
 
 def _read_capped_regular_file(target: str) -> bytes:
@@ -374,9 +575,9 @@ def _read_capped_regular_file(target: str) -> bytes:
         metadata = os.fstat(fd)
         if not stat.S_ISREG(metadata.st_mode):
             raise PinSnapshotNotRegularFileError(target)
-        if metadata.st_size > MAX_SNAPSHOT_BYTES:
+        if metadata.st_size > MAX_PIN_SNAPSHOT_BYTES:
             raise PinSnapshotTooLargeError(target)
-        remaining = MAX_SNAPSHOT_BYTES + 1
+        remaining = MAX_PIN_SNAPSHOT_BYTES + 1
         chunks = []
         while remaining:
             chunk = os.read(fd, min(1024 * 1024, remaining))
@@ -385,26 +586,24 @@ def _read_capped_regular_file(target: str) -> bytes:
             chunks.append(chunk)
             remaining -= len(chunk)
         data = b"".join(chunks)
-        if len(data) > MAX_SNAPSHOT_BYTES:
+        if len(data) > MAX_PIN_SNAPSHOT_BYTES:
             raise PinSnapshotTooLargeError(target)
         return data
     finally:
         os.close(fd)
 
 
-def load_pin_store_with_report(
-    path: Pathish, policy: PinPolicy, now: Time
-) -> PinStoreLoadReport:
-    """Load a snapshot and return the store plus clamping metadata.
+def load_pin_store(path: Pathish, policy: PinPolicy) -> PinStore[str]:
+    """Load a learned-pin snapshot from ``path`` into a fresh store.
 
     The checksum is verified before structural parsing. The complete file
     is then validated before the store is constructed, so corrupt,
     truncated, malformed, wrong-version, unsorted, duplicate-key,
     over-capacity, or impossible records reject the load without producing
-    a partially restored store. A missing file raises the usual
-    ``FileNotFoundError``. Records refreshed after ``now`` are clamped to
-    ``now`` and counted in ``PinStoreLoadReport.clamped_records``. Static
-    pins are configuration and are not restored.
+    a partially restored store. Every timestamp is kept as stored, also
+    when it is ahead of the host's clock. A missing file raises the usual
+    ``FileNotFoundError``. Static pins are configuration and are not
+    restored.
     """
     target = _path_string(path)
     if not isinstance(policy, PinPolicy):
@@ -413,24 +612,36 @@ def load_pin_store_with_report(
         )
     policy = replace(policy)
     policy.validate()
-    require_u64("now", now)
     data = _read_capped_regular_file(target)
-    records, clamped_records = _decode_snapshot(target, data, now, policy.capacity)
     store: PinStore[str] = PinStore(policy)
-    for peer, pin in records:
-        if not store.restore(peer, pin, now):
+    for peer, pin in _decode_snapshot(target, data, policy.capacity):
+        if not store.restore(peer, pin):
             raise PinSnapshotCorruptError(
                 target, "validated snapshot record was rejected"
             )
-    return PinStoreLoadReport(store=store, clamped_records=clamped_records)
+    return store
 
 
-def load_pin_store(
+def load_pin_store_with_report(
     path: Pathish, policy: PinPolicy, now: Time
-) -> PinStore[str]:
-    """Load a learned-pin snapshot from ``path`` into a fresh store.
+) -> PinStoreLoadReport:
+    """Load a snapshot like ``load_pin_store`` and count the records dated
+    after ``now``, see ``PinStoreLoadReport.future_records``."""
+    require_u64("now", now)
+    store = load_pin_store(path, policy)
+    future_records = sum(pin.last_refreshed > now for _, pin in store.iter())
+    return PinStoreLoadReport(store=store, future_records=future_records)
 
-    Use ``load_pin_store_with_report`` when the count of records clamped
-    because their refresh timestamp was in the future is needed.
+
+def load_pins(
+    path: Pathish, capacity: int
+) -> Tuple[Dict[str, Pin], PinSnapshotStamp]:
+    """Read the records of the snapshot at ``path`` with the checks of
+    load_pin_store(). More than ``capacity`` records are an error. The stamp
+    is for save_pins().
     """
-    return load_pin_store_with_report(path, policy, now).store
+    target = _path_string(path)
+    PinPolicy(capacity=capacity).validate()
+    data = _read_capped_regular_file(target)
+    records = _decode_snapshot(target, data, capacity)
+    return dict(records), _stamp(data)

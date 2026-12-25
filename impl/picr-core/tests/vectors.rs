@@ -107,7 +107,19 @@ fn standard_registry_contains_every_assigned_group_with_its_level() {
     for (id, info) in entries {
         assert_eq!(reg.get(id), Some(info), "group {id:#06x}");
     }
+    assert_eq!(
+        (group::PRIVATE_USE_START, group::PRIVATE_USE_END),
+        (0xfe00, 0xfeff)
+    );
     assert_eq!(reg.get(group::PRIVATE_USE_START), None);
+}
+
+#[test]
+fn suite_info_says_which_components_a_suite_has() {
+    let info = |pq_level, hybrid| SuiteInfo { pq_level, hybrid };
+    assert_eq!(SuiteInfo::classical(), info(0, false));
+    assert_eq!(SuiteInfo::hybrid(3), info(3, true));
+    assert_eq!(SuiteInfo::pq_only(3), info(3, false));
 }
 
 #[test]
@@ -139,6 +151,35 @@ fn standard_with_accepts_newly_assigned_group_but_not_a_redefinition() {
     assert_eq!(
         SuiteRegistry::try_new(vec![(0x0001, SuiteInfo::hybrid(MAX_PQ_LEVEL + 1))]).err(),
         Some(RegistryError::LevelAboveMax(0x0001, MAX_PQ_LEVEL + 1))
+    );
+}
+
+#[test]
+fn without_takes_out_the_given_suites_and_nothing_else() {
+    let private = group::PRIVATE_USE_START;
+    let withdrawn = [group::X25519_MLKEM768, private];
+    let all = SuiteRegistry::standard_with(vec![(private, SuiteInfo::hybrid(1))]).unwrap();
+    let rest = all.without(&withdrawn).unwrap();
+
+    for suite in 0..=u16::MAX {
+        let info = all.get(suite);
+        let want = if withdrawn.contains(&suite) {
+            assert!(info.is_some(), "the first table lost {suite:#06x}");
+            None
+        } else {
+            info
+        };
+        assert_eq!(rest.get(suite), want, "{suite:#06x}");
+    }
+    assert_eq!(rest.check_own_offer(&withdrawn), Err(withdrawn[0]));
+
+    // A wrong id must not pass in silence, also not next to a right one.
+    let wrong = all.without(&[private, UNKNOWN, 0x7777]).unwrap_err();
+    assert_eq!(wrong, RegistryError::UnknownSuite(UNKNOWN));
+    assert_eq!(wrong.to_string(), "suite 0x9999 is not in registry");
+    assert_eq!(
+        rest.without(&[private]).err(),
+        Some(RegistryError::UnknownSuite(private))
     );
 }
 
@@ -685,10 +726,11 @@ fn pin_bound_classical_refreshes_level_zero_binding_pin() {
 }
 
 #[test]
-fn pin_bound_session_below_watermark_is_not_a_finding_and_does_not_refresh() {
+fn pin_bound_session_below_watermark_is_weakened_and_does_not_refresh() {
     let reg = registry();
     let mut store = new_store(PinPolicy {
         max_age: 10,
+        on_weakened: Action::Log,
         ..PinPolicy::default()
     });
 
@@ -697,14 +739,26 @@ fn pin_bound_session_below_watermark_is_not_a_finding_and_does_not_refresh() {
         &session(&reg, 0, Some(HYBRID3), false),
         &reg,
     );
-    // Both offers were authenticated, so classical here is the peers'
-    // honest choice (for example the initiator prefers it), not a downgrade.
+    // A verified binding covers only what its offers list, not the earlier
+    // choice that led to them, so it is compared against the level too.
     let low_bound = store.observe(
         &auth_peer("peer"),
         &session(&reg, 5, Some(CLASSICAL), true),
         &reg,
     );
-    assert_eq!(kinds(&low_bound), vec![EventKind::BindingPinned]);
+    assert_eq!(
+        kinds(&low_bound),
+        vec![
+            EventKind::Finding {
+                finding: Finding::SuiteWeakened {
+                    pinned: 3,
+                    actual: 0,
+                },
+                action: Action::Log,
+            },
+            EventKind::BindingPinned,
+        ]
+    );
     assert_eq!(store.pin(&"peer", 5).unwrap().last_refreshed, 0);
 
     let at_expiry = store.observe(
@@ -791,7 +845,6 @@ fn pin_refused_session_changes_nothing() {
     store.observe(&auth_peer("peer"), &first, &reg);
     let before = snapshot(&store);
 
-    // Unbound: a bound, verified session below the pin is never a finding.
     let weakened = session(&reg, 1, Some(HYBRID1), false);
     let outcome = store.observe(&auth_peer("peer"), &weakened, &reg);
     assert_eq!(outcome.verdict, Verdict::Refuse);
@@ -1098,21 +1151,21 @@ fn pin_restore_validates_levels_and_capacity() {
         level: MAX_PQ_LEVEL + 1,
         ..valid
     };
-    assert!(!validation_store.restore("bad-level", high_level, 0));
+    assert!(!validation_store.restore("bad-level", high_level));
     assert!(validation_store.is_empty());
 
-    assert!(validation_store.restore("good", valid, 0));
+    assert!(validation_store.restore("good", valid));
     assert_eq!(validation_store.pin(&"good", 0), Some(valid));
 
     let mut capped = new_store(PinPolicy {
         capacity: 1,
         ..PinPolicy::default()
     });
-    assert!(capped.restore("first", valid, 0));
-    assert!(!capped.restore("second", valid, 0));
+    assert!(capped.restore("first", valid));
+    assert!(!capped.restore("second", valid));
 
     let replacement = Pin { level: 2, ..valid };
-    assert!(capped.restore("first", replacement, 0));
+    assert!(capped.restore("first", replacement));
     assert_eq!(capped.len(), 1);
     assert_eq!(capped.pin(&"first", 0), Some(replacement));
 }
@@ -1141,17 +1194,6 @@ fn pin_restore_rejects_inconsistent_records() {
             last_refreshed: 0,
             last_suite: None,
         },
-        0,
-    ));
-    assert!(!store.restore(
-        "future",
-        Pin {
-            level: 3,
-            binding: false,
-            last_refreshed: 11,
-            last_suite: None,
-        },
-        10,
     ));
     assert!(!store.restore(
         "high-level",
@@ -1161,12 +1203,11 @@ fn pin_restore_rejects_inconsistent_records() {
             last_refreshed: 0,
             last_suite: None,
         },
-        0,
     ));
     assert!(store.is_empty());
 
-    assert!(store.restore("binding-only", valid_binding_only, 0));
-    assert!(store.restore("pq-only", valid_pq_only, 0));
+    assert!(store.restore("binding-only", valid_binding_only));
+    assert!(store.restore("pq-only", valid_pq_only));
     assert_eq!(store.len(), 2);
 }
 

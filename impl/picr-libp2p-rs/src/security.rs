@@ -12,11 +12,10 @@ use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade}
 use libp2p::futures::future::{self, BoxFuture};
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
 use libp2p::{PeerId, identity, noise, tls};
-use picr_core::Verdict;
 
 use crate::negotiation::{Exchange, ExchangeError, NegotiationCheck, Role};
 use crate::{
-    CheckedStream, NegotiationError, NegotiationErrorKind, PicrError, PicrHandle, SessionEvidence,
+    CheckedStream, Guard, GuardError, NegotiationError, NegotiationErrorKind, StreamEvidence,
 };
 
 /// Two security upgrades that are offered together. The first one is
@@ -32,6 +31,7 @@ pub struct SecurityPair<A, B> {
 }
 
 impl<A, B> SecurityPair<A, B> {
+    /// Offer `first` and `second`, in this order.
     pub fn new(first: A, second: B) -> Self {
         Self { first, second }
     }
@@ -126,18 +126,25 @@ where
 #[non_exhaustive]
 pub enum CheckedSecurityError<E> {
     /// The handshake failed, or the pin store refused the session.
-    Security(PicrError<E>),
+    Security(GuardError<E>),
     /// The negotiation check refused the connection.
     Negotiation(NegotiationError),
     /// The connection ended or failed during the negotiation check.
-    Connection { peer: PeerId, error: io::Error },
+    Connection {
+        /// The authenticated remote peer.
+        peer: PeerId,
+        /// Why the connection ended.
+        error: io::Error,
+    },
 }
 
-impl<E: fmt::Display> fmt::Display for CheckedSecurityError<E> {
+impl<E> fmt::Display for CheckedSecurityError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CheckedSecurityError::Security(error) => error.fmt(f),
-            CheckedSecurityError::Negotiation(error) => error.fmt(f),
+            CheckedSecurityError::Negotiation(_) => {
+                f.write_str("the negotiation check refused the connection")
+            }
             CheckedSecurityError::Connection { peer, error } => {
                 write!(f, "picr negotiation check with {peer}: {error}")
             }
@@ -151,7 +158,8 @@ where
 {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            CheckedSecurityError::Security(error) => Some(error),
+            // It has the text of this error, so its own source comes next.
+            CheckedSecurityError::Security(error) => error.source(),
             CheckedSecurityError::Negotiation(error) => Some(error),
             CheckedSecurityError::Connection { error, .. } => Some(error),
         }
@@ -173,16 +181,16 @@ impl Error for ProtocolListError {}
 /// Security upgrade with the pin store and the negotiation check of
 /// `spec/bp-c-libp2p.md`.
 ///
-/// Like `PicrSecurity`, it runs `inner` and then observes the session in the
-/// pin store of `handle`. In between, it asks the peer inside the secured
+/// Like `GuardedSecurity`, it runs `inner` and then observes the session in the
+/// pin store of `guard`. In between, it asks the peer inside the secured
 /// channel which security protocols it was willing to use. When both peers run
 /// the check, a connection fails if someone on the path changed their choice
 /// between TLS and Noise, also on first contact. Peers that do not run the
 /// check keep working. They are counted in `GuardStats::negotiation_absent`.
 ///
 /// `inner` must be the whole security upgrade of the transport, for example a
-/// `SecurityPair`. Do not wrap its parts in `PicrSecurity`. That would count
-/// every session twice.
+/// `SecurityPair`. Do not wrap its parts in `GuardedSecurity`: the pin store
+/// would then judge a session before the negotiation check.
 ///
 /// The check has no timer of its own. It ends with the timeout of the
 /// transport, like the handshake before it. `SwarmBuilder` sets one.
@@ -193,7 +201,7 @@ pub struct CheckedSecurity<U: UpgradeInfo> {
     protocols: Vec<U::Info>,
     check: Arc<NegotiationCheck>,
     required: bool,
-    handle: PicrHandle,
+    guard: Guard,
 }
 
 impl<U> CheckedSecurity<U>
@@ -202,7 +210,7 @@ where
 {
     /// Fails when a protocol does not authenticate the peer, when a name does
     /// not fit in the message, or when a name is listed twice.
-    pub fn new(inner: U, handle: PicrHandle) -> Result<Self, ProtocolListError> {
+    pub fn new(inner: U, guard: Guard) -> Result<Self, ProtocolListError> {
         let protocols: Vec<U::Info> = inner.protocol_info().into_iter().collect();
         let names: Vec<String> = protocols
             .iter()
@@ -220,7 +228,7 @@ where
             protocols,
             check: Arc::new(check),
             required: false,
-            handle,
+            guard,
         })
     }
 
@@ -247,7 +255,7 @@ where
 /// Decide on a session that the inner upgrade has authenticated. The
 /// negotiation check comes first, so a session that was steered to another
 /// protocol never reaches the pin store.
-// The error is as large as `PicrError`, and a connection returns it once.
+// The error is as large as `GuardError`, and a connection returns it once.
 #[allow(clippy::result_large_err)]
 async fn finish<D, E>(
     (peer, mut stream): (PeerId, D),
@@ -255,10 +263,10 @@ async fn finish<D, E>(
     role: Role,
     check: Arc<NegotiationCheck>,
     required: bool,
-    handle: PicrHandle,
+    guard: Guard,
 ) -> Result<(PeerId, CheckedStream<D>), CheckedSecurityError<E>>
 where
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin,
 {
     let result = match check.exchange(&mut stream, role, &ran).await {
         Ok(Exchange::Absent { .. }) if required => {
@@ -266,24 +274,31 @@ where
         }
         result => result,
     };
-    handle.record_negotiation(&result);
+    guard.record_negotiation(&result);
     let exchange = result.map_err(|error| match error {
-        ExchangeError::Refused(kind) => CheckedSecurityError::Negotiation(NegotiationError {
-            peer,
-            ran: ran.clone(),
-            kind,
-        }),
+        ExchangeError::Refused(kind) => {
+            let error = NegotiationError {
+                peer,
+                ran: ran.clone(),
+                kind,
+            };
+            guard.log_refused_negotiation(&error);
+            CheckedSecurityError::Negotiation(error)
+        }
         ExchangeError::Connection(error) => CheckedSecurityError::Connection { peer, error },
     })?;
-    let outcome = handle.observe(&peer, &ran, &stream);
-    match outcome.verdict {
-        Verdict::Accept => Ok((peer, CheckedStream::new(stream, exchange))),
-        Verdict::Refuse => Err(CheckedSecurityError::Security(PicrError::Refused {
-            peer,
-            protocol: ran,
-            outcome,
-        })),
+    let mut mark = None;
+    if stream.observed_by() != Some(guard.guard_id()) {
+        let outcome = guard.observe(&peer, &ran, &stream);
+        guard
+            .check_verdict(peer, ran, outcome)
+            .map_err(|refused| CheckedSecurityError::Security(GuardError::Refused(refused)))?;
+        mark = guard.mark(peer);
     }
+    Ok((
+        peer,
+        CheckedStream::new(stream, exchange, Some(guard.guard_id())).marked(mark),
+    ))
 }
 
 impl<C, U, D, E> InboundConnectionUpgrade<C> for CheckedSecurity<U>
@@ -292,7 +307,7 @@ where
     U: InboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, CheckedStream<D>);
@@ -306,14 +321,14 @@ where
                 .inner
                 .upgrade_inbound(socket, info)
                 .await
-                .map_err(|error| CheckedSecurityError::Security(PicrError::Inner(error)))?;
+                .map_err(|error| CheckedSecurityError::Security(GuardError::Inner(error)))?;
             finish(
                 session,
                 ran,
                 Role::Listener,
                 self.check,
                 self.required,
-                self.handle,
+                self.guard,
             )
             .await
         }
@@ -327,7 +342,7 @@ where
     U: OutboundConnectionUpgrade<C, Output = (PeerId, D), Error = E> + Send + 'static,
     U::Future: Send + 'static,
     U::Info: Send + 'static,
-    D: SessionEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: StreamEvidence + AsyncRead + AsyncWrite + Unpin + Send + 'static,
     E: Send + 'static,
 {
     type Output = (PeerId, CheckedStream<D>);
@@ -341,14 +356,14 @@ where
                 .inner
                 .upgrade_outbound(socket, info)
                 .await
-                .map_err(|error| CheckedSecurityError::Security(PicrError::Inner(error)))?;
+                .map_err(|error| CheckedSecurityError::Security(GuardError::Inner(error)))?;
             finish(
                 session,
                 ran,
                 Role::Dialer,
                 self.check,
                 self.required,
-                self.handle,
+                self.guard,
             )
             .await
         }
@@ -356,12 +371,15 @@ where
     }
 }
 
-/// Error returned by `security_config`.
+/// Error returned by `security_config` and by [`Guard::tls_and_noise`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SecurityConfigError {
+    /// TLS cannot make its certificate.
     Tls(tls::certificate::GenError),
+    /// Noise cannot use the identity key.
     Noise(noise::Error),
+    /// The negotiation check cannot use the protocol list.
     Protocols(ProtocolListError),
 }
 
@@ -385,14 +403,63 @@ impl Error for SecurityConfigError {
     }
 }
 
-/// TLS and then Noise, with the pin store of `handle` and the negotiation
+/// TLS and then Noise, with the pin store of `guard` and the negotiation
 /// check. This is the whole security upgrade of a transport.
 pub fn security_config(
     identity: &identity::Keypair,
-    handle: PicrHandle,
+    guard: Guard,
 ) -> Result<CheckedSecurity<SecurityPair<tls::Config, noise::Config>>, SecurityConfigError> {
     let tls = tls::Config::new(identity).map_err(SecurityConfigError::Tls)?;
     let noise = noise::Config::new(identity).map_err(SecurityConfigError::Noise)?;
-    CheckedSecurity::new(SecurityPair::new(tls, noise), handle)
+    CheckedSecurity::new(SecurityPair::new(tls, noise), guard)
         .map_err(SecurityConfigError::Protocols)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use libp2p::futures::io::Cursor;
+    use picr_core::PinPolicy;
+
+    use super::*;
+    use crate::guard::testlog::capture;
+
+    impl StreamEvidence for Cursor<Vec<u8>> {}
+
+    #[test]
+    fn a_refused_check_is_logged() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = Guard::new(PinPolicy::default()).expect("valid policy");
+        let check = NegotiationCheck::new(vec!["/noise".to_owned()]).expect("a valid list");
+        let peer = PeerId::random();
+
+        // The first message of the peer is not the header of multistream-select.
+        let session = (peer, Cursor::new(b"\x03hi\n".to_vec()));
+        let result = finish::<_, Infallible>(
+            session,
+            "/noise".to_owned(),
+            Role::Listener,
+            Arc::new(check),
+            false,
+            guard,
+        )
+        .now_or_never()
+        .expect("a recorded stream never waits");
+
+        assert!(matches!(result, Err(CheckedSecurityError::Negotiation(_))));
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for part in [
+            "WARN",
+            "message=picr: refused negotiation check",
+            &peer.to_string(),
+            "/noise",
+            "the peer did not send a multistream-select header",
+            "a reset does not help against a refused negotiation check",
+        ] {
+            assert!(lines[0].contains(part), "{part} missing in {}", lines[0]);
+        }
+    }
 }

@@ -320,12 +320,23 @@ func pinsJSON(pins map[string]picr.Pin) map[string]any {
 	return out
 }
 
-func makeSession(input sessionInput) (picr.Session, error) {
-	time, err := required("session", "time", input.Time)
-	if err != nil {
-		return picr.Session{}, err
-	}
+func observe(store *picr.PinStore[string], peer string, input sessionInput, registry *picr.SuiteRegistry) (picr.Outcome[string], error) {
 	authenticated, err := required("session", "identity_authenticated", input.IdentityAuthenticated)
+	if err != nil {
+		return picr.Outcome[string]{}, err
+	}
+	session, err := makeSession(input, registry)
+	if err != nil {
+		return picr.Outcome[string]{}, err
+	}
+	if !authenticated {
+		return store.ObserveUnauthenticated(peer, session, registry), nil
+	}
+	return store.Observe(peer, session, registry), nil
+}
+
+func makeSession(input sessionInput, registry *picr.SuiteRegistry) (picr.Session, error) {
+	time, err := required("session", "time", input.Time)
 	if err != nil {
 		return picr.Session{}, err
 	}
@@ -344,7 +355,7 @@ func makeSession(input sessionInput) (picr.Session, error) {
 		}
 		suite = &id
 	}
-	binding, err := required("session", "binding_verified", input.BindingVerified)
+	bound, err := required("session", "binding_verified", input.BindingVerified)
 	if err != nil {
 		return picr.Session{}, err
 	}
@@ -360,19 +371,26 @@ func makeSession(input sessionInput) (picr.Session, error) {
 		}
 		unobservable = value
 	}
-	// Go's Observe would silently drop a suite or binding claim on an
-	// unobservable session. The JS and Python replays reject it, so the
-	// replay rejects it too rather than normalizing it away.
-	if unobservable && (suite != nil || binding) {
-		return picr.Session{}, errors.New("session: unobservable session must have a null suite and no binding claim")
+	switch {
+	case unobservable:
+		if suite != nil || bound {
+			return picr.Session{}, errors.New("session: unobservable session must have a null suite and no binding claim")
+		}
+		return picr.SessionUnobservable(time), nil
+	case bound:
+		// gen_traces only claims a binding for a suite of the registry.
+		if suite == nil {
+			return picr.Session{}, errors.New("session: binding claim without a suite")
+		}
+		offer := picr.NewOffer(0, []picr.SuiteID{*suite})
+		binding, err := picr.VerifyBinding(offer, offer, *suite, registry)
+		if err != nil {
+			return picr.Session{}, fmt.Errorf("session: binding claim: %w", err)
+		}
+		return picr.SessionBound(time, binding), nil
+	default:
+		return picr.SessionUnbound(time, suite), nil
 	}
-	return picr.Session{
-		Time:                  time,
-		IdentityAuthenticated: authenticated,
-		Suite:                 suite,
-		BindingVerified:       binding,
-		Unobservable:          unobservable,
-	}, nil
 }
 
 func makeOffer(input offerInput) (picr.Offer, error) {
@@ -675,11 +693,10 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			if err != nil {
 				return err
 			}
-			session, err := makeSession(sessionInput)
+			outcome, err := observe(store, peer, sessionInput, registry)
 			if err != nil {
 				return fmt.Errorf("%s: session: %w", context, err)
 			}
-			outcome := store.Observe(peer, session, registry)
 			events, err := eventsJSON(outcome.Events)
 			if err != nil {
 				return fmt.Errorf("%s: %w", context, err)
@@ -719,11 +736,10 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			if err != nil {
 				return err
 			}
-			now, err := required(context, "time", step.Time)
-			if err != nil {
+			if _, err := required(context, "time", step.Time); err != nil {
 				return err
 			}
-			ok := store.Restore(peer, pin, now)
+			ok := store.Restore(peer, pin)
 			actual = map[string]any{"ok": ok}
 		case "query":
 			peer, err := required(context, "peer", step.Peer)
@@ -741,8 +757,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 		case "check_pins":
 			actual = map[string]any{"pins": pinsJSON(store.Pins())}
 		case "export_restore":
-			now, err := required(context, "time", step.Time)
-			if err != nil {
+			if _, err := required(context, "time", step.Time); err != nil {
 				return err
 			}
 			exportedPins := store.Pins()
@@ -764,7 +779,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			sort.Strings(peers)
 			restore := make([]map[string]any, 0, len(peers))
 			for _, peer := range peers {
-				ok := migrated.Restore(peer, exportedPins[peer], now)
+				ok := migrated.Restore(peer, exportedPins[peer])
 				restore = append(restore, map[string]any{"peer": peer, "ok": ok})
 			}
 			extraPins, err := required(context, "extra_pins", step.ExtraPins)
@@ -785,7 +800,7 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 				if err != nil {
 					return err
 				}
-				ok := migrated.Restore(peer, pin, now)
+				ok := migrated.Restore(peer, pin)
 				restore = append(restore, map[string]any{"peer": peer, "ok": ok})
 			}
 
@@ -797,11 +812,10 @@ func replayPinCase(input pinCaseInput, registry *picr.SuiteRegistry) error {
 			if err != nil {
 				return err
 			}
-			probe, err := makeSession(probeInput)
+			outcome, err := observe(migrated, probePeer, probeInput, registry)
 			if err != nil {
 				return fmt.Errorf("%s: probe: %w", context, err)
 			}
-			outcome := migrated.Observe(probePeer, probe, registry)
 			events, err := eventsJSON(outcome.Events)
 			if err != nil {
 				return fmt.Errorf("%s: %w", context, err)

@@ -24,19 +24,15 @@ import (
 // learned over QUIC is the same pin the TCP handshakes consult.
 func newQUICAndTCPHost(t *testing.T, key crypto.PrivKey, guard *Guard) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, nil)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/quic-v1", "/ip4/127.0.0.1/tcp/0"),
 		libp2p.Transport(libp2pquic.NewTransport),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.Security(libp2ptls.ID, TLSConstructor(guard)),
-		libp2p.Security(noise.ID, NoiseConstructor(guard)),
-		libp2p.ConnectionGater(gater),
+		guardedTLS(guard),
+		guardedNoise(guard),
+		guardedGater(t, guard, nil),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	)
@@ -140,12 +136,12 @@ func TestQUICPinThenTCP(t *testing.T) {
 		// A session at the pinned level raises no event, so the suite that
 		// ran is read from a recording mapper instead of the audit log.
 		var mappedSuite atomic.Uint32
-		mapper := func(protocolID protocol.ID, conn sec.SecureConn) (picr.SuiteID, bool) {
-			suite, ok := DefaultSuiteMapper(protocolID, conn)
-			if ok {
+		mapper := func(protocolID protocol.ID, conn sec.SecureConn) SuiteReport {
+			report := DefaultSuiteMapper(protocolID, conn)
+			if suite, measured := report.Measured(); measured {
 				mappedSuite.Store(uint32(suite))
 			}
-			return suite, ok
+			return report
 		}
 		dialer, guard, listenerID, err := learnQUICPinThenDialTCP(t, picr.DefaultPinPolicy(), tlsOnly, WithSuiteMapper(mapper))
 		if err != nil {
@@ -168,9 +164,10 @@ func TestQUICPinThenTCP(t *testing.T) {
 	})
 
 	t.Run("ReportOnlyAcceptsAndLogs", func(t *testing.T) {
+		log := new(testLog)
 		policy := picr.DefaultPinPolicy()
 		policy.OnWeakened = picr.ActionLog
-		dialer, guard, listenerID, err := learnQUICPinThenDialTCP(t, policy, noiseOnly)
+		dialer, guard, listenerID, err := learnQUICPinThenDialTCP(t, policy, noiseOnly, WithLogger(log.logger()))
 		if err != nil {
 			t.Fatalf("report-only TCP Noise dial refused: %v", err)
 		}
@@ -181,6 +178,12 @@ func TestQUICPinThenTCP(t *testing.T) {
 		}) {
 			t.Fatalf("report-only policy did not log SuiteWeakened: %#v", events)
 		}
+		lines := log.find("")
+		if len(lines) != 1 {
+			t.Fatalf("got the lines %v, want one", lines)
+		}
+		requireLine(t, lines[0], "picr: weaker session accepted", listenerID, noise.ID,
+			"level 0 is below the learned pin 3", "the default policy would refuse this session", 0)
 		requirePinLevel(t, guard, listenerID, 3)
 	})
 }

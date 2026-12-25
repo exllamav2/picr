@@ -1,147 +1,127 @@
 # picr-py
 
-Python port of the PICR reference core, `impl/picr-core` in Rust. Rust
-is the reference implementation; this package mirrors it so the logic
-is available to Python hosts and backs the prototype py-libp2p downgrade
-guard in `impl/picr-libp2p-py`. Where the two ever disagree, the Rust code
-is correct.
+The Python core of PICR, which protects the choice of a cipher suite against
+downgrades. It has the suite registry, the offer, the negotiation check, the pin
+store and pin files. It follows the Rust core in
+[`impl/picr-core`](../picr-core/README.md).
 
-Standard library only, no dependencies, Python 3.11 or newer.
+The package needs only the standard library. It has no cryptography and opens no
+connection.
 
-## Run the tests
+For a py-libp2p node, use the guard in
+[`impl/picr-libp2p-py`](../picr-libp2p-py/README.md), which needs this package.
+Use the package directly to add PICR to another transport.
 
+**Status:** research prototype, not audited, not on PyPI.
+
+## Install
+
+Python 3.11 or newer:
+
+```sh
+pip install "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py"
 ```
-cd impl/picr-py
-python3 -m unittest discover -s tests -v
+
+## Use
+
+The store learns how strong the sessions of a peer are and refuses a weaker one:
+
+<!-- run -->
+```python
+from picr import PinPolicy, PinStore, Session, SuiteRegistry, Verdict, group
+
+registry = SuiteRegistry.standard()
+pins = PinStore(PinPolicy())
+
+# The transport authenticated the peer and ran X25519MLKEM768.
+session = Session.unbound(1_000, group.X25519_MLKEM768)
+assert pins.observe("peer-a", session, registry).verdict is Verdict.Accept
+
+# The next connection of the same peer ran only X25519. Close it.
+session = Session.unbound(2_000, group.X25519)
+assert pins.observe("peer-a", session, registry).verdict is Verdict.Refuse
 ```
 
-The tests replay the shared core cases in `tests/vectors/` at the repo root
-(`tests/vectors/offer.json`, `tests/vectors/registry.json`,
-`tests/vectors/nego.json`, `tests/vectors/pin.json`,
-`tests/vectors/pin_adversarial.json`, `tests/vectors/pin_snapshot.json`, and
-`tests/vectors/standard_registry.json`, the same files the Rust crate
-is checked against), plus handwritten ports of the important Rust
-regression tests.
+The [integration guide](../../docs/integration-guide.md) shows where the calls go
+in a transport. It also has a program with the negotiation check, which needs a
+transport that carries offers inside its handshake.
 
-## Input validation
+- **One lock for each store.** `PinStore` has none of its own.
+- **Types are checked.** A `bool` is not a number here, and a policy needs real
+  `Action` members. Everything else raises `TypeError`.
+- The store copies its policy. Changing the object later has no effect.
 
-Python cannot rely on Rust's static types, so the port checks numeric,
-boolean, and enum domains at runtime. Suite ids must be integers in
-the u16 range, PQ levels in the u8 range, times in the u64 range, and
-capacity in the usize range. `bool` is not accepted as an integer,
-security flags must be real bools, and policy actions must be `Action`
-members.
+## Sessions
 
-Well typed values that violate PICR rules keep the existing error types,
-such as `MinPqLevelOutOfRange` and `LevelAboveMax`. Values Rust could
-not represent raise `TypeError` or `ValueError`; for pin configuration
-those exceptions are `ConfigError` subclasses that also inherit from the
-builtin type. `PinStore` copies its policy on construction, and
-`policy()` returns a copy, so later mutation of a caller owned policy
-object cannot change store behavior.
+| Session | Use it when |
+|---|---|
+| `Session.bound(time, binding)` | `verify_binding` or `verify_binding_as` passed on this connection. Its result is `binding`. |
+| `Session.unbound(time, suite)` | The handshake ran without that check. `None` means that the transport can report a suite but did not do so this time. |
+| `Session.unobservable(time)` | This transport can never say which suite ran. |
 
-## File-backed persistence
+Call `observe` only when the transport authenticated the peer. In all other cases
+call `observe_unauthenticated`, which reads and writes no pins. Never treat such a
+connection as the peer that it claims to be: an attacker can claim any peer. [Typed
+session evidence](../../docs/design/typed-evidence.md#python) has the reasons and
+lists the old calls.
 
-Use one writer per path in a private, stable directory. Loads follow
-symlinks. Saves replace the link itself. Atomic replacement needs
-filesystem support. Directory sync is best effort and interrupted
-saves can leave temporary files. The example assumes a missing file
-means first use. If a snapshot is expected, stop on missing or invalid
-input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+## Keep the pins in a file
 
-`save_pin_store` and `load_pin_store` persist the learned records of a
-`PinStore[str]`. The format is the PICRPINS v1 deterministic binary snapshot
-shared byte-for-byte with the Rust, Go, and TypeScript cores. Saving writes a
-unique mode-0600 temporary file in the target directory, flushes and fsyncs
-it, then atomically renames it over the target with `os.replace`; the
-directory is fsynced best-effort where the platform supports it. On Unix the new
-file replaces any wider old mode.
+`save_pin_store` and `load_pin_store` keep a store over a restart:
 
-Loading inspects the open file handle, rejects non-regular files and inputs
-over 64 MiB, and verifies the little-endian IEEE CRC-32 trailer before
-structural parsing. Keys are capped at 1024 UTF-8 bytes and must be strictly
-ascending in byte order. Loading validates the complete file before
-constructing a fresh store. Truncated, corrupt, malformed, wrong-version,
-unsorted, over-capacity, or impossible records are rejected with typed
-`PinSnapshotCorruptError` or `PinSnapshotUnsupportedVersionError`; corruption
-errors expose the shared canonical lowercase `reason` strings such as
-`checksum_mismatch` and `unsorted`. A missing path raises the usual
-`FileNotFoundError`. Records refreshed in the future are clamped to `now`;
-use `load_pin_store_with_report` when the `clamped_records` count is needed.
-
-Run from `impl/picr-py` so Python can import the local source.
-
+<!-- run -->
 ```python
 import picr
 
-path = "picr-pins.bin"
-now = 1_700_000_000
-policy = picr.PinPolicy()
-try:
-    report = picr.load_pin_store_with_report(path, policy, now)
-    if report.clamped_records:
-        print(f"clamped {report.clamped_records} future pin timestamps")
-    store = report.store
-except FileNotFoundError:
-    store = picr.PinStore(policy)
+# Only at the very first start:
+picr.create_pin_file("picr-pins.bin")
 
-# Observe authenticated sessions, then persist while holding the same
-# lock used for every other store operation:
-picr.save_pin_store(path, store)
+# At every start:
+pins = picr.load_pin_store("picr-pins.bin", picr.PinPolicy())
+# Observe sessions, then, under the same lock:
+picr.save_pin_store("picr-pins.bin", pins)
 ```
 
-Static pins are operator configuration rather than learned evidence and are
-deliberately not stored in the snapshot. `PinStore` remains unsynchronized.
-Restoring trusts the storage, so keep the snapshot in host-protected state
-and use a clock that does not move backwards.
+- `create_pin_file` never replaces a file. If there is one, it raises
+  `FileExistsError`.
+- Later, a missing file (`FileNotFoundError`) is an error that somebody has to look
+  at. Do not go on with an empty store, because it protects nobody.
+- Only one process may write a file. A save replaces the whole file.
+- `load_pin_store_with_report` also counts the pins that are dated ahead of the
+  clock.
+- `load_pins` and `save_pins` do the same with plain records. With the stamp of the
+  last load or save, `save_pins` refuses to overwrite a file that another program
+  has changed (`PinSnapshotChangedError`).
 
-## Layout
+The [integration guide](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart)
+has the rules, all the errors and what to do about them.
 
-Module by module, mirroring `impl/picr-core/src`:
+`python -m picr.pin_file` creates, shows, checks and resets the pin file of any
+guard while its node is stopped. [Pin files](../../docs/design/pin-files.md) has
+the commands.
 
-- `picr/suite.py` vs `impl/picr-core/src/suite.rs`: suite ids (IANA
-  TLS Supported Groups codepoints), `SuiteInfo`, `SuiteRegistry`
-  (`try_new`, `new`, `standard`, `standard_with`, `check_own_offer`),
-  `RegistryError`, the `group` codepoint constants,
-  `STANDARD_REGISTRY_VERSION`.
-- `picr/offer.py` vs `impl/picr-core/src/offer.rs`: `Offer` with the
-  canonical big-endian encoding (`encode`, `decode`, `validate`),
-  `OfferError`, `PICR_VERSION`, `MAX_SUITES`.
-- `picr/nego.py` vs `impl/picr-core/src/nego.rs`: `expected`,
-  `verify`, `verify_as`, `Role`, `NegoError`.
-- `picr/pin.py` vs `impl/picr-core/src/pin.rs`: `PinPolicy`,
-  `Session`, `Finding`, `EventKind`, `AuditEvent`, `Outcome`, `Pin`,
-  `PinStore` (`observe`, `reset`, `restore`, `pin`,
-  `required_pq_level`, `binding_expected`, `set_static_pin`,
-  `clear_static_pin`, `iter`), `Action`, `Verdict`, `ConfigError`.
-- `picr/persist.py` vs the Rust core's file persistence helpers:
-  `save_pin_store`, `load_pin_store`, `load_pin_store_with_report`,
-  `PIN_SNAPSHOT_VERSION`, `MAX_SNAPSHOT_BYTES`, `MAX_KEY_BYTES`,
-  `PinSnapshotError`, `PinSnapshotEncodeError`,
-  `PinSnapshotCorruptError`, `PinSnapshotNotRegularFileError`,
-  `PinSnapshotTooLargeError`, and `PinSnapshotUnsupportedVersionError`.
+## Differences from the Rust core
 
-## Mapping notes
+- A Rust error is an exception here. All of them end with `Error`, and they carry
+  the same values, such as `err.suite` or `err.expected`.
+- `EventKind::Finding` is `FindingEvent`, because `Finding` is the base class of
+  the findings. The fields of `Raised` are `from_` and `to`.
+- `SuiteInfo.hybrid(level)` makes a hybrid entry. The field is `is_hybrid`.
+- There is no `AuthenticatedPeer`. The host chooses between `observe` and
+  `observe_unauthenticated`.
+- The store goes through its pins in the order in which it learned them. Rust has
+  no fixed order. This changes only the order of the events when one session makes
+  several pins expire.
 
-- Rust `Result<T, E>` becomes a returned value or a raised exception.
-  Error variants are exception subclasses of `OfferError`,
-  `NegoError`, `RegistryError` and `ConfigError`, named after the Rust
-  variants and carrying the same payloads (`err.suite`, `err.level`,
-  `err.expected`, `err.actual`, `err.error`, ...). `check_own_offer`
-  returns the first unknown suite id or None.
-- Rust enums with data (`Finding`, `EventKind`) are frozen dataclasses
-  sharing a base class. `EventKind::Finding` is spelled `FindingEvent`
-  here because `Finding` is already the findings base class, and
-  `Raised { from, to }` uses the fields `from_` and `to` because
-  `from` is a Python keyword.
-- `SuiteInfo.hybrid(level)` is the hybrid constructor; the field is
-  `is_hybrid` so the two do not collide.
-- `u64` saturating subtraction becomes `max(0, a - b)`; Python ints
-  are unbounded so timestamps never wrap, matching the saturation
-  semantics.
-- Rust `HashMap` has unspecified iteration order. The Python store
-  iterates in insertion order, which only changes audit event order
-  for a capacity purge that expires several records at once. The
-  vector and differential runners put each run of consecutive
-  `Expired` events in a canonical order before comparing, so those
-  cases still match.
+## Test
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+The tests run the shared cases in `tests/vectors/`. `tools/difftest.sh` repeats
+random histories of the Rust core.
+
+## License
+
+Apache-2.0. See `LICENSE`.

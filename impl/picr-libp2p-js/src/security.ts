@@ -13,8 +13,8 @@ import type {
   Startable,
 } from "@libp2p/interface";
 
-import { PicrConnectionEncrypter } from "./encrypter.ts";
-import { Guard } from "./guard.ts";
+import { GuardedEncrypter } from "./encrypter.ts";
+import { Guard, PLAINTEXT, countNegotiation, refuseNegotiation } from "./guard.ts";
 import { NegotiationError, encodeNegotiation, runNegotiation } from "./negotiation.ts";
 import type { NegotiationRole } from "./negotiation.ts";
 
@@ -24,6 +24,7 @@ export type SecurityComponents = NoiseComponents & TLSComponents;
 /** Creates one connection encrypter, like `tls()` and `noise()`. */
 export type EncrypterFactory = (components: SecurityComponents) => ConnectionEncrypter<unknown>;
 
+/** The options of `checkedEncrypters`. */
 export interface CheckedEncryptersOptions {
   /**
    * Replaces the default list, which is TLS and then Noise. The order is the
@@ -84,11 +85,11 @@ async function negotiate(
     if (!verified && host.required) {
       throw new NegotiationError("Absent", session);
     }
-    host.guard.countNegotiation(verified ? "verified" : "absent");
+    countNegotiation(host.guard, verified ? "verified" : "absent");
     return secured;
   } catch (error) {
     if (error instanceof NegotiationError) {
-      host.guard.countNegotiation("refused");
+      refuseNegotiation(host.guard, error);
       // Close instead of reset, so that a list that was just sent still reaches
       // the peer. js-libp2p resets a connection that is open after an error.
       await connection.close({ signal: options?.signal }).catch(() => connection.abort(error));
@@ -101,7 +102,7 @@ async function negotiate(
 }
 
 /** Adds the check to `inner`. The pin store sees only sessions that pass it. */
-class CheckedEncrypter extends PicrConnectionEncrypter<unknown> implements Startable {
+class CheckedEncrypter extends GuardedEncrypter<unknown> implements Startable {
   readonly #host: Host;
 
   constructor(inner: ConnectionEncrypter<unknown>, host: Host) {
@@ -154,7 +155,7 @@ class CheckedEncrypter extends PicrConnectionEncrypter<unknown> implements Start
 export function checkedEncrypters(
   guard: Guard,
   options: CheckedEncryptersOptions = {},
-): Array<(components: SecurityComponents) => PicrConnectionEncrypter<unknown>> {
+): Array<(components: SecurityComponents) => GuardedEncrypter<unknown>> {
   if (!(guard instanceof Guard)) {
     throw new TypeError("guard must be a Guard");
   }
@@ -162,11 +163,11 @@ export function checkedEncrypters(
   const checked = new WeakSet<object>();
   return encrypters.map((factory) => (components) => {
     const inner = factory(components);
-    if (inner instanceof PicrConnectionEncrypter) {
+    if (inner instanceof GuardedEncrypter) {
       throw new TypeError(`picr negotiation check: ${inner.protocol} already has a guard`);
     }
     // An attacker could steer both peers to plaintext and then forge the lists.
-    if (inner.protocol === "/plaintext/2.0.0") {
+    if (inner.protocol === PLAINTEXT) {
       throw new Error(`picr negotiation check: ${inner.protocol} does not authenticate the peer`);
     }
     return new CheckedEncrypter(inner, { components, guard, required, checked });

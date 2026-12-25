@@ -1,4 +1,4 @@
-"""Unit tests for DowngradeGuard: picr only, no py-libp2p needed.
+"""Unit tests for Guard: picr only, no py-libp2p needed.
 
 Import layout follows impl/picr-py/tests/common.py: sys.path picks up
 the picr package from the sibling impl/picr-py directory, and
@@ -10,18 +10,23 @@ import threading
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "picr-py"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import common  # noqa: F401
 import picr
 from picr_libp2p import (
     DEFAULT_PROTOCOL_SUITES,
     DialAdvice,
-    DowngradeGuard,
+    Guard,
     GuardStats,
 )
+from peer_ids import pid
+from proofs import HYBRID_PROOF, NOISE_PROOF
 
 HYBRID = "/noise-mlkem768-hfs/0.1.0"
 NOISE = "/noise"
@@ -41,8 +46,8 @@ def findings(outcome):
 
 
 class GuardTest(unittest.TestCase):
-    def make_guard(self, **kwargs) -> DowngradeGuard:
-        return DowngradeGuard(clock=lambda: T0, **kwargs)
+    def make_guard(self, **kwargs) -> Guard:
+        return Guard(clock=lambda: T0, **kwargs)
 
     def test_strip_scenario(self) -> None:
         """Hybrid bound session first, then plain unbound /noise: the
@@ -51,9 +56,11 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(
             policy=picr.PinPolicy(on_weakened=picr.Action.Log)
         )
-        peer = "peer-strip"
+        peer = pid("peer-strip")
 
-        out = guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        out = guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(findings(out), [])
         pin = guard.pin(peer, now=T0)
@@ -61,7 +68,9 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(pin.level, 3)
         self.assertTrue(pin.binding)
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 10
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteWeakened, kinds)
@@ -73,14 +82,16 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(weakened.actual, 0)
 
     def test_honest_bound_classical_no_finding(self) -> None:
-        """A bound, verified session on a classical suite is not a
-        finding: both offers were authenticated. It still sets the
-        binding latch, so a later unbound session reports BindingLost
+        """On first contact a bound, verified session on a classical
+        suite is not a finding: there is no level to fall below. It sets
+        the binding latch, so a later unbound session reports BindingLost
         but not SuiteWeakened."""
         guard = self.make_guard()
-        peer = "peer-bound"
+        peer = pid("peer-bound")
 
-        out = guard.after_handshake(peer, NOISE, True, True, now=T0)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=NOISE_PROOF, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(findings(out), [])
         self.assertTrue(
@@ -91,7 +102,9 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(pin.level, 0)
         self.assertTrue(pin.binding)
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 10
+        )
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.BindingLost, kinds)
         self.assertNotIn(picr.SuiteWeakened, kinds)
@@ -101,7 +114,11 @@ class GuardTest(unittest.TestCase):
         an unknown suite: level 0, SuiteUnknown."""
         guard = self.make_guard()
         out = guard.after_handshake(
-            "peer-unknown", "/future-sec/1.0", True, False, now=T0
+            pid("peer-unknown"),
+            "/future-sec/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         kinds = {type(f) for f in findings(out)}
@@ -110,8 +127,10 @@ class GuardTest(unittest.TestCase):
     def test_unknown_protocol_not_evidence(self) -> None:
         """An unknown suite never raises a pin."""
         guard = self.make_guard()
-        peer = "peer-unknown2"
-        guard.after_handshake(peer, "/future-sec/1.0", True, False, now=T0)
+        peer = pid("peer-unknown2")
+        guard.after_handshake(
+            peer, "/future-sec/1.0", authenticated=True, binding=None, now=T0
+        )
         self.assertIsNone(guard.pin(peer, now=T0))
 
     def test_unsettled_hybrid_noise_ids_are_unknown(self) -> None:
@@ -120,9 +139,11 @@ class GuardTest(unittest.TestCase):
         identity in the adapter."""
         guard = self.make_guard()
         for version in ("0.2.0", "0.3.0"):
-            peer = f"peer-draft-{version}"
+            peer = pid(f"peer-draft-{version}")
             protocol = f"/noise-mlkem768-hfs/{version}"
-            out = guard.after_handshake(peer, protocol, True, False, now=T0)
+            out = guard.after_handshake(
+                peer, protocol, authenticated=True, binding=None, now=T0
+            )
             kinds = {type(f) for f in findings(out)}
             self.assertIn(picr.SuiteUnknown, kinds)
             self.assertIsNone(guard.pin(peer, now=T0))
@@ -131,8 +152,10 @@ class GuardTest(unittest.TestCase):
         """An unauthenticated session reads and writes no per-peer
         state, even one claiming a bound hybrid suite."""
         guard = self.make_guard()
-        peer = "peer-unauth"
-        out = guard.after_handshake(peer, HYBRID, False, True, now=T0)
+        peer = pid("peer-unauth")
+        out = guard.after_handshake(
+            peer, HYBRID, authenticated=False, binding=HYBRID_PROOF, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertTrue(
             any(isinstance(e.kind, picr.Unauthenticated) for e in out.events)
@@ -145,10 +168,14 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(
             policy=picr.PinPolicy(on_weakened=picr.Action.Refuse)
         )
-        peer = "peer-refuse"
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        peer = pid("peer-refuse")
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 10
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteWeakened, kinds)
@@ -158,21 +185,42 @@ class GuardTest(unittest.TestCase):
 
     def test_static_pin_refuses_from_first_contact(self) -> None:
         guard = self.make_guard()
-        peer = "peer-static"
+        peer = pid("peer-static")
         guard.set_static_pin(peer, 3)
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.BelowStaticPin, kinds)
+
+    def test_level_0_takes_a_static_pin_back(self) -> None:
+        guard = self.make_guard()
+        peer = pid("peer-static-back")
+        for level, verdict in (
+            (3, picr.Verdict.Refuse),
+            (0, picr.Verdict.Accept),
+        ):
+            with self.subTest(level=level):
+                guard.set_static_pin(peer, level)
+                self.assertEqual(guard.before_dial(peer).required_pq_level, level)
+                out = guard.after_handshake(
+                    peer, NOISE, authenticated=True, binding=None, now=T0
+                )
+                self.assertEqual(out.verdict, verdict)
 
     def test_global_floor_refuses_unknown_suite(self) -> None:
         """A nonzero global floor refuses an authenticated unknown suite."""
         guard = self.make_guard(
             policy=picr.PinPolicy(global_min_pq_level=1)
         )
-        peer = "peer-floor-unknown"
+        peer = pid("peer-floor-unknown")
         out = guard.after_handshake(
-            peer, "/future-security/1.0", True, False, now=T0
+            peer,
+            "/future-security/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         floor = next(
@@ -186,10 +234,14 @@ class GuardTest(unittest.TestCase):
     def test_static_pin_refuses_unknown_suite(self) -> None:
         """A static pin refuses an authenticated unknown suite."""
         guard = self.make_guard()
-        peer = "peer-static-unknown"
+        peer = pid("peer-static-unknown")
         guard.set_static_pin(peer, 3)
         out = guard.after_handshake(
-            peer, "/future-security/1.0", True, False, now=T0
+            peer,
+            "/future-security/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         pinned = next(
@@ -205,9 +257,13 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(
             policy=picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
         )
-        peer = "peer-action-unknown"
+        peer = pid("peer-action-unknown")
         out = guard.after_handshake(
-            peer, "/future-security/1.0", True, False, now=T0
+            peer,
+            "/future-security/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertTrue(
@@ -225,14 +281,18 @@ class GuardTest(unittest.TestCase):
         """An accepted unknown session deletes a stale record and, because
         it is not evidence, does not replace it."""
         guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
-        peer = "peer-expiry-unknown"
-        guard.after_handshake(peer, HYBRID, True, False, now=T0)
+        peer = pid("peer-expiry-unknown")
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None, now=T0)
         pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertEqual(pin.level, 3)
 
         out = guard.after_handshake(
-            peer, "/future-security/1.0", True, False, now=T0 + 10
+            peer,
+            "/future-security/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertTrue(
@@ -252,15 +312,19 @@ class GuardTest(unittest.TestCase):
         """A refused session changes nothing, so it emits the expiry
         audit but does not consume the stale learned record."""
         guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
-        peer = "peer-expiry-refused"
+        peer = pid("peer-expiry-refused")
         guard.set_static_pin(peer, 3)
-        guard.after_handshake(peer, HYBRID, True, False, now=T0)
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None, now=T0)
         pin = guard.pin(peer, now=T0)
         self.assertIsNotNone(pin)
         self.assertEqual(pin.level, 3)
 
         out = guard.after_handshake(
-            peer, "/future-security/1.0", True, False, now=T0 + 10
+            peer,
+            "/future-security/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertTrue(
@@ -283,11 +347,13 @@ class GuardTest(unittest.TestCase):
 
     def test_before_dial(self) -> None:
         guard = self.make_guard()
-        peer = "peer-dial"
+        peer = pid("peer-dial")
         advice = guard.before_dial(peer, now=T0)
         self.assertEqual(advice, DialAdvice(0, False))
 
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
         advice = guard.before_dial(peer, now=T0 + 5)
         self.assertEqual(advice.required_pq_level, 3)
         self.assertTrue(advice.binding_expected)
@@ -296,9 +362,14 @@ class GuardTest(unittest.TestCase):
         """/tls/1.0.0 takes its suite from the negotiated group the TLS
         stack reports. X25519MLKEM768 (0x11ec) pins at level 3."""
         guard = self.make_guard()
-        peer = "peer-tls"
+        peer = pid("peer-tls")
         out = guard.after_handshake(
-            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            TLS,
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         pin = guard.pin(peer, now=T0)
@@ -308,7 +379,9 @@ class GuardTest(unittest.TestCase):
     def test_tls_group_unreported(self) -> None:
         """Without a reported group /tls/1.0.0 is an unknown suite."""
         guard = self.make_guard()
-        out = guard.after_handshake("peer-tls2", TLS, True, False, now=T0)
+        out = guard.after_handshake(
+            pid("peer-tls2"), TLS, authenticated=True, binding=None, now=T0
+        )
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteUnknown, kinds)
 
@@ -317,14 +390,21 @@ class GuardTest(unittest.TestCase):
         an unreported /tls/1.0.0 session: it is Unobservable, logged as
         an unknown suite, neither refused nor refreshed. Default policy."""
         guard = self.make_guard()
-        peer = "peer-tls-unreported-pin"
+        peer = pid("peer-tls-unreported-pin")
         guard.after_handshake(
-            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            TLS,
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
         before = guard.pin(peer, now=T0)
         self.assertEqual(before.level, 3)
 
-        out = guard.after_handshake(peer, TLS, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, TLS, authenticated=True, binding=None, now=T0 + 10
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
         self.assertTrue(
@@ -336,12 +416,22 @@ class GuardTest(unittest.TestCase):
         """Only an unreported group is exempt: a reported weaker group
         (X25519) below the learned level 3 is still refused."""
         guard = self.make_guard()
-        peer = "peer-tls-weaker-pin"
+        peer = pid("peer-tls-weaker-pin")
         guard.after_handshake(
-            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            TLS,
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
         out = guard.after_handshake(
-            peer, TLS, True, False, tls_group=X25519, now=T0 + 10
+            peer,
+            TLS,
+            authenticated=True,
+            binding=None,
+            tls_group=X25519,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.SuiteWeakened, {type(f) for f in findings(out)})
@@ -355,15 +445,25 @@ class GuardTest(unittest.TestCase):
         SuiteWeakened(3, 0). It is observed, not unobservable, so no
         TransportUnobserved and the pin survives."""
         guard = self.make_guard()
-        peer = "peer-tls-zero-pin"
+        peer = pid("peer-tls-zero-pin")
         guard.after_handshake(
-            peer, TLS, True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            TLS,
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
         before = guard.pin(peer, now=T0)
         self.assertEqual(before.level, 3)
 
         out = guard.after_handshake(
-            peer, TLS, True, False, tls_group=0, now=T0 + 10
+            peer,
+            TLS,
+            authenticated=True,
+            binding=None,
+            tls_group=0,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         weakened = [
@@ -380,15 +480,15 @@ class GuardTest(unittest.TestCase):
         """QUIC takes its suite from the negotiated TLS group."""
         guard = self.make_guard()
         out = guard.after_handshake(
-            "peer-quic-map",
+            pid("peer-quic-map"),
             "/quic-v1",
-            True,
-            False,
+            authenticated=True,
+            binding=None,
             tls_group=X25519_MLKEM768,
             now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
-        pin = guard.pin("peer-quic-map", now=T0)
+        pin = guard.pin(pid("peer-quic-map"), now=T0)
         self.assertIsNotNone(pin)
         self.assertEqual(pin.level, 3)
 
@@ -396,7 +496,11 @@ class GuardTest(unittest.TestCase):
         """Without a reported group QUIC is an unknown suite."""
         guard = self.make_guard()
         out = guard.after_handshake(
-            "peer-quic-unknown", "/quic-v1", True, False, now=T0
+            pid("peer-quic-unknown"),
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.SuiteUnknown, kinds)
@@ -406,15 +510,25 @@ class GuardTest(unittest.TestCase):
         unreported /quic-v1 session: it is Unobservable, neither refused
         nor refreshed, the same rule as /tls/1.0.0."""
         guard = self.make_guard()
-        peer = "peer-quic-unreported-pin"
+        peer = pid("peer-quic-unreported-pin")
         guard.after_handshake(
-            peer, "/quic-v1", True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
         before = guard.pin(peer, now=T0)
         self.assertEqual(before.level, 3)
 
         out = guard.after_handshake(
-            peer, "/quic-v1", True, False, tls_group=None, now=T0 + 10
+            peer,
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            tls_group=None,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
@@ -427,13 +541,23 @@ class GuardTest(unittest.TestCase):
         """A reported TLS group 0 on QUIC is level 0, not unobservable,
         so it is refused below a learned level 3 as SuiteWeakened(3, 0)."""
         guard = self.make_guard()
-        peer = "peer-quic-zero-pin"
+        peer = pid("peer-quic-zero-pin")
         guard.after_handshake(
-            peer, "/quic-v1", True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
 
         out = guard.after_handshake(
-            peer, "/quic-v1", True, False, tls_group=0, now=T0 + 10
+            peer,
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            tls_group=0,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         weakened = next(
@@ -451,13 +575,23 @@ class GuardTest(unittest.TestCase):
         """A reported X25519 (0x001d) QUIC group below a learned level 3
         is refused as SuiteWeakened(3, 0)."""
         guard = self.make_guard()
-        peer = "peer-quic-classical-pin"
+        peer = pid("peer-quic-classical-pin")
         guard.after_handshake(
-            peer, "/quic-v1", True, False, tls_group=X25519_MLKEM768, now=T0
+            peer,
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            tls_group=X25519_MLKEM768,
+            now=T0,
         )
 
         out = guard.after_handshake(
-            peer, "/quic-v1", True, False, tls_group=X25519, now=T0 + 10
+            peer,
+            "/quic-v1",
+            authenticated=True,
+            binding=None,
+            tls_group=X25519,
+            now=T0 + 10,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         weakened = next(
@@ -469,17 +603,18 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(guard.pin(peer, now=T0 + 10).level, 3)
 
     def test_check_offers(self) -> None:
-        """verify_as over authenticated offers: initiator order
+        """verify_binding_as over authenticated offers: initiator order
         decides."""
         guard = self.make_guard()
         initiator = picr.Offer.new(0, [X25519, X25519_MLKEM768])
         responder = picr.Offer.new(0, [X25519_MLKEM768, X25519])
         # Initiator prefers classical, so /noise is the honest result.
-        suite = guard.check_offers(
+        binding = guard.check_offers(
             picr.Role.Initiator, initiator, responder, NOISE
         )
-        self.assertEqual(suite, X25519)
-        with self.assertRaises(picr.Mismatch):
+        self.assertIs(type(binding), picr.VerifiedBinding)
+        self.assertEqual(binding.suite, X25519)
+        with self.assertRaises(picr.MismatchError):
             guard.check_offers(
                 picr.Role.Initiator, initiator, responder, HYBRID
             )
@@ -503,6 +638,23 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(guard.has_binding_profile(TLS))
         self.assertTrue(guard.has_binding_profile(NOISE))
 
+    def test_check_offers_tls_refuses_offers_that_would_agree(self) -> None:
+        """The refusal over /tls/1.0.0 is the missing profile, not a
+        mismatch: offers whose initiator order picks the reported group get
+        no binding either."""
+        guard = self.make_guard()
+        offer = picr.Offer.new(0, [X25519_MLKEM768, X25519])
+        binding = guard.check_offers(picr.Role.Initiator, offer, offer, HYBRID)
+        self.assertEqual(binding.suite, X25519_MLKEM768)
+        with self.assertRaisesRegex(picr.NegoError, "no binding profile"):
+            guard.check_offers(
+                picr.Role.Initiator,
+                offer,
+                offer,
+                TLS,
+                tls_group=X25519_MLKEM768,
+            )
+
     def test_check_offers_bad_role(self) -> None:
         """A role that is not a picr.Role is rejected instead of being
         coerced into the responder branch."""
@@ -520,22 +672,34 @@ class GuardTest(unittest.TestCase):
     def test_stats_count_accepted_classical_and_pq_sessions(self) -> None:
         guard = self.make_guard()
 
-        classical = guard.after_handshake("peer-classical", NOISE, True, False, now=T0)
-        pq = guard.after_handshake("peer-pq", HYBRID, True, False, now=T0)
+        classical = guard.after_handshake(
+            pid("peer-classical"),
+            NOISE,
+            authenticated=True,
+            binding=None,
+            now=T0,
+        )
+        pq = guard.after_handshake(
+            pid("peer-pq"), HYBRID, authenticated=True, binding=None, now=T0
+        )
         self.assertEqual(classical.verdict, picr.Verdict.Accept)
         self.assertEqual(pq.verdict, picr.Verdict.Accept)
         self.assertEqual(guard.stats(), GuardStats(accepted=2))
 
     def test_stats_count_refused_downgrade(self) -> None:
         guard = self.make_guard()
-        peer = "peer-stats-refused"
+        peer = pid("peer-stats-refused")
 
         self.assertEqual(
-            guard.after_handshake(peer, HYBRID, True, False, now=T0).verdict,
+            guard.after_handshake(
+                peer, HYBRID, authenticated=True, binding=None, now=T0
+            ).verdict,
             picr.Verdict.Accept,
         )
         self.assertEqual(
-            guard.after_handshake(peer, NOISE, True, False, now=T0 + 1).verdict,
+            guard.after_handshake(
+                peer, NOISE, authenticated=True, binding=None, now=T0 + 1
+            ).verdict,
             picr.Verdict.Refuse,
         )
         self.assertEqual(
@@ -547,14 +711,18 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(
             policy=picr.PinPolicy(on_weakened=picr.Action.Log)
         )
-        peer = "peer-stats-report"
+        peer = pid("peer-stats-report")
 
         self.assertEqual(
-            guard.after_handshake(peer, HYBRID, True, False, now=T0).verdict,
+            guard.after_handshake(
+                peer, HYBRID, authenticated=True, binding=None, now=T0
+            ).verdict,
             picr.Verdict.Accept,
         )
         self.assertEqual(
-            guard.after_handshake(peer, NOISE, True, False, now=T0 + 1).verdict,
+            guard.after_handshake(
+                peer, NOISE, authenticated=True, binding=None, now=T0 + 1
+            ).verdict,
             picr.Verdict.Accept,
         )
         self.assertEqual(
@@ -566,7 +734,11 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=1))
 
         out = guard.after_handshake(
-            "peer-stats-floor", "/future-sec/1.0", True, False, now=T0
+            pid("peer-stats-floor"),
+            "/future-sec/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertEqual(
@@ -576,10 +748,12 @@ class GuardTest(unittest.TestCase):
 
     def test_stats_count_below_static_pin(self) -> None:
         guard = self.make_guard()
-        peer = "peer-stats-static"
+        peer = pid("peer-stats-static")
         guard.set_static_pin(peer, 1)
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertEqual(
             guard.stats(),
@@ -588,7 +762,7 @@ class GuardTest(unittest.TestCase):
 
     def test_stats_count_binding_lost(self) -> None:
         guard = self.make_guard()
-        peer = "peer-stats-binding"
+        peer = pid("peer-stats-binding")
         self.assertTrue(
             guard.restore_pin(
                 peer,
@@ -598,11 +772,12 @@ class GuardTest(unittest.TestCase):
                     last_refreshed=T0,
                     last_suite=X25519,
                 ),
-                now=T0,
             )
         )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(
             guard.stats(),
@@ -611,7 +786,7 @@ class GuardTest(unittest.TestCase):
 
     def test_stats_count_post_expiry_below_prior(self) -> None:
         guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
-        peer = "peer-stats-expiry-level"
+        peer = pid("peer-stats-expiry-level")
         self.assertTrue(
             guard.restore_pin(
                 peer,
@@ -621,11 +796,12 @@ class GuardTest(unittest.TestCase):
                     last_refreshed=T0,
                     last_suite=X25519_MLKEM768,
                 ),
-                now=T0,
             )
         )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 10
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(
             guard.stats(),
@@ -634,7 +810,7 @@ class GuardTest(unittest.TestCase):
 
     def test_stats_count_post_expiry_binding_lost(self) -> None:
         guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
-        peer = "peer-stats-expiry-binding"
+        peer = pid("peer-stats-expiry-binding")
         self.assertTrue(
             guard.restore_pin(
                 peer,
@@ -644,11 +820,12 @@ class GuardTest(unittest.TestCase):
                     last_refreshed=T0,
                     last_suite=X25519,
                 ),
-                now=T0,
             )
         )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 10
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(
             guard.stats(),
@@ -658,19 +835,23 @@ class GuardTest(unittest.TestCase):
     def test_stats_count_repeated_refusals_across_expiry(self) -> None:
         policy = picr.PinPolicy(global_min_pq_level=1, max_age=10)
         guard = self.make_guard(policy=policy)
-        peer = "stats-retries"
+        peer = pid("stats-retries")
         pin = picr.Pin(level=3, binding=True, last_refreshed=T0)
-        self.assertTrue(guard.restore_pin(peer, pin, now=T0))
+        self.assertTrue(guard.restore_pin(peer, pin))
 
         # The global floor refuses even when TLS cannot report a group.
         for _ in range(2):
-            out = guard.after_handshake(peer, TLS, True, False, now=T0)
+            out = guard.after_handshake(
+                peer, TLS, authenticated=True, binding=None, now=T0
+            )
             self.assertEqual(out.verdict, picr.Verdict.Refuse)
         guard.set_static_pin(peer, 2)
         # Both retries see the same pin. Refusal cannot consume expiry.
         for now in (T0, T0 + policy.max_age):
             for _ in range(2):
-                out = guard.after_handshake(peer, NOISE, True, False, now=now)
+                out = guard.after_handshake(
+                    peer, NOISE, authenticated=True, binding=None, now=now
+                )
                 self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertEqual(dict(guard.export_pins()), {peer: pin})
         self.assertEqual(
@@ -688,17 +869,101 @@ class GuardTest(unittest.TestCase):
             ),
         )
 
+    def test_stats_count_a_full_store(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(capacity=1))
+        guard.after_handshake(
+            pid("first"), HYBRID, authenticated=True, binding=None, now=T0
+        )
+
+        out = guard.after_handshake(
+            pid("second"), HYBRID, authenticated=True, binding=None, now=T0
+        )
+
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertIsNone(guard.pin(pid("second"), now=T0))
+        self.assertEqual(guard.stats(), GuardStats(accepted=2, store_full=1))
+
     def test_stats_count_unobservable_transport_session(self) -> None:
         guard = self.make_guard()
 
         out = guard.after_handshake(
-            "peer-stats-unobservable", TLS, True, False, now=T0
+            pid("peer-stats-unobservable"),
+            TLS,
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(
             guard.stats(),
             GuardStats(accepted=1, suite_unknown=1, transport_unobserved=1),
         )
+
+    def test_unobservable_handshake_leaves_the_learned_record(self) -> None:
+        guard = self.make_guard()
+        guard.after_handshake(
+            pid("peer"), HYBRID, authenticated=True, binding=None, now=T0
+        )
+        learned = guard.pin(pid("peer"), now=T0)
+
+        out = guard.after_unobservable_handshake(
+            pid("peer"), authenticated=True, now=T0 + 1
+        )
+
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        self.assertEqual(findings(out), [picr.SuiteUnknown()])
+        self.assertIsInstance(out.events[-1].kind, picr.TransportUnobserved)
+        self.assertEqual(guard.pin(pid("peer"), now=T0 + 1), learned)
+        self.assertEqual(
+            guard.stats(),
+            GuardStats(accepted=2, suite_unknown=1, transport_unobserved=1),
+        )
+
+    def test_unobservable_handshake_cannot_pass_a_configured_level(self) -> None:
+        cases = {
+            "global floor": (picr.PinPolicy(global_min_pq_level=1), None),
+            "static pin": (picr.PinPolicy(), 1),
+            "on_unknown_suite": (
+                picr.PinPolicy(on_unknown_suite=picr.Action.Refuse),
+                None,
+            ),
+        }
+        for name, (policy, static_level) in cases.items():
+            with self.subTest(name):
+                guard = Guard(policy=policy)
+                if static_level is not None:
+                    guard.set_static_pin(pid("peer"), static_level)
+                out = guard.after_unobservable_handshake(
+                    pid("peer"), authenticated=True, now=T0
+                )
+                self.assertEqual(out.verdict, picr.Verdict.Refuse)
+                self.assertEqual(guard.stats().refused, 1)
+
+    def test_unobservable_handshake_without_authentication(self) -> None:
+        guard = self.make_guard()
+        out = guard.after_unobservable_handshake(
+            pid("peer"), authenticated=False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Accept)
+        guard.set_static_pin(pid("peer"), 3)
+        out = guard.after_unobservable_handshake(
+            pid("peer"), authenticated=False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+
+        floor = Guard(policy=picr.PinPolicy(global_min_pq_level=1))
+        out = floor.after_unobservable_handshake(
+            pid("peer"), authenticated=False, now=T0
+        )
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+
+        for authenticated in (1, None, "yes"):
+            with self.assertRaises(TypeError):
+                guard.after_unobservable_handshake(
+                    pid("peer"), authenticated=authenticated
+                )
+        with self.assertRaises(TypeError):
+            guard.after_unobservable_handshake(None, authenticated=True)
 
     def test_concurrent_observation_and_export_stay_consistent(self) -> None:
         workers = 8
@@ -715,9 +980,13 @@ class GuardTest(unittest.TestCase):
         def observe(worker: int) -> None:
             try:
                 for index in range(peers_per_worker):
-                    peer = f"peer-{worker}-{index}"
-                    guard.after_handshake(peer, HYBRID, True, False, now=T0)
-                    guard.after_handshake(peer, NOISE, True, False, now=T0)
+                    peer = pid(f"peer-{worker}-{index}")
+                    guard.after_handshake(
+                        peer, HYBRID, authenticated=True, binding=None, now=T0
+                    )
+                    guard.after_handshake(
+                        peer, NOISE, authenticated=True, binding=None, now=T0
+                    )
             except Exception as exc:  # noqa: BLE001 - reported below
                 errors.append(exc)
 
@@ -766,22 +1035,24 @@ class GuardTest(unittest.TestCase):
                 release_first.wait(2)
             return value
 
-        guard = DowngradeGuard(
+        guard = Guard(
             policy=picr.PinPolicy(max_age=10),
             clock=clock,
         )
-        peer = "peer-clock-race"
+        peer = pid("peer-clock-race")
         first_results = []
 
         def observe_hybrid() -> None:
             first_results.append(
-                guard.after_handshake(peer, HYBRID, True, False)
+                guard.after_handshake(peer, HYBRID, authenticated=True, binding=None)
             )
 
         first = threading.Thread(target=observe_hybrid)
         first.start()
         self.assertTrue(first_sampled.wait(2))
-        guard.after_handshake(peer, "/future-security/1.0", True, False)
+        guard.after_handshake(
+            peer, "/future-security/1.0", authenticated=True, binding=None
+        )
         release_first.set()
         first.join(2)
         self.assertFalse(first.is_alive())
@@ -792,7 +1063,13 @@ class GuardTest(unittest.TestCase):
 
     def test_stats_snapshot_is_frozen(self) -> None:
         guard = self.make_guard()
-        guard.after_handshake("peer-stats-frozen", NOISE, True, False, now=T0)
+        guard.after_handshake(
+            pid("peer-stats-frozen"),
+            NOISE,
+            authenticated=True,
+            binding=None,
+            now=T0,
+        )
 
         snapshot = guard.stats()
         self.assertEqual(snapshot, GuardStats(accepted=1))
@@ -807,36 +1084,119 @@ class GuardTest(unittest.TestCase):
         first["refused"] = "not an int"
 
         self.assertEqual(vars(guard.stats()).get("accepted"), 0)
-        guard.after_handshake("peer-stats-detached", HYBRID, True, False, now=T0)
+        guard.after_handshake(
+            pid("peer-stats-detached"),
+            HYBRID,
+            authenticated=True,
+            binding=None,
+            now=T0,
+        )
         self.assertEqual(guard.stats(), GuardStats(accepted=1))
 
     def test_default_protocol_suites_cannot_be_mutated(self) -> None:
         with self.assertRaises(TypeError):
             DEFAULT_PROTOCOL_SUITES["/noise"] = X25519_MLKEM768  # type: ignore[index]
-        self.assertEqual(DowngradeGuard().suite_for("/noise"), X25519)
+        self.assertEqual(Guard().suite_for("/noise"), X25519)
 
     def test_after_handshake_flags_are_genuine_bools(self) -> None:
-        for field, kwargs in (
-            ("authenticated", {}),
-            ("binding_verified", {}),
-            ("group_capture", {"group_capture": "false"}),
-            ("group_reported", {"group_reported": 1}),
+        good = {"authenticated": True, "binding": None}
+        guard = Guard()
+        guard.after_handshake(pid("peer-flag"), TLS, **good)
+        for flag in (
+            {"authenticated": "true"},
+            {"group_capture": "false"},
+            {"group_reported": 1},
         ):
-            with self.subTest(field=field):
-                args = ["peer-flag", TLS, True, False]
-                if field == "authenticated":
-                    args[2] = "true"
-                elif field == "binding_verified":
-                    args[3] = "false"
+            with self.subTest(flag=flag), self.assertRaises(TypeError):
+                guard.after_handshake(pid("peer-flag"), TLS, **{**good, **flag})
+
+    def test_session_flags_have_no_position(self) -> None:
+        """Four of them are bools or optional numbers, so two swapped ones
+        would go unnoticed."""
+        guard = Guard()
+        peer = pid("peer-position")
+        with self.assertRaisesRegex(TypeError, "positional"):
+            guard.after_handshake(peer, TLS, True, None)  # type: ignore[misc]
+        with self.assertRaisesRegex(TypeError, "positional"):
+            guard.after_handshake(  # type: ignore[misc]
+                peer, TLS, True, None, None, None, False, True
+            )
+        with self.assertRaisesRegex(TypeError, "positional"):
+            guard.after_unobservable_handshake(peer, True)  # type: ignore[misc]
+        self.assertEqual(guard.stats(), GuardStats())
+
+    def test_only_a_proof_makes_a_bound_session(self) -> None:
+        """A claim that a check ran is no proof, and neither are the
+        booleans of version 0.2."""
+        guard = self.make_guard()
+        peer = pid("peer-claim")
+        claim = SimpleNamespace(suite=X25519_MLKEM768, picr_version=2)
+        for binding in (True, False, 1, "proof", X25519_MLKEM768, claim):
+            with self.subTest(binding=binding):
                 with self.assertRaises(TypeError):
-                    DowngradeGuard().after_handshake(*args, **kwargs)
+                    guard.after_handshake(
+                        peer,
+                        HYBRID,
+                        authenticated=True,
+                        binding=binding,
+                        now=T0,
+                    )
+        self.assertIsNone(guard.pin(peer, now=T0))
+        self.assertEqual(guard.stats(), GuardStats())
+
+    def test_a_proof_for_another_suite_is_an_error(self) -> None:
+        """A proof and a transport that name two suites cannot both be
+        right, so nothing is recorded."""
+        guard = self.make_guard()
+        peer = pid("peer-two-suites")
+        with self.assertRaisesRegex(ValueError, "0x11ec.*0x001d"):
+            guard.after_handshake(
+                peer, NOISE, authenticated=True, binding=HYBRID_PROOF, now=T0
+            )
+        with self.assertRaisesRegex(ValueError, "0x11ec.*0x001d"):
+            guard.after_handshake(
+                peer,
+                TLS,
+                authenticated=True,
+                binding=HYBRID_PROOF,
+                now=T0,
+                tls_group=X25519,
+            )
+        self.assertIsNone(guard.pin(peer, now=T0))
+        self.assertEqual(guard.stats(), GuardStats())
+
+    def test_a_proof_without_a_reported_suite_proves_nothing(self) -> None:
+        for protocol, kwargs, expected in (
+            ("/future-sec/1.0", {}, picr.SuiteUnknown),
+            (TLS, {"group_capture": True}, picr.SuiteUnknown),
+            (TLS, {}, picr.TransportUnobserved),
+        ):
+            with self.subTest(protocol=protocol, **kwargs):
+                guard = self.make_guard()
+                peer = pid("peer-no-suite")
+                out = guard.after_handshake(
+                    peer,
+                    protocol,
+                    authenticated=True,
+                    binding=HYBRID_PROOF,
+                    now=T0,
+                    **kwargs,
+                )
+                events = [
+                    e.kind.finding
+                    if isinstance(e.kind, picr.FindingEvent)
+                    else e.kind
+                    for e in out.events
+                ]
+                self.assertIn(expected, [type(event) for event in events])
+                self.assertIsNone(guard.pin(peer, now=T0))
 
     def test_constructor_uses_none_not_truthiness_for_defaults(self) -> None:
         for policy in (False, 0, "", {}, []):
             with self.subTest(policy=policy), self.assertRaises(TypeError):
-                DowngradeGuard(policy=policy)
+                Guard(policy=policy)
 
-        empty = DowngradeGuard(protocol_suites={})
+        empty = Guard(protocol_suites={})
         self.assertIsNone(empty.suite_for("/noise"))
 
         class QuietClock:
@@ -847,22 +1207,26 @@ class GuardTest(unittest.TestCase):
                 return T0
 
         clock = QuietClock()
-        guard = DowngradeGuard(clock=clock)
-        guard.after_handshake("peer-quiet-clock", NOISE, True, False)
+        guard = Guard(clock=clock)
+        guard.after_handshake(
+            pid("peer-quiet-clock"), NOISE, authenticated=True, binding=None
+        )
         self.assertEqual(guard.stats().accepted, 1)
 
         with self.assertRaises(TypeError):
-            DowngradeGuard(registry=False)
+            Guard(registry=False)
         with self.assertRaises(TypeError):
-            DowngradeGuard(clock=0)
+            Guard(clock=0)
 
     def test_peer_ids_are_text_at_guard_boundaries(self) -> None:
         guard = self.make_guard()
         pin = picr.Pin(3, False, T0)
         for call in (
             lambda: guard.set_static_pin(b"peer", 3),
-            lambda: guard.restore_pin(b"peer", pin, now=T0),
-            lambda: guard.after_handshake(b"peer", HYBRID, True, False, now=T0),
+            lambda: guard.restore_pin(b"peer", pin),
+            lambda: guard.after_handshake(
+                b"peer", HYBRID, authenticated=True, binding=None, now=T0
+            ),
             lambda: guard.before_dial(b"peer", now=T0),
             lambda: guard.pin(b"peer", now=T0),
             lambda: guard.reset(b"peer", now=T0),
@@ -873,18 +1237,20 @@ class GuardTest(unittest.TestCase):
 
     def test_pin_round_trip(self) -> None:
         guard = self.make_guard()
-        peer = "peer-persist"
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        peer = pid("peer-persist")
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
         pins = dict(guard.export_pins())
         fresh = self.make_guard()
-        self.assertTrue(fresh.restore_pin(peer, pins[peer], now=T0 + 1))
+        self.assertTrue(fresh.restore_pin(peer, pins[peer]))
         self.assertEqual(fresh.before_dial(peer, now=T0 + 1).required_pq_level, 3)
 
     def test_pin_boundaries_are_immutable(self) -> None:
         """The guard exposes the core's frozen Pin records without a
         mutable alias into the store."""
         guard = self.make_guard()
-        peer = "peer-alias"
+        peer = pid("peer-alias")
         source = picr.Pin(
             level=3,
             binding=True,
@@ -897,7 +1263,7 @@ class GuardTest(unittest.TestCase):
             last_refreshed=T0,
             last_suite=X25519_MLKEM768,
         )
-        self.assertTrue(guard.restore_pin(peer, source, now=T0))
+        self.assertTrue(guard.restore_pin(peer, source))
 
         exported = dict(guard.export_pins())[peer]
         returned = guard.pin(peer, now=T0)
@@ -922,9 +1288,11 @@ class GuardTest(unittest.TestCase):
         """reset hands back the Reset event, like the other guards'
         audit queues, instead of dropping it."""
         guard = self.make_guard()
-        peer = "peer-reset"
+        peer = pid("peer-reset")
         self.assertIsNone(guard.reset(peer, now=T0))
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
         event = guard.reset(peer, now=T0 + 1)
         self.assertIsNotNone(event)
         self.assertEqual(event.peer, peer)
@@ -939,10 +1307,14 @@ class GuardTest(unittest.TestCase):
         guard = self.make_guard(
             policy=picr.PinPolicy(on_binding_lost=picr.Action.Refuse)
         )
-        peer = "peer-binding-refuse"
-        guard.after_handshake(peer, NOISE, True, True, now=T0)
+        peer = pid("peer-binding-refuse")
+        guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=NOISE_PROOF, now=T0
+        )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 10)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 10
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.BindingLost, {type(f) for f in findings(out)})
         pin = guard.pin(peer, now=T0 + 10)
@@ -956,11 +1328,15 @@ class GuardTest(unittest.TestCase):
             policy=picr.PinPolicy(on_unknown_suite=picr.Action.Refuse)
         )
         out = guard.after_handshake(
-            "peer-unknown-refuse", "/future-sec/1.0", True, False, now=T0
+            pid("peer-unknown-refuse"),
+            "/future-sec/1.0",
+            authenticated=True,
+            binding=None,
+            now=T0,
         )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.SuiteUnknown, {type(f) for f in findings(out)})
-        self.assertIsNone(guard.pin("peer-unknown-refuse", now=T0))
+        self.assertIsNone(guard.pin(pid("peer-unknown-refuse"), now=T0))
 
     def test_expiry_boundary(self) -> None:
         """A pin is live until max_age after its last refresh. One second
@@ -973,15 +1349,21 @@ class GuardTest(unittest.TestCase):
                 max_age=100, on_weakened=picr.Action.Refuse
             )
         )
-        peer = "peer-expiry-boundary"
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        peer = pid("peer-expiry-boundary")
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 99)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 99
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.SuiteWeakened, {type(f) for f in findings(out)})
         self.assertIsNotNone(guard.pin(peer, now=T0 + 99))
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 100)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 100
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         kinds = {type(f) for f in findings(out)}
         self.assertNotIn(picr.SuiteWeakened, kinds)
@@ -992,13 +1374,17 @@ class GuardTest(unittest.TestCase):
         floor again, and the accepted classical session starts a fresh
         record with no watermark."""
         guard = self.make_guard(policy=picr.PinPolicy(max_age=100))
-        peer = "peer-expired-gone"
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        peer = pid("peer-expired-gone")
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
         self.assertEqual(guard.before_dial(peer, now=T0 + 100).required_pq_level, 0)
         self.assertFalse(guard.before_dial(peer, now=T0 + 100).binding_expected)
         self.assertIsNone(guard.pin(peer, now=T0 + 100))
 
-        guard.after_handshake(peer, NOISE, True, False, now=T0 + 100)
+        guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 100
+        )
         self.assertIsNone(guard.pin(peer, now=T0 + 100))
 
     def test_post_expiry_findings_are_informational(self) -> None:
@@ -1012,10 +1398,14 @@ class GuardTest(unittest.TestCase):
                 on_binding_lost=picr.Action.Refuse,
             )
         )
-        peer = "peer-post-expiry"
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        peer = pid("peer-post-expiry")
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 100)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 100
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         kinds = {type(f) for f in findings(out)}
         self.assertIn(picr.PostExpiryBelowPrior, kinds)
@@ -1037,27 +1427,31 @@ class GuardTest(unittest.TestCase):
         gate, so it refuses from anyone."""
         guard = self.make_guard(policy=picr.PinPolicy(global_min_pq_level=3))
         self.assertEqual(
-            guard.before_dial("peer-floor", now=T0).required_pq_level, 3
+            guard.before_dial(pid("peer-floor"), now=T0).required_pq_level, 3
         )
 
-        out = guard.after_handshake("peer-floor", NOISE, True, False, now=T0)
+        out = guard.after_handshake(
+            pid("peer-floor"), NOISE, authenticated=True, binding=None, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.BelowGlobalFloor, {type(f) for f in findings(out)})
-        self.assertIsNone(guard.pin("peer-floor", now=T0))
+        self.assertIsNone(guard.pin(pid("peer-floor"), now=T0))
 
-        out = guard.after_handshake("peer-floor", NOISE, False, False, now=T0)
+        out = guard.after_handshake(
+            pid("peer-floor"), NOISE, authenticated=False, binding=None, now=T0
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.BelowGlobalFloor, {type(f) for f in findings(out)})
 
-    def test_static_pin_survives_reset_and_skips_unauthenticated(self) -> None:
+    def test_static_pin_survives_reset(self) -> None:
         """Static pins are configuration: reset forgets the learned pin
-        but the static floor still refuses. An unauthenticated session is
-        never checked against the static pin, because no per-peer state
-        is read for it."""
+        but the static floor still refuses."""
         guard = self.make_guard()
-        peer = "peer-static-reset"
+        peer = pid("peer-static-reset")
         guard.set_static_pin(peer, 3)
-        guard.after_handshake(peer, HYBRID, True, True, now=T0)
+        guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=HYBRID_PROOF, now=T0
+        )
 
         event = guard.reset(peer, now=T0 + 1)
         self.assertEqual(event.kind, picr.Reset(level=3, binding=True))
@@ -1066,37 +1460,211 @@ class GuardTest(unittest.TestCase):
             guard.before_dial(peer, now=T0 + 1).required_pq_level, 3
         )
 
-        out = guard.after_handshake(peer, NOISE, True, False, now=T0 + 2)
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=True, binding=None, now=T0 + 2
+        )
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertIn(picr.BelowStaticPin, {type(f) for f in findings(out)})
 
-        out = guard.after_handshake(peer, NOISE, False, False, now=T0 + 2)
-        self.assertEqual(out.verdict, picr.Verdict.Accept)
-        self.assertNotIn(picr.BelowStaticPin, {type(f) for f in findings(out)})
+    def test_a_peer_with_a_pin_has_to_prove_who_it_is(self) -> None:
+        """Spec section 7.6: a session that does not prove its peer counts
+        as level 0 for the pins of the peer that it claims, whatever ran. It
+        changes nothing."""
+        refuse, log = picr.Action.Refuse, picr.Action.Log
+        default = picr.PinPolicy(max_age=100)
+        only_log = picr.PinPolicy(max_age=100, on_weakened=log)
+        strict = picr.PinPolicy(max_age=100, on_binding_lost=refuse)
+        learned = picr.Pin(3, False, T0 - 99, X25519_MLKEM768)
+        expired = picr.Pin(3, True, T0 - 100, X25519_MLKEM768)
+        bound = picr.Pin(0, True, T0, X25519)
+        weakened = picr.SuiteWeakened(pinned=3, actual=0)
+        below = picr.BelowStaticPin(pinned=2, actual=0)
+        for name, policy, pin, static_level, want in (
+            ("no pin", default, None, None, []),
+            ("no static pin any more", default, None, 0, []),
+            ("static pin", default, None, 2, [(below, refuse)]),
+            ("learned pin", default, learned, None, [(weakened, refuse)]),
+            ("only logged", only_log, learned, None, [(weakened, log)]),
+            (
+                "both",
+                only_log,
+                learned,
+                2,
+                [(below, refuse), (weakened, log)],
+            ),
+            ("expired pin", default, expired, None, []),
+            ("binding", default, bound, None, [(picr.BindingLost(), log)]),
+            (
+                "strict binding",
+                strict,
+                bound,
+                None,
+                [(picr.BindingLost(), refuse)],
+            ),
+        ):
+            for session in (HYBRID, NOISE, None):
+                with self.subTest(name, session=session):
+                    guard = self.make_guard(policy=policy)
+                    peer = pid("peer-claimed")
+                    if pin is not None:
+                        self.assertTrue(guard.restore_pin(peer, pin))
+                    if static_level is not None:
+                        guard.set_static_pin(peer, static_level)
+                    before = guard.export_pins()
+
+                    def observe(claimed: str) -> picr.Outcome:
+                        if session is None:
+                            return guard.after_unobservable_handshake(
+                                claimed, authenticated=False
+                            )
+                        return guard.after_handshake(
+                            claimed,
+                            session,
+                            authenticated=False,
+                            binding=HYBRID_PROOF if session == HYBRID else None,
+                        )
+
+                    out = observe(peer)
+                    got = [
+                        (event.kind.finding, event.kind.action)
+                        for event in out.events
+                        if isinstance(event.kind, picr.FindingEvent)
+                        and event.kind.finding != picr.SuiteUnknown()
+                    ]
+                    self.assertEqual(got, want)
+                    refused = refuse in {action for _, action in want}
+                    self.assertEqual(
+                        out.verdict,
+                        picr.Verdict.Refuse if refused else picr.Verdict.Accept,
+                    )
+                    self.assertEqual(guard.stats().refused, int(refused))
+                    self.assertEqual(guard.export_pins(), before)
+                    # The pins of one peer say nothing about another one.
+                    other = observe(pid("peer-other"))
+                    self.assertEqual(other.verdict, picr.Verdict.Accept)
+                    self.assertEqual(guard.export_pins(), before)
 
     def test_peers_are_isolated(self) -> None:
         """Learning about one peer does not raise the requirement, the
         binding expectation or the weakened check for another peer."""
         guard = self.make_guard()
-        guard.after_handshake("peer-known", HYBRID, True, True, now=T0)
+        guard.after_handshake(
+            pid("peer-known"),
+            HYBRID,
+            authenticated=True,
+            binding=HYBRID_PROOF,
+            now=T0,
+        )
 
-        self.assertEqual(guard.before_dial("peer-other", now=T0), DialAdvice(0, False))
-        self.assertIsNone(guard.pin("peer-other", now=T0))
-        out = guard.after_handshake("peer-other", NOISE, True, False, now=T0 + 1)
+        self.assertEqual(guard.before_dial(pid("peer-other"), now=T0), DialAdvice(0, False))
+        self.assertIsNone(guard.pin(pid("peer-other"), now=T0))
+        out = guard.after_handshake(
+            pid("peer-other"),
+            NOISE,
+            authenticated=True,
+            binding=None,
+            now=T0 + 1,
+        )
         self.assertEqual(out.verdict, picr.Verdict.Accept)
         self.assertEqual(findings(out), [])
+
+    def test_a_refused_time_changes_nothing(self) -> None:
+        """A time that is not a u64 is refused and does not stay behind:
+        the next call with a good time works as before."""
+        guard = self.make_guard()
+        peer = pid("peer-bad-time")
+        for bad in (1 << 64, T0 + 0.5, -1):
+            with self.subTest(now=bad):
+                with self.assertRaises((TypeError, ValueError)):
+                    guard.before_dial(peer, now=bad)
+                with self.assertRaises((TypeError, ValueError)):
+                    guard.after_handshake(
+                        peer, HYBRID, authenticated=True, binding=None, now=bad
+                    )
+                out = guard.after_handshake(
+                    peer, HYBRID, authenticated=True, binding=None, now=T0
+                )
+                self.assertEqual(out.verdict, picr.Verdict.Accept)
+                self.assertEqual(guard.pin(peer, now=T0).last_refreshed, T0)
+                self.assertEqual(
+                    guard.before_dial(peer, now=T0).required_pq_level, 3
+                )
+
+    def test_default_clock_puts_the_present_time_into_a_pin(self) -> None:
+        """A guard without a clock of its own reads the time of the system."""
+        import time
+
+        guard = Guard()
+        peer = pid("peer-default-clock")
+        before = int(time.time())
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None)
+        after = int(time.time())
+        pin = guard.pin(peer)
+        self.assertIsNotNone(pin)
+        self.assertGreaterEqual(pin.last_refreshed, before)
+        self.assertLessEqual(pin.last_refreshed, after)
 
     def test_default_clock_never_goes_backwards(self) -> None:
         """A backwards step of the system clock is clamped within the
         process, as in the Rust, Go and JS guards."""
         from unittest import mock
 
-        guard = DowngradeGuard()
+        guard = Guard()
         readings = iter([1_100_000.0, 900_000.0, 1_100_005.5])
         with mock.patch("picr_libp2p.guard.time.time", lambda: next(readings)):
             self.assertEqual(guard._clock(), 1_100_000)
             self.assertEqual(guard._clock(), 1_100_000)
             self.assertEqual(guard._clock(), 1_100_005)
+
+    def test_dial_advice_is_a_frozen_value(self) -> None:
+        advice = self.make_guard().before_dial(pid("peer-advice"), now=T0)
+        self.assertEqual(hash(advice), hash(DialAdvice(**vars(advice))))
+        with self.assertRaises(FrozenInstanceError):
+            advice.required_pq_level = 0
+
+    def test_a_registry_of_the_host_is_used(self) -> None:
+        """A suite that the host leaves out of its registry is unknown."""
+        registry = picr.SuiteRegistry.standard().without([X25519_MLKEM768])
+        guard = self.make_guard(registry=registry)
+        peer = pid("peer-own-registry")
+        out = guard.after_handshake(
+            peer, HYBRID, authenticated=True, binding=None, now=T0
+        )
+        self.assertIs(guard.registry, registry)
+        self.assertEqual(findings(out), [picr.SuiteUnknown()])
+        self.assertIsNone(guard.pin(peer, now=T0))
+
+    def test_no_protocol_has_no_binding_profile(self) -> None:
+        self.assertFalse(self.make_guard().has_binding_profile(None))
+
+    def test_a_session_without_proof_is_level_0_against_a_level_1_pin(self) -> None:
+        guard = self.make_guard()
+        peer = pid("peer-level-1")
+        self.assertTrue(
+            guard.restore_pin(
+                peer, picr.Pin(level=1, binding=False, last_refreshed=T0 - 1)
+            )
+        )
+        out = guard.after_handshake(
+            peer, NOISE, authenticated=False, binding=None, now=T0
+        )
+        self.assertIn(picr.SuiteWeakened(pinned=1, actual=0), findings(out))
+        self.assertEqual(out.verdict, picr.Verdict.Refuse)
+
+    def test_an_unobservable_session_takes_the_given_time(self) -> None:
+        guard = self.make_guard()
+        out = guard.after_unobservable_handshake(
+            pid("peer-unobservable-time"), authenticated=True, now=T0 + 5
+        )
+        self.assertTrue(out.events)
+        self.assertEqual({e.time for e in out.events}, {T0 + 5})
+
+    def test_pin_takes_the_given_time(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(max_age=10))
+        peer = pid("peer-pin-time")
+        guard.after_handshake(peer, HYBRID, authenticated=True, binding=None)
+        self.assertIsNotNone(guard.pin(peer, now=T0 + 9))
+        self.assertIsNone(guard.pin(peer, now=T0 + 10))
 
 
 if __name__ == "__main__":

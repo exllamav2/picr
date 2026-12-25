@@ -790,7 +790,7 @@
     },
     {
       "name": "adv_restore_boundaries_and_duplicate_last_wins",
-      "comment": "restore edge cases: level 5 accepted and level 6 rejected; level 0 without binding rejected; last_refreshed equal to now accepted and now+1 rejected; a second restore for the same peer silently replaces the first (last wins).",
+      "comment": "restore edge cases: level 5 accepted and level 6 rejected; level 0 without binding rejected; last_refreshed equal to now and one second ahead of now accepted as stored; a second restore for the same peer silently replaces the first (last wins).",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -882,7 +882,7 @@
             "last_suite": "0x0201"
           },
           "expect": {
-            "ok": false
+            "ok": true
           }
         },
         {
@@ -923,6 +923,12 @@
                 "binding": false,
                 "last_refreshed": 0,
                 "last_suite": "0x0200"
+              },
+              "peer-j4": {
+                "level": 3,
+                "binding": false,
+                "last_refreshed": 10,
+                "last_suite": "0x0201"
               },
               "peer-j5": {
                 "level": 3,
@@ -1752,7 +1758,7 @@
     },
     {
       "name": "adv_truncated_evidence_cannot_satisfy_binding_or_refresh",
-      "comment": "Truncated evidence cannot vouch for the peer. A binding claim with a missing or registry-unknown suite is unbound for findings and pin state: it reports SuiteUnknown, SuiteWeakened, and BindingLost under a live strong pin but neither refreshes nor mutates the record. In the legacy shared encoding those rows carry binding_verified=true; typed Rust drops that unrepresentable claim before observation.",
+      "comment": "Truncated evidence cannot vouch for the peer. A session with a missing or registry-unknown suite reports SuiteUnknown, SuiteWeakened, and BindingLost under a live strong pin but neither refreshes nor mutates the record. No session can claim a binding for such a suite.",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -1801,7 +1807,7 @@
             "time": 1,
             "identity_authenticated": true,
             "suite": null,
-            "binding_verified": true
+            "binding_verified": false
           },
           "expect": {
             "verdict": "Accept",
@@ -1810,7 +1816,7 @@
                 "peer": "peer-truncated",
                 "time": 1,
                 "suite": null,
-                "binding_verified": true,
+                "binding_verified": false,
                 "kind": "Finding",
                 "finding": "SuiteUnknown",
                 "action": "Log"
@@ -1819,7 +1825,7 @@
                 "peer": "peer-truncated",
                 "time": 1,
                 "suite": null,
-                "binding_verified": true,
+                "binding_verified": false,
                 "kind": "Finding",
                 "finding": "SuiteWeakened",
                 "pinned": 3,
@@ -1830,7 +1836,7 @@
                 "peer": "peer-truncated",
                 "time": 1,
                 "suite": null,
-                "binding_verified": true,
+                "binding_verified": false,
                 "kind": "Finding",
                 "finding": "BindingLost",
                 "action": "Log"
@@ -1845,7 +1851,7 @@
             "time": 2,
             "identity_authenticated": true,
             "suite": "0x9999",
-            "binding_verified": true
+            "binding_verified": false
           },
           "expect": {
             "verdict": "Accept",
@@ -1854,7 +1860,7 @@
                 "peer": "peer-truncated",
                 "time": 2,
                 "suite": "0x9999",
-                "binding_verified": true,
+                "binding_verified": false,
                 "kind": "Finding",
                 "finding": "SuiteUnknown",
                 "action": "Log"
@@ -1863,7 +1869,7 @@
                 "peer": "peer-truncated",
                 "time": 2,
                 "suite": "0x9999",
-                "binding_verified": true,
+                "binding_verified": false,
                 "kind": "Finding",
                 "finding": "SuiteWeakened",
                 "pinned": 3,
@@ -1874,7 +1880,7 @@
                 "peer": "peer-truncated",
                 "time": 2,
                 "suite": "0x9999",
-                "binding_verified": true,
+                "binding_verified": false,
                 "kind": "Finding",
                 "finding": "BindingLost",
                 "action": "Log"
@@ -2302,7 +2308,7 @@
     },
     {
       "name": "adv_same_timestamp_binding_order_changes_refusal_outcome",
-      "comment": "Arrival order is semantically significant once strict binding-loss enforcement is armed. Strong-then-bound-classical accepts both and latches binding on the strong pin; bound-classical-then-strong refuses the unbound strong session as BindingLost and leaves only a level-0 pin. This is intended latch behavior, not timestamp reconciliation.",
+      "comment": "Arrival order is semantically significant once strict binding-loss enforcement is armed. Strong-then-bound-classical accepts both (the bound classical one with a logged SuiteWeakened) and latches binding on the strong pin; bound-classical-then-strong refuses the unbound strong session as BindingLost and leaves only a level-0 pin. This is intended latch behavior, not timestamp reconciliation.",
       "policy": {
         "global_min_pq_level": 0,
         "on_weakened": "Log",
@@ -2349,6 +2355,17 @@
           "expect": {
             "verdict": "Accept",
             "events": [
+              {
+                "peer": "peer-binding-strong-first",
+                "time": 10,
+                "suite": "0x001d",
+                "binding_verified": true,
+                "kind": "Finding",
+                "finding": "SuiteWeakened",
+                "pinned": 3,
+                "actual": 0,
+                "action": "Log"
+              },
               {
                 "peer": "peer-binding-strong-first",
                 "time": 10,

@@ -1,3 +1,4 @@
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";

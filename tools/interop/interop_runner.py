@@ -13,8 +13,19 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "impl" / "picr-py"))
+
+import picr
+
 SUITE_X25519MLKEM768 = 0x11EC
 SUITE_X25519 = 0x001D
+# The exit code of a helper whose guard refused the session.
+REFUSED = 2
+# Seconds. They only end a program that hangs, and leave time for Node and
+# Python to start on a busy machine.
+READY_TIMEOUT = 30.0
+SESSION_TIMEOUT = 30
+EXIT_TIMEOUT = 45.0
 
 
 class CheckFailure(Exception):
@@ -77,7 +88,7 @@ class Process:
             source = self.stdout_lines if label == "stdout" else self.stderr_lines
             return list(source)
 
-    def wait_ready(self, timeout: float) -> dict:
+    def wait_ready(self, timeout: float = READY_TIMEOUT) -> dict:
         deadline = time.monotonic() + timeout
         seen = 0
         while time.monotonic() < deadline:
@@ -99,7 +110,7 @@ class Process:
             + self.describe_output()
         )
 
-    def wait_exit(self, timeout: float) -> int:
+    def wait_exit(self, timeout: float = EXIT_TIMEOUT) -> int:
         try:
             return self.proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as error:
@@ -209,8 +220,9 @@ def command_for(
     registered_file: Path | None = None,
     on_weakened: str | None = None,
     static_pin_level: int | None = None,
+    ping: bool = False,
 ) -> list[str]:
-    timeout = "12s" if implementation == "go" else "12"
+    timeout = f"{SESSION_TIMEOUT}s" if implementation == "go" else str(SESSION_TIMEOUT)
     command = [
         *prefix,
         "--role",
@@ -232,6 +244,8 @@ def command_for(
         command.extend(["--on-weakened", on_weakened])
     if static_pin_level is not None:
         command.extend(["--static-pin-level", str(static_pin_level)])
+    if ping:
+        command.append("--ping")
     return command
 
 
@@ -264,7 +278,7 @@ def run_pair(
     listener = Process(f"{label} listener", listener_command)
     dialer = None
     try:
-        ready = listener.wait_ready(5.0)
+        ready = listener.wait_ready()
         address = ready.get("addr", "")
         require(
             isinstance(address, str) and address.startswith("/ip4/127.0.0.1/tcp/"),
@@ -285,16 +299,17 @@ def run_pair(
             dialer_impl,
             registered_file if coordinate_registration else None,
             static_pin_level=dialer_static_pin,
+            ping=coordinate_registration,
         )
         dialer = Process(f"{label} dialer", dialer_command)
-        dialer_rc = dialer.wait_exit(15.0)
+        dialer_rc = dialer.wait_exit()
 
-        # In both modes the listener exits on its own: a TLS listener prints
-        # its summary after the session, and a Noise listener whose dialer
-        # refused never sees a completed session, so it exits through its own
-        # --timeout. Wait for the natural exit with headroom above that
-        # timeout instead of racing a fixed sleep plus SIGTERM.
-        listener_rc = listener.wait_exit(15.0)
+        # A listener exits on its own after a session. When the dialer has
+        # refused the session, it would wait for another one until its
+        # --timeout. No check reads what it prints then, so stop it.
+        if dialer_rc == REFUSED:
+            listener.stop()
+        listener_rc = listener.wait_exit()
 
         listener_result = listener.finish()
         dialer_result = dialer.finish()
@@ -444,6 +459,11 @@ def assert_tls_success(pair: PairResult) -> None:
                 f"scenario {label} {implementation} listener invented a learned pin: {summary.get('pin')!r}",
             )
 
+    require(
+        dialer_summary.get("pinged") is True,
+        f"scenario {label} the dialer's ping did not come back",
+    )
+
     for side_name, side, summary, remote_peer in (
         ("listener", pair.listener, listener_summary, dialer_peer),
         ("dialer", pair.dialer, dialer_summary, listener_peer),
@@ -474,22 +494,21 @@ def assert_tls_success(pair: PairResult) -> None:
     )
 
 
+def read_pins(path: Path) -> dict[str, picr.Pin]:
+    """The records of a pin file. A damaged or missing file is a failure."""
+    try:
+        return picr.load_pins(path, 100)[0]
+    except (OSError, picr.PinSnapshotError) as error:
+        raise CheckFailure(f"pin file {path}: {error}") from error
+
+
 def assert_pin_file(path: Path, peer: str, label: str) -> None:
-    require(path.exists(), f"scenario {label} pin file {path} does not exist")
-    lines = path.read_text().splitlines()
+    pin = read_pins(path).get(peer)
+    require(pin is not None, f"scenario {label} pin file has no record for {peer}")
     require(
-        bool(lines) and lines[0] == "picr-pins-v1",
-        f"scenario {label} pin file has a bad header",
+        pin.level == 3,
+        f"scenario {label} persisted pin level is {pin.level}, want 3",
     )
-    for line in lines[1:]:
-        fields = line.split()
-        if len(fields) == 4 and fields[0] == peer:
-            require(
-                fields[1] == "3",
-                f"scenario {label} persisted pin level is {fields[1]}, want 3",
-            )
-            return
-    raise CheckFailure(f"scenario {label} pin file has no record for {peer}")
 
 
 def assert_downgrade_refusal(pair: PairResult, first: PairResult, pins_file: Path) -> None:

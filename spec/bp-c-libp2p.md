@@ -1,8 +1,10 @@
 # EXPERIMENTAL: BP-C check of the libp2p security negotiation
 
 **EXPERIMENTAL. Not normative. Not part of draft-v0.2.** This is a
-research draft of one BP-C profile (draft-v0.2 §6). Names, version and
-bytes may change or be dropped. Nothing here is proposed upstream.
+research draft of a check after the handshake, in the spirit of BP-C
+(draft-v0.2 §6). It is not a BP-C binding: it carries no offers and
+produces no binding evidence (§7). Names, version and bytes may change
+or be dropped. Nothing here is proposed upstream.
 
 Two libp2p peers choose between TLS and Noise in plaintext, before any
 cryptography runs. An attacker on the path can answer `na` to the TLS
@@ -51,7 +53,7 @@ pchar    = %x21-2B / %x2D-7E     ; printable ASCII, no space, no comma
 - The protocols are the sender's security protocol ids. The dialer lists
   them in the order in which it proposes them. The listener lists all that
   it accepts. The listener's order carries no meaning.
-- No protocol may appear twice.
+- A protocol MUST NOT appear twice.
 - A message has at most 1024 bytes, including the line feed. go-libp2p and
   js-libp2p refuse longer multistream-select messages.
 
@@ -76,9 +78,16 @@ handshake.
      so that the dialer can see the reason too.
    - It starts with `/picr/negotiation/` but has another version. The
      listener answers `na` and reads the next proposal. A later version can
-     then fall back to this one.
+     then fall back to this one. Only the deadline of §6.4 limits how many
+     such proposals a listener answers.
    - It is anything else. The peer does not run the check, and the proposal
      is its first muxer proposal (§6.3).
+
+   A proposal is a message of this version when it starts with the 24
+   bytes `/picr/negotiation/0.1.0:`. If anything after them breaks §2, the
+   message is malformed. A proposal that starts with `/picr/negotiation/`
+   and not with those 24 bytes is another version, for example
+   `/picr/negotiation/0.1.0` without the colon.
 4. The dialer reads `header` and one answer.
    - It is a message of this profile. The dialer runs the check.
    - It is `na`. The peer does not run the check.
@@ -86,8 +95,11 @@ handshake.
 
 The dialer sends nothing else before step 4 is complete.
 
-When both peers ran the check, the muxer is negotiated next on the same
-channel, as a new multistream-select negotiation with its own headers.
+After the exchange, the muxer negotiation continues the same
+multistream-select negotiation, whatever the result. Neither peer sends a
+second header. §6.3 says how a stack hides the exchange from its own muxer
+negotiation. Because both results continue alike, the bytes that a dialer
+sends after step 4 do not depend on the answer.
 
 The exchange takes one round trip, because the dialer waits for the answer
 before it proposes a muxer. A listener waits only for data that the dialer
@@ -130,11 +142,12 @@ post-quantum protocols first.
 | mismatch | `expected` exists and differs from `ran`. | Refuse. |
 | no common protocol | The lists share no protocol. | Refuse. |
 | malformed | A message breaks §2, or carries the wrong role. | Refuse. |
-| unexpected | A frame is not valid multistream-select framing or is longer than 1024 bytes, a header is missing, or the dialer gets an answer that is neither a message nor `na`. | Refuse. |
+| unexpected | A frame length is zero, above 1024 or not in its shortest form, a frame does not end with a line feed, a header is missing, or the dialer gets an answer that is neither a message nor `na`. | Refuse. |
 
 A refusal closes the connection in every policy mode (draft-v0.2 R4). A
 connection that ends or times out during the exchange is a connection error,
-not one of these results.
+not one of these results. This includes a connection that ends inside a
+frame, also inside its length.
 
 `absent` is a named state. A host MUST make it visible as a counter or an
 event, never drop it silently.
@@ -173,15 +186,25 @@ the check. A listener MAY select it. It then skips the exchange, and the
 result is absent. The handshake authenticates the offer, so an attacker
 cannot add one.
 
-### 6.3 Peers that do not run the check
+### 6.3 The muxer negotiation after the exchange
 
-The rest of the stack must not notice that the exchange took place.
+The rest of the stack must not notice that the exchange took place,
+whether the peer ran the check or not.
 
 - The dialer has sent `header` and read `header`. It drops the `header`
   that the local muxer negotiation sends, and returns the one it read.
-- The listener has sent `header` and read `header` and one proposal. It
-  drops the `header` that the local muxer negotiation sends, and returns
-  the bytes it read.
+- The listener has sent `header` and read `header`. It drops the `header`
+  that the local muxer negotiation sends, and returns the frame of the
+  header it read. If the peer does not run the check, the listener has
+  also read that peer's first muxer proposal, and returns its frame after
+  the header.
+
+The returned frames are the bytes as they arrived, length included.
+Proposals of another version that the listener answered with `na` are not
+returned, because the peer already has its answer. Bytes that arrive after
+the frames that the exchange needs belong to the muxer negotiation. An
+implementation reads one frame at a time, or returns what it read ahead
+as well.
 
 A stack can write the header and the first proposal in one call. Only the
 header is dropped. If the local negotiation starts with anything else, the
@@ -189,17 +212,19 @@ connection fails.
 
 ### 6.4 Time
 
-The exchange needs a deadline, because a peer can stop sending at any
-point. It SHOULD use the one that the security handshake has.
+The exchange MUST end after a limited time. A peer can stop sending at any
+point, and it can send any number of proposals of other versions. The
+exchange SHOULD use the deadline that the security handshake has. A guard
+without one sets its own or tells the host to set one.
 
 ## 7. Relation to the pin store
 
 The check only refuses. A session that passes it is given to the pin store
 like any other session, with `binding_verified` false. In particular:
 
-- It does not lift a learned floor. A verified binding would be exempt from
-  `SuiteWeakened` (draft-v0.2 §7.2). A peer that truthfully stops offering
-  TLS still falls below its pin and is still refused by default.
+- It does not lift a learned floor. Not even a verified binding does that
+  (draft-v0.2 §7.2 rule 3). A peer that truthfully stops offering TLS
+  still falls below its pin and is still refused by default.
 - It does not create or refresh a pin.
 - A refused connection never reaches the pin store.
 
@@ -270,10 +295,14 @@ dialer    13 "/multistream/1.0.0" 0a
           31 "/picr/negotiation/0.1.0:dialer:/tls/1.0.0,/noise" 0a
 listener  13 "/multistream/1.0.0" 0a
           33 "/picr/negotiation/0.1.0:listener:/tls/1.0.0,/noise" 0a
+dialer    0d "/yamux/1.0.0" 0a
+listener  0d "/yamux/1.0.0" 0a
 ```
 
-If TLS secured the channel, both peers accept. If Noise secured it, both
-peers see the mismatch and close: `expected` is `/tls/1.0.0`.
+If TLS secured the channel, both peers accept, and the muxer negotiation
+continues without a second header. If Noise secured it, both peers see
+the mismatch and close after the first four lines: `expected` is
+`/tls/1.0.0`.
 
 ### T2: the listener does not run the check
 
@@ -300,17 +329,26 @@ answers the proposal.
 
 ## 12. Open questions
 
-- **Q1.** Should a verified check count as binding evidence in the pin
-  store? This draft says no (§7). A peer that later stops running the check
-  is then not a finding.
-- **Q2.** Should the message carry the suite that ran? A stack that cannot
-  read its own TLS group, such as Python's `ssl`, could learn it from the
-  authenticated peer. The peer could claim a stronger suite than the one
-  that ran, so this needs its own rules.
-- **Q3.** Should the check be required by default for a peer that has a
-  static pin?
-- **Q4.** Could the lists travel inside the security handshake? TLS (ALPN)
-  and Noise (handshake extensions) can already carry a list of muxers, and
-  the handshake authenticates it. A profile that adds the security protocols
-  there would save the round trips. Not every stack gives access to these
-  fields.
+- **Q1. Resolved: no.** A verified check is not binding evidence in the
+  pin store (§7). The message travels inside the secured channel, so a
+  network attacker cannot make a check absent; a latch would only catch
+  the peer itself turning the check off. The check also does not cover
+  the choice between transports, so it must not lower a learned level
+  either. A peer that later stops running the check is not a finding.
+- **Q2. Resolved: not in this version.** A peer's claim about the suite
+  that ran is not a measurement, and it could name a stronger suite than
+  the one that ran. A stack that cannot read its own TLS group should
+  measure it locally where it can; Python's `ssl` adds
+  `SSLSocket.group()` in 3.15 with OpenSSL 3.2 or later. A later message
+  version can add a claim with its own rules.
+- **Q3. Resolved: no.** A static pin above level 0 already refuses
+  classical Noise on first contact (`BelowStaticPin` always refuses).
+  Requiring the check by default would only refuse stock peers.
+- **Q4. Resolved: no.** The lists do not travel inside the security
+  handshake. libp2p-noise 0.47.0 offers no hook for its extensions
+  (only `with_prologue` and `with_webtransport_certhashes`), and
+  libp2p-tls 0.7.0 fixes its ALPN to `libp2p`. TLS ALPN lets the server
+  answer with one of the client's names, never with its own list.
+  `@libp2p/noise` fails a handshake whose `stream_muxers` has no muxer in
+  common, and `@libp2p/tls` before 3.1.20 reads only the first certificate
+  extension, so an extra extension in front breaks JavaScript peers.

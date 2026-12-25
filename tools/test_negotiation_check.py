@@ -112,8 +112,8 @@ def check(dialer: list[str], listener: list[str], ran: str) -> None:
         raise Refused("Mismatch", expected)
 
 
-# Exchange (spec §3). The return value is None for a verified exchange, or
-# the bytes that the local muxer negotiation still has to read.
+# Exchange (spec §3). The return value says whether the peer runs the check,
+# and has the bytes that the local muxer negotiation still has to read.
 
 
 def dial(own: list[str], ran: str):
@@ -123,11 +123,11 @@ def dial(own: list[str], ran: str):
         raise Refused("Unexpected")
     _, line = yield from read_frame()
     if line == NA[1:]:
-        return HEADER
+        return False, HEADER
     if not line.startswith(PREFIX):
         raise Refused("Unexpected")
     check(own, decode(line, "listener"), ran)
-    return None
+    return True, HEADER
 
 
 def listen(own: list[str], ran: str):
@@ -141,14 +141,14 @@ def listen(own: list[str], ran: str):
             remote = decode(line, "dialer")
             yield encode("listener", own)
             check(remote, own, ran)
-            return None
+            return True, HEADER
         if not line.startswith(FAMILY):
-            return HEADER + raw
+            return False, HEADER + raw
         yield NA
 
 
 # The rest of the stack: a plain multistream-select muxer negotiation, and the
-# rule of spec §6.3 for running it after an exchange with an unaware peer.
+# rule of spec §6.3 for running it after an exchange.
 
 
 def dial_muxer(muxers: list[str]):
@@ -213,14 +213,11 @@ def peer(role: str, own: list[str], ran: str, checks: bool, required: bool):
     if not checks:
         muxer = yield from negotiate(muxers)
         return "unaware", muxer
-    unread = yield from (dial if role == "dialer" else listen)(own, ran)
-    if unread is None:
-        muxer = yield from negotiate(muxers)
-        return "verified", muxer
-    if required:
+    verified, unread = yield from (dial if role == "dialer" else listen)(own, ran)
+    if not verified and required:
         raise Refused("Absent")
     muxer = yield from replayed(negotiate(muxers), unread)
-    return "absent", muxer
+    return "verified" if verified else "absent", muxer
 
 
 def connect(first, second):
@@ -354,11 +351,13 @@ class VectorTests(unittest.TestCase):
                         found["error"]["expected"] = result.expected
                 else:
                     self.assertEqual(rest, b"")
-                    found = "verified" if result is None else "absent"
+                    verified, unread = result
+                    found = "verified" if verified else "absent"
                 self.assertEqual(found, case["result"])
-                self.assertEqual("replay" in case, found == "absent")
-                if found == "absent":
-                    self.check_replay(case["replay"], result)
+                # Every exchange that does not refuse has a replay.
+                self.assertEqual("replay" in case, isinstance(found, str))
+                if isinstance(found, str):
+                    self.check_replay(case["replay"], unread)
 
     def check_replay(self, replay: dict, unread: bytes) -> None:
         local_write = bytes.fromhex(replay["local_write"])
@@ -456,6 +455,17 @@ class ModelTests(unittest.TestCase):
         # Every branch above was reached, and the counts are stable.
         self.assertEqual(set(seen), {"runs", "verified", "refused", "required", "absent"})
         self.assertGreater(min(seen.values()), 100, seen)
+
+    def test_a_dialer_continues_alike_after_both_results(self) -> None:
+        """The muxer negotiation of a dialer gets the same bytes whatever the
+        answer was, so its first muxer proposal is right in both cases."""
+        own = ["/tls/1.0.0", "/noise"]
+        found = set()
+        for answer in (encode("listener", own), NA):
+            _, result, rest = drive(dial(own, "/tls/1.0.0"), HEADER + answer)
+            self.assertEqual(rest, b"")
+            found.add(result[1])
+        self.assertEqual(found, {HEADER})
 
     def test_cutting_the_channel_never_verifies(self) -> None:
         """An attacker who stops the traffic anywhere gets no accepted peer."""

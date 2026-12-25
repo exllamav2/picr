@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
 import argparse
+import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import random
@@ -31,6 +33,22 @@ from picr.persist import (
 )
 from picr.pin import PinPolicy, PinStore
 from picr.suite import MAX_PQ_LEVEL
+
+# picr_libp2p.negotiation is stdlib only, so it loads without picr_libp2p's
+# package init and its libp2p dependency. A stub parent package gives its
+# relative imports (._errors) the directory they resolve against.
+_pkg_dir = ROOT / "impl" / "picr-libp2p-py" / "picr_libp2p"
+_pkg = types.ModuleType("picr_libp2p")
+_pkg.__path__ = [str(_pkg_dir)]
+sys.modules["picr_libp2p"] = _pkg
+_negotiation_spec = importlib.util.spec_from_file_location(
+    "picr_libp2p.negotiation",
+    _pkg_dir / "negotiation.py",
+)
+negotiation_module = importlib.util.module_from_spec(_negotiation_spec)
+# dataclasses resolves string annotations through sys.modules[cls.__module__].
+sys.modules[_negotiation_spec.name] = negotiation_module
+_negotiation_spec.loader.exec_module(negotiation_module)
 
 
 class FuzzStepLimit(Exception):
@@ -117,7 +135,13 @@ class CoverageMonitor:
     def close(self):
         for code in self.codes:
             self.monitoring.set_local_events(self.tool, code, 0)
-        self.monitoring.clear_tool_id(self.tool)
+        if hasattr(self.monitoring, "clear_tool_id"):
+            self.monitoring.clear_tool_id(self.tool)
+        else:
+            for event in (self.monitoring.events.LINE,
+                          getattr(self.monitoring.events, "BRANCH", None)):
+                if event is not None:
+                    self.monitoring.register_callback(self.tool, event, None)
         self.monitoring.free_tool_id(self.tool)
 
 
@@ -229,13 +253,11 @@ def snapshot_bytes(data):
 def snapshot_target(data, context):
     snapshot, now, capacity, use_file = snapshot_bytes(data)
     try:
-        records, clamped = _decode_snapshot("fuzz", snapshot, now, capacity)
+        records = _decode_snapshot("fuzz", snapshot, capacity)
     except PinSnapshotError:
         return
     if len(records) > capacity:
         raise AssertionError("decoded records exceed capacity")
-    if clamped > len(records):
-        raise AssertionError("clamped count exceeds decoded records")
     for peer, pin in records:
         if len(peer.encode("utf-8")) > 1024:
             raise AssertionError("decoded oversize key")
@@ -243,31 +265,62 @@ def snapshot_target(data, context):
             raise AssertionError("decoded level above maximum")
         if pin.level == 0 and not pin.binding:
             raise AssertionError("decoded record without evidence")
-        if pin.last_refreshed > now:
-            raise AssertionError("decoded future timestamp")
 
     policy = PinPolicy(capacity=capacity)
     store = PinStore(policy)
     for peer, pin in records:
-        if not store.restore(peer, pin, now):
+        if not store.restore(peer, pin):
             raise AssertionError("validated snapshot record was rejected")
-    encoded = _encode_snapshot("fuzz", store)
-    if clamped == 0 and encoded != snapshot:
-        raise AssertionError("unclamped snapshot round trip changed bytes")
-    reparsed, reparsed_clamped = _decode_snapshot("fuzz", encoded, now, capacity)
-    if reparsed_clamped != 0:
-        raise AssertionError("encoded snapshot clamps records")
-    if reparsed != records:
+    encoded = _encode_snapshot("fuzz", store.iter())
+    if encoded != snapshot:
+        raise AssertionError("snapshot round trip changed bytes")
+    if _decode_snapshot("fuzz", encoded, capacity) != records:
         raise AssertionError("snapshot round trip changed records")
 
     if use_file:
         path = context["snapshot_path"]
         path.write_bytes(snapshot)
         report = load_pin_store_with_report(path, policy, now)
-        if report.clamped_records != clamped:
-            raise AssertionError("file reader clamp count differs")
+        if report.future_records != sum(pin.last_refreshed > now for _, pin in records):
+            raise AssertionError("wrong count of future records")
         if list(report.store.iter()) != records:
             raise AssertionError("file reader records differ")
+
+
+def negotiation_target(data, context):
+    class Conn:
+        def __init__(self, buf):
+            self.buf = buf
+            self.pos = 0
+
+        async def read(self, count=None):
+            if count is None:
+                count = len(self.buf) - self.pos
+            chunk = self.buf[self.pos : self.pos + count]
+            self.pos += len(chunk)
+            return chunk
+
+    conn = Conn(data)
+    try:
+        line = asyncio.run(
+            negotiation_module.read_frame(conn, context["session"])
+        )
+    except (EOFError, negotiation_module.NegotiationError):
+        return
+    if not line.startswith(negotiation_module._PREFIX):
+        return
+    for role in ("dialer", "listener"):
+        try:
+            protocols = negotiation_module.decode_message(line, role)
+        except ValueError:
+            continue
+        # A decoded message has exactly one encoding: its own.
+        encoded = negotiation_module.encode_message(role, protocols)
+        if encoded != data[: conn.pos]:
+            raise AssertionError("message round trip changed bytes")
+        negotiation_module.check_protocols(
+            protocols, protocols, context["self_session"](protocols)
+        )
 
 
 def write_current(fd, data, max_len):
@@ -425,13 +478,24 @@ class CoverageFuzzer:
 def target_parts(name, run_root):
     if name == "offer":
         return offer_target, {}, [offer_module, validation_module]
+    if name == "negotiation":
+        session = negotiation_module.NegotiationSession(
+            peer_id="peer", role="dialer", own=("/a",), ran="/a"
+        )
+        context = {
+            "session": session,
+            "self_session": lambda protocols: session.__class__(
+                peer_id="peer", role="dialer", own=protocols, ran=protocols[0]
+            ),
+        }
+        return negotiation_target, context, [negotiation_module]
     context = {"snapshot_path": run_root / "current" / "pin-snapshot-input.bin"}
     return snapshot_target, context, [persist_module, pin_module, validation_module]
 
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("target", choices=("offer", "pin_snapshot"))
+    parser.add_argument("target", choices=("offer", "pin_snapshot", "negotiation"))
     parser.add_argument("--seconds", type=float, default=60.0)
     parser.add_argument("--seed", type=int, default=20261222)
     parser.add_argument("--max-len", type=int, default=2048)

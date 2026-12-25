@@ -1,8 +1,19 @@
 import type { TestContext } from "node:test";
 
+import { transportSymbol } from "@libp2p/interface";
+import type {
+  CreateListenerOptions,
+  DialTransportOptions,
+  Libp2p,
+  MultiaddrConnection,
+  PeerId,
+  PrivateKey,
+  Transport,
+  Upgrader,
+} from "@libp2p/interface";
 import { tcp } from "@libp2p/tcp";
+import type { TCPComponents } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
-import type { Libp2p, PrivateKey } from "@libp2p/interface";
 import type { Multiaddr } from "@multiformats/multiaddr";
 import { createLibp2p } from "libp2p";
 import type { Libp2pOptions } from "libp2p";
@@ -29,6 +40,7 @@ export function guardStats(overrides: Partial<GuardStats> = {}): GuardStats {
     postExpiryBelowPrior: 0,
     postExpiryBindingLost: 0,
     transportUnobserved: 0,
+    storeFull: 0,
     negotiationVerified: 0,
     negotiationAbsent: 0,
     negotiationRefused: 0,
@@ -114,6 +126,39 @@ export async function startNode(t: TestContext, options: Libp2pOptions): Promise
     }
   });
   return node;
+}
+
+/**
+ * TCP that tells js-libp2p that it secures itself, as WebRTC, WebTransport and
+ * QUIC do. Like them, it names the peer that it has authenticated, and its
+ * addresses name the transport.
+ */
+export function nativeTcp(remotePeer: PeerId): (components: TCPComponents) => Transport {
+  const native = (upgrader: Upgrader): Upgrader => {
+    const options = { skipEncryption: true, skipProtection: true, remotePeer } as const;
+    const named = (connection: MultiaddrConnection): MultiaddrConnection => {
+      connection.remoteAddr = connection.remoteAddr.encapsulate("/webrtc-direct");
+      return connection;
+    };
+    return {
+      ...upgrader,
+      upgradeInbound: async (connection, init) => upgrader.upgradeInbound(named(connection), { ...init, ...options }),
+      upgradeOutbound: async (connection, init) => upgrader.upgradeOutbound(named(connection), { ...init, ...options }),
+    };
+  };
+  return (components) => {
+    const inner = tcp()(components);
+    return {
+      [transportSymbol]: true,
+      [Symbol.toStringTag]: "picr-test/native-tcp",
+      dial: async (address, options: DialTransportOptions) =>
+        inner.dial(address, { ...options, upgrader: native(options.upgrader) }),
+      createListener: (options: CreateListenerOptions) =>
+        inner.createListener({ ...options, upgrader: native(options.upgrader) }),
+      listenFilter: (addresses) => inner.listenFilter(addresses),
+      dialFilter: (addresses) => inner.dialFilter(addresses),
+    };
+  };
 }
 
 export function peerMultiaddrs(node: Libp2p): Multiaddr[] {

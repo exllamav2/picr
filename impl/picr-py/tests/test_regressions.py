@@ -9,6 +9,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import List, Optional, Tuple
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,18 +51,16 @@ def registry() -> SuiteRegistry:
     )
 
 
-def session(
-    time: int,
-    suite: Optional[int],
-    authenticated: bool,
-    binding: bool,
-) -> Session:
-    return Session(
-        time=time,
-        identity_authenticated=authenticated,
-        suite=suite,
-        binding_verified=binding,
-    )
+def session(time: int, suite: Optional[int], binding: bool) -> Session:
+    """A session of an observed suite. binding asks for a verified binding,
+    which exists only for a suite that the registry knows."""
+    if not binding:
+        return Session.unbound(time, suite)
+    reg = registry()
+    if suite is None or reg.pq_level(suite) is None:
+        raise ValueError("a binding needs a suite that the registry knows")
+    offer = Offer.new(0, [suite])
+    return Session.bound(time, picr.verify_binding(offer, offer, suite, reg))
 
 
 def kinds(outcome: picr.Outcome) -> List[picr.EventKind]:
@@ -90,7 +89,7 @@ def policy(**overrides) -> PinPolicy:
 
 class RegistryTests(unittest.TestCase):
     def test_repeated_standard_id_and_equal_level_preference(self) -> None:
-        with self.assertRaises(picr.DuplicateSuite):
+        with self.assertRaises(picr.RegistryDuplicateSuiteError):
             SuiteRegistry.standard_with([(group.X25519, SuiteInfo.classical())])
         reg = SuiteRegistry.standard()
         for order in ([group.MLKEM768, HYBRID3], [HYBRID3, group.MLKEM768]):
@@ -114,11 +113,11 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(reg.pq_level(CLASSICAL), 0)
 
     def test_suite_registry_rejects_duplicate_ids(self) -> None:
-        with self.assertRaises(picr.DuplicateSuite):
+        with self.assertRaises(picr.RegistryDuplicateSuiteError):
             SuiteRegistry([(HYBRID3, SuiteInfo.hybrid(3)), (HYBRID3, SuiteInfo.hybrid(3))])
 
     def test_suite_registry_rejects_pq_level_above_max(self) -> None:
-        with self.assertRaises(picr.LevelAboveMax) as cm:
+        with self.assertRaises(picr.RegistryLevelAboveMaxError) as cm:
             SuiteRegistry([(HYBRID3, SuiteInfo.hybrid(picr.MAX_PQ_LEVEL + 1))])
         self.assertEqual(cm.exception.level, picr.MAX_PQ_LEVEL + 1)
 
@@ -156,15 +155,46 @@ class RegistryTests(unittest.TestCase):
 
         reg2 = SuiteRegistry.standard_with([(0x11F0, SuiteInfo.hybrid(3))])
         self.assertEqual(reg2.pq_level(0x11F0), 3)
-        with self.assertRaises(picr.DuplicateSuite):
+        with self.assertRaises(picr.RegistryDuplicateSuiteError):
             SuiteRegistry.standard_with([(group.X25519, SuiteInfo.hybrid(5))])
-        with self.assertRaises(picr.LevelAboveMax):
+        with self.assertRaises(picr.RegistryLevelAboveMaxError):
             SuiteRegistry.try_new([(0x0001, SuiteInfo.hybrid(picr.MAX_PQ_LEVEL + 1))])
 
     def test_registry_check_own_offer_names_first_unknown_suite(self) -> None:
         reg = registry()
-        self.assertIsNone(reg.check_own_offer([HYBRID3, CLASSICAL]))
-        self.assertEqual(reg.check_own_offer([HYBRID3, UNKNOWN, 0x7777]), UNKNOWN)
+        reg.check_own_offer([HYBRID3, CLASSICAL])
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            reg.check_own_offer([HYBRID3, UNKNOWN, 0x7777])
+        self.assertEqual(cm.exception.suite, UNKNOWN)
+        # Suite 0 is an unknown suite too, not a missing answer.
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            reg.check_own_offer([0])
+        self.assertEqual(cm.exception.suite, 0)
+
+    def test_without_takes_out_the_given_suites_and_nothing_else(self) -> None:
+        private = group.PRIVATE_USE_START
+        withdrawn = [group.X25519_MLKEM768, private]
+        everything = SuiteRegistry.standard_with([(private, SuiteInfo.hybrid(1))])
+        # An iterator can be read only once.
+        rest = everything.without(iter(withdrawn))
+
+        for suite in range(0x10000):
+            info = everything.get(suite)
+            if suite in withdrawn:
+                self.assertIsNotNone(info, hex(suite))
+                info = None
+            self.assertEqual(rest.get(suite), info, hex(suite))
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            rest.check_own_offer(withdrawn)
+        self.assertEqual(cm.exception.suite, withdrawn[0])
+
+        # A wrong id must not pass in silence, also not next to a right one.
+        with self.assertRaises(picr.UnknownSuiteError) as cm:
+            everything.without([private, UNKNOWN, 0x7777])
+        self.assertEqual(cm.exception.suite, UNKNOWN)
+        self.assertEqual(str(cm.exception), "suite 0x9999 is not in registry")
+        with self.assertRaises(picr.UnknownSuiteError):
+            rest.without([private])
 
 
 class OfferTests(unittest.TestCase):
@@ -186,7 +216,7 @@ class OfferTests(unittest.TestCase):
 
     def test_oversized_offer_length_truncation_is_gone(self) -> None:
         offer = Offer.new(0, list(range(65)))
-        with self.assertRaises(picr.TooManySuites) as cm:
+        with self.assertRaises(picr.OfferTooManySuitesError) as cm:
             offer.encode()
         self.assertEqual(cm.exception.count, 65)
 
@@ -207,7 +237,7 @@ class OfferTests(unittest.TestCase):
     def test_offer_decode_checks_large_count_before_allocating(self) -> None:
         for count in (65, 128, 255):
             buf = bytes([0x00, 0x02, 0x00, count])
-            with self.assertRaises(picr.TooManySuites) as cm:
+            with self.assertRaises(picr.OfferTooManySuitesError) as cm:
                 Offer.decode(buf)
             self.assertEqual(cm.exception.count, count)
 
@@ -231,7 +261,7 @@ class NegoTests(unittest.TestCase):
         responder = Offer.new(0, [HYBRID3, HYBRID5])
 
         self.assertEqual(picr.verify(initiator, responder, HYBRID5, reg), HYBRID5)
-        with self.assertRaises(picr.Mismatch) as cm:
+        with self.assertRaises(picr.MismatchError) as cm:
             picr.verify(responder, initiator, HYBRID5, reg)
         self.assertEqual(cm.exception.expected, HYBRID3)
         self.assertEqual(cm.exception.actual, HYBRID5)
@@ -252,7 +282,7 @@ class PinStoreTests(unittest.TestCase):
             with self.subTest(access=access):
                 store = new_store(policy())
                 source = Pin(level=3, binding=False, last_refreshed=1)
-                self.assertTrue(store.restore("peer", source, 1))
+                self.assertTrue(store.restore("peer", source))
                 exposed = {"restore": source, "pin": store.pin("peer", 1),
                            "iter": dict(store.iter())["peer"]}[access]
                 # Frozen dataclasses still expose a writable field dictionary.
@@ -263,12 +293,12 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy())
 
-        outcome = store.observe("peer", session(0, CLASSICAL, False, False), reg)
+        outcome = store.observe_unauthenticated("peer", session(0, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(kinds(outcome), [picr.Unauthenticated()])
         self.assertTrue(store.is_empty())
 
-        outcome = store.observe("peer", session(1, HYBRID3, True, False), reg)
+        outcome = store.observe("peer", session(1, HYBRID3, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(kinds(outcome), [picr.Raised(from_=0, to=3)])
         self.assertEqual(store.pin("peer", 1).level, 3)
@@ -277,15 +307,15 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(global_min_pq_level=1))
 
-        outcome = store.observe("peer", session(0, HYBRID3, False, False), reg)
+        outcome = store.observe_unauthenticated("peer", session(0, HYBRID3, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(kinds(outcome), [picr.Unauthenticated()])
         self.assertTrue(store.is_empty())
 
-        store.observe("peer", session(1, HYBRID3, True, False), reg)
+        store.observe("peer", session(1, HYBRID3, False), reg)
         before = snapshot(store)
 
-        outcome = store.observe("peer", session(2, CLASSICAL, False, False), reg)
+        outcome = store.observe_unauthenticated("peer", session(2, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(
             kinds(outcome),
@@ -304,11 +334,11 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy())
         store.set_static_pin("peer", 5)
 
-        outcome = store.observe("peer", session(0, CLASSICAL, False, False), reg)
+        outcome = store.observe_unauthenticated("peer", session(0, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(kinds(outcome), [picr.Unauthenticated()])
 
-        outcome = store.observe("peer", session(1, CLASSICAL, True, False), reg)
+        outcome = store.observe("peer", session(1, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(
             finding_actions(outcome),
@@ -321,9 +351,9 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy())
         store.set_static_pin("pinned", 3)
         store.set_static_pin("other", 5)
-        store.observe("learned", session(0, HYBRID3, True, False), reg)
+        store.observe("learned", session(0, HYBRID3, False), reg)
 
-        refused = store.observe("pinned", session(0, CLASSICAL, True, False), reg)
+        refused = store.observe("pinned", session(0, CLASSICAL, False), reg)
         self.assertEqual(refused.verdict, Verdict.Refuse)
         self.assertEqual(
             finding_actions(refused),
@@ -331,12 +361,12 @@ class PinStoreTests(unittest.TestCase):
         )
 
         store.clear_static_pin("pinned")
-        accepted = store.observe("pinned", session(1, CLASSICAL, True, False), reg)
+        accepted = store.observe("pinned", session(1, CLASSICAL, False), reg)
         self.assertEqual(accepted.verdict, Verdict.Accept)
         self.assertEqual(finding_actions(accepted), [])
         self.assertEqual(store.required_pq_level("pinned", 1), 0)
 
-        still_refused = store.observe("other", session(1, HYBRID3, True, False), reg)
+        still_refused = store.observe("other", session(1, HYBRID3, False), reg)
         self.assertEqual(still_refused.verdict, Verdict.Refuse)
         self.assertEqual(store.required_pq_level("other", 1), 5)
 
@@ -348,16 +378,16 @@ class PinStoreTests(unittest.TestCase):
         # Clearing a peer with no static pin is a no-op.
         store.clear_static_pin("absent")
         store.clear_static_pin("pinned")
-        again = store.observe("other", session(2, HYBRID3, True, False), reg)
+        again = store.observe("other", session(2, HYBRID3, False), reg)
         self.assertEqual(again.verdict, Verdict.Refuse)
 
     def test_default_pinned_weakening_refuses_and_log_is_explicit_opt_out(self) -> None:
         reg = registry()
 
         strict = new_store(policy())
-        strict.observe("peer", session(0, HYBRID3, True, False), reg)
+        strict.observe("peer", session(0, HYBRID3, False), reg)
         before = snapshot(strict)
-        refused = strict.observe("peer", session(1, CLASSICAL, True, False), reg)
+        refused = strict.observe("peer", session(1, CLASSICAL, False), reg)
         self.assertEqual(refused.verdict, Verdict.Refuse)
         self.assertEqual(
             finding_actions(refused),
@@ -366,8 +396,8 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(snapshot(strict), before)
 
         logging = new_store(policy(on_weakened=Action.Log))
-        logging.observe("peer", session(0, HYBRID3, True, False), reg)
-        accepted = logging.observe("peer", session(1, CLASSICAL, True, False), reg)
+        logging.observe("peer", session(0, HYBRID3, False), reg)
+        accepted = logging.observe("peer", session(1, CLASSICAL, False), reg)
         self.assertEqual(accepted.verdict, Verdict.Accept)
         self.assertEqual(
             finding_actions(accepted),
@@ -380,14 +410,14 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy(on_weakened=Action.Log, max_age=10))
 
         for time in (0, 5):
-            outcome = store.observe("peer", session(time, HYBRID3, True, False), reg)
+            outcome = store.observe("peer", session(time, HYBRID3, False), reg)
             self.assertEqual(outcome.verdict, Verdict.Accept)
-        continued = store.observe("peer", session(11, HYBRID3, True, False), reg)
+        continued = store.observe("peer", session(11, HYBRID3, False), reg)
         self.assertEqual(continued.verdict, Verdict.Accept)
         self.assertFalse(any(isinstance(k, picr.Expired) for k in kinds(continued)))
         self.assertEqual(store.pin("peer", 11).last_refreshed, 11)
 
-        stripped = store.observe("peer", session(12, CLASSICAL, True, False), reg)
+        stripped = store.observe("peer", session(12, CLASSICAL, False), reg)
         self.assertEqual(
             finding_actions(stripped),
             [(picr.SuiteWeakened(pinned=3, actual=0), Action.Log)],
@@ -397,8 +427,8 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(on_weakened=Action.Log))
 
-        store.observe("peer", session(0, HYBRID5, True, False), reg)
-        outcome = store.observe("peer", session(1, HYBRID1, True, False), reg)
+        store.observe("peer", session(0, HYBRID5, False), reg)
+        outcome = store.observe("peer", session(1, HYBRID1, False), reg)
         self.assertEqual(
             finding_actions(outcome),
             [(picr.SuiteWeakened(pinned=5, actual=1), Action.Log)],
@@ -409,13 +439,13 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(on_weakened=Action.Log))
 
-        strong = store.observe("peer", session(0, HYBRID5, True, True), reg)
+        strong = store.observe("peer", session(0, HYBRID5, True), reg)
         self.assertEqual(
             kinds(strong),
             [picr.Raised(from_=0, to=5), picr.BindingPinned()],
         )
 
-        stripped = store.observe("peer", session(1, CLASSICAL, True, False), reg)
+        stripped = store.observe("peer", session(1, CLASSICAL, False), reg)
         self.assertEqual(stripped.verdict, Verdict.Accept)
         self.assertEqual(
             finding_actions(stripped),
@@ -432,13 +462,13 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy())
 
-        bound = store.observe("peer", session(0, HYBRID5, True, True), reg)
+        bound = store.observe("peer", session(0, HYBRID5, True), reg)
         self.assertEqual(
             kinds(bound),
             [picr.Raised(from_=0, to=5), picr.BindingPinned()],
         )
 
-        unbound = store.observe("peer", session(1, HYBRID5, True, False), reg)
+        unbound = store.observe("peer", session(1, HYBRID5, False), reg)
         self.assertEqual(
             finding_actions(unbound),
             [(picr.BindingLost(), Action.Log)],
@@ -451,8 +481,8 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(on_weakened=Action.Log))
 
-        store.observe("peer", session(0, HYBRID5, True, False), reg)
-        lower = store.observe("peer", session(1, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID5, False), reg)
+        lower = store.observe("peer", session(1, HYBRID3, False), reg)
         self.assertEqual(
             finding_actions(lower),
             [(picr.SuiteWeakened(pinned=5, actual=3), Action.Log)],
@@ -463,16 +493,16 @@ class PinStoreTests(unittest.TestCase):
         reg = SuiteRegistry.standard()
         store = new_store(policy())
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
         self.assertEqual(store.pin("peer", 0).level, 3)
-        raised = store.observe("peer", session(1, group.MLKEM1024_X448, True, False), reg)
+        raised = store.observe("peer", session(1, group.MLKEM1024_X448, False), reg)
         self.assertEqual(raised.verdict, Verdict.Accept)
         self.assertEqual(
             kinds(raised),
             [picr.Raised(from_=3, to=5), picr.SuiteChanged(from_=HYBRID3)],
         )
         self.assertEqual(store.pin("peer", 1).level, 5)
-        refused = store.observe("peer", session(2, group.SECP256R1_MLKEM512, True, False), reg)
+        refused = store.observe("peer", session(2, group.SECP256R1_MLKEM512, False), reg)
         self.assertEqual(refused.verdict, Verdict.Refuse)
         self.assertEqual(
             finding_actions(refused),
@@ -483,9 +513,9 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy())
 
-        lower = store.observe("peer", session(0, HYBRID3, True, False), reg)
+        lower = store.observe("peer", session(0, HYBRID3, False), reg)
         self.assertEqual(kinds(lower), [picr.Raised(from_=0, to=3)])
-        higher = store.observe("peer", session(1, HYBRID5, True, False), reg)
+        higher = store.observe("peer", session(1, HYBRID5, False), reg)
         self.assertEqual(
             kinds(higher),
             [picr.Raised(from_=3, to=5), picr.SuiteChanged(from_=HYBRID3)],
@@ -499,26 +529,26 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(max_age=60))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        store.observe("peer", session(90, HYBRID3, True, False), reg)
-        store.observe("peer", session(50, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        store.observe("peer", session(90, HYBRID3, False), reg)
+        store.observe("peer", session(50, HYBRID3, False), reg)
         self.assertEqual(store.pin("peer", 90).last_refreshed, 90)
 
-        later = store.observe("peer", session(149, HYBRID3, True, False), reg)
+        later = store.observe("peer", session(149, HYBRID3, False), reg)
         self.assertFalse(any(isinstance(k, picr.Expired) for k in kinds(later)))
 
     def test_bound_classical_session_pins_binding_then_unbound_is_lost(self) -> None:
         reg = registry()
         store = new_store(policy())
 
-        bound = store.observe("peer", session(0, CLASSICAL, True, True), reg)
+        bound = store.observe("peer", session(0, CLASSICAL, True), reg)
         self.assertEqual(kinds(bound), [picr.BindingPinned()])
         self.assertEqual(
             store.pin("peer", 0),
             Pin(level=0, binding=True, last_refreshed=0, last_suite=CLASSICAL),
         )
 
-        unbound = store.observe("peer", session(1, CLASSICAL, True, False), reg)
+        unbound = store.observe("peer", session(1, CLASSICAL, False), reg)
         self.assertEqual(unbound.verdict, Verdict.Accept)
         self.assertEqual(
             finding_actions(unbound),
@@ -533,18 +563,18 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(max_age=10))
 
-        outcome = store.observe("peer", session(0, CLASSICAL, True, False), reg)
+        outcome = store.observe("peer", session(0, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(outcome.events, [])
         self.assertTrue(store.is_empty())
 
-        store.observe("peer", session(1, HYBRID1, True, False), reg)
+        store.observe("peer", session(1, HYBRID1, False), reg)
         self.assertEqual(store.pin("peer", 1).last_refreshed, 1)
 
-        store.observe("peer", session(5, CLASSICAL, True, False), reg)
+        store.observe("peer", session(5, CLASSICAL, False), reg)
         self.assertEqual(store.pin("peer", 9).last_refreshed, 1)
 
-        outcome = store.observe("peer", session(11, HYBRID1, True, False), reg)
+        outcome = store.observe("peer", session(11, HYBRID1, False), reg)
         self.assertTrue(
             any(isinstance(k, picr.Expired) and k.level == 1 and not k.binding for k in kinds(outcome))
         )
@@ -554,7 +584,7 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy())
 
         for peer, suite in (("unbound-unknown", UNKNOWN), ("unbound-none", None)):
-            outcome = store.observe(peer, session(0, suite, True, False), reg)
+            outcome = store.observe(peer, session(0, suite, False), reg)
             self.assertEqual(outcome.verdict, Verdict.Accept)
             self.assertEqual(
                 kinds(outcome),
@@ -562,17 +592,24 @@ class PinStoreTests(unittest.TestCase):
             )
             self.assertIsNone(store.pin(peer, 0))
 
-        for peer, suite in (("bound-unknown", UNKNOWN), ("bound-none", None)):
-            outcome = store.observe(peer, session(1, suite, True, True), reg)
-            self.assertEqual(outcome.verdict, Verdict.Accept)
-            self.assertEqual(
-                kinds(outcome),
-                [picr.FindingEvent(finding=picr.SuiteUnknown(), action=Action.Log)],
-            )
-            self.assertIsNone(store.pin(peer, 1))
+        # A claimed binding needs a proof. One from a registry that knows the
+        # suite does not make it known here, and without a suite there is no
+        # claim to make.
+        wider = SuiteRegistry([(UNKNOWN, SuiteInfo.hybrid(3))])
+        offer = Offer.new(0, [UNKNOWN])
+        proof = picr.verify_binding(offer, offer, UNKNOWN, wider)
+        outcome = store.observe("bound-unknown", Session.bound(1, proof), reg)
+        self.assertEqual(outcome.verdict, Verdict.Accept)
+        self.assertEqual(
+            kinds(outcome),
+            [picr.FindingEvent(finding=picr.SuiteUnknown(), action=Action.Log)],
+        )
+        self.assertIsNone(store.pin("bound-unknown", 1))
+        with self.assertRaises(TypeError):
+            Session.bound(1, None)
 
         refusing = new_store(policy(on_unknown_suite=Action.Refuse))
-        outcome = refusing.observe("peer", session(0, UNKNOWN, True, True), reg)
+        outcome = refusing.observe("peer", Session.bound(0, proof), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(
             finding_actions(outcome),
@@ -583,18 +620,22 @@ class PinStoreTests(unittest.TestCase):
     def test_binding_claim_without_a_known_suite_is_ignored(self) -> None:
         reg = registry()
         store = new_store(policy())
-        store.observe("peer", session(0, None, True, True), reg)
-        store.observe("peer", session(0, 0x7777, True, True), reg)
+        # The proof comes from a registry that knows one suite more.
+        wider = SuiteRegistry([(0x7777, SuiteInfo.hybrid(3))])
+        offer = Offer.new(0, [0x7777])
+        proof = picr.verify_binding(offer, offer, 0x7777, wider)
+        store.observe("peer", Session.unbound(0, None), reg)
+        store.observe("peer", Session.bound(0, proof), reg)
         self.assertIsNone(store.pin("peer", 0))
 
     def test_refused_session_changes_nothing(self) -> None:
         reg = registry()
         store = new_store(policy(on_weakened=Action.Refuse))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
         before = snapshot(store)
 
-        outcome = store.observe("peer", session(1, HYBRID1, True, False), reg)
+        outcome = store.observe("peer", session(1, HYBRID1, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(
             kinds(outcome),
@@ -611,10 +652,10 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(global_min_pq_level=1, max_age=10))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
         before = snapshot(store)
 
-        outcome = store.observe("peer", session(10, CLASSICAL, True, False), reg)
+        outcome = store.observe("peer", session(10, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(snapshot(store), before)
 
@@ -622,8 +663,8 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(max_age=10))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        outcome = store.observe("peer", session(10, CLASSICAL, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        outcome = store.observe("peer", session(10, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(
             kinds(outcome),
@@ -642,8 +683,8 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(on_weakened=Action.Refuse, max_age=10))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        outcome = store.observe("peer", session(10, HYBRID1, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        outcome = store.observe("peer", session(10, HYBRID1, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(
             kinds(outcome),
@@ -662,16 +703,16 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         for suite, actual in ((CLASSICAL, 0), (HYBRID1, 1), (HYBRID2, 2)):
             store = new_store(policy(max_age=10))
-            store.observe("peer", session(0, HYBRID3, True, False), reg)
-            outcome = store.observe("peer", session(10, suite, True, False), reg)
+            store.observe("peer", session(0, HYBRID3, False), reg)
+            outcome = store.observe("peer", session(10, suite, False), reg)
             self.assertIn(
                 (picr.PostExpiryBelowPrior(prior=3, actual=actual), Action.Log),
                 finding_actions(outcome),
             )
 
         store = new_store(policy(max_age=10))
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        outcome = store.observe("peer", session(10, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        outcome = store.observe("peer", session(10, HYBRID3, False), reg)
         self.assertFalse(
             any(isinstance(k, picr.PostExpiryBelowPrior) for k in kinds(outcome))
         )
@@ -679,8 +720,8 @@ class PinStoreTests(unittest.TestCase):
     def test_post_expiry_binding_loss_is_reported(self) -> None:
         reg = registry()
         store = new_store(policy(max_age=10))
-        store.observe("peer", session(0, CLASSICAL, True, True), reg)
-        outcome = store.observe("peer", session(20, CLASSICAL, True, False), reg)
+        store.observe("peer", session(0, CLASSICAL, True), reg)
+        outcome = store.observe("peer", session(20, CLASSICAL, False), reg)
         self.assertIn(
             (picr.PostExpiryBindingLost(), Action.Log),
             finding_actions(outcome),
@@ -690,28 +731,28 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(on_weakened=Action.Log, max_age=60))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        weakened = store.observe("peer", session(1, HYBRID1, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        weakened = store.observe("peer", session(1, HYBRID1, False), reg)
         self.assertEqual(
             finding_actions(weakened),
             [(picr.SuiteWeakened(pinned=3, actual=1), Action.Log)],
         )
 
-        refreshed = store.observe("peer", session(2, HYBRID3, True, False), reg)
+        refreshed = store.observe("peer", session(2, HYBRID3, False), reg)
         self.assertEqual(refreshed.events, [])
         self.assertEqual(store.pin("peer", 2).last_refreshed, 2)
 
-        later = store.observe("peer", session(61, HYBRID3, True, False), reg)
+        later = store.observe("peer", session(61, HYBRID3, False), reg)
         self.assertFalse(any(isinstance(k, picr.Expired) for k in kinds(later)))
 
     def test_binding_lost_refuse_prevents_refresh(self) -> None:
         reg = registry()
         store = new_store(policy(on_binding_lost=Action.Refuse, max_age=100))
 
-        store.observe("peer", session(0, HYBRID3, True, True), reg)
+        store.observe("peer", session(0, HYBRID3, True), reg)
         before = snapshot(store)
 
-        outcome = store.observe("peer", session(50, HYBRID3, True, False), reg)
+        outcome = store.observe("peer", session(50, HYBRID3, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(
             kinds(outcome),
@@ -720,16 +761,34 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(snapshot(store), before)
         self.assertEqual(store.pin("peer", 50).last_refreshed, 0)
 
-    def test_bound_session_below_watermark_is_not_a_finding(self) -> None:
+    def test_bound_session_below_watermark_is_weakened(self) -> None:
         reg = registry()
-        store = new_store(policy(max_age=10))
+        store = new_store(policy(max_age=10, on_weakened=Action.Log))
 
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        low_bound = store.observe("peer", session(5, CLASSICAL, True, True), reg)
-        self.assertEqual(kinds(low_bound), [picr.BindingPinned()])
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        # A verified binding covers only what its offers list, so a bound
+        # session below the pin is compared against the level too.
+        low_bound = store.observe("peer", session(5, CLASSICAL, True), reg)
+        self.assertEqual(
+            kinds(low_bound),
+            [
+                picr.FindingEvent(
+                    finding=picr.SuiteWeakened(pinned=3, actual=0),
+                    action=Action.Log,
+                ),
+                picr.BindingPinned(),
+            ],
+        )
         self.assertEqual(store.pin("peer", 5).last_refreshed, 0)
 
-        at_expiry = store.observe("peer", session(10, HYBRID3, True, False), reg)
+        refused = new_store(policy(max_age=10))
+        refused.observe("peer", session(0, HYBRID3, False), reg)
+        before = refused.pin("peer", 0)
+        low_bound = refused.observe("peer", session(5, CLASSICAL, True), reg)
+        self.assertEqual(low_bound.verdict, Verdict.Refuse)
+        self.assertEqual(refused.pin("peer", 5), before)
+
+        at_expiry = store.observe("peer", session(10, HYBRID3, False), reg)
         self.assertEqual(
             kinds(at_expiry),
             [
@@ -745,11 +804,11 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(capacity=2, max_age=10))
 
-        store.observe("old", session(0, HYBRID3, True, False), reg)
-        store.observe("live", session(0, HYBRID3, True, False), reg)
-        store.observe("live", session(9, HYBRID3, True, False), reg)
+        store.observe("old", session(0, HYBRID3, False), reg)
+        store.observe("live", session(0, HYBRID3, False), reg)
+        store.observe("live", session(9, HYBRID3, False), reg)
 
-        outcome = store.observe("new", session(10, HYBRID3, True, False), reg)
+        outcome = store.observe("new", session(10, HYBRID3, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(len(outcome.events), 2)
         self.assertEqual(outcome.events[0].peer, "old")
@@ -769,12 +828,12 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(capacity=2, max_age=10))
 
-        store.observe("victim", session(0, HYBRID5, True, True), reg)
-        store.observe("sybil-1", session(0, HYBRID5, True, True), reg)
-        store.observe("sybil-1", session(9, HYBRID5, True, True), reg)
+        store.observe("victim", session(0, HYBRID5, True), reg)
+        store.observe("sybil-1", session(0, HYBRID5, True), reg)
+        store.observe("sybil-1", session(9, HYBRID5, True), reg)
         self.assertIsNotNone(store.pin("victim", 9))
 
-        purge = store.observe("sybil-2", session(11, HYBRID5, True, True), reg)
+        purge = store.observe("sybil-2", session(11, HYBRID5, True), reg)
         victim_expiry = next(e for e in purge.events if e.peer == "victim")
         self.assertEqual(victim_expiry.time, 11)
         self.assertIsNone(victim_expiry.suite)
@@ -782,7 +841,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(victim_expiry.kind, picr.Expired(level=5, binding=True))
         self.assertIsNone(store.pin("victim", 11))
 
-        stripped = store.observe("victim", session(12, CLASSICAL, True, False), reg)
+        stripped = store.observe("victim", session(12, CLASSICAL, False), reg)
         self.assertEqual(stripped.verdict, Verdict.Accept)
         self.assertEqual(stripped.events, [])
 
@@ -790,10 +849,10 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(capacity=1, max_age=100))
 
-        store.observe("first", session(0, HYBRID3, True, False), reg)
+        store.observe("first", session(0, HYBRID3, False), reg)
         before = snapshot(store)
 
-        outcome = store.observe("new", session(1, HYBRID3, True, False), reg)
+        outcome = store.observe("new", session(1, HYBRID3, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(len(outcome.events), 1)
         self.assertEqual(outcome.events[0].peer, "new")
@@ -809,7 +868,7 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy())
         store.set_static_pin("peer", 2)
 
-        store.observe("peer", session(0, HYBRID3, True, True), reg)
+        store.observe("peer", session(0, HYBRID3, True), reg)
         reset = store.reset("peer", 5)
         self.assertEqual(
             reset,
@@ -825,7 +884,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertTrue(store.is_empty())
         self.assertEqual(store.required_pq_level("peer", 5), 2)
 
-        outcome = store.observe("peer", session(6, CLASSICAL, True, False), reg)
+        outcome = store.observe("peer", session(6, CLASSICAL, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Refuse)
         self.assertEqual(
             finding_actions(outcome),
@@ -839,7 +898,7 @@ class PinStoreTests(unittest.TestCase):
         store.set_static_pin("peer", 2)
 
         for time in (0, 1_000_000):
-            outcome = store.observe("peer", session(time, HYBRID1, True, False), reg)
+            outcome = store.observe("peer", session(time, HYBRID1, False), reg)
             self.assertEqual(outcome.verdict, Verdict.Refuse)
             self.assertEqual(
                 kinds(outcome),
@@ -860,7 +919,7 @@ class PinStoreTests(unittest.TestCase):
         self.assertEqual(store.required_pq_level("stranger", 0), 1)
         self.assertFalse(store.binding_expected("stranger", 0))
 
-        store.observe("peer", session(0, HYBRID3, True, True), reg)
+        store.observe("peer", session(0, HYBRID3, True), reg)
         self.assertEqual(store.required_pq_level("peer", 1), 3)
         self.assertTrue(store.binding_expected("peer", 1))
 
@@ -871,47 +930,46 @@ class PinStoreTests(unittest.TestCase):
         valid = Pin(level=3, binding=True, last_refreshed=0)
 
         store = new_store(policy())
-        self.assertFalse(store.restore("bad-level", Pin(level=6, binding=True, last_refreshed=0), 0))
+        self.assertFalse(store.restore("bad-level", Pin(level=6, binding=True, last_refreshed=0)))
         self.assertTrue(store.is_empty())
-        self.assertTrue(store.restore("good", valid, 0))
+        self.assertTrue(store.restore("good", valid))
         self.assertEqual(store.pin("good", 0), valid)
 
         capped = new_store(policy(capacity=1))
-        self.assertTrue(capped.restore("first", valid, 0))
-        self.assertFalse(capped.restore("second", valid, 0))
+        self.assertTrue(capped.restore("first", valid))
+        self.assertFalse(capped.restore("second", valid))
         replacement = Pin(level=2, binding=True, last_refreshed=0)
-        self.assertTrue(capped.restore("first", replacement, 0))
+        self.assertTrue(capped.restore("first", replacement))
         self.assertEqual(capped.len(), 1)
         self.assertEqual(capped.pin("first", 0), replacement)
 
     def test_restore_rejects_inconsistent_records(self) -> None:
         store = new_store(policy())
-        self.assertFalse(store.restore("no-evidence", Pin(level=0, binding=False, last_refreshed=0), 0))
-        self.assertFalse(store.restore("future", Pin(level=3, binding=False, last_refreshed=11), 10))
-        self.assertFalse(store.restore("high-level", Pin(level=6, binding=True, last_refreshed=0), 0))
+        self.assertFalse(store.restore("no-evidence", Pin(level=0, binding=False, last_refreshed=0)))
+        self.assertFalse(store.restore("high-level", Pin(level=6, binding=True, last_refreshed=0)))
         self.assertTrue(store.is_empty())
 
-        self.assertTrue(store.restore("binding-only", Pin(level=0, binding=True, last_refreshed=0), 0))
-        self.assertTrue(store.restore("pq-only", Pin(level=3, binding=False, last_refreshed=0), 0))
+        self.assertTrue(store.restore("binding-only", Pin(level=0, binding=True, last_refreshed=0)))
+        self.assertTrue(store.restore("pq-only", Pin(level=3, binding=False, last_refreshed=0)))
         self.assertEqual(store.len(), 2)
 
     def test_reset_leftover_state_is_gone(self) -> None:
         reg = registry()
         store = new_store(policy())
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
 
         reset = store.reset("peer", 1)
         self.assertEqual(reset.kind, picr.Reset(level=3, binding=False))
         self.assertTrue(store.is_empty())
 
-        resumed = session(2, HYBRID3, True, False)
+        resumed = session(2, HYBRID3, False)
         outcome = store.observe("peer", resumed, reg)
         fresh = new_store(policy())
         fresh_outcome = fresh.observe("peer", resumed, reg)
         self.assertEqual(outcome, fresh_outcome)
         self.assertEqual(store.pin("peer", 2), fresh.pin("peer", 2))
 
-    def test_honest_preference_order_is_not_a_downgrade(self) -> None:
+    def test_different_preference_orders_refuse_below_the_pin(self) -> None:
         reg = registry()
         alice = new_store(policy(on_weakened=Action.Refuse))
         alice_offer = Offer.new(0, [CLASSICAL, HYBRID3])
@@ -919,28 +977,33 @@ class PinStoreTests(unittest.TestCase):
 
         # Bob dials: his order picks the hybrid, and Alice pins Bob at 3.
         picked = picr.verify_as(Role.Responder, alice_offer, bob_offer, HYBRID3, reg)
-        first = alice.observe("bob", session(0, picked, True, True), reg)
+        first = alice.observe("bob", session(0, picked, True), reg)
         self.assertEqual(first.verdict, Verdict.Accept)
         self.assertEqual(alice.pin("bob", 0).level, 3)
 
-        # Alice dials: her own order honestly picks classical. Both
-        # offers are bound and verified, so this is not a finding and
-        # is not refused.
+        # Alice dials: her own order honestly picks classical. The offers
+        # verify, but a binding covers only what the offers list, so the
+        # store cannot tell this from a downgrade and refuses it.
         picked = picr.verify_as(Role.Initiator, alice_offer, bob_offer, CLASSICAL, reg)
-        second = alice.observe("bob", session(1, picked, True, True), reg)
-        self.assertEqual(second.verdict, Verdict.Accept)
-        self.assertEqual(finding_actions(second), [])
+        second = alice.observe("bob", session(1, picked, True), reg)
+        self.assertEqual(second.verdict, Verdict.Refuse)
+        self.assertEqual(
+            finding_actions(second),
+            [(picr.SuiteWeakened(pinned=3, actual=0), Action.Refuse)],
+        )
 
-        # The same classical result without the binding could be an
-        # attacker, so it is still flagged and, under this policy,
-        # refused.
-        third = alice.observe("bob", session(2, CLASSICAL, True, False), reg)
-        self.assertEqual(third.verdict, Verdict.Refuse)
+        # With both offers ordered strongest first, either side's order
+        # picks the hybrid, and the session is accepted.
+        alice_offer = Offer.new(0, [HYBRID3, CLASSICAL])
+        picked = picr.verify_as(Role.Initiator, alice_offer, bob_offer, HYBRID3, reg)
+        third = alice.observe("bob", session(2, picked, True), reg)
+        self.assertEqual(third.verdict, Verdict.Accept)
+        self.assertEqual(finding_actions(third), [])
 
     def test_audit_events_carry_session_context(self) -> None:
         reg = registry()
         store = new_store(policy())
-        bound = session(42, HYBRID3, True, True)
+        bound = session(42, HYBRID3, True)
 
         outcome = store.observe("peer", bound, reg)
         self.assertEqual(len(outcome.events), 2)
@@ -962,7 +1025,7 @@ class PinStoreTests(unittest.TestCase):
         store = new_store(policy())
         source = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
         want = Pin(level=3, binding=True, last_refreshed=0, last_suite=HYBRID3)
-        self.assertTrue(store.restore("peer", source, 0))
+        self.assertTrue(store.restore("peer", source))
 
         def assert_frozen(pin: Pin) -> None:
             for field, bad in [
@@ -985,8 +1048,8 @@ class PinStoreTests(unittest.TestCase):
     def test_shallow_copy_shares_purge_bound(self) -> None:
         store = new_store(policy(capacity=1, max_age=1))
         alias = copy(store)
-        self.assertTrue(alias.restore("old", Pin(3, False, 1), 1))
-        out = store.observe("new", session(2, HYBRID5, True, False), registry())
+        self.assertTrue(alias.restore("old", Pin(3, False, 1)))
+        out = store.observe("new", session(2, HYBRID5, False), registry())
         self.assertIn(picr.Expired(level=3, binding=False), kinds(out))
         self.assertIsNotNone(alias.pin("new", 2))
         self.assertEqual(len(store), 1)
@@ -995,9 +1058,9 @@ class PinStoreTests(unittest.TestCase):
         reg = registry()
         store = new_store(policy(capacity=1, max_age=10))
         old = Pin(level=5, binding=True, last_refreshed=0)
-        self.assertTrue(store.restore("old", old, 20))
+        self.assertTrue(store.restore("old", old))
 
-        out = store.observe("new", session(20, HYBRID5, True, True), reg)
+        out = store.observe("new", session(20, HYBRID5, True), reg)
         self.assertIn(picr.Expired(level=5, binding=True), kinds(out))
         self.assertNotIn(picr.StoreFull(), kinds(out))
         self.assertIsNotNone(store.pin("new", 20))
@@ -1005,23 +1068,44 @@ class PinStoreTests(unittest.TestCase):
     def test_purge_bound_is_recomputed_after_a_purge(self) -> None:
         reg = registry()
         store = new_store(policy(capacity=2, max_age=100))
-        store.observe("a", session(0, HYBRID5, True, True), reg)
-        store.observe("b", session(50, HYBRID5, True, True), reg)
+        store.observe("a", session(0, HYBRID5, True), reg)
+        store.observe("b", session(50, HYBRID5, True), reg)
 
-        early = store.observe("x", session(99, HYBRID5, True, True), reg)
+        early = store.observe("x", session(99, HYBRID5, True), reg)
         self.assertEqual(kinds(early), [picr.StoreFull()])
 
-        first = store.observe("c", session(100, HYBRID5, True, True), reg)
+        first = store.observe("c", session(100, HYBRID5, True), reg)
         self.assertIsNone(store.pin("a", 100))
         self.assertIsNotNone(store.pin("c", 100))
         self.assertNotIn(picr.StoreFull(), kinds(first))
 
-        mid = store.observe("y", session(149, HYBRID5, True, True), reg)
+        mid = store.observe("y", session(149, HYBRID5, True), reg)
         self.assertEqual(kinds(mid), [picr.StoreFull()])
 
-        second = store.observe("d", session(150, HYBRID5, True, True), reg)
+        second = store.observe("d", session(150, HYBRID5, True), reg)
         self.assertNotIn(picr.StoreFull(), kinds(second))
         self.assertIsNotNone(store.pin("d", 150))
+
+    def test_full_store_is_not_searched_before_a_pin_can_expire(self) -> None:
+        # Otherwise every new peer costs a look at every record.
+        reg = registry()
+        store = new_store(policy(capacity=2, max_age=100))
+        store.observe("a", session(0, HYBRID5, True), reg)
+        store.observe("b", session(10, HYBRID5, True), reg)
+        store.observe("a", session(50, HYBRID5, True), reg)
+        searches = 0
+
+        def items(pins):
+            nonlocal searches
+            searches += 1
+            return dict.items(pins)
+
+        with patch.object(type(store._pins), "items", items):
+            # The search at 105 finds nothing, and 110 as the next time.
+            for time, expected in ((99, 0), (105, 1), (109, 1), (110, 2)):
+                out = store.observe(f"new-{time}", session(time, HYBRID5, True), reg)
+                self.assertEqual(searches, expected)
+                self.assertEqual(picr.StoreFull() in kinds(out), time < 110)
 
     def test_restore_overwrites_live_higher_pin_with_lower(self) -> None:
         # restore() trusts its storage: a lower record replaces a live
@@ -1029,11 +1113,11 @@ class PinStoreTests(unittest.TestCase):
         # Restore, which assigns the record unconditionally.
         reg = registry()
         store = new_store(policy())
-        store.observe("peer", session(0, HYBRID5, True, True), reg)
+        store.observe("peer", session(0, HYBRID5, True), reg)
         self.assertEqual(store.pin("peer", 1).level, 5)
 
         lower = Pin(level=3, binding=False, last_refreshed=1, last_suite=HYBRID3)
-        self.assertTrue(store.restore("peer", lower, 1))
+        self.assertTrue(store.restore("peer", lower))
         self.assertEqual(store.pin("peer", 1), lower)
         self.assertEqual(store.required_pq_level("peer", 1), 3)
         self.assertFalse(store.binding_expected("peer", 1))
@@ -1045,16 +1129,16 @@ class PinStoreTests(unittest.TestCase):
         # at 0) is stale at 12, so the peer's next session expires it.
         reg = registry()
         store = new_store(policy(max_age=10))
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
-        store.observe("peer", session(8, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
+        store.observe("peer", session(8, HYBRID3, False), reg)
         self.assertEqual(store.pin("peer", 12).last_refreshed, 8)
 
         stale = Pin(level=3, binding=False, last_refreshed=0, last_suite=HYBRID3)
-        self.assertTrue(store.restore("peer", stale, 12))
+        self.assertTrue(store.restore("peer", stale))
         self.assertIsNone(store.pin("peer", 12))
         self.assertEqual(store.required_pq_level("peer", 12), 0)
 
-        outcome = store.observe("peer", session(12, HYBRID3, True, False), reg)
+        outcome = store.observe("peer", session(12, HYBRID3, False), reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(
             kinds(outcome),
@@ -1073,9 +1157,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_pin_policy_validation_reports_each_config_error(self) -> None:
         cases = [
-            (policy(global_min_pq_level=picr.MAX_PQ_LEVEL + 1), picr.GlobalMinAboveMax),
-            (policy(max_age=0), picr.ZeroMaxAge),
-            (policy(capacity=0), picr.ZeroCapacity),
+            (policy(global_min_pq_level=picr.MAX_PQ_LEVEL + 1), picr.GlobalMinAboveMaxError),
+            (policy(max_age=0), picr.ZeroMaxAgeError),
+            (policy(capacity=0), picr.ZeroCapacityError),
         ]
         for pol, err_cls in cases:
             with self.assertRaises(err_cls):
@@ -1087,7 +1171,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_set_static_pin_rejects_level_above_max(self) -> None:
         store = new_store(policy())
-        with self.assertRaises(picr.StaticPinAboveMax):
+        with self.assertRaises(picr.StaticPinAboveMaxError):
             store.set_static_pin("peer", picr.MAX_PQ_LEVEL + 1)
         store.set_static_pin("peer", picr.MAX_PQ_LEVEL)
 
@@ -1095,9 +1179,13 @@ class PolicyTests(unittest.TestCase):
 class UnobservableTests(unittest.TestCase):
     def test_observe_does_not_use_a_mutated_unobservable_claim(self) -> None:
         store = new_store(policy(global_min_pq_level=3))
-        s = Session(time=1, identity_authenticated=True, suite=None,
-                    binding_verified=False, unobservable=True)
-        vars(s)["suite"] = HYBRID3
+        s = Session.unobservable(1)
+        with self.assertRaises(AttributeError):
+            s._suite = HYBRID3
+        with self.assertRaises(TypeError):
+            vars(s)
+        # Around the class, as hostile code could.
+        object.__setattr__(s, "_suite", HYBRID3)
         with self.assertRaises(ValueError):
             store.observe("peer", s, registry())
         self.assertTrue(store.is_empty())
@@ -1107,16 +1195,10 @@ class UnobservableTests(unittest.TestCase):
         but never touches the learned record, even a stale one."""
         reg = registry()
         store = new_store(policy(max_age=100))
-        store.observe("peer", session(0, HYBRID3, True, False), reg)
+        store.observe("peer", session(0, HYBRID3, False), reg)
         before = dict(store.iter())
 
-        unobserved = picr.Session(
-            time=200,
-            identity_authenticated=True,
-            suite=None,
-            binding_verified=False,
-            unobservable=True,
-        )
+        unobserved = picr.Session.unobservable(200)
         outcome = store.observe("peer", unobserved, reg)
         self.assertEqual(outcome.verdict, Verdict.Accept)
         self.assertEqual(
@@ -1131,17 +1213,11 @@ class UnobservableTests(unittest.TestCase):
         self.assertEqual(dict(store.iter()), before)
 
     def test_unobservable_session_rejects_suite_or_binding_claim(self) -> None:
-        """Unobservable sessions carry no suite and no binding claim,
-        as the Rust Session::unobservable constructor makes impossible."""
-        with self.assertRaises(ValueError):
-            picr.Session(
-                time=0,
-                identity_authenticated=True,
-                suite=HYBRID3,
-                binding_verified=False,
-                unobservable=True,
-            )
-        with self.assertRaises(ValueError):
+        """Unobservable sessions carry no suite and no binding claim:
+        no constructor takes either."""
+        with self.assertRaises(TypeError):
+            picr.Session.unobservable(0, HYBRID3)
+        with self.assertRaises(TypeError):
             picr.Session(
                 time=0,
                 identity_authenticated=True,
@@ -1166,43 +1242,43 @@ class NegoPrecedenceTests(unittest.TestCase):
         reg = registry()
         bad_i = self.offer(self.STALE, [HYBRID3])
         good_r = picr.Offer.new(0, [HYBRID3])
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.expected(bad_i, good_r, reg)
-        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertIsInstance(cm.exception.error, picr.OfferUnsupportedVersionError)
         self.assertEqual(cm.exception.error.version, self.STALE)
-        with self.assertRaises(picr.InitiatorMalformed):
+        with self.assertRaises(picr.InitiatorMalformedError):
             picr.verify(bad_i, good_r, HYBRID3, reg)
 
     def test_unsupported_responder_version_is_reported(self) -> None:
         reg = registry()
         good_i = picr.Offer.new(0, [HYBRID3])
         bad_r = self.offer(self.FUTURE, [HYBRID3])
-        with self.assertRaises(picr.ResponderMalformed) as cm:
+        with self.assertRaises(picr.ResponderMalformedError) as cm:
             picr.expected(good_i, bad_r, reg)
-        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
+        self.assertIsInstance(cm.exception.error, picr.OfferUnsupportedVersionError)
         self.assertEqual(cm.exception.error.version, self.FUTURE)
-        with self.assertRaises(picr.ResponderMalformed):
+        with self.assertRaises(picr.ResponderMalformedError):
             picr.verify(good_i, bad_r, HYBRID3, reg)
 
     def test_both_malformed_reports_initiator_first(self) -> None:
         reg = registry()
         bad_i = self.offer(self.STALE, [HYBRID3])
-        bad_r = picr.Offer.new(0, [])  # NoSuites on the responder side
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        bad_r = picr.Offer.new(0, [])  # no suites on the responder side
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.expected(bad_i, bad_r, reg)
-        self.assertIsInstance(cm.exception.error, picr.UnsupportedVersion)
-        with self.assertRaises(picr.InitiatorMalformed):
+        self.assertIsInstance(cm.exception.error, picr.OfferUnsupportedVersionError)
+        with self.assertRaises(picr.InitiatorMalformedError):
             picr.verify(bad_i, bad_r, HYBRID3, reg)
 
     def test_both_malformed_precedence_holds_through_verify_as(self) -> None:
         reg = registry()
         bad_i = self.offer(self.STALE, [HYBRID3])
         bad_r = self.offer(self.FUTURE, [HYBRID3])
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.verify_as(Role.Initiator, bad_i, bad_r, HYBRID3, reg)
         self.assertEqual(cm.exception.error.version, self.STALE)
         # Responder is the local side: local is bad_r, remote is bad_i.
-        with self.assertRaises(picr.InitiatorMalformed) as cm:
+        with self.assertRaises(picr.InitiatorMalformedError) as cm:
             picr.verify_as(Role.Responder, bad_r, bad_i, HYBRID3, reg)
         self.assertEqual(cm.exception.error.version, self.STALE)
 

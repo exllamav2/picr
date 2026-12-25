@@ -737,21 +737,41 @@ fn capacity_purge_reports_expired_victim_level_and_binding() {
     );
 }
 
-// Weakness: restore accepted future dated or evidence-free records that observe could never make.
+// Weakness: a host that started with a wrong clock lost its pins, because restore rejected their times.
 #[test]
-fn restore_rejects_future_refresh_and_empty_evidence() {
+fn restore_keeps_a_refresh_ahead_of_the_clock() {
+    let reg = registry();
+    let mut store = new_store(PinPolicy {
+        on_weakened: Action::Refuse,
+        max_age: 60,
+        ..PinPolicy::default()
+    });
+    let pin = Pin {
+        level: 3,
+        binding: false,
+        last_refreshed: 1000,
+        last_suite: Some(HYBRID3),
+    };
+    assert!(store.restore("peer", pin));
+
+    for time in [10, 1000, 1059] {
+        assert_eq!(store.pin(&"peer", time), Some(pin));
+        let weak = session(&reg, time, Some(CLASSICAL), false);
+        let out = store.observe(&auth_peer("peer"), &weak, &reg);
+        assert_eq!(out.verdict, Verdict::Refuse, "at {time}");
+    }
+    // A refresh with the wrong clock does not move the time back.
+    let strong = session(&reg, 20, Some(HYBRID3), false);
+    store.observe(&auth_peer("peer"), &strong, &reg);
+    assert_eq!(store.pin(&"peer", 1059), Some(pin));
+    assert_eq!(store.pin(&"peer", 1060), None);
+}
+
+// Weakness: restore accepted evidence-free records that observe could never make.
+#[test]
+fn restore_rejects_empty_evidence() {
     let mut store = new_store(PinPolicy::default());
 
-    assert!(!store.restore(
-        "future",
-        Pin {
-            level: 3,
-            binding: false,
-            last_refreshed: 11,
-            last_suite: None,
-        },
-        10,
-    ));
     assert!(!store.restore(
         "empty",
         Pin {
@@ -760,7 +780,6 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             last_refreshed: 0,
             last_suite: None,
         },
-        0,
     ));
     assert!(store.is_empty());
     assert!(store.restore(
@@ -771,7 +790,6 @@ fn restore_rejects_future_refresh_and_empty_evidence() {
             last_refreshed: 0,
             last_suite: Some(CLASSICAL),
         },
-        0,
     ));
 }
 
@@ -871,10 +889,12 @@ fn bound_classical_session_pins_binding_and_later_unbound_is_binding_lost() {
     );
 }
 
-// Second review: an honest preference order made the result depend on who
-// dialed, and the pin flagged (or refused) a peer with no attacker present.
+// Second review: with different preference orders the result depends on who
+// dials. A verified binding does not exempt the lower result (draft-v0.2 §7.2
+// rule 3), so it is refused below the pin. Offers ordered strongest first
+// avoid this.
 #[test]
-fn honest_preference_order_is_not_a_downgrade() {
+fn different_preference_orders_refuse_below_the_pin() {
     let reg = registry();
     let mut alice = new_store(PinPolicy {
         on_weakened: Action::Refuse,
@@ -890,22 +910,32 @@ fn honest_preference_order_is_not_a_downgrade() {
     assert_eq!(first.verdict, Verdict::Accept);
     assert_eq!(alice.pin(&"bob", 0).unwrap().level, 3);
 
-    // Alice dials: her own order honestly picks classical. Both offers are
-    // bound and verified, so this is not a finding and is not refused.
+    // Alice dials: her own order honestly picks classical. The offers
+    // verify, but a binding covers only what the offers list, so the store
+    // cannot tell this from a downgrade and refuses it.
     let binding =
         verify_binding_as(Role::Initiator, &alice_offer, &bob_offer, CLASSICAL, &reg).unwrap();
     let second = alice.observe(&auth_peer("bob"), &Session::bound(1, binding), &reg);
-    assert_eq!(second.verdict, Verdict::Accept);
-    assert!(finding_actions(&second).is_empty());
-
-    // The same classical result without the binding could be an attacker,
-    // so it is still flagged and, under this policy, refused.
-    let third = alice.observe(
-        &auth_peer("bob"),
-        &session(&reg, 2, Some(CLASSICAL), false),
-        &reg,
+    assert_eq!(second.verdict, Verdict::Refuse);
+    assert_eq!(
+        finding_actions(&second),
+        vec![(
+            Finding::SuiteWeakened {
+                pinned: 3,
+                actual: 0
+            },
+            Action::Refuse
+        )]
     );
-    assert_eq!(third.verdict, Verdict::Refuse);
+
+    // With both offers ordered strongest first, either side's order picks
+    // the hybrid, and the session is accepted.
+    let alice_offer = Offer::new(0, vec![HYBRID3, CLASSICAL]);
+    let binding =
+        verify_binding_as(Role::Initiator, &alice_offer, &bob_offer, HYBRID3, &reg).unwrap();
+    let third = alice.observe(&auth_peer("bob"), &Session::bound(2, binding), &reg);
+    assert_eq!(third.verdict, Verdict::Accept);
+    assert!(finding_actions(&third).is_empty());
 }
 
 // Second review: Session accepted binding_verified with no suite, a state no
@@ -1070,7 +1100,7 @@ fn purge_bound_covers_restored_stale_record() {
         last_refreshed: 0,
         last_suite: Some(HYBRID5),
     };
-    assert!(store.restore("old", old, 20));
+    assert!(store.restore("old", old));
     let out = store.observe(
         &auth_peer("new"),
         &session(&reg, 20, Some(HYBRID5), true),
@@ -1317,7 +1347,7 @@ fn pin_restore_getter_and_iter_do_not_alias_store_state() {
     };
 
     let mut input = original;
-    assert!(store.restore("peer", input, 0));
+    assert!(store.restore("peer", input));
     corrupt(&mut input);
     assert_eq!(store.pin(&"peer", 0), Some(original));
 

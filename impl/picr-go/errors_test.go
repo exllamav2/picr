@@ -116,6 +116,32 @@ func TestPinPolicyConfigErrorsCarryPayloads(t *testing.T) {
 	}
 }
 
+func TestConfigErrorsNameTheFieldAsInGo(t *testing.T) {
+	store, err := NewPinStore[string](DefaultPinPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := func(change func(*PinPolicy)) error {
+		policy := DefaultPinPolicy()
+		change(&policy)
+		return policy.Validate()
+	}
+	for want, err := range map[string]error{
+		"GlobalMinPQLevel 6 above 5":                   changed(func(p *PinPolicy) { p.GlobalMinPQLevel = 6 }),
+		"MaxAge must be above zero":                    changed(func(p *PinPolicy) { p.MaxAge = 0 }),
+		"Capacity must be above zero":                  changed(func(p *PinPolicy) { p.Capacity = 0 }),
+		"OnWeakened must be ActionLog or ActionRefuse": changed(func(p *PinPolicy) { p.OnWeakened = ActionUnset }),
+		"static pin level 6 above 5":                   store.SetStaticPin("peer", 6),
+	} {
+		if err == nil || err.Error() != want {
+			t.Errorf("got %v, want %q", err, want)
+		}
+	}
+	if err := changed(func(p *PinPolicy) { p.GlobalMinPQLevel = MaxPQLevel }); err != nil {
+		t.Errorf("the highest level is refused as the global floor: %v", err)
+	}
+}
+
 func TestZeroActionRejected(t *testing.T) {
 	if ActionUnset == ActionLog || ActionUnset == ActionRefuse {
 		t.Fatal("ActionUnset equals a usable action")
@@ -131,9 +157,9 @@ func TestZeroActionRejected(t *testing.T) {
 		name string
 		set  func(*PinPolicy)
 	}{
-		{"on_weakened", func(policy *PinPolicy) { policy.OnWeakened = ActionUnset }},
-		{"on_binding_lost", func(policy *PinPolicy) { policy.OnBindingLost = ActionUnset }},
-		{"on_unknown_suite", func(policy *PinPolicy) { policy.OnUnknownSuite = ActionUnset }},
+		{"OnWeakened", func(policy *PinPolicy) { policy.OnWeakened = ActionUnset }},
+		{"OnBindingLost", func(policy *PinPolicy) { policy.OnBindingLost = ActionUnset }},
+		{"OnUnknownSuite", func(policy *PinPolicy) { policy.OnUnknownSuite = ActionUnset }},
 	}
 	for _, tc := range fields {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,9 +213,9 @@ func TestNamedPolicies(t *testing.T) {
 
 	reportOnly := ReportOnlyPolicy()
 	for field, action := range map[string]Action{
-		"on_weakened":      reportOnly.OnWeakened,
-		"on_binding_lost":  reportOnly.OnBindingLost,
-		"on_unknown_suite": reportOnly.OnUnknownSuite,
+		"OnWeakened":     reportOnly.OnWeakened,
+		"OnBindingLost":  reportOnly.OnBindingLost,
+		"OnUnknownSuite": reportOnly.OnUnknownSuite,
 	} {
 		if action != ActionLog {
 			t.Fatalf("ReportOnlyPolicy %s = %s", field, action)

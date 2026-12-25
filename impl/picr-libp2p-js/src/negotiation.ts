@@ -70,6 +70,7 @@ function refusalReason(kind: NegotiationErrorKind, ran: string, detail: string):
  * EncryptionFailedError.
  */
 export class NegotiationError extends Error {
+  /** Why the check refused. */
   readonly kind: NegotiationErrorKind;
   /** The authenticated remote peer. */
   readonly peer: PeerId;
@@ -77,12 +78,16 @@ export class NegotiationError extends Error {
   readonly ran: string;
   /** The protocol that both lists select. It is set only for `Mismatch`. */
   readonly expected: string | undefined;
+  /** Why, without the peer. The bytes that the peer chose are quoted. */
+  readonly reason: string;
 
   /** `detail` is the expected protocol for `Mismatch`, and a description for other kinds. */
   constructor(kind: NegotiationErrorKind, session: Pick<NegotiationSession, "peer" | "ran">, detail = "") {
     const { peer, ran } = session;
-    super(`picr negotiation check refused connection with ${peer.toString()}: ${refusalReason(kind, ran, detail)}`);
+    const reason = refusalReason(kind, ran, detail);
+    super(`picr negotiation check refused connection with ${peer.toString()}: ${reason}`);
     this.name = new.target.name;
+    this.reason = reason;
     this.kind = kind;
     this.peer = peer;
     this.ran = ran;
@@ -224,10 +229,21 @@ function decodeRemote(line: string, sender: NegotiationRole, session: Negotiatio
   }
 }
 
+/** A finished exchange that did not refuse. */
+export interface NegotiationResult {
+  /** False when the peer does not run the check. */
+  verified: boolean;
+  /**
+   * What the local muxer negotiation still has to see: the peer's header, and
+   * on a listener whose peer does not run the check also that peer's first
+   * proposal.
+   */
+  unread: Uint8Array;
+}
+
 /**
- * Run spec sections 3 and 4 on a secured channel. Returns `null` when both
- * peers ran the check. Otherwise the peer does not run it, and the result is
- * what the local muxer negotiation still has to see.
+ * Run spec sections 3 and 4 on a secured channel. The muxer negotiation
+ * continues the one that the exchange started.
  *
  * Throws a `NegotiationError` for a refusal. Any other error comes from the
  * connection. The caller closes the connection on every error.
@@ -236,7 +252,7 @@ export async function exchangeNegotiation(
   stream: ByteStream<MessageStream>,
   session: NegotiationSession,
   options?: AbortOptions,
-): Promise<Uint8Array | null> {
+): Promise<NegotiationResult> {
   const message = encodeNegotiation(session.role, session.own);
 
   if (session.role === "dialer") {
@@ -244,13 +260,13 @@ export async function exchangeNegotiation(
     const header = await readHeader(stream, session, options);
     const answer = await readNegotiationFrame(stream, session, options);
     if (answer.line === "na\n") {
-      return header.bytes;
+      return { verified: false, unread: header.bytes };
     }
     if (!answer.line.startsWith(PREFIX)) {
       throw new NegotiationError("Unexpected", session, "the peer answered with neither its own list nor na");
     }
     checkNegotiation(session.own, decodeRemote(answer.line, "listener", session), session);
-    return null;
+    return { verified: true, unread: header.bytes };
   }
 
   const header = await readHeader(stream, session, options);
@@ -264,10 +280,10 @@ export async function exchangeNegotiation(
       // can report the reason.
       await stream.write(message, options);
       checkNegotiation(remote, session.own, session);
-      return null;
+      return { verified: true, unread: header.bytes };
     }
     if (!proposal.line.startsWith(FAMILY)) {
-      return Uint8Array.from([...header.bytes, ...proposal.bytes]);
+      return { verified: false, unread: Uint8Array.from([...header.bytes, ...proposal.bytes]) };
     }
     // Another version of this message. The dialer may know this one too.
     await stream.write(NA, options);
@@ -275,9 +291,10 @@ export async function exchangeNegotiation(
 }
 
 /**
- * Hide a finished exchange from the local muxer negotiation when the peer does
- * not run the check. The bytes that the exchange read are read again. The
- * header was already sent, so the one that the local side sends is dropped.
+ * Hide a finished exchange from the local muxer negotiation, which continues
+ * the negotiation that the exchange started. The bytes that the exchange read
+ * for it are read again. The header was already sent, so the one that the
+ * local side sends is dropped.
  */
 export function replayNegotiation(connection: MessageStream, unread: Uint8Array): void {
   connection.unshift(unread);
@@ -307,10 +324,8 @@ export async function runNegotiation(
   options?: AbortOptions,
 ): Promise<boolean> {
   const stream = byteStream(connection);
-  const unread = await exchangeNegotiation(stream, session, options);
+  const { verified, unread } = await exchangeNegotiation(stream, session, options);
   stream.unwrap();
-  if (unread !== null) {
-    replayNegotiation(connection, unread);
-  }
-  return unread === null;
+  replayNegotiation(connection, unread);
+  return verified;
 }

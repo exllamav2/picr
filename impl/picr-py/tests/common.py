@@ -1,4 +1,4 @@
-"""Shared helpers for the conformance vector tests.
+"""Shared helpers of the tests.
 
 Loads the language neutral JSON vectors the Rust reference crate is
 also checked against (tests/vectors/*.json at the repo root) and
@@ -6,10 +6,12 @@ compares errors and audit events against their recorded JSON forms.
 """
 
 import json
+import os
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,6 +19,26 @@ import picr
 
 PY_ROOT = Path(__file__).resolve().parents[1]
 VECTORS = PY_ROOT.parents[1] / "tests" / "vectors"
+
+
+# Windows has no such modes, and root may do everything.
+HAS_FILE_MODES = os.name == "posix" and os.geteuid() != 0
+
+
+@contextmanager
+def saves_fail(path: Any) -> Iterator[None]:
+    """Every save to path fails: on Unix its directory is read-only, and on
+    Windows another program has the file open."""
+    if os.name == "nt":
+        with open(path, "rb"):
+            yield
+        return
+    directory = os.path.dirname(path)
+    os.chmod(directory, 0o500)
+    try:
+        yield
+    finally:
+        os.chmod(directory, 0o700)
 
 
 def load(name: str) -> Any:
@@ -54,10 +76,9 @@ def registry_from_json(entries: Any) -> picr.SuiteRegistry:
     suites = []
     for e in entries:
         sid = suite_id(e["id"])
-        if e["hybrid"]:
-            info = picr.SuiteInfo.hybrid(e["pq_level"])
-        else:
-            info = picr.SuiteInfo.pq_only(e["pq_level"])
+        # Not with the functions that the standard registry uses, or a fault
+        # in one of them would be on both sides.
+        info = picr.SuiteInfo(pq_level=e["pq_level"], is_hybrid=e["hybrid"])
         suites.append((sid, info))
     return picr.SuiteRegistry(suites)
 
@@ -70,12 +91,28 @@ def nego_offer(v: Any) -> picr.Offer:
     return picr.Offer.new(v["min_pq_level"], suite_list(v["suites"]))
 
 
+# The error kinds of the vectors and the exceptions of this package.
+_ERROR_KINDS = {
+    "Truncated": picr.OfferTruncatedError,
+    "TrailingBytes": picr.OfferTrailingBytesError,
+    "UnsupportedVersion": picr.OfferUnsupportedVersionError,
+    "NoSuites": picr.OfferNoSuitesError,
+    "TooManySuites": picr.OfferTooManySuitesError,
+    "DuplicateSuite": picr.OfferDuplicateSuiteError,
+    "MinPqLevelOutOfRange": picr.OfferMinPqLevelOutOfRangeError,
+    "InitiatorMalformed": picr.InitiatorMalformedError,
+    "ResponderMalformed": picr.ResponderMalformedError,
+    "NoMutualSuite": picr.NoMutualSuiteError,
+    "Mismatch": picr.MismatchError,
+}
+
+
 def check_offer_error(
     tc: unittest.TestCase, err_json: Dict[str, Any], exc: BaseException
 ) -> None:
     kind = err_json["kind"]
     tc.assertIsInstance(exc, picr.OfferError)
-    tc.assertEqual(type(exc).__name__, kind)
+    tc.assertIs(type(exc), _ERROR_KINDS[kind])
     if "version" in err_json:
         tc.assertEqual(exc.version, err_json["version"])
     if "level" in err_json:
@@ -91,7 +128,7 @@ def check_nego_error(
 ) -> None:
     kind = err_json["kind"]
     tc.assertIsInstance(exc, picr.NegoError)
-    tc.assertEqual(type(exc).__name__, kind)
+    tc.assertIs(type(exc), _ERROR_KINDS[kind])
     if kind == "Mismatch":
         tc.assertEqual(exc.expected, suite_id(err_json["expected"]))
         tc.assertEqual(exc.actual, suite_id(err_json["actual"]))

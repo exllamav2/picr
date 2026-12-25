@@ -1,6 +1,7 @@
 // The negotiation check of spec/bp-c-libp2p.md over real loopback TCP, with
 // real TLS and Noise handshakes and a real yamux session.
 
+import "../test-support/time-limit.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
@@ -116,6 +117,7 @@ async function assertRefused(
   await waitFor(() => local.errors.length === 1, "nothing was refused");
   const [error] = local.errors;
   assert.ok(error instanceof NegotiationError, error.stack);
+  assert.equal(error.name, "NegotiationError");
   assert.deepEqual([error.kind, error.ran, error.peer.toString()], [kind, ran, remote.node.peerId.toString()]);
   assert.equal(error.message, `picr negotiation check refused connection with ${remote.node.peerId}: ${message}`);
 }
@@ -212,8 +214,15 @@ test("without the check, an attack on first contact succeeds", async (t) => {
 });
 
 test("both peers refuse an attack on first contact", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
   const [dialer, listener] = [await makePeer(t), await makePeer(t)];
   const failure = await assertFails(dialer, listener, await steer(t, listener.node, TLS, NOISE));
+  // Each side writes one line.
+  assert.equal(warn.mock.callCount(), 2);
+  for (const { arguments: [line] } of warn.mock.calls) {
+    assert.match(String(line), /^picr: refused negotiation check peer=\S+ protocol=\/noise reason="both peers support /);
+    assert.match(String(line), /advice="a reset does not help against a refused negotiation check" left_out=0$/);
+  }
   // This text is all that an application gets from js-libp2p.
   assert.equal(failure.name, "EncryptionFailedError");
   assert.ok(failure.message.endsWith(`${listener.node.peerId}: ${TLS_EXPECTED}`), failure.message);
@@ -284,7 +293,10 @@ test("the learned floor still refuses a peer that has no TLS any more", async (t
   // negotiation, but it is below the pin.
   const second = await makePeer(t, { privateKey, encrypters: checkedWith(noise()) });
   const failure = await assertFails(dialer, second, peerMultiaddrs(second.node));
-  assert.match(failure.message, /picr pin store refused session .* SuiteWeakened/);
+  assert.ok(failure.message.endsWith(
+    `picr pin store refused session with ${second.node.peerId} negotiated as /noise: `
+      + "level 0 is below the learned pin 3 [SuiteWeakened]",
+  ), failure.message);
   await assertStats(dialer, { accepted: 1, refused: 1, suiteWeakened: 1, negotiationVerified: 2 });
   assert.equal(dialer.guard.pin(second.node.peerId)?.level, 3);
 });
@@ -335,6 +347,8 @@ test("broken peers are refused and disconnected", async (t) => {
       'malformed message: protocol "noise" does not start with a slash and a name',
     ],
     ["\x04GET ", false, "Unexpected", "unexpected answer: the frame does not end with a line feed"],
+    // Two bytes of a length that goes on: refused without waiting for a third.
+    ["\xff\xff", false, "Unexpected", "unexpected answer: the frame is too long"],
   ] as const) {
     const checked = await makePeer(t);
     const broken = await makePeer(t, { encrypters: () => [scripted(line)] });
@@ -348,18 +362,31 @@ test("broken peers are refused and disconnected", async (t) => {
 });
 
 test("a stalled exchange ends with the upgrade timeout and is not a refusal", async (t) => {
+  async function stall(line: string, checkedDials: boolean, limit: number): Promise<boolean> {
+    const checked = await makePeer(t, { inboundUpgradeTimeout: limit });
+    const stalled = await makePeer(t, { encrypters: () => [scripted(line)] });
+    const [dialer, listener] = checkedDials ? [checked, stalled] : [stalled, checked];
+    await assertFails(dialer, listener, peerMultiaddrs(listener.node), checkedDials ? limit : undefined);
+    await waitFor(() => checked.errors.length === 1, "the exchange did not end").catch(() => {});
+    const [error] = checked.errors;
+    // The time starts before the handshake. On a busy machine it can be over
+    // before the exchange begins.
+    if (!error?.message.startsWith(`picr negotiation check with ${stalled.node.peerId}: `)) {
+      assert.ok(limit < 8000, `no exchange was cut off: ${error}`);
+      return false;
+    }
+    assert.ok(!(error instanceof NegotiationError));
+    // The script waits until the checked peer closes the connection.
+    await waitFor(() => stalled.errors.length === 1, "the connection stayed open");
+    await assertStats(checked, {});
+    return true;
+  }
   for (const line of ["", `${HEADER}\x30/picr`]) {
     for (const checkedDials of [true, false]) {
-      const checked = await makePeer(t, { inboundUpgradeTimeout: 500 });
-      const stalled = await makePeer(t, { encrypters: () => [scripted(line)] });
-      const [dialer, listener] = checkedDials ? [checked, stalled] : [stalled, checked];
-      await assertFails(dialer, listener, peerMultiaddrs(listener.node), checkedDials ? 500 : undefined);
-      // The script waits until the checked peer closes the connection.
-      await waitFor(() => stalled.errors.length === 1, "the connection stayed open");
-      await waitFor(() => checked.errors.length === 1, "the exchange did not end");
-      assert.ok(!(checked.errors[0] instanceof NegotiationError));
-      assert.match(checked.errors[0].message, new RegExp(`^picr negotiation check with ${stalled.node.peerId}: `));
-      await assertStats(checked, {});
+      let limit = 500;
+      while (!(await stall(line, checkedDials, limit))) {
+        limit *= 2;
+      }
     }
   }
 });
@@ -378,6 +405,23 @@ test("a failed exchange aborts the connection", async () => {
   encrypters.set(NOISE, encrypter);
   await assert.rejects(encrypter.secureInbound(connection, { signal: AbortSignal.timeout(10) }), {
     message: "picr negotiation check with peer: The operation was aborted due to timeout",
+  });
+  assert.equal(connection.status, "aborted");
+});
+
+test("a failure that is not an Error keeps its text", async () => {
+  const [connection] = multiaddrConnectionPair();
+  const remotePeer = { toString: () => "peer" } as PeerId;
+  const secure = async () => ({ connection, remotePeer });
+  const getConnectionEncrypters = () => {
+    throw "no list of encrypters";
+  };
+  const components = { upgrader: { getConnectionEncrypters } } as unknown as SecurityComponents;
+  const [factory] = checkedWith(() => ({ protocol: NOISE, secureOutbound: secure, secureInbound: secure }))(
+    new Guard(defaultPinPolicy()),
+  );
+  await assert.rejects(factory(components).secureInbound(connection), {
+    message: "picr negotiation check with peer: no list of encrypters",
   });
   assert.equal(connection.status, "aborted");
 });

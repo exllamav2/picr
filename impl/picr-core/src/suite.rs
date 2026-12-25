@@ -23,23 +23,29 @@ pub struct SuiteInfo {
     pub pq_level: u8,
     /// Whether the suite also has a classical key exchange component
     /// (hybrid). Recorded for audit; floors do not depend on it (spec v0.2
-    /// §3 explains why, and lists it as an open question).
+    /// §11 Q1 explains why).
     pub hybrid: bool,
 }
 
 impl SuiteInfo {
+    /// A suite without a post-quantum component.
     pub const fn classical() -> Self {
         SuiteInfo {
             pq_level: 0,
             hybrid: false,
         }
     }
+
+    /// A suite with a classical component and a post-quantum one of this
+    /// level.
     pub const fn hybrid(pq_level: u8) -> Self {
         SuiteInfo {
             pq_level,
             hybrid: true,
         }
     }
+
+    /// A suite with only a post-quantum component, of this level.
     pub const fn pq_only(pq_level: u8) -> Self {
         SuiteInfo {
             pq_level,
@@ -79,14 +85,19 @@ impl SuiteRegistry {
         }
     }
 
-    pub fn get(&self, s: SuiteId) -> Option<SuiteInfo> {
-        self.suites.iter().find(|(t, _)| *t == s).map(|(_, i)| *i)
+    /// The attributes of a suite, or `None` if this registry does not know
+    /// it.
+    pub fn get(&self, suite: SuiteId) -> Option<SuiteInfo> {
+        self.suites
+            .iter()
+            .find(|(id, _)| *id == suite)
+            .map(|(_, info)| *info)
     }
 
-    /// None if this registry does not know the suite. Unknown is never
-    /// treated as strong.
-    pub fn pq_level(&self, s: SuiteId) -> Option<u8> {
-        self.get(s).map(|i| i.pq_level)
+    /// The PQ level of a suite, or `None` if this registry does not know it.
+    /// Unknown is never treated as strong.
+    pub fn pq_level(&self, suite: SuiteId) -> Option<u8> {
+        self.get(suite).map(|info| info.pq_level)
     }
 
     /// Check an offer this host is about to send. A host MUST NOT offer
@@ -99,6 +110,19 @@ impl SuiteRegistry {
             None => Ok(()),
         }
     }
+
+    /// This table without the given suites, for a host that withdraws
+    /// them. Take them out of the offer as well:
+    /// [`SuiteRegistry::check_own_offer`] rejects them from then on. A
+    /// suite that this registry does not have is an error, because a
+    /// wrong id would leave the suite in use.
+    pub fn without(&self, suites: &[SuiteId]) -> Result<Self, RegistryError> {
+        self.check_own_offer(suites)
+            .map_err(RegistryError::UnknownSuite)?;
+        let mut rest = self.clone();
+        rest.suites.retain(|(s, _)| !suites.contains(s));
+        Ok(rest)
+    }
 }
 
 /// Codepoints from the IANA TLS Supported Groups registry. PICR v0.2
@@ -109,31 +133,49 @@ impl SuiteRegistry {
 /// fixed by the transport's protocol id (spec v0.2 §3).
 pub mod group {
     use super::SuiteId;
+
+    /// NIST P-256.
     pub const SECP256R1: SuiteId = 0x0017;
+    /// NIST P-384.
     pub const SECP384R1: SuiteId = 0x0018;
+    /// NIST P-521.
     pub const SECP521R1: SuiteId = 0x0019;
+    /// X25519.
     pub const X25519: SuiteId = 0x001d;
+    /// X448.
     pub const X448: SuiteId = 0x001e;
+    /// ML-KEM-512 without a classical component.
     pub const MLKEM512: SuiteId = 0x0200;
+    /// ML-KEM-768 without a classical component.
     pub const MLKEM768: SuiteId = 0x0201;
+    /// ML-KEM-1024 without a classical component.
     pub const MLKEM1024: SuiteId = 0x0202;
+    /// NIST P-256 and ML-KEM-768.
     pub const SECP256R1_MLKEM768: SuiteId = 0x11eb;
+    /// X25519 and ML-KEM-768.
     pub const X25519_MLKEM768: SuiteId = 0x11ec;
+    /// NIST P-384 and ML-KEM-1024.
     pub const SECP384R1_MLKEM1024: SuiteId = 0x11ed;
+    /// NIST P-256 and ML-KEM-512.
     pub const SECP256R1_MLKEM512: SuiteId = 0x11e9;
+    /// ML-KEM-512 and X25519.
     pub const MLKEM512_X25519: SuiteId = 0x11ea;
+    /// curveSM2 and ML-KEM-768.
     pub const CURVESM2_MLKEM768: SuiteId = 0x11ee;
+    /// ML-KEM-1024 and X448.
     pub const MLKEM1024_X448: SuiteId = 0x11ef;
     /// Start of the range TLS reserves for private use (0xfe00 to
     /// 0xfeff). For experiments that have no assigned codepoint, such as
     /// a round 3 Kyber build. Never use these between organisations.
     pub const PRIVATE_USE_START: SuiteId = 0xfe00;
+    /// End of that range. It is part of the range.
     pub const PRIVATE_USE_END: SuiteId = 0xfeff;
 }
 
 /// Version of [`SuiteRegistry::standard`]. Bumped whenever an entry is
-/// added. Entries are never changed or removed; reclassifying a suite
-/// after cryptanalysis is open question Q4 in the spec.
+/// added. Entries are never changed or removed. A host withdraws a suite
+/// in its own configuration ([`SuiteRegistry::without`]), not here (spec
+/// v0.2 §11 Q4).
 pub const STANDARD_REGISTRY_VERSION: u16 = 2;
 
 impl SuiteRegistry {
@@ -171,10 +213,17 @@ impl SuiteRegistry {
     }
 }
 
+/// Why a suite table is not valid, or why a suite cannot be taken out of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RegistryError {
+    /// The table has this suite twice.
     DuplicateSuite(SuiteId),
+    /// This suite has this `pq_level`, above [`MAX_PQ_LEVEL`].
     LevelAboveMax(SuiteId, u8),
+    /// Returned by [`SuiteRegistry::without`] for the first suite that
+    /// the registry does not have.
+    UnknownSuite(SuiteId),
 }
 
 impl std::fmt::Display for RegistryError {
@@ -184,10 +233,9 @@ impl std::fmt::Display for RegistryError {
             RegistryError::LevelAboveMax(s, l) => {
                 write!(f, "suite {s:#06x} has pq_level {l} > {MAX_PQ_LEVEL}")
             }
+            RegistryError::UnknownSuite(s) => write!(f, "suite {s:#06x} is not in registry"),
         }
     }
 }
 
 impl std::error::Error for RegistryError {}
-
-impl SuiteRegistry {}

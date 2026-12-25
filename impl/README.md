@@ -1,181 +1,82 @@
-# impl/
+# impl
 
-Reference implementation of `spec/draft-v0.2.md`. Rust, no dependencies
-in the core.
+The code of PICR: a core in four languages, a guard for each libp2p stack, and
+a demo. To protect a node, start with [Add PICR to a
+node](../docs/add-picr-to-a-node.md).
 
-## picr-core
+| Folder | What it is | Needs |
+|---|---|---|
+| [`picr-core`](picr-core/README.md) | The core in Rust. The other three follow it. | Rust 1.88 |
+| [`picr-go`](picr-go/README.md) | The core in Go | Go 1.22 |
+| [`picr-js`](picr-js/README.md) | The core in TypeScript | Node 26 |
+| [`picr-py`](picr-py/README.md) | The core in Python | Python 3.11 |
+| [`picr-libp2p-rs`](picr-libp2p-rs/README.md) | The guard for rust-libp2p 0.57.1 | Rust 1.88 |
+| [`picr-libp2p-go`](picr-libp2p-go/README.md) | The guard for go-libp2p 0.55.0 | Go 1.26 |
+| [`picr-libp2p-js`](picr-libp2p-js/README.md) | The guard for js-libp2p 3.6.2 | Node 26.5 |
+| [`picr-libp2p-py`](picr-libp2p-py/README.md) | The guard for py-libp2p 0.8.3 | Python 3.11 |
+| [`picr-demo`](picr-demo/README.md) | Ten scenes on a Noise handshake, with and without an attacker | Rust 1.88, a C compiler |
 
-The negotiation and pin logic takes time from the caller. Only the
-optional snapshot helpers do file I/O. Run each command block below
-from `impl/`. The
-host transport carries the offers inside its authenticated handshake
-(a binding profile, spec §6) and does the key exchange. The crate
-answers two questions before the first application byte:
+The cores have no dependencies outside the standard library of their language.
 
-1. `verify_binding(initiator_offer, responder_offer, actual_suite,
-   &registry)`: did this handshake negotiate what both authenticated
-   offers say it should have? On success it returns a `VerifiedBinding`
-   token. This is the recompute-and-compare check from spec §5. The
-   caller MUST supply only offers authenticated by the handshake
-   transcript (spec §5, R1); the binding check does not verify this.
-2. `PinStore::observe(&authenticated_peer, &session, &registry)`: given
-   the highest PQ level this authenticated peer has actually run with us,
-   and whether it has bound its offer before, is this session weaker?
-   Returns accept or refuse and the audit events to store. This is the
-   pin store from spec §7 and docs/research/011. Before dialing,
-   `required_pq_level` and `binding_expected` tell the dialer what to
-   insist on.
+## What a core does
 
-Modules:
+A core contains no cryptography and opens no connection. The transport runs the
+handshake and asks the core two questions before the first byte of application
+data:
 
-- `suite`: suite ids, which are IANA TLS Supported Groups codepoints,
-  and the registry of their attributes (PQ level, hybrid or not).
-  `SuiteRegistry::standard()` is the table to start from.
-- `offer`: `Offer` with a strict, injective encoding and validation.
-- `nego`: `expected`, `verify`, and `verify_as`, plus `verify_binding`
-  and `verify_binding_as`. The `verify_binding` forms return the token
-  used as pin store evidence.
-- `pin`: `PinStore`, `PinPolicy`, typed session evidence, findings and
-  audit events.
-- `persist`: atomic PICRPINS v1 snapshots for `PinStore<String>`.
+1. **Did this handshake choose the suite that both offers call for?**
+   `verify_binding` takes both offers and the suite that ran. It returns a
+   `VerifiedBinding`, or an error, and then the host ends the handshake. The
+   offers must come from inside the authenticated handshake. The core cannot
+   check that.
+2. **Is this session weaker than what the same peer ran before?**
+   `PinStore::observe` takes the authenticated peer and the session. It returns
+   accept or refuse, and the events for the audit log.
 
-### Typed session evidence
+Before a dial, `required_pq_level` and `binding_expected` tell the host what to
+insist on. The names here are those of Rust. The other languages use the same
+words in their own spelling, such as `VerifyBinding` in Go and `verifyBinding`
+in TypeScript.
 
-`verify` and `verify_as` keep their old suite return type for callers
-that only need the negotiation check. When the result will be fed to a
-pin store, call `verify_binding` or `verify_binding_as` instead. These
-are the only public producers of `VerifiedBinding`. `Session::bound`
-requires that token, and the token carries the verified suite. A session
-with a claimed binding but no suite, or with a suite the verifying
-registry does not know, cannot be constructed when verification and
-observation use the same registry. The pin store still checks its own
-registry, so a token verified under a different registry is ineffective
-when its suite is unknown there. Use `Session::unbound` for an allowed handshake without offers.
-Abort on verification failure. Use `Session::unobservable` when the
-transport class cannot report a suite.
+A session says what the host knows about one handshake: `bound` with the result
+of the check, `unbound` with the suite that ran, or `unobservable` when this
+transport can never tell. [Typed session
+evidence](../docs/design/typed-evidence.md) has the reasons. The [integration
+guide](../docs/integration-guide.md) shows where the calls go in a transport.
 
-Peer identity is typed separately. Transport adapter code calls
-`AuthenticatedPeer::authenticate_with(&key, check)`, where `check` is the
-transport's identity verification. The constructor borrows the key, so
-the caller still has it when authentication fails. `PinStore::observe`
-requires the resulting token. If the transport did not authenticate the
-identity, call `PinStore::observe_unauthenticated` with the peer label.
-That path applies global findings and neither reads nor writes per-peer
-state, exactly as the old unauthenticated session path did. Neither token
-carries connection freshness: use the `AuthenticatedPeer` and
-`VerifiedBinding` values produced for the connection being observed.
+## Modules
 
-Migration breakage is deliberate:
+All four cores have the same modules:
 
-- old `Session` struct literals do not compile; use `Session::bound` or
-  `Session::unbound`, or `Session::unobservable`
-- `observe` no longer accepts a bare peer key; use an
-  `AuthenticatedPeer` or `observe_unauthenticated`
-- a legacy `binding_verified = true` input with no known suite has no
-  typed migration, because `verify` could never produce it; treating it
-  as unbound matches how the old logic decided findings and pin state
+| Module | Contents |
+|---|---|
+| `suite` | Suite ids, which are the IANA numbers of the TLS groups, and the registry with their post-quantum levels |
+| `offer` | The offer and its encoding |
+| `nego` | The negotiation check |
+| `pin` | The pin store with its policy, findings and audit events |
+| `persist` | Pin files |
 
-See `picr-core/MIGRATION.md` for the old-to-new call pairs.
+## Four languages, one behaviour
 
-```
-cargo test -p picr-core
+Every core runs the shared cases in
+[`tests/vectors/`](../tests/vectors/README.md). `tools/difftest.sh` also lets Go,
+TypeScript and Python repeat random histories from the Rust core. If two cores
+give different answers, that is a bug. Until it is fixed, Rust counts.
+
+## Run the tests
+
+From this folder:
+
+```sh
+cargo test                                               # picr-core and picr-demo
+(cd picr-go && go test ./...)
+(cd picr-js && node --test)
+(cd picr-py && python3 -m unittest discover -s tests)
+(cd picr-libp2p-rs && cargo test)
+(cd picr-libp2p-go && go test ./...)
+(cd picr-libp2p-js && npm ci --ignore-scripts && node --test)
 ```
 
-Tests live in `picr-core/tests/`: `picr-core/tests/vectors.rs`
-(conformance cases from the spec), `picr-core/tests/json_vectors.rs`
-(keeps `tests/vectors/*.json` in sync with the code),
-`picr-core/tests/regressions.rs` (one test per bug found in review, so
-they stay fixed), `picr-core/tests/properties.rs` (property tests with
-proptest), `picr-core/tests/pin_adversarial.rs` and
-`picr-core/tests/pin_fuzz.rs` (adversarial vectors and generative pin
-store invariants), and `picr-core/tests/model_check.rs` (bounded
-exhaustive check of the pin store against an independent reference
-model).
-
-## picr-demo
-
-An in-process Noise handshake with a man in the middle, showing a
-suite-stripping downgrade succeeding silently without PICR and being
-caught with it. See `picr-demo/README.md`.
-
-```
-cargo run -p picr-demo
-```
-
-## picr-py
-
-A Python port of `picr-core` (standard library only, Python 3.11 or
-newer) for Python hosts such as py-libp2p. It runs the same JSON
-vectors in `tests/vectors/` as the Rust crate. Rust stays the
-reference: if the two disagree, Rust is right. See `picr-py/README.md`.
-
-```
-cd picr-py && python3 -m unittest discover -s tests
-```
-
-## picr-go
-
-A Go port of `picr-core` (standard library only, Go 1.22 or newer) for
-Go hosts such as go-libp2p, whose TLS already negotiates
-X25519MLKEM768 by default. It runs the same JSON vectors, has a fuzz
-test for offer decoding, and `tools/difftest.sh` replays the Rust
-traces through it when `go` is on PATH. Rust stays the reference. See
-`picr-go/README.md` and `docs/research/014-go-libp2p-integration.md`.
-
-```
-cd picr-go && go test ./...
-```
-
-## picr-js
-
-A TypeScript port of `picr-core` with no dependencies, for js-libp2p
-hosts. It uses erasable syntax only, so Node 26 or newer runs the
-`.ts` files directly with no build step. Times are `bigint` with the
-same saturating arithmetic as Rust. It runs the same JSON vectors, a
-randomized decode test, and `tools/difftest.sh` replays the Rust traces
-through it on Node 26 or newer. See `picr-js/README.md` and
-`docs/research/015-js-libp2p-integration.md`.
-
-```
-cd picr-js && node --test
-```
-
-## picr-libp2p-go
-
-A prototype go-libp2p security transport wrapper (its own Go module,
-go-libp2p v0.52.0) built on `picr-go`. It reads the negotiated TLS
-group from `crypto/tls` and feeds each Noise or TLS session to one
-mutex guarded pin store keyed by peer ID. QUIC and WebTransport bypass
-this wrapper, so a `ConnectionGater` observes them at
-`InterceptUpgraded` instead. Only the experimental `BindNoiseConstructor`
-adds offer binding. See
-`picr-libp2p-go/README.md` and
-`docs/research/014-go-libp2p-integration.md`.
-
-## picr-libp2p-js
-
-An experimental js-libp2p `ConnectionEncrypter` wrapper (js-libp2p 3.5.6)
-built on `picr-js`. It wraps the stock Noise and TLS encrypters and
-observes each authenticated session after the handshake and before the
-muxer. Node 26 reports the TLS group only on the dialing side, so
-inbound TLS sessions are unobservable; see `picr-libp2p-js/README.md`
-and `docs/research/015-js-libp2p-integration.md`.
-
-```
-cd picr-libp2p-js && npm ci --ignore-scripts && node --test
-```
-
-## picr-libp2p-py
-
-An experimental downgrade guard for py-libp2p built on `picr-py`: it wraps
-py-libp2p's security upgrade and feeds each authenticated session to a
-pin store. Its README lists the hook points py-libp2p has today and
-what is missing. See `picr-libp2p-py/README.md`.
-
-## picr-libp2p-rs
-
-A prototype rust-libp2p security upgrade wrapper (its own Cargo
-workspace, libp2p 0.57.1) that feeds each Noise or TLS session to a pin
-store keyed by `PeerId`. It reads the negotiated TLS group through
-rustls. The experimental Noise codec has no transport hook. See
-`picr-libp2p-rs/README.md` and `docs/research/012-rust-libp2p-integration.md`.
+The tests of the Python guard need a virtual environment; [its
+README](picr-libp2p-py/README.md#running-the-tests) has the commands.
+[Testing](../docs/testing.md) lists the checks that cover more than one package.

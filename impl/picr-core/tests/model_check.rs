@@ -73,12 +73,10 @@
 //! table scan, and the spec does not give them an order. The test also checks
 //! these invariants directly:
 //!
-//! - an effectively bound session never yields `SuiteWeakened` or
-//!   `PostExpiryBelowPrior`
 //! - an unauthenticated session never changes any pin record
 //! - a refused session never changes any pin record
-//! - an unbound authenticated session on a known suite below a live pin always
-//!   yields `SuiteWeakened`
+//! - an authenticated session on a known suite below a live pin always yields
+//!   `SuiteWeakened`, whether it is bound or not
 //! - a live pin level is the maximum level of accepted authenticated evidence
 //!   recorded for that peer in the current epoch. A restored record starts a
 //!   new epoch and counts as evidence of its own level. When the store is
@@ -830,7 +828,7 @@ impl ReferenceModel {
         // A session the transport cannot observe carries no evidence
         // about this peer: after the global findings and the static pin
         // check the record is neither read nor written.
-        if session.unobservable_evidence() {
+        if session.is_unobservable() {
             events.push(model_session_event(
                 peer,
                 &session,
@@ -860,7 +858,7 @@ impl ReferenceModel {
                         binding: pin.binding,
                     },
                 ));
-                if !bound && level < pin.level {
+                if level < pin.level {
                     Self::add_finding(
                         &mut events,
                         &mut refused,
@@ -884,7 +882,7 @@ impl ReferenceModel {
                     );
                 }
             } else {
-                if !bound && level < pin.level {
+                if level < pin.level {
                     Self::add_finding(
                         &mut events,
                         &mut refused,
@@ -1026,10 +1024,8 @@ impl ReferenceModel {
     /// Apply the persistence rules in spec section 7.5. A restore never
     /// purges: capacity is a hard acceptance condition here, unlike insertion
     /// of new evidence during `observe`.
-    fn restore(&mut self, peer: u8, pin: Pin, now: Time) -> bool {
-        let impossible =
-            pin.level > 5 || (pin.level == 0 && !pin.binding) || pin.last_refreshed > now;
-        if impossible {
+    fn restore(&mut self, peer: u8, pin: Pin) -> bool {
+        if pin.level > 5 || (pin.level == 0 && !pin.binding) {
             return false;
         }
         let index = peer_index(peer);
@@ -1122,7 +1118,7 @@ fn update_evidence_epochs(
     // An unobservable session never reaches the learned record, so it
     // neither consumes a stale record nor contributes evidence: the
     // existing pin keeps its original evidence basis.
-    if session.unobservable_evidence() {
+    if session.is_unobservable() {
         return;
     }
 
@@ -1310,7 +1306,6 @@ impl Harness {
         };
         let session = evidence.session(self.now, &self.registry);
         let known_level = model_suite_level(session.suite());
-        let effectively_bound = session.binding_verified() && known_level.is_some();
         let live_pin_before = self.store.pin(&peer, self.now);
 
         let actual = if authenticated {
@@ -1348,27 +1343,6 @@ impl Harness {
             &expected.events
         );
 
-        if effectively_bound {
-            let weakening_found = actual.events.iter().any(|event| {
-                matches!(
-                    event.kind,
-                    EventKind::Finding {
-                        finding: Finding::SuiteWeakened { .. }
-                            | Finding::PostExpiryBelowPrior { .. },
-                        ..
-                    }
-                )
-            });
-            check!(
-                !weakening_found,
-                &self.scenario,
-                &self.path,
-                "bound session never yields weakening findings",
-                "bound session produced events {:?}",
-                &actual.events
-            );
-        }
-
         let after_records = snapshot(&self.store);
         if !authenticated {
             check!(
@@ -1390,7 +1364,6 @@ impl Harness {
         }
 
         if authenticated
-            && !session.binding_verified()
             && let (Some(suite_level), Some(pin)) = (known_level, live_pin_before)
             && suite_level < pin.level
         {
@@ -1407,7 +1380,7 @@ impl Harness {
                 reported,
                 &self.scenario,
                 &self.path,
-                "unbound known suite below live pin yields SuiteWeakened",
+                "known suite below live pin yields SuiteWeakened, bound or not",
                 "live pin {pin:?}, suite level {suite_level}, events {:?}",
                 &actual.events
             );
@@ -1441,8 +1414,8 @@ impl Harness {
 
     fn apply_restore(&mut self, peer: u8, choice: RestoreChoice) -> Result<(), CheckFailure> {
         let pin = choice.pin(self.now, self.scenario.policy.max_age);
-        let actual = self.store.restore(peer, pin, self.now);
-        let expected = self.model.restore(peer, pin, self.now);
+        let actual = self.store.restore(peer, pin);
+        let expected = self.model.restore(peer, pin);
         check!(
             actual == expected,
             &self.scenario,

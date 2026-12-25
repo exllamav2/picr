@@ -1,101 +1,150 @@
 # picr-go
 
-Go port of the PICR v0.2 reference core in `impl/picr-core`. The Rust
-crate remains the reference implementation.
+The Go core of PICR, which protects the choice of a cipher suite against
+downgrades. It has the suite registry, the offer, the negotiation check, the pin
+store and pin files. It follows the Rust core in
+[`impl/picr-core`](../picr-core/README.md).
 
-The protocol state machines are pure logic: no cryptography, no network
-I/O, and no dependencies outside the Go standard library. The package
-provides the suite registry, the canonical offer encoding, the
-negotiation check, the per-peer pin store, and atomic file snapshots
-for string-keyed stores. It is intended for Go hosts such as go-libp2p,
-where `crypto/tls` can already negotiate X25519MLKEM768 by default.
+The module needs only the standard library. It has no cryptography and opens no
+connection.
 
-Requires Go 1.22 or newer.
+For a go-libp2p node, use the guard in
+[`impl/picr-libp2p-go`](../picr-libp2p-go/README.md), which contains this module.
+Use the module directly to add PICR to another transport.
 
-`PinStore` is not safe for concurrent use. Hosts that upgrade
-connections on several goroutines, as go-libp2p does, must guard each
-store with a mutex.
+**Status:** research prototype, not audited.
 
-The store key type `K` must have reflexive equality: Go map lookup uses
-`==`, and a key that is not equal to itself writes records no lookup
-can ever find. `NewPinStore` rejects the float and complex kinds
-outright (`NaN != NaN`), but reflection cannot cheaply rule out structs
-containing float or complex fields, or interface types that could hold
-such a value, so those remain the caller's responsibility. A
-string-like key such as `peer.ID` is recommended.
+## Install
 
-## File-backed persistence
+Go 1.22 or newer:
 
-Use one writer per path in a private, stable directory. Loads follow
-symlinks. Saves replace the link itself. Atomic replacement needs
-filesystem support. Directory sync is best effort and interrupted
-saves can leave temporary files. The example assumes a missing file
-means first use. If a snapshot is expected, stop on missing or invalid
-input and [investigate before saving](../../docs/ADOPTION.md#recovery-after-a-failed-load).
+```sh
+go get github.com/exllamav2/picr/impl/picr-go@v0.3.0-alpha
+```
 
-`SavePinStore`, `LoadPinStore`, and `LoadPinStoreWithReport` persist the
-learned records of a `PinStore[string]`. The PICRPINS v1 format is
-versioned, deterministic, checksummed with a little-endian IEEE CRC-32
-trailer, and shared with Rust, Python and TypeScript. Saving writes a unique mode-0600
-temporary file in the target directory, flushes and fsyncs it, then
-atomically renames it over the target; the rename replaces a symlink itself
-and the new 0600 mode replaces the old file mode. Loading checks the open
-file handle is a regular file within the 64 MiB cap, verifies the checksum
-before parsing, requires strictly sorted keys of at most 1024 bytes, and
-validates the complete file before constructing a fresh store. A missing
-path matches `errors.Is(err, fs.ErrNotExist)`; corrupt, truncated,
-malformed, wrong-version, over-capacity, or impossible records are rejected
-with typed snapshot errors. Future `LastRefreshed` timestamps are clamped
-to `now`; the report form returns the clamped record count.
+## Use
 
-Use this fragment inside a function returning `error`, importing `errors`,
-`io/fs` and `github.com/exllamav2/picr/impl/picr-go` as `picr`.
-For libp2p use `id.String()` as the snapshot key. Raw `peer.ID` bytes
-may not be valid UTF-8.
+The store learns how strong the sessions of a peer are and refuses a weaker one:
 
+<!-- run -->
 ```go
-policy := picr.DefaultPinPolicy()
-path := "picr-pins.bin"
-now := uint64(1_764_000_000)
+package main
 
-store, err := picr.LoadPinStore(path, policy, now)
-if errors.Is(err, fs.ErrNotExist) {
-	store, err = picr.NewPinStore[string](policy)
-}
-if err != nil {
-	return err
-}
+import (
+	"log"
 
-// Observe authenticated sessions under the store mutex, then persist:
-if err := picr.SavePinStore(path, store); err != nil {
-	return err
+	picr "github.com/exllamav2/picr/impl/picr-go"
+)
+
+func main() {
+	registry := picr.StandardRegistry()
+	pins, err := picr.NewPinStore[string](picr.DefaultPinPolicy())
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// The transport authenticated the peer and ran X25519MLKEM768.
+	hybrid := picr.GroupX25519MLKEM768
+	out := pins.Observe("peer-a", picr.SessionUnbound(1_000, &hybrid), registry)
+	if out.Verdict != picr.VerdictAccept {
+		log.Fatal("a first session is accepted")
+	}
+
+	// The next connection of the same peer ran only X25519. Close it.
+	classical := picr.GroupX25519
+	out = pins.Observe("peer-a", picr.SessionUnbound(2_000, &classical), registry)
+	if out.Verdict != picr.VerdictRefuse {
+		log.Fatal("a weaker session is refused")
+	}
 }
 ```
 
-Static pins are operator configuration rather than learned evidence and
-are deliberately not stored in the snapshot. `PinStore` remains unsafe
-for concurrent use: when other goroutines can mutate it, hold the same
-mutex used for all store calls while saving. Restoring trusts the storage,
-so keep the snapshot in host-protected state and use a clock that does not
-move backwards.
+The [integration guide](../../docs/integration-guide.md) shows where the calls go
+in a transport. It also has a program with the negotiation check, which needs a
+transport that carries offers inside its handshake.
+
+- **One mutex for each store.** `PinStore` is not safe for concurrent use. Hold
+  the mutex for every call, also for queries and saves.
+- **The key must be equal to itself.** `NewPinStore` rejects float and complex
+  keys, because `NaN != NaN`. It cannot find such a value inside a struct or an
+  interface. A string or `peer.ID` is fine.
+- **Start from `DefaultPinPolicy()`.** An empty `PinPolicy` is not valid.
+
+## Sessions
+
+| Session | Use it when |
+|---|---|
+| `SessionBound(now, binding)` | `VerifyBinding` or `VerifyBindingAs` passed on this connection. Its result is `binding`. |
+| `SessionUnbound(now, suite)` | The handshake ran without that check. `nil` means that the transport can report a suite but did not do so this time. |
+| `SessionUnobservable(now)` | This transport can never say which suite ran. |
+
+Call `Observe` only when the transport authenticated the peer. In all other cases
+call `ObserveUnauthenticated`, which reads and writes no pins. Never treat such a
+connection as the peer that it claims to be: an attacker can claim any peer. [Typed
+session evidence](../../docs/design/typed-evidence.md#go) has the reasons and lists
+the old calls.
+
+## Keep the pins in a file
+
+`LoadPinStore` and `SavePinStore` keep a `PinStore[string]` over a restart:
+
+<!-- run -->
+```go
+package main
+
+import (
+	"log"
+
+	picr "github.com/exllamav2/picr/impl/picr-go"
+)
+
+func run(path string) error {
+	pins, err := picr.LoadPinStore(path, picr.DefaultPinPolicy())
+	if err != nil {
+		return err
+	}
+	// Observe sessions, then, under the same mutex:
+	return picr.SavePinStore(path, pins)
+}
+
+func main() {
+	// Only at the very first start:
+	if err := picr.CreatePinFile("picr-pins.bin"); err != nil {
+		log.Fatal(err)
+	}
+	// At every start:
+	if err := run("picr-pins.bin"); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+- `CreatePinFile` never replaces a file. If there is one, it returns an error
+  that `errors.Is(err, fs.ErrExist)` finds.
+- Later, a missing file (`errors.Is(err, fs.ErrNotExist)`) is an error that
+  somebody has to look at. Do not go on with an empty store, because it protects
+  nobody.
+- Only one process may write a file. A save replaces the whole file.
+- For libp2p peers use `id.String()` as the key. The raw bytes of a `peer.ID` may
+  not be valid UTF-8.
+- `LoadPinStoreWithReport` also counts the pins that are dated ahead of the clock.
+- `LoadPins` and `SavePins` do the same with plain records. With the stamp of the
+  last load or save, `SavePins` refuses to overwrite a file that another program has
+  changed (`ErrPinSnapshotChanged`).
+
+The [integration guide](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart)
+has the rules, all the errors and what to do about them.
 
 ## Test
 
-```
-cd impl/picr-go
+```sh
 go test ./...
 ```
 
-The tests run every case in the shared files `tests/vectors/offer.json`,
-`tests/vectors/nego.json`, `tests/vectors/pin.json`,
-`tests/vectors/pin_adversarial.json`, `tests/vectors/pin_snapshot.json`,
-`tests/vectors/registry.json`, and
-`tests/vectors/standard_registry.json`. They also include regression
-tests and a fuzz test for offer decoding.
+The tests run the shared cases in `tests/vectors/` and a fuzz test of the offer.
+`cmd/picr-difftest` repeats random histories of the Rust core; `tools/difftest.sh`
+starts it.
 
-`cmd/picr-difftest` replays the randomized traces generated by the Rust
-`gen_traces` example and fails on any disagreement. `tools/difftest.sh`
-runs the Python replay always, this Go replay when `go` is on PATH, and
-the JavaScript replay when Node 26 or newer is on PATH. CI sets
-`PICR_REQUIRE_ALL_REPLAYS=1`, so a missing Go or Node 26 toolchain fails
-the run there instead of being skipped.
+## License
+
+Apache-2.0. See `LICENSE`.
