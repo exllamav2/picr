@@ -75,15 +75,12 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 ```diff
 +policy := picr.DefaultPinPolicy()
 +guard, err := picrlibp2p.NewGuard(policy)
-+gater, err := picrlibp2p.NewGater(guard, nil)
 
  h, err := libp2p.New(
  	libp2p.Identity(key),
--	libp2p.Security(libp2ptls.ID, libp2ptls.New),
--	libp2p.Security(noise.ID, noise.New),
-+	libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
-+	libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-+	libp2p.ConnectionGater(gater),
+ 	libp2p.Transport(tcp.NewTCPTransport),
+ 	libp2p.Transport(libp2pquic.NewTransport),
++	picrlibp2p.Protect(guard),
  )
 ```
 
@@ -125,6 +122,7 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" 
 <summary><b>js-libp2p</b></summary>
 
 ```sh
+npm config set allow-remote=root --location=project # npm 12 refuses web addresses without it
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz
@@ -135,13 +133,13 @@ npm install \
 +const policy = defaultPinPolicy();
 +const guard = new Guard(policy);
 
- const node = await createLibp2p({
+-const node = await createLibp2p({
++const node = await createLibp2p(protect(guard, {
    transports: [tcp()],
    streamMuxers: [yamux()],
 -  connectionEncrypters: [tls(), noise()],
-+  connectionEncrypters: [guardedTls(guard), guardedNoise(guard)],
-+  connectionGater: guardedGater(guard),
- });
+-});
++}));
 ```
 
 </details>

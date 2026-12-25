@@ -24,19 +24,15 @@ import (
 // learned over QUIC is the same pin the TCP handshakes consult.
 func newQUICAndTCPHost(t *testing.T, key crypto.PrivKey, guard *Guard) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, nil)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/quic-v1", "/ip4/127.0.0.1/tcp/0"),
 		libp2p.Transport(libp2pquic.NewTransport),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.Security(libp2ptls.ID, TLSConstructor(guard)),
-		libp2p.Security(noise.ID, NoiseConstructor(guard)),
-		libp2p.ConnectionGater(gater),
+		guardedTLS(guard),
+		guardedNoise(guard),
+		guardedGater(t, guard, nil),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	)

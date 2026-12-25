@@ -14,7 +14,7 @@ import type {
 } from "@libp2p/interface";
 
 import { GuardedEncrypter } from "./encrypter.ts";
-import { Guard, countNegotiation, refuseNegotiation } from "./guard.ts";
+import { Guard, PLAINTEXT, countNegotiation, refuseNegotiation } from "./guard.ts";
 import { NegotiationError, encodeNegotiation, runNegotiation } from "./negotiation.ts";
 import type { NegotiationRole } from "./negotiation.ts";
 
@@ -167,7 +167,7 @@ export function checkedEncrypters(
       throw new TypeError(`picr negotiation check: ${inner.protocol} already has a guard`);
     }
     // An attacker could steer both peers to plaintext and then forge the lists.
-    if (inner.protocol === "/plaintext/2.0.0") {
+    if (inner.protocol === PLAINTEXT) {
       throw new Error(`picr negotiation check: ${inner.protocol} does not authenticate the peer`);
     }
     return new CheckedEncrypter(inner, { components, guard, required, checked });

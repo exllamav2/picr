@@ -18,6 +18,7 @@ Use the package directly to add PICR to another transport.
 Node 26 or newer:
 
 ```sh
+npm config set allow-remote=root --location=project # npm 12 refuses web addresses without it
 npm install https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz
 ```
 

@@ -38,6 +38,9 @@ import type { SuiteMapper, UnobservableSuite } from "./mapping.ts";
 /** How many audit events a guard keeps until the program takes them. */
 export const DEFAULT_AUDIT_CAPACITY = 1024;
 
+/** The protocol that does not prove who the peer is. */
+export const PLAINTEXT = "/plaintext/2.0.0";
+
 /** What a dialer should know before it connects to a peer. */
 export interface DialAdvice {
   /**

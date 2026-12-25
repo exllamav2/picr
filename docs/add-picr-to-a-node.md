@@ -43,20 +43,25 @@ works with.
 
 ## Go
 
-`impl/picr-libp2p-go` wraps `go-libp2p` secure transports and adds a
-connection gater; see its [README](../impl/picr-libp2p-go/README.md)
-for every knob.
+`impl/picr-libp2p-go` judges the connections of a `go-libp2p` host; see its
+[README](../impl/picr-libp2p-go/README.md) for every knob.
 
-Your node needs both parts. The two `libp2p.Security` lines judge TCP,
-WebSocket and relayed connections. The gater judges QUIC, WebTransport and
-WebRTC, which do not use those lines. Without the gater nothing judges them,
-not even a static pin, and nothing says so. go-libp2p tries QUIC before TCP.
-Without the two lines, TLS over TCP teaches the guard nothing.
+Add `picrlibp2p.Protect(guard)` as the last option of `libp2p.New`, and leave
+your other options as they are. It wraps every security protocol of the host,
+which covers TCP, WebSocket and relayed connections. It also adds a connection
+gater, which covers QUIC, WebTransport and WebRTC. If it cannot do that, for
+example because a later option adds a protocol, the host does not start.
 
-If your node has a connection gater of its own, remove your
-`libp2p.ConnectionGater` line and pass that gater to `NewGater` as the second
-argument, because go-libp2p takes only one. The two lines take the place of
-`libp2p.DefaultSecurity`: go-libp2p does not start with both.
+- `Protect` keeps the order of your `libp2p.Security` options, so put TLS
+  first. A host without them gets TLS and then Noise, as always in go-libp2p.
+- Your own gater stays in `libp2p.ConnectionGater`. The guard judges first,
+  and then your gater is asked.
+- go-libp2p also uses WebRTC, unless you name the transports as the program
+  does. A learned pin does not hold there.
+
+You can also install [each part by
+hand](../impl/picr-libp2p-go/README.md#each-part-by-hand). Your node needs
+every part, and nothing tells you when one is missing.
 
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
@@ -64,7 +69,7 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
 ```go
-// Command addpicr wraps a libp2p host with a PICR guard.
+// Command addpicr protects a libp2p host with a PICR guard.
 package main
 
 import (
@@ -75,9 +80,6 @@ import (
 	picrlibp2p "github.com/exllamav2/picr/impl/picr-libp2p-go"
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
-	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 )
@@ -96,11 +98,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	// Pass the application's own gater as the second argument.
-	gater, err := picrlibp2p.NewGater(guard, nil)
-	if err != nil {
-		panic(err)
-	}
 
 	h, err := libp2p.New(
 		libp2p.Identity(key),
@@ -110,10 +107,9 @@ func main() {
 		),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
-		libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-		libp2p.ConnectionGater(gater),
+		// The last option. The guard then judges every connection, over TCP
+		// with TLS or Noise, which are the defaults of go-libp2p, and over QUIC.
+		picrlibp2p.Protect(guard),
 	)
 	if err != nil {
 		panic(err)
@@ -219,29 +215,43 @@ async fn main() -> Result<(), String> {
 
 ## JavaScript
 
-`impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
-connection gater; see its [README](../impl/picr-libp2p-js/README.md).
-Node 26 runs the TypeScript program below as it is, without a build step.
+`impl/picr-libp2p-js` judges the connections of a js-libp2p node; see its
+[README](../impl/picr-libp2p-js/README.md). Node 26 runs the TypeScript program
+below as it is, without a build step.
+
+Put `protect(guard, …)` around all options of `createLibp2p`. It wraps every
+connection encrypter, which covers TCP, WebSocket and relayed connections. It
+also adds a connection gater, which covers QUIC, WebTransport and WebRTC. If it
+cannot do that, for example because the encrypters are replaced after it, the
+node does not start.
+
+- `protect` keeps the order of your `connectionEncrypters`, so put TLS first.
+  Without this option the node gets TLS and then Noise.
+- Your own gater stays in `connectionGater`. The guard judges first, and then
+  your gater is asked.
 
 Node.js cannot read the key exchange of a TLS connection that it accepts, so a
 node learns pins only from the peers that it dials: a node that only accepts
 connections gets no learned pins. Set a static pin only for a peer that you
 dial. Above 0 it refuses every TLS session that the peer opens to your node.
 
-The gater judges QUIC, WebTransport and WebRTC, which do not use the
-encrypters. js-libp2p takes one gater: pass your own as the second argument of
-`guardedGater`. If it stays your `connectionGater`, nothing judges those
-connections, not even a static pin.
-
 ```sh
+npm config set allow-remote=root --location=project
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz \
   libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
 ```
 
-The program imports the last three itself; leave them out if your project has
-them already. It is an ES module, so `package.json` needs `"type": "module"`.
+The first line is for npm 12, which refuses a package from a web address with
+`EALLOWREMOTE`. It allows the addresses that your own `package.json` names. It
+writes that into the `.npmrc` of the project. Commit this file, because `npm ci`
+needs it too. pnpm, Yarn and Bun need no such line. Use their `add` with the same
+addresses, and for Yarn write the name in front of each: `picr-js@https://…`.
+
+The program imports the last three packages itself; leave them out if your
+project has them already. It is an ES module, so `package.json` needs
+`"type": "module"`.
 
 To check the two files first, download them with their `.sha256` and
 `.sigstore.json` files, check them as [Verifying a
@@ -259,23 +269,22 @@ import { tcp } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
 import { createLibp2p } from "libp2p";
 import { defaultPinPolicy } from "picr-js";
-import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
+import { Guard, protect } from "picr-libp2p-js";
 
 // The default policy refuses a peer that comes back weaker than its pin.
 // reportOnlyPolicy() only logs it, for a migration that measures first.
 const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 
-const node = await createLibp2p({
+// protect wraps every connection encrypter and adds a gater. Without
+// connectionEncrypters, as here, the node gets TLS and then Noise.
+const node = await createLibp2p(protect(guard, {
   addresses: {
     listen: ["/ip4/127.0.0.1/tcp/0"],
   },
   transports: [tcp()],
   streamMuxers: [yamux()],
-  connectionEncrypters: [guardedTls(guard), guardedNoise(guard)],
-  // Pass the application's own gater as the second argument.
-  connectionGater: guardedGater(guard),
-});
+}));
 
 console.log(
   "peer",
@@ -287,19 +296,19 @@ console.log("guard stats:", guard.stats());
 await node.stop();
 ```
 
-In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
+In a browser, set `connectionEncrypters: [noise()]`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters`, the experimental
 negotiation check, needs the same choice: pass it `encrypters: [noise()]`.
 
-Helia builds libp2p from its own defaults, and they put Noise before TLS.
-Give the guard in the `libp2p` options of `createHelia`. Helia replaces each
-key that you set there, so set `connectionEncrypters`, with TLS first, and
-`connectionGater: guardedGater(guard)`. Do not add `config: 'merge'`: it puts
-your encrypters behind Helia's own `noise()` and `tls()`, which have no guard.
-Helia 7.2.2 was [tried this way](ADOPTION.md#tried-with-real-programs). To use
-none of Helia's defaults, take `createHeliaLight` from `helia/light` and
-`withLibp2pLight` from `@helia/libp2p/light`, which gives your options to libp2p
-as they are.
+Helia builds libp2p from its own defaults, and they put Noise before TLS. Use
+`createHelia({ libp2p: protect(guard) })`, with your own options for libp2p, if
+you have some, as the second argument of `protect`. Helia then takes TLS first
+and the gater from there, and keeps its other defaults. Do not add
+`config: 'merge'`: it puts Helia's list in front of yours, so the node dials with
+Noise and learns no pins. Helia 7.2.2 was [tried with a
+guard](ADOPTION.md#tried-with-real-programs). To use none of Helia's defaults,
+take `createHeliaLight` from `helia/light` and `withLibp2pLight` from
+`@helia/libp2p/light`, which gives your options to libp2p as they are.
 
 ## Python
 
@@ -419,7 +428,7 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   Python 3.13, 0.8.2 failed a test with real QUIC connections.
 - A QUIC listener of py-libp2p 0.8.3 runs no timer that sends a lost packet of its
   handshake again. If a packet gets lost or overtakes another one, the dial can
-  time out, with and without PICR. Without PICR, 57 of 116 dials from rust-libp2p
+  time out, with and without PICR. Without PICR, 40 of 82 dials from rust-libp2p
   did so on a simulated network with varying delays. Dials from go-libp2p almost
   always connected.
 - py-libp2p 0.8.3 takes zeroconf from 0.149.16 up to, not including,

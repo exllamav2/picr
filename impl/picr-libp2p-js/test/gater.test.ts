@@ -4,61 +4,21 @@ import test from "node:test";
 import type { TestContext } from "node:test";
 
 import { generateKeyPair } from "@libp2p/crypto/keys";
-import { transportSymbol } from "@libp2p/interface";
 import type {
   ConnectionGater,
-  CreateListenerOptions,
-  DialTransportOptions,
   Libp2p,
   MultiaddrConnection,
   PeerId,
   PrivateKey,
   SecuredConnection,
-  Transport,
-  Upgrader,
 } from "@libp2p/interface";
 import { peerIdFromPrivateKey } from "@libp2p/peer-id";
-import { tcp } from "@libp2p/tcp";
 import { multiaddr } from "@multiformats/multiaddr";
-import type { TCPComponents } from "@libp2p/tcp";
 import { Action, defaultPinPolicy } from "picr-js";
 import type { PinPolicy } from "picr-js";
 
 import { Guard, RefusedError, guardedGater, guardedNoise } from "../src/index.ts";
-import { connectNodes, guardStats, startNode, waitFor } from "../test-support/helpers.ts";
-
-/**
- * TCP that tells js-libp2p that it secures itself, as WebRTC, WebTransport and
- * QUIC do. Like them, it names the peer that it has authenticated, and its
- * addresses name the transport.
- */
-function nativeTcp(remotePeer: PeerId): (components: TCPComponents) => Transport {
-  const native = (upgrader: Upgrader): Upgrader => {
-    const options = { skipEncryption: true, skipProtection: true, remotePeer } as const;
-    const named = (connection: MultiaddrConnection): MultiaddrConnection => {
-      connection.remoteAddr = connection.remoteAddr.encapsulate("/webrtc-direct");
-      return connection;
-    };
-    return {
-      ...upgrader,
-      upgradeInbound: async (connection, init) => upgrader.upgradeInbound(named(connection), { ...init, ...options }),
-      upgradeOutbound: async (connection, init) => upgrader.upgradeOutbound(named(connection), { ...init, ...options }),
-    };
-  };
-  return (components) => {
-    const inner = tcp()(components);
-    return {
-      [transportSymbol]: true,
-      [Symbol.toStringTag]: "picr-test/native-tcp",
-      dial: async (address, options: DialTransportOptions) =>
-        inner.dial(address, { ...options, upgrader: native(options.upgrader) }),
-      createListener: (options: CreateListenerOptions) =>
-        inner.createListener({ ...options, upgrader: native(options.upgrader) }),
-      listenFilter: (addresses) => inner.listenFilter(addresses),
-      dialFilter: (addresses) => inner.dialFilter(addresses),
-    };
-  };
-}
+import { connectNodes, guardStats, nativeTcp, startNode, waitFor } from "../test-support/helpers.ts";
 
 interface Host {
   key: PrivateKey;
@@ -289,6 +249,31 @@ test("a gater that is built from the guarded one keeps the guard", async () => {
     );
     assert.equal(guard.stats().belowStaticPin, 2);
   }
+});
+
+test("a guard that is in a gater twice judges once", async () => {
+  const own: ConnectionGater = { denyInboundEncryptedConnection: () => false };
+  const builds: Array<(guard: Guard) => ConnectionGater> = [
+    (guard) => guardedGater(guard, guardedGater(guard)),
+    (guard) => guardedGater(guard, { ...guardedGater(guard), ...own }),
+  ];
+  for (const build of builds) {
+    const guard = new Guard(defaultPinPolicy());
+    const gater = build(guard);
+    const remotePeer = await peerId();
+    for (const ask of [gater.denyInboundEncryptedConnection, gater.denyOutboundEncryptedConnection]) {
+      guard.observeSecuredConnection("/noise", { remotePeer } as SecuredConnection<unknown>);
+      assert.equal(await ask?.(remotePeer, CONNECTION), false);
+    }
+    assert.deepEqual(guard.stats(), guardStats({ accepted: 2 }));
+  }
+});
+
+test("two guards in one gater both judge", async () => {
+  const guards = [new Guard(defaultPinPolicy()), new Guard(defaultPinPolicy())] as const;
+  const gater = guardedGater(guards[0], guardedGater(guards[1]));
+  assert.equal(await gater.denyInboundEncryptedConnection?.(await peerId(), CONNECTION), false);
+  assert.deepEqual(guards.map((guard) => guard.stats().accepted), [1, 1]);
 });
 
 test("the gater of the application can be frozen and can inherit methods", async () => {
