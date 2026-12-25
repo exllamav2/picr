@@ -267,6 +267,9 @@ true, and in TypeScript `undefined`.
   store no longer skips the removal of expired pins.
 - The `libp2p` extra of the Python guard names the versions of py-libp2p and aioquic
   that the tests run with. Before, it accepted any version.
+- **Rust guard:** a checkout builds with Rust 1.88, the oldest version that the
+  package allows. A package in the lock file, which only the tests and the example
+  use, needed 1.89.
 
 ### Tests, tools and documentation
 
@@ -292,10 +295,11 @@ true, and in TypeScript `undefined`.
 - Shared test cases cover pin files, peer IDs, the negotiation check and the Noise
   profile. Seeded checks compare the four cores with each other and with an
   independent model, and coverage-guided fuzz targets cover the decoders.
-- CI also runs the tests of each package on macOS and Windows, checks the types of
-  all packages, installs the packages into empty projects, and runs the fuzz
-  targets on every pull request and longer every week. A release does not build
-  when a file names another version.
+- CI also runs the tests of each package on macOS and Windows, builds the Rust
+  packages with the oldest Rust that they allow, checks the types of all packages,
+  installs the packages into empty projects, and runs the fuzz targets on every pull
+  request and longer every week. A release does not build when a file names another
+  version.
 - The specification decides four of its five open questions and has a profile for
   the negotiation check. Research notes 017 to 021 cover withdrawn suites, version
   rollback, pin policy, Noise and an audit of the tests.
