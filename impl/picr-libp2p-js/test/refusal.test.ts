@@ -358,6 +358,8 @@ test("a full store is logged once in an hour", (t) => {
   observe(guard, HYBRID, "first");
   assert.equal(lines.length, 0);
   observe(guard, HYBRID, "second");
+  // Right here: a line that only comes later passes the next assertion too.
+  assert.equal(lines.length, 1);
   clock.now += ONE_HOUR - 1;
   observe(guard, HYBRID, "third");
   const line = {
