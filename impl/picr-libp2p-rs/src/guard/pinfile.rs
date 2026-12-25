@@ -743,6 +743,16 @@ mod tests {
         panic!("pin file was not saved: {:?}", guard.pin_file_status());
     }
 
+    fn wait_for_the_end_of_the_worker(guard: &Guard) {
+        // The guard and its shared state have the writer too.
+        let writer = guard.pin_file_writer.as_ref().expect("pin file writer");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(writer) > 2 {
+            assert!(Instant::now() < deadline, "the worker goes on");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn learn(guard: &Guard, peer: PeerId) {
         let outcome = guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
@@ -840,7 +850,8 @@ mod tests {
         let peer = PeerId::random();
         assert_planned(&guard, save, || learn(&guard, peer));
         guard.flush().unwrap();
-        assert_eq!(due(&guard), None);
+        learn(&guard, peer);
+        assert_eq!(due(&guard), None, "nothing is new in the same second");
 
         clock.store(1_100, Ordering::Relaxed);
         assert_planned(&guard, refresh, || learn(&guard, peer));
@@ -965,6 +976,12 @@ mod tests {
         guard.flush().unwrap();
         let (pins, _) = load_pins(&path, 100).unwrap();
         assert!(pins.contains_key(&after_close.to_base58()));
+
+        let nothing_to_save = open_fast(&path);
+        // Its worker sleeps by now, so close must wake it.
+        thread::sleep(Duration::from_millis(60));
+        nothing_to_save.close().unwrap();
+        wait_for_the_end_of_the_worker(&nothing_to_save);
     }
 
     #[test]
@@ -1028,7 +1045,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         // A pin of this second is not ahead of the clock.
-        let pins = [1_000, 1_001].map(|last_refreshed| {
+        let pins = [1_000, 1_001, 1_002].map(|last_refreshed| {
             let pin = Pin {
                 level: 3,
                 binding: true,
@@ -1038,12 +1055,15 @@ mod tests {
             (PeerId::random().to_base58(), pin)
         });
         save_pins(&path, &BTreeMap::from(pins), None).unwrap();
-        let (subscriber, lines) = capture();
-        {
+        let open_at = |now| {
+            let (subscriber, lines) = capture();
             let _default = tracing::subscriber::set_default(subscriber);
-            let _guard = Guard::open_with_clock(&path, PinPolicy::default(), || 1_000)
+            Guard::open_with_clock(&path, PinPolicy::default(), move || now)
                 .expect("open pin file");
-        }
+            lines
+        };
+        assert!(open_at(1_002).lock().unwrap().is_empty());
+        let lines = open_at(1_000);
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
@@ -1051,7 +1071,7 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[0].contains("pins=1"), "{}", lines[0]);
+        assert!(lines[0].contains("pins=2"), "{}", lines[0]);
     }
 
     #[test]
@@ -1487,13 +1507,7 @@ stderr:
         save_pins(&path, &pins, None).unwrap();
         learn(&guard, PeerId::random());
 
-        // The guard and its shared state have the writer too.
-        let writer = guard.pin_file_writer.as_ref().expect("pin file writer");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Arc::strong_count(writer) > 2 {
-            assert!(Instant::now() < deadline, "the worker goes on");
-            thread::sleep(Duration::from_millis(2));
-        }
+        wait_for_the_end_of_the_worker(&guard);
         let status = guard.pin_file_status();
         assert_eq!(status.failed_saves, 1, "{status:?}");
         learn(&guard, PeerId::random());
