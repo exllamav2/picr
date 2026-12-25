@@ -270,18 +270,21 @@ too.
 ## Verifying a release
 
 Download the source tarball from a release into an empty directory, with the
-two files of the same name that end with `.sha256` and `.sigstore.json`. With
-`sha256sum`, GitHub CLI (`gh`) and `cosign` installed, run the following in that
-directory. Set `version` to the release number without the tag's leading `v`.
+two files of the same name that end with `.sha256` and `.sigstore.json`. You need
+`sha256sum`, GitHub CLI (`gh`) 2.56 or newer, signed in (`gh auth login`, also
+for this public repository), and `cosign` 2.4.2 or newer. Run the following in
+that directory. Set `version` to the release number without the tag's leading
+`v`.
 
 ```sh
 version=0.3.0-alpha
 archive="picr-$version.tar.gz"
+identity="https://github.com/exllamav2/picr/.github/workflows/release.yml@refs/tags/v$version"
 sha256sum --check "$archive.sha256"
-gh attestation verify "$archive" -R exllamav2/picr
+gh attestation verify "$archive" -R exllamav2/picr --cert-identity "$identity"
 cosign verify-blob \
   --bundle "$archive.sigstore.json" \
-  --certificate-identity "https://github.com/exllamav2/picr/.github/workflows/release.yml@refs/tags/v$version" \
+  --certificate-identity "$identity" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "$archive"
 ```
