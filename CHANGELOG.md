@@ -276,6 +276,9 @@ true, and in TypeScript `undefined`.
 
 - `docs/add-picr-to-a-node.md` adds PICR to an existing node in each language. CI
   runs its programs, and every complete program in the guides and READMEs.
+- `docs/benchmarks.md` has new measurements: whole connections with and without a
+  guard, one session in the pin store of each language, and saving and opening a pin
+  file.
 - `docs/ADOPTION.md` says what four real programs needed for a guard: Kubo, Helia,
   and the file-sharing and chat examples of rust-libp2p and py-libp2p.
 - The README, the explainer, the adoption guide, the threat model, the testing page

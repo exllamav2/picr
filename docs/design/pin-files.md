@@ -144,8 +144,8 @@ is in the temporary folder of the system, so `TMPDIR` chooses the disk.
 
 With many pins an open takes longer than a save, because it checks that every key is
 a peer ID in base58. It runs once, before the node listens. A pin takes 110 to 130
-bytes of memory in Go, Rust and JavaScript, and about 290 in Python. So a full store of
-100,000 pins takes 11 to 29 MB.
+bytes of memory in Go, Rust and JavaScript, and about 300 in Python. So a full store of
+100,000 pins takes 11 to 30 MB.
 
 ### When a save fails
 

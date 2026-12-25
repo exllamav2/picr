@@ -241,7 +241,7 @@ protection of production traffic.
 | [Specification](spec/README.md) | The draft, and the two experimental profiles for Noise offers and for the negotiation check. |
 | [Refusal by default](docs/design/learned-pin-default-enforcement.md) | Why a weaker session is refused, and how to only log it. |
 | [Testing](docs/testing.md) | What is tested, how, and what the tests cannot show. |
-| [Benchmarks](docs/benchmarks.md) | What a check costs. |
+| [What PICR costs](docs/benchmarks.md) | Times for a connection, a session in the pin store and a pin file. |
 | [Research notes](docs/research/README.md) | The notes behind the design, with prior art such as HSTS, HPKP and TACK. |
 | [Security policy](SECURITY.md) | How to report a vulnerability, and what is in scope. |
 
