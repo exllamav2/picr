@@ -52,8 +52,9 @@ For example:
   languages;
 - a session that does not prove who the peer is changes a pin, or is not held
   against the pins of the peer that it claims;
-- the gater of the Go or the JavaScript guard lets a session past a pin because
-  the host has not wrapped its security protocol, except where the
+- the gater of the Go or the JavaScript guard, or the `Behaviour` of the Rust
+  guard, lets a session past a pin because the host has not wrapped its security
+  protocol, except where the
   [threat model](docs/threat-model.md#what-the-current-guards-cover) says so;
 - a guard uses the address that was dialed instead of the authenticated peer;
 - a guard reports a suite that was offered or configured instead of the one that

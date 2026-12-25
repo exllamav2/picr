@@ -119,8 +119,10 @@ store could have (`level_above_maximum`, `no_evidence`).
   write, sync and rename run without it, so handshakes do not wait for the
   disk.
 - A second lock lets only one save run at a time. It is always taken first.
-- JavaScript has no locks. There the write must be asynchronous. The copy is not:
-  with 100,000 pins nothing else runs for about half of the save.
+- JavaScript has no locks. There the write and the sync are asynchronous. The copy is
+  not: with 100,000 pins nothing else runs for about half of the save. Nor are the calls
+  that make, compare and rename the file. They are short, unless the
+  [file system does not answer](#limits).
 
 In Go, on btrfs on an encrypted SSD where one sync takes 2 ms (medians of 15
 saves, Go 1.27.4, 24 December 2026):
@@ -303,6 +305,12 @@ shorten the pauses.
   on another file system. On FAT a power failure can leave a damaged file, even
   after the save has returned. On exFAT, one during a save can remove the file. ext4,
   xfs, btrfs and F2FS lost nothing in [our tests](../testing.md#long-runs).
+- A save on a network drive waits until its server answers, and so do flush and
+  close. They have no time limit of their own. Handshakes go on meanwhile, but in
+  JavaScript the whole program stands still. So keep the file on a local disk there.
+- On NFS 4 a program that reads the file while the guard replaces it can get the error
+  "stale file handle" (`ESTALE`). It has to read the file again. We tried
+  [NFS](../testing.md#long-runs) and no other network file system.
 - A process that is killed while it saves can leave a temporary file with a
   name like `.pins.tmp-123` next to the pin file. Delete it when the node is
   stopped.

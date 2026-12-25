@@ -38,8 +38,10 @@ VERSION="0.0.0-consumers-$LANGUAGE-$$"
 TARBALL="$ROOT/dist/picr-$VERSION.tar.gz"
 WORK=""
 CREATED_DIST=
+SERVER=
 
 cleanup() {
+    [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true
     rm -rf "$WORK" "$TARBALL" "$TARBALL.sha256"
     if [ -n "$CREATED_DIST" ]; then
         rmdir "$ROOT/dist" 2>/dev/null || true
@@ -206,24 +208,50 @@ EOF
 
 
 js_check() {
-    # The page installs the two tarballs of a release together with libp2p,
-    # @libp2p/tcp and @libp2p/yamux, and "Use a checkout" names the folders. A
-    # pushed tag builds the tarballs with this script.
+    # The page installs the two tarballs of a release from their web address,
+    # and "Use a checkout" names the folders. A pushed tag builds the tarballs
+    # with this script.
     "$SRC/tools/release/npm_pack.sh" "$WORK/npm"
-    js_project tarballs "$WORK"/npm/picr-js-*.tgz "$WORK"/npm/picr-libp2p-js-*.tgz
+    js_page_commands >"$WORK/install.sh"
+    js_project tarballs
     # The page tells the user to run this first: npm only links a file:
     # package and does not install what it depends on.
     (cd "$SRC/impl/picr-libp2p-js" && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
     js_project folders "$SRC/impl/picr-js" "$SRC/impl/picr-libp2p-js"
 }
 
-# js_project <name> <picr-js> <picr-libp2p-js>
+# js_page_commands prints the commands of the page that install the two tarballs,
+# with the address of a web server that has the new ones. A file would not do: npm
+# has other rules for a web address.
+js_page_commands() {
+    node -e '
+        const [folder, portFile] = process.argv.slice(1);
+        const server = require("node:http").createServer((request, response) => {
+            const name = require("node:path").basename(request.url);
+            const file = require("node:fs").createReadStream(`${folder}/${name}`);
+            file.on("error", () => response.writeHead(404).end()).pipe(response);
+        });
+        server.listen(0, "127.0.0.1", () =>
+            require("node:fs").writeFileSync(portFile, String(server.address().port)));
+    ' "$WORK/npm" "$WORK/port" >/dev/null &
+    SERVER=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ -s "$WORK/port" ] && break
+        sleep 1
+    done
+    awk '/^```sh$/ { inside = 1; block = ""; next }
+        /^```$/ { if (block ~ /releases\/download/) { printf "%s", block; exit } inside = 0 }
+        inside { block = block $0 "\n" }' "$SRC/docs/add-picr-to-a-node.md" |
+        sed "s|https://[^ ]*/releases/download/[^/]*/|http://127.0.0.1:$(cat "$WORK/port")/|"
+}
+
+# js_project tarballs, or js_project folders <picr-js> <picr-libp2p-js>
 js_project() {
     dir=$WORK/js-$1
     mkdir "$dir"
     cp "$SRC/impl/picr-libp2p-js/examples/add_picr.ts" "$dir/"
     if [ "$1" = tarballs ]; then
-        # The line of the page adds the dependencies itself, see below.
+        # The commands of the page add the dependencies themselves, see below.
         echo '{ "name": "consumer", "version": "1.0.0", "private": true, "type": "module" }' >"$dir/package.json"
     else
         cat >"$dir/package.json" <<EOF
@@ -265,8 +293,16 @@ EOF
     (
         cd "$dir"
         if [ "$1" = tarballs ]; then
-            npm install --ignore-scripts --no-audit --no-fund \
-                "$2" "$3" libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
+            # npm 12 refuses a web address, unless the project allows it. With this
+            # file an older npm that knows the setting does the same.
+            {
+                cat "$(npm config get userconfig)" 2>/dev/null || true
+                printf '\nallow-remote=none\nignore-scripts=true\naudit=false\nfund=false\n'
+            } >"$WORK/npmrc"
+            NPM_CONFIG_USERCONFIG=$WORK/npmrc
+            export NPM_CONFIG_USERCONFIG
+            cat "$WORK/install.sh"
+            sh -eu "$WORK/install.sh"
         else
             npm install --ignore-scripts --no-audit --no-fund --prefer-offline
         fi

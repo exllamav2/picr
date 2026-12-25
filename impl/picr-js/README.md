@@ -18,6 +18,7 @@ Use the package directly to add PICR to another transport.
 Node 26 or newer:
 
 ```sh
+npm config set allow-remote=root --location=project # npm 12 refuses web addresses without it
 npm install https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz
 ```
 
@@ -93,9 +94,11 @@ savePinStore("picr-pins.bin", pins);
   to look at. Do not go on with an empty store, because it protects nobody.
 - Only one process may write a file. A save replaces the whole file.
 - `loadPinStoreWithReport` also counts the pins that are dated ahead of the clock.
-- `loadPins` and `savePins` do the same with plain records. `savePins` does not
-  block the event loop. With the stamp of the last load or save it refuses to
-  overwrite a file that another program has changed (`PinSnapshotChangedError`).
+- `loadPins` and `savePins` do the same with plain records. `savePins` lets other
+  work run while the disk writes. With the stamp of the last load or save it refuses
+  to overwrite a file that another program has changed (`PinSnapshotChangedError`).
+- Keep the file on a local disk. While a network drive does not answer, a save holds
+  up the whole program, also `savePins`.
 - For a strict type check, the project needs `@types/node`.
 
 The [integration guide](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart)

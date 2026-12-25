@@ -2,11 +2,13 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use libp2p::core::muxing::{StreamMuxer, StreamMuxerEvent};
 use libp2p::futures::future::Either;
 use libp2p::futures::{AsyncRead, AsyncWrite};
 use picr_core::SuiteId;
 
 use crate::GuardId;
+use crate::marks::StreamMark;
 
 /// Evidence a secured stream can supply after authentication.
 ///
@@ -41,11 +43,22 @@ pub trait StreamEvidence {
 pub struct GuardedStream<D> {
     inner: D,
     observed_by: GuardId,
+    /// Lets `Behaviour` find this session again. Only the wrapper that has
+    /// judged it has one, and only in a host with that behaviour.
+    mark: Option<StreamMark>,
 }
 
 impl<D> GuardedStream<D> {
     pub(crate) fn new(inner: D, observed_by: GuardId) -> Self {
-        Self { inner, observed_by }
+        Self {
+            inner,
+            observed_by,
+            mark: None,
+        }
+    }
+
+    pub(crate) fn marked(self, mark: Option<StreamMark>) -> Self {
+        Self { mark, ..self }
     }
 
     /// The wrapped stream.
@@ -59,7 +72,9 @@ impl<D> GuardedStream<D> {
     }
 
     /// Unwrap the stream. The observation mark belongs to this wrapper and
-    /// is deliberately not applied to the unwrapped value.
+    /// is deliberately not applied to the unwrapped value. So a
+    /// [`Behaviour`](crate::Behaviour) takes a connection over the unwrapped
+    /// stream for one that no guard has judged.
     pub fn into_inner(self) -> D {
         self.inner
     }
@@ -87,7 +102,9 @@ where
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 }
 
@@ -100,15 +117,96 @@ where
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_close(cx)
+        let result = Pin::new(&mut self.inner).poll_close(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
+    }
+}
+
+/// A connection of a transport that secures itself, such as QUIC, after a guard
+/// has judged it.
+///
+/// It only passes everything on to `inner`. It lets a
+/// [`Behaviour`](crate::Behaviour) with the same guard see that this connection
+/// has been judged.
+#[derive(Debug)]
+pub struct GuardedConnection<C> {
+    inner: C,
+    mark: Option<StreamMark>,
+}
+
+impl<C> GuardedConnection<C> {
+    pub(crate) fn new(inner: C, mark: Option<StreamMark>) -> Self {
+        Self { inner, mark }
+    }
+
+    /// The wrapped connection.
+    pub fn get_ref(&self) -> &C {
+        &self.inner
+    }
+
+    /// The wrapped connection, mutably.
+    pub fn get_mut(&mut self) -> &mut C {
+        &mut self.inner
+    }
+
+    /// Unwrap the connection. A [`Behaviour`](crate::Behaviour) then takes it for
+    /// one that no guard has judged.
+    pub fn into_inner(self) -> C {
+        self.inner
+    }
+}
+
+impl<C> StreamMuxer for GuardedConnection<C>
+where
+    C: StreamMuxer + Unpin,
+{
+    type Substream = C::Substream;
+    type Error = C::Error;
+
+    fn poll_inbound(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Self::Substream, Self::Error>> {
+        let result = Pin::new(&mut self.inner).poll_inbound(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
+    }
+
+    fn poll_outbound(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Self::Substream, Self::Error>> {
+        let result = Pin::new(&mut self.inner).poll_outbound(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        let result = Pin::new(&mut self.inner).poll_close(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
+    }
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<StreamMuxerEvent, Self::Error>> {
+        let result = Pin::new(&mut self.inner).poll(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 }
 

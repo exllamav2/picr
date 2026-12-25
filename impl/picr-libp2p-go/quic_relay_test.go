@@ -20,17 +20,13 @@ import (
 
 func newQUICRelayedHost(t *testing.T, guard *Guard, security libp2p.Option) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, nil)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(generateIdentity(t)),
 		libp2p.NoListenAddrs,
 		libp2p.Transport(libp2pquic.NewTransport),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.ConnectionGater(gater),
 		security,
+		guardedGater(t, guard, nil),
 		libp2p.EnableRelay(),
 		libp2p.Ping(false),
 	)

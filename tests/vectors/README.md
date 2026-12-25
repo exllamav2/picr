@@ -377,9 +377,8 @@ transport ids, and TLS group names map to PICR suite evidence.
   are honest capability statements, not permission to guess a suite.
   `observed` means that the guard reads the negotiated group.
   `unobservable` means that the guard judges each session, but cannot
-  name its suite (for example Rust's QUIC rows and all JavaScript rows).
-  `unguarded` means that the sessions never reach the guard. Only an
-  `observed` row requires a production mapping key in that
+  name its suite (for example all Rust rows and all JavaScript rows).
+  Only an `observed` row requires a production mapping key in that
   implementation.
 - `tlsGroups` maps runtime TLS group names to IANA suite ids. Only a
   runtime that reports names uses this alias table; runtimes that report

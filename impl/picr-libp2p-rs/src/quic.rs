@@ -4,11 +4,11 @@ use libp2p::multiaddr::Protocol;
 use libp2p::{PeerId, quic as libp2p_quic};
 
 use crate::transport::self_securing_transport_with_protocol;
-use crate::{Guard, GuardError};
+use crate::{Guard, GuardError, GuardedConnection};
 
 /// The authenticated peer and multiplexed QUIC connection produced by the
 /// guarded QUIC transport.
-pub type QuicOutput = (PeerId, libp2p_quic::Connection);
+pub type QuicOutput = (PeerId, GuardedConnection<libp2p_quic::Connection>);
 
 /// A QUIC transport that applies the shared pin store after QUIC has
 /// authenticated the peer and before the swarm can register the connection.

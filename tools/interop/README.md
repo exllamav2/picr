@@ -169,7 +169,7 @@ of `picr-js` and `picr-libp2p-js` load in a browser.
 
 js-libp2p refuses to dial loopback and `ws` addresses from a browser unless the
 gater of the application has a `denyDialMultiaddr`. The check needs such
-addresses, so it passes one to `guardedGater`.
+addresses, so its node has one.
 
 ```sh
 (cd impl/picr-js && npm ci --ignore-scripts)

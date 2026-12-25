@@ -16,6 +16,7 @@ use libp2p::PeerId;
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use picr_core::SuiteId;
 
+use crate::marks::StreamMark;
 use crate::{GuardId, StreamEvidence};
 
 mod decode;
@@ -278,6 +279,8 @@ pub struct CheckedStream<S> {
     /// The part of the header that the local side has not written yet.
     drop: &'static [u8],
     observed_by: Option<GuardId>,
+    /// Lets `Behaviour` find this session again.
+    mark: Option<StreamMark>,
 }
 
 impl<S> CheckedStream<S> {
@@ -288,7 +291,12 @@ impl<S> CheckedStream<S> {
             unread,
             drop: HEADER,
             observed_by,
+            mark: None,
         }
+    }
+
+    pub(crate) fn marked(self, mark: Option<StreamMark>) -> Self {
+        Self { mark, ..self }
     }
 }
 
@@ -314,13 +322,16 @@ where
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        if self.unread.is_empty() {
-            return Pin::new(&mut self.inner).poll_read(cx, buf);
-        }
-        let count = buf.len().min(self.unread.len());
-        buf[..count].copy_from_slice(&self.unread[..count]);
-        self.unread.drain(..count);
-        Poll::Ready(Ok(count))
+        let result = if self.unread.is_empty() {
+            Pin::new(&mut self.inner).poll_read(cx, buf)
+        } else {
+            let count = buf.len().min(self.unread.len());
+            buf[..count].copy_from_slice(&self.unread[..count]);
+            self.unread.drain(..count);
+            Poll::Ready(Ok(count))
+        };
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 }
 
@@ -334,26 +345,32 @@ where
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let count = buf.len().min(self.drop.len());
-        if count == 0 {
-            return Pin::new(&mut self.inner).poll_write(cx, buf);
-        }
-        if buf[..count] != self.drop[..count] {
-            return Poll::Ready(Err(io::Error::new(
+        let result = if count == 0 {
+            Pin::new(&mut self.inner).poll_write(cx, buf)
+        } else if buf[..count] != self.drop[..count] {
+            Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "picr negotiation check: the local muxer negotiation did not start with a multistream-select header",
-            )));
-        }
-        // A short write. The caller writes the rest next.
-        self.drop = &self.drop[count..];
-        Poll::Ready(Ok(count))
+            )))
+        } else {
+            // A short write. The caller writes the rest next.
+            self.drop = &self.drop[count..];
+            Poll::Ready(Ok(count))
+        };
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_close(cx)
+        let result = Pin::new(&mut self.inner).poll_close(cx);
+        StreamMark::polled(&mut self.mark, cx, result.is_pending());
+        result
     }
 }
 

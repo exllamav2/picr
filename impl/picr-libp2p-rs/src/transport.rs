@@ -5,7 +5,7 @@ use either::Either;
 use libp2p::PeerId;
 use libp2p::core::{ConnectedPoint, Transport};
 
-use crate::{Guard, GuardError};
+use crate::{Guard, GuardError, GuardedConnection};
 
 /// Apply the shared pin store to any transport that authenticates the peer in
 /// its own handshake but cannot report which key-exchange suite ran.
@@ -17,6 +17,9 @@ use crate::{Guard, GuardError};
 /// enabled (the default), so floors, static pins and `on_unknown_suite` apply.
 /// A refusal is the transport upgrade error and drops the connection object.
 /// Disabling the setting is an explicit opt-out: the pin store is not called.
+///
+/// The connection comes back as a [`GuardedConnection`], which shows a
+/// [`Behaviour`](crate::Behaviour) of the same guard that it has been judged.
 ///
 /// `protocol_id` is the name of the transport in the refusal error and in the log,
 /// for example `webrtc-direct`.
@@ -30,10 +33,14 @@ pub fn self_securing_transport<T, C>(
     guard: Guard,
     protocol_id: &'static str,
 ) -> impl Transport<
-    Output = (PeerId, C),
+    Output = (PeerId, GuardedConnection<C>),
     Error = GuardError<T::Error>,
-    Dial = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
-    ListenerUpgrade = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
+    Dial = impl Future<Output = Result<(PeerId, GuardedConnection<C>), GuardError<T::Error>>>
+           + Send
+           + 'static,
+    ListenerUpgrade = impl Future<Output = Result<(PeerId, GuardedConnection<C>), GuardError<T::Error>>>
+                      + Send
+                      + 'static,
 > + Send
 + Unpin
 + 'static
@@ -53,10 +60,14 @@ pub(crate) fn self_securing_transport_with_protocol<T, C, P>(
     guard: Guard,
     protocol_id: P,
 ) -> impl Transport<
-    Output = (PeerId, C),
+    Output = (PeerId, GuardedConnection<C>),
     Error = GuardError<T::Error>,
-    Dial = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
-    ListenerUpgrade = impl Future<Output = Result<(PeerId, C), GuardError<T::Error>>> + Send + 'static,
+    Dial = impl Future<Output = Result<(PeerId, GuardedConnection<C>), GuardError<T::Error>>>
+           + Send
+           + 'static,
+    ListenerUpgrade = impl Future<Output = Result<(PeerId, GuardedConnection<C>), GuardError<T::Error>>>
+                      + Send
+                      + 'static,
 > + Send
 + Unpin
 + 'static
@@ -77,7 +88,8 @@ where
                     let outcome = guard.observe_unobservable(&peer);
                     guard.check_verdict(peer, protocol, outcome)?;
                 }
-                Ok((peer, connection))
+                let mark = guard.mark(peer);
+                Ok((peer, GuardedConnection::new(connection, mark)))
             }
         })
         .map_err(|error| match error {

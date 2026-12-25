@@ -16,14 +16,10 @@ import (
 
 func newWebRTCHost(t *testing.T, key crypto.PrivKey, guard *Guard, listen bool) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, nil)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	options := []libp2p.Option{
 		libp2p.Identity(key),
 		libp2p.Transport(libp2pwebrtc.New),
-		libp2p.ConnectionGater(gater),
+		guardedGater(t, guard, nil),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 		// The limit of go-libp2p for a local address is 5 seconds. On a busy

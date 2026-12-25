@@ -23,7 +23,7 @@ the code.
 | Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Eight tests](design/pin-files.md#tests) in each guard |
 | libp2p versions | Each guard passes its tests with older and newer versions of its libp2p packages. | `python3 tools/try_libp2p_version.py GUARD NAME=VERSION`, by hand, with the network; [the results](add-picr-to-a-node.md#tested-libp2p-versions) |
 | Oldest versions | Each package passes its tests with the oldest language version that the [README](../README.md#requirements) names. | CI runs Go 1.22 and 1.26, builds with Rust 1.88, and runs Python 3.11 without py-libp2p. By hand, on 25 December 2026: the tests with Rust 1.88, Node 26.0 and 26.5, and Python 3.11 with py-libp2p. |
-| Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
+| Packages | A new project can install each package and use it. | `tools/release/consumers.sh all`. By hand, on 25 December 2026: the npm packages with pnpm 10 and 12, Yarn 1 and 4, and Bun 1.5. |
 | Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
 | Real programs | Four existing programs work with a guard, together with nodes that have none. | By hand; [what it took](ADOPTION.md#tried-with-real-programs) |
 | Long runs | Thousands of hostile peers, restarts, killed processes and power losses leave no leak and no wrong pin. | By hand; [the results](#long-runs) |
@@ -74,9 +74,9 @@ of audit events, their fields, what is deleted and what is saved all count.
   on 24 December 2026.
 - **Fuzzing is short.** Each target runs for 30 seconds on a pull request, and
   for ten minutes once a week.
-- **The disk is healthy.** The tests kill the process and fill the disk. A power
-  loss was tried [by hand](#long-runs), on a simulated disk that keeps what it has
-  confirmed. No test uses a network file system.
+- **The disk is healthy.** The tests kill the process and fill the disk. Power
+  losses, on a simulated disk that keeps what it has confirmed, and a network file
+  system were tried only [by hand](#long-runs).
 - **Linux comes first.** On macOS and Windows, CI runs only the tests of each
   package.
 - **Time is not measured.** No test looks for something that an attacker could
@@ -236,6 +236,15 @@ At the end, the store, the file and a model of the pins were the same on every
 node. In JavaScript and Python every result on the way was compared with the model
 too, 65,812 and 13,012 times, without a difference.
 
+**A mixed network.** On 25 December 2026, two nodes of each language ran for two
+hours on a simulated network with a delay of 40 ± 20 ms and 1 % of lost packets. They
+dialed each other with TLS, Noise and QUIC, only JavaScript without QUIC. Nodes were
+killed 186 times and closed 13 times, and no restart lost a saved pin. No guard refused
+any of the 5,665 honest dials. 75 of them failed, all over QUIC to a Python node,
+which [also happens without PICR](add-picr-to-a-node.md#tested-libp2p-versions). 70
+times a program with the key of a known peer offered nothing but Noise, and was refused
+each time.
+
 The runs also showed two things that are different now. On a slow disk a new pin
 reached its file up to a minute late; the limit is [ten seconds
 now](design/pin-files.md#when-the-guard-saves). And after a refusal, `reset` alone
@@ -252,6 +261,19 @@ be missing or damaged, and open refuses both. In a virtual machine the same held
 cut the superblock of btrfs, which then could not be mounted. On
 [FAT and exFAT](design/pin-files.md#limits) a finished save can be lost. No drive that
 loses synced data was tried.
+
+**NFS.** On 25 December 2026 the tests of the pin files ran by hand on NFS 3 and 4.2
+too, for every core and guard, but without the shared cases of the Rust core. One virtual
+machine was the server and the client. Two tests failed, and no pin was wrong. The one
+that reads the file while another program replaces it got the error "stale file handle" on
+NFS 4.2, in all four cores. And one Go test could not remove its folder, because NFS
+keeps a deleted file there while it is open.
+
+In 32 more runs the server went away for 8 seconds in the middle of a save. The save
+waited, and no pin was lost. In JavaScript the whole program stood still meanwhile: 9
+seconds on NFS 3, and 23 on NFS 4.2, where a new server first waits for its old clients.
+It waited 10 seconds here, and Linux has 90 as the default. The [limits of pin
+files](design/pin-files.md#limits) say what this means for a node.
 
 ## Planted faults
 

@@ -28,8 +28,10 @@ listens only inside its async runner. The programs keep their pins in memory,
 so a restart forgets them. [Keep the pins over a
 restart](#keep-the-pins-over-a-restart) says how to save them.
 
-The guard judges only the connections that pass through it. A transport that
-the program did not wrap is not judged at all, not even against a static pin.
+The guard judges only the connections that pass through it. Each program below
+covers its whole node. A part of your own node that no guard covers is not
+judged at all, not even against a static pin. In Rust the `Behaviour` covers
+what the wrappers do not.
 
 Put TLS first in your list of security protocols, as the programs do. The
 dialer's order decides, and a dialer that offers Noise first gets Noise, which
@@ -43,20 +45,25 @@ works with.
 
 ## Go
 
-`impl/picr-libp2p-go` wraps `go-libp2p` secure transports and adds a
-connection gater; see its [README](../impl/picr-libp2p-go/README.md)
-for every knob.
+`impl/picr-libp2p-go` judges the connections of a `go-libp2p` host; see its
+[README](../impl/picr-libp2p-go/README.md) for every knob.
 
-Your node needs both parts. The two `libp2p.Security` lines judge TCP,
-WebSocket and relayed connections. The gater judges QUIC, WebTransport and
-WebRTC, which do not use those lines. Without the gater nothing judges them,
-not even a static pin, and nothing says so. go-libp2p tries QUIC before TCP.
-Without the two lines, TLS over TCP teaches the guard nothing.
+Add `picrlibp2p.Protect(guard)` as the last option of `libp2p.New`, and leave
+your other options as they are. It wraps every security protocol of the host,
+which covers TCP, WebSocket and relayed connections. It also adds a connection
+gater, which covers QUIC, WebTransport and WebRTC. If it cannot do that, for
+example because a later option adds a protocol, the host does not start.
 
-If your node has a connection gater of its own, remove your
-`libp2p.ConnectionGater` line and pass that gater to `NewGater` as the second
-argument, because go-libp2p takes only one. The two lines take the place of
-`libp2p.DefaultSecurity`: go-libp2p does not start with both.
+- `Protect` keeps the order of your `libp2p.Security` options, so put TLS
+  first. A host without them gets TLS and then Noise, as always in go-libp2p.
+- Your own gater stays in `libp2p.ConnectionGater`. The guard judges first,
+  and then your gater is asked.
+- go-libp2p also uses WebRTC, unless you name the transports as the program
+  does. A learned pin does not hold there.
+
+You can also install [each part by
+hand](../impl/picr-libp2p-go/README.md#each-part-by-hand). Your node needs
+every part, and nothing tells you when one is missing.
 
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
@@ -64,7 +71,7 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
 ```go
-// Command addpicr wraps a libp2p host with a PICR guard.
+// Command addpicr protects a libp2p host with a PICR guard.
 package main
 
 import (
@@ -75,9 +82,6 @@ import (
 	picrlibp2p "github.com/exllamav2/picr/impl/picr-libp2p-go"
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
-	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 )
@@ -96,11 +100,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	// Pass the application's own gater as the second argument.
-	gater, err := picrlibp2p.NewGater(guard, nil)
-	if err != nil {
-		panic(err)
-	}
 
 	h, err := libp2p.New(
 		libp2p.Identity(key),
@@ -110,10 +109,9 @@ func main() {
 		),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
-		libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-		libp2p.ConnectionGater(gater),
+		// The last option. The guard then judges every connection, over TCP
+		// with TLS or Noise, which are the defaults of go-libp2p, and over QUIC.
+		picrlibp2p.Protect(guard),
 	)
 	if err != nil {
 		panic(err)
@@ -126,16 +124,37 @@ func main() {
 
 ## Rust
 
-`impl/picr-libp2p-rs` turns `tls_config` and `noise_config` into
-guarded security upgrades for `SwarmBuilder`; see its
-[README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
-`quic_transport` wrapper, shown below: a `with_quic()` node without it
-is unguarded. Many programs set up Noise only. The guard learns nothing from
-Noise, so add TLS, and replace `noise::Config::new` with `noise_config`, as the
-program below does. A `noise::Config::new` that stays next to a guarded TLS is
-never judged: an attacker in the middle can move the session to Noise, no pin
-stops it and nothing is logged. `with_websocket` and `with_relay_client` take
-security upgrades of their own, so guard those too.
+`impl/picr-libp2p-rs` guards a node that `SwarmBuilder` builds; see its
+[README](../impl/picr-libp2p-rs/README.md). One `Guard` goes to two places:
+
+- `guard.tls_and_noise()` takes the place of `noise::Config::new` or
+  `(tls::Config::new, noise::Config::new)`. It offers TLS first and then Noise.
+  Pass it to `with_tcp`, and also to `with_websocket` and `with_relay_client` if
+  your node calls them.
+- `picr_libp2p::Behaviour` judges the connections that no wrapped part has
+  judged, for example one over a security protocol that you did not wrap. Make
+  it the first field of your behaviour.
+
+QUIC has its own wrapper, `quic_transport`, shown below. Without it the
+`Behaviour` still judges QUIC, but only after the dial has chosen the
+connection, so libp2p does not try another address of the peer.
+
+Noise is classical: a node that sets up Noise only learns no pin over TCP.
+Without the `Behaviour`, a `noise::Config::new` next to a guarded TLS is never
+judged. An attacker in the middle can then move the session to Noise, no pin
+stops it and nothing is logged. If several swarms share one guard, give each of
+them the `Behaviour`.
+
+The `Behaviour` does not work with `libp2p-mplex`, or with any other
+multiplexer that polls the connection with a waker of its own: it would refuse
+every peer that has a pin. Use Yamux, or leave the `Behaviour` out and wrap
+every protocol.
+
+The `Behaviour` cannot do all that a wrapper does. If two sessions with one peer
+are finished at the same moment, it can let the one that no guard judged run
+until the other one has its connection, and then it closes it. [Its
+documentation](../impl/picr-libp2p-rs/src/behaviour.rs) says what else it cannot
+do. So wrap all you can.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
@@ -151,55 +170,39 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 <!-- snippet: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```rust
+use std::error::Error;
+
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, SwarmBuilder, identity, tcp, yamux};
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Behaviour, Guard, quic_transport};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> Result<(), String> {
+async fn main() -> Result<(), Box<dyn Error>> {
     let keypair = identity::Keypair::generate_ed25519();
     // The default policy refuses a peer that comes back weaker than its
     // pin. PinPolicy::report_only() only logs it, for a migration that
     // measures first.
-    let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-    let tls_guard = guard.clone();
-    let quic_guard = guard.clone();
+    let guard = Guard::new(PinPolicy::default())?;
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            (
-                move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
-                move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
-            ),
+            guard.tls_and_noise(),
             yamux::Config::default,
-        )
-        .map_err(|error| format!("security config: {error}"))?
-        .with_other_transport(move |keypair| {
-            quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
-        })
-        .map_err(|error| format!("quic transport: {error}"))?
-        .with_behaviour(|_| dummy::Behaviour)
-        .expect("dummy behaviour")
+        )?
+        .with_other_transport(|keypair| {
+            quic_transport(libp2p::quic::Config::new(keypair), guard.clone())
+        })?
+        // The behaviour judges what the lines above do not wrap. A node with
+        // behaviours of its own makes it the first field of its behaviour.
+        .with_behaviour(|_| Behaviour::new(guard.clone()))?
         .build();
 
-    swarm
-        .listen_on(
-            "/ip4/127.0.0.1/tcp/0"
-                .parse::<Multiaddr>()
-                .map_err(|error| format!("parse tcp multiaddr: {error}"))?,
-        )
-        .map_err(|error| format!("start tcp listener: {error}"))?;
-    swarm
-        .listen_on(
-            "/ip4/127.0.0.1/udp/0/quic-v1"
-                .parse::<Multiaddr>()
-                .map_err(|error| format!("parse quic multiaddr: {error}"))?,
-        )
-        .map_err(|error| format!("start quic listener: {error}"))?;
+    swarm.listen_on("/ip4/127.0.0.1/tcp/0".parse::<Multiaddr>()?)?;
+    swarm.listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse::<Multiaddr>()?)?;
 
     // Wait until both listeners report an address, then print them all.
     let mut new_addrs = 0;
@@ -219,29 +222,43 @@ async fn main() -> Result<(), String> {
 
 ## JavaScript
 
-`impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
-connection gater; see its [README](../impl/picr-libp2p-js/README.md).
-Node 26 runs the TypeScript program below as it is, without a build step.
+`impl/picr-libp2p-js` judges the connections of a js-libp2p node; see its
+[README](../impl/picr-libp2p-js/README.md). Node 26 runs the TypeScript program
+below as it is, without a build step.
+
+Put `protect(guard, …)` around all options of `createLibp2p`. It wraps every
+connection encrypter, which covers TCP, WebSocket and relayed connections. It
+also adds a connection gater, which covers QUIC, WebTransport and WebRTC. If it
+cannot do that, for example because the encrypters are replaced after it, the
+node does not start.
+
+- `protect` keeps the order of your `connectionEncrypters`, so put TLS first.
+  Without this option the node gets TLS and then Noise.
+- Your own gater stays in `connectionGater`. The guard judges first, and then
+  your gater is asked.
 
 Node.js cannot read the key exchange of a TLS connection that it accepts, so a
 node learns pins only from the peers that it dials: a node that only accepts
 connections gets no learned pins. Set a static pin only for a peer that you
 dial. Above 0 it refuses every TLS session that the peer opens to your node.
 
-The gater judges QUIC, WebTransport and WebRTC, which do not use the
-encrypters. js-libp2p takes one gater: pass your own as the second argument of
-`guardedGater`. If it stays your `connectionGater`, nothing judges those
-connections, not even a static pin.
-
 ```sh
+npm config set allow-remote=root --location=project
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz \
   libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
 ```
 
-The program imports the last three itself; leave them out if your project has
-them already. It is an ES module, so `package.json` needs `"type": "module"`.
+The first line is for npm 12, which refuses a package from a web address with
+`EALLOWREMOTE`. It allows the addresses that your own `package.json` names. It
+writes that into the `.npmrc` of the project. Commit this file, because `npm ci`
+needs it too. pnpm, Yarn and Bun need no such line. Use their `add` with the same
+addresses, and for Yarn write the name in front of each: `picr-js@https://…`.
+
+The program imports the last three packages itself; leave them out if your
+project has them already. It is an ES module, so `package.json` needs
+`"type": "module"`.
 
 To check the two files first, download them with their `.sha256` and
 `.sigstore.json` files, check them as [Verifying a
@@ -259,23 +276,22 @@ import { tcp } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
 import { createLibp2p } from "libp2p";
 import { defaultPinPolicy } from "picr-js";
-import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
+import { Guard, protect } from "picr-libp2p-js";
 
 // The default policy refuses a peer that comes back weaker than its pin.
 // reportOnlyPolicy() only logs it, for a migration that measures first.
 const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 
-const node = await createLibp2p({
+// protect wraps every connection encrypter and adds a gater. Without
+// connectionEncrypters, as here, the node gets TLS and then Noise.
+const node = await createLibp2p(protect(guard, {
   addresses: {
     listen: ["/ip4/127.0.0.1/tcp/0"],
   },
   transports: [tcp()],
   streamMuxers: [yamux()],
-  connectionEncrypters: [guardedTls(guard), guardedNoise(guard)],
-  // Pass the application's own gater as the second argument.
-  connectionGater: guardedGater(guard),
-});
+}));
 
 console.log(
   "peer",
@@ -287,19 +303,19 @@ console.log("guard stats:", guard.stats());
 await node.stop();
 ```
 
-In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
+In a browser, set `connectionEncrypters: [noise()]`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters`, the experimental
 negotiation check, needs the same choice: pass it `encrypters: [noise()]`.
 
-Helia builds libp2p from its own defaults, and they put Noise before TLS.
-Give the guard in the `libp2p` options of `createHelia`. Helia replaces each
-key that you set there, so set `connectionEncrypters`, with TLS first, and
-`connectionGater: guardedGater(guard)`. Do not add `config: 'merge'`: it puts
-your encrypters behind Helia's own `noise()` and `tls()`, which have no guard.
-Helia 7.2.2 was [tried this way](ADOPTION.md#tried-with-real-programs). To use
-none of Helia's defaults, take `createHeliaLight` from `helia/light` and
-`withLibp2pLight` from `@helia/libp2p/light`, which gives your options to libp2p
-as they are.
+Helia builds libp2p from its own defaults, and they put Noise before TLS. Use
+`createHelia({ libp2p: protect(guard) })`, with your own options for libp2p, if
+you have some, as the second argument of `protect`. Helia then takes TLS first
+and the gater from there, and keeps its other defaults. Do not add
+`config: 'merge'`: it puts Helia's list in front of yours, so the node dials with
+Noise and learns no pins. Helia 7.2.2 was [tried with a
+guard](ADOPTION.md#tried-with-real-programs). To use none of Helia's defaults,
+take `createHeliaLight` from `helia/light` and `withLibp2pLight` from
+`@helia/libp2p/light`, which gives your options to libp2p as they are.
 
 ## Python
 
@@ -356,6 +372,16 @@ wrapped = install(host.get_network(), guard)
 assert wrapped.guard is guard
 print("peer", host.get_id(), "guarded; stats:", guard.stats())
 ```
+
+## Check that it works
+
+Connect another node to yours, then read the guard's counters: `Stats()` in Go,
+`stats()` in the other three. Every session that the guard judges counts as
+accepted or refused. If both counts are 0 while a peer is connected, that
+connection did not pass the guard, for example because the guard was made and
+never put into the node. In Rust the `Behaviour` counts what no wrapper judged
+too, so also look for `picr: no guard wraps the security protocol of a
+connection` in the log.
 
 ## Use a checkout
 
@@ -419,7 +445,7 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   Python 3.13, 0.8.2 failed a test with real QUIC connections.
 - A QUIC listener of py-libp2p 0.8.3 runs no timer that sends a lost packet of its
   handshake again. If a packet gets lost or overtakes another one, the dial can
-  time out, with and without PICR. Without PICR, 57 of 116 dials from rust-libp2p
+  time out, with and without PICR. Without PICR, 40 of 82 dials from rust-libp2p
   did so on a simulated network with varying delays. Dials from go-libp2p almost
   always connected.
 - py-libp2p 0.8.3 takes zeroconf from 0.149.16 up to, not including,
@@ -481,7 +507,8 @@ guard does when a save fails.
 
 ## When a session is refused
 
-The connection closes before any application data. The guard writes one
+The connection closes before any application data; the [Rust](#rust)
+`Behaviour` has one exception. The guard writes one
 warning to the log of the program, and the dial fails with a `RefusedError`.
 In Go the two look like this:
 
@@ -510,7 +537,7 @@ puts other errors around it, so a program has to look for it:
 | Language | How to get it |
 | --- | --- |
 | [Go](../impl/picr-libp2p-go/README.md#refused-connections) | `errors.As(err, &refused)` with `var refused *picrlibp2p.RefusedError`. Over QUIC, WebTransport and WebRTC the dial fails with `swarm.ErrGaterDisallowedConnection` instead. |
-| [Rust](../impl/picr-libp2p-rs/README.md#refused-connections) | `RefusedError::find(&error)` with the error of `SwarmEvent::OutgoingConnectionError` or `IncomingConnectionError` |
+| [Rust](../impl/picr-libp2p-rs/README.md#refused-connections) | `RefusedError::find(&error)` with the error of `SwarmEvent::OutgoingConnectionError` or `IncomingConnectionError`. When the `Behaviour` closes a connection that it had let in, its event is the `RefusedError`. |
 | [JavaScript](../impl/picr-libp2p-js/README.md#refused-connections) | js-libp2p keeps only the text, so check `error.message.startsWith("picr pin store refused session")`. Over QUIC, WebTransport and WebRTC `node.dial` throws the `RefusedError` itself. |
 | [Python](../impl/picr-libp2p-py/README.md#refused-connections) | `RefusedError.find(error)` with the `SwarmDialAllFailedError`. Import `RefusedError` from `picr_libp2p`. |
 

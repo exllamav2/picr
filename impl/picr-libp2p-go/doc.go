@@ -14,6 +14,8 @@
 // A connection that a wrapped transport has judged is not judged again. One
 // that comes from a security protocol without a guard counts as level 0.
 //
+// Protect installs both on a host with one option.
+//
 // Current go-libp2p Noise, TLS, QUIC, and WebTransport transports do not
 // carry PICR offers, so their sessions have no verified binding. The
 // per-handshake PICR check is not emulated here.

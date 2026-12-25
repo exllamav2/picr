@@ -75,15 +75,12 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 ```diff
 +policy := picr.DefaultPinPolicy()
 +guard, err := picrlibp2p.NewGuard(policy)
-+gater, err := picrlibp2p.NewGater(guard, nil)
 
  h, err := libp2p.New(
  	libp2p.Identity(key),
--	libp2p.Security(libp2ptls.ID, libp2ptls.New),
--	libp2p.Security(noise.ID, noise.New),
-+	libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
-+	libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-+	libp2p.ConnectionGater(gater),
+ 	libp2p.Transport(tcp.NewTCPTransport),
+ 	libp2p.Transport(libp2pquic.NewTransport),
++	picrlibp2p.Protect(guard),
  )
 ```
 
@@ -96,27 +93,23 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" 
 
 <!-- changes from: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```diff
-+let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-+let tls_guard = guard.clone();
-+let quic_guard = guard.clone();
++let guard = Guard::new(PinPolicy::default())?;
 
  let mut swarm = SwarmBuilder::with_existing_identity(keypair)
      .with_tokio()
      .with_tcp(
          tcp::Config::default(),
 -        (tls::Config::new, noise::Config::new),
-+        (
-+            move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
-+            move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
-+        ),
++        guard.tls_and_noise(),
          yamux::Config::default,
-     )
-     .map_err(|error| format!("security config: {error}"))?
+     )?
 -    .with_quic()
-+    .with_other_transport(move |keypair| {
-+        quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
-+    })
-+    .map_err(|error| format!("quic transport: {error}"))?
++    .with_other_transport(|keypair| {
++        quic_transport(libp2p::quic::Config::new(keypair), guard.clone())
++    })?
++    // The behaviour judges what the lines above do not wrap. A node with
++    // behaviours of its own makes it the first field of its behaviour.
++    .with_behaviour(|_| Behaviour::new(guard.clone()))?
 ```
 
 </details>
@@ -125,6 +118,7 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" 
 <summary><b>js-libp2p</b></summary>
 
 ```sh
+npm config set allow-remote=root --location=project # npm 12 refuses web addresses without it
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz
@@ -135,13 +129,13 @@ npm install \
 +const policy = defaultPinPolicy();
 +const guard = new Guard(policy);
 
- const node = await createLibp2p({
+-const node = await createLibp2p({
++const node = await createLibp2p(protect(guard, {
    transports: [tcp()],
    streamMuxers: [yamux()],
 -  connectionEncrypters: [tls(), noise()],
-+  connectionEncrypters: [guardedTls(guard), guardedNoise(guard)],
-+  connectionGater: guardedGater(guard),
- });
+-});
++}));
 ```
 
 </details>

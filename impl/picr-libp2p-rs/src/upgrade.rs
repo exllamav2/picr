@@ -2,9 +2,9 @@ use libp2p::core::UpgradeInfo;
 use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
 use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt};
-use libp2p::{PeerId, noise, tls};
+use libp2p::{PeerId, identity, noise, tls};
 
-use crate::{Guard, GuardError, GuardedStream, StreamEvidence};
+use crate::{Guard, GuardError, GuardedStream, SecurityConfigError, SecurityPair, StreamEvidence};
 
 /// Security upgrade wrapper inserted at the transport authenticate step.
 ///
@@ -64,13 +64,15 @@ where
     D: StreamEvidence,
 {
     let id = guard.guard_id();
+    let mut mark = None;
     if stream.observed_by() != Some(id) {
         let outcome = guard.observe(&peer, &protocol, &stream);
         guard
             .check_verdict(peer, protocol, outcome)
             .map_err(GuardError::Refused)?;
+        mark = guard.mark(peer);
     }
-    Ok((peer, GuardedStream::new(stream, id)))
+    Ok((peer, GuardedStream::new(stream, id).marked(mark)))
 }
 
 impl<C, U, D, E> InboundConnectionUpgrade<C> for GuardedSecurity<U>
@@ -126,6 +128,57 @@ where
             finish(peer, stream, protocol, guard)
         }
         .boxed()
+    }
+}
+
+impl Guard {
+    /// TLS and then Noise, both judged by this guard.
+    ///
+    /// Pass it to each call of `SwarmBuilder` that takes a security upgrade:
+    /// `with_tcp`, `with_websocket` and `with_relay_client`. It takes the place of
+    /// `noise::Config::new` or `(tls::Config::new, noise::Config::new)`:
+    ///
+    /// ```
+    /// use libp2p::{SwarmBuilder, tcp, yamux};
+    /// use picr_libp2p::{Guard, picr_core::PinPolicy};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let guard = Guard::new(PinPolicy::default())?;
+    /// let builder = SwarmBuilder::with_new_identity().with_tokio().with_tcp(
+    ///     tcp::Config::default(),
+    ///     guard.tls_and_noise(),
+    ///     yamux::Config::default,
+    /// )?;
+    /// # let _ = builder;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// With a plain Noise beside a wrapped TLS, an attacker in the middle can move a
+    /// session to Noise, and only a [`Behaviour`](crate::Behaviour) notices it. This
+    /// wraps both, so neither can be forgotten.
+    pub fn tls_and_noise(
+        &self,
+    ) -> impl Fn(
+        &identity::Keypair,
+    ) -> Result<
+        GuardedSecurity<SecurityPair<tls::Config, noise::Config>>,
+        SecurityConfigError,
+    >
+    + Clone
+    + Send
+    + Sync
+    + 'static
+    + use<> {
+        let guard = self.clone();
+        move |identity| {
+            let tls = tls::Config::new(identity).map_err(SecurityConfigError::Tls)?;
+            let noise = noise::Config::new(identity).map_err(SecurityConfigError::Noise)?;
+            Ok(GuardedSecurity::new(
+                SecurityPair::new(tls, noise),
+                guard.clone(),
+            ))
+        }
     }
 }
 

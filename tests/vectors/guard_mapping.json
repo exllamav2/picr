@@ -69,7 +69,7 @@
       "kind": "tls-negotiated-group",
       "provenance": "observed",
       "support": {
-        "rust": "unguarded",
+        "rust": "unobservable",
         "go": "observed",
         "python": "observed",
         "js": "unobservable"
@@ -81,7 +81,7 @@
       "kind": "tls-negotiated-group",
       "provenance": "observed",
       "support": {
-        "rust": "unguarded",
+        "rust": "unobservable",
         "go": "unobservable",
         "python": "unobservable",
         "js": "unobservable"
