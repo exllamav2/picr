@@ -974,18 +974,15 @@ mod tests {
             last_refreshed: 0,
             last_suite: None,
         };
-        let old = PeerId::random();
-        let future = PeerId::random();
-        let mut pins = BTreeMap::new();
-        pins.insert(old.to_base58(), pin);
-        pins.insert(
-            future.to_base58(),
-            Pin {
-                last_refreshed: u64::MAX,
+        // The clock shows 1000, and a pin lasts for 10.
+        let pins = [0, 990, 991, 1_000, 1_001, u64::MAX].map(|last_refreshed| {
+            let pin = Pin {
+                last_refreshed,
                 ..pin
-            },
-        );
-        save_pins(&path, &pins, None).unwrap();
+            };
+            (PeerId::random().to_base58(), pin)
+        });
+        save_pins(&path, &BTreeMap::from(pins), None).unwrap();
         let policy = PinPolicy {
             capacity: 7,
             max_age: 10,
@@ -993,10 +990,10 @@ mod tests {
         };
         let guard = Guard::open_with_clock(&path, policy, || 1_000).expect("open pin file");
         let status = guard.pin_file_status();
-        assert_eq!(status.pins, 2);
+        assert_eq!(status.pins, 6);
         assert_eq!(status.capacity, 7);
-        assert_eq!(status.expired, 1);
-        assert_eq!(status.future, 1);
+        assert_eq!(status.expired, 2);
+        assert_eq!(status.future, 2);
         assert!(status.last_saved.is_none());
 
         learn(&guard, PeerId::random());
@@ -1008,18 +1005,22 @@ mod tests {
     fn open_logs_pins_that_are_ahead_of_the_clock() {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
-        let peer = PeerId::random();
-        let pin = Pin {
-            level: 3,
-            binding: true,
-            last_refreshed: u64::MAX,
-            last_suite: None,
-        };
-        save_pins(&path, &BTreeMap::from([(peer.to_base58(), pin)]), None).unwrap();
+        // A pin of this second is not ahead of the clock.
+        let pins = [1_000, 1_001].map(|last_refreshed| {
+            let pin = Pin {
+                level: 3,
+                binding: true,
+                last_refreshed,
+                last_suite: None,
+            };
+            (PeerId::random().to_base58(), pin)
+        });
+        save_pins(&path, &BTreeMap::from(pins), None).unwrap();
         let (subscriber, lines) = capture();
         {
             let _default = tracing::subscriber::set_default(subscriber);
-            let _guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
+            let _guard = Guard::open_with_clock(&path, PinPolicy::default(), || 1_000)
+                .expect("open pin file");
         }
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -1040,6 +1041,12 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("create_pin_file"));
+        // A new file is no help when the old one is there.
+        let denied = PinFileOpenError::Canonicalize {
+            path: missing,
+            source: io::ErrorKind::PermissionDenied.into(),
+        };
+        assert!(!denied.to_string().contains("create_pin_file"), "{denied}");
 
         let path = dir.path().join("pins.bin");
         create_pin_file(&path).unwrap();
