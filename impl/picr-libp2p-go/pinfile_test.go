@@ -614,6 +614,19 @@ func TestPinFileBehindARelativePathOrALink(t *testing.T) {
 	}
 }
 
+func TestPinFileErrorNamesThePath(t *testing.T) {
+	path := newPinFile(t)
+	loop := filepath.Join(filepath.Dir(path), "loop")
+	if err := os.Symlink("loop", loop); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{filepath.Join(path, "x"), loop} {
+		if _, err := OpenGuard(bad, picr.DefaultPinPolicy()); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("open %s: %v, want an error with the path", bad, err)
+		}
+	}
+}
+
 // "link/.." is the parent of the link's target, except on Windows. The link can also be
 // in the name of the working directory.
 func TestCreateAndOpenMeanTheSameFile(t *testing.T) {

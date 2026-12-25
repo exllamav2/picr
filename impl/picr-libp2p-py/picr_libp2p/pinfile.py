@@ -151,6 +151,9 @@ class PinFile:
         uses yet."""
         target = _text_path(path)
         try:
+            # Before Python 3.13, realpath accepts a path that goes through a
+            # file, such as "pins/" or "pins/../other". The system does not.
+            os.stat(target)
             # A save replaces the path itself. Follow links now, so that it
             # replaces the file and not the link, and make the path absolute.
             real = os.path.realpath(target, strict=True)
