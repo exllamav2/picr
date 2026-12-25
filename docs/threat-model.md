@@ -38,7 +38,11 @@ replace another:
 
 **Pins.** Each host remembers what an authenticated peer has run before. A later
 session below the learned post-quantum level is a finding. This shows a
-regression over time. It cannot protect the first contact.
+regression over time. It cannot protect the first contact. Such a regression need
+not cause any error. Before rustls 0.23.46, one forged answer made a client start
+its later handshakes with the same server with X25519 alone
+([RUSTSEC-2026-0349](https://rustsec.org/advisories/RUSTSEC-2026-0349.html)). If
+the server took it, the session was classical, and nothing failed.
 
 **Negotiation check.** Two peers that both run it send each other their lists of
 security protocols inside the secured channel, directly after the handshake. If

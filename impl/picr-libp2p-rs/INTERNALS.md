@@ -139,10 +139,11 @@ own level. So the text of the refusal is in the printed error of a dial once and
   can never tell. To use it for a transport that can tell turns off its learned pins.
 - rust-libp2p gives rustls the same server name for every peer, so rustls remembers one key
   exchange group for all of them. After a TLS dial to a peer that only has X25519, the next dial
-  offers only an X25519 key share, whoever the peer is. A listener with Go 1.26, OpenSSL 3.5 or 4.1,
-  or rustls then asks for X25519MLKEM768, and the session has level 3. That was tried by hand on 25
-  December 2026 with a listener in each language. To the guard, a listener that took the X25519
-  share would look like a downgrade.
+  offers only an X25519 key share, whoever the peer is. Before rustls 0.23.46, one forged answer
+  was enough for that ([RUSTSEC-2026-0349](https://rustsec.org/advisories/RUSTSEC-2026-0349.html)).
+  A listener with Go 1.26, OpenSSL 3.5 or 4.1, or rustls then asks for X25519MLKEM768, and the
+  session has level 3. That was tried by hand on 25 December 2026 with a listener in each language.
+  To the guard, a listener that took the X25519 share would look like a downgrade.
 - [`guard_mapping.json`](../../tests/vectors/guard_mapping.json) is the shared list. The unit tests
   compare it with the production mapping in both directions.
 
