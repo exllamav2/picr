@@ -362,6 +362,23 @@ mod tests {
     }
 
     #[test]
+    fn an_error_says_what_is_wrong_and_names_its_cause() {
+        use std::error::Error;
+
+        let wire = OfferCarrierError::UnsupportedWireType(3);
+        assert_eq!(wire.to_string(), "unsupported wire type 3");
+        assert!(wire.source().is_none());
+
+        let offer = OfferCarrierError::InvalidOffer(OfferError::NoSuites);
+        assert_eq!(
+            offer.to_string(),
+            format!("invalid picr offer: {}", OfferError::NoSuites)
+        );
+        let source = offer.source().expect("the error of the offer");
+        assert_eq!(source.to_string(), OfferError::NoSuites.to_string());
+    }
+
+    #[test]
     fn shared_decode_vectors_match_byte_for_byte() {
         let mut vector = shared_vector();
         assert_eq!(vector["version"], 1);

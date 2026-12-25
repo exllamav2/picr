@@ -125,7 +125,13 @@ func realPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(path)
+	real, err := filepath.EvalSymlinks(path)
+	// "not a directory" and "too many links" come without the path.
+	var named *fs.PathError
+	if err != nil && !errors.As(err, &named) {
+		err = &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	return real, err
 }
 
 func loadPinFile(path string, guard *Guard) (*pinFile, error) {

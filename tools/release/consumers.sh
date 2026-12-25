@@ -275,6 +275,11 @@ py_check() {
     # The tag does not exist before the release, so the rehearsal uses the
     # checkout itself (and the node needs libp2p==0.8.3 aioquic==1.9.3).
     rev=$(git -C "$ROOT" rev-parse HEAD)
+    # pip asks git for a partial clone. From a shallow clone that never ends.
+    if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" = true ]; then
+        echo "py: pip cannot install from a shallow clone. Run git fetch --unshallow first." >&2
+        exit 1
+    fi
     "$VENV/bin/pip" install \
         "picr @ git+file://$ROOT@$rev#subdirectory=impl/picr-py" \
         "picr-libp2p @ git+file://$ROOT@$rev#subdirectory=impl/picr-libp2p-py" \

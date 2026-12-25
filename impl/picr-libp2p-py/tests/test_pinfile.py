@@ -1032,6 +1032,15 @@ class PinFileRecordTest(PinFileCase):
         self.assertTrue(os.path.islink(link))
         self.assertEqual(list(pins_in(path)), [pid("a")])
 
+    @unittest.skipIf(os.name == "nt", "Windows removes '..' from the text")
+    def test_a_path_through_a_file_is_refused(self) -> None:
+        path = self.new_pin_file()
+        create_pin_file(os.path.join(os.path.dirname(path), "other"))
+        for bad in (f"{path}/", f"{path}/.", f"{path}/../other"):
+            with self.subTest(path=bad):
+                with self.assertRaisesRegex(NotADirectoryError, "pins/"):
+                    Guard.open(bad)
+
     def test_create_and_open_mean_the_same_file(self) -> None:
         # "link/.." is the parent of the link's target, except on Windows. The
         # link can also be in the name of the working directory.

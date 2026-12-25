@@ -88,6 +88,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p picr-demo
+      - name: Build with the oldest Rust that Cargo.toml allows
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' picr-core/Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked --workspace --all-targets
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: impl/picr-go/go.mod
@@ -363,6 +368,11 @@ jobs:
       - run: ../../tools/small_disk.sh cargo test --lib full_disk
       # docs/add-picr-to-a-node.md shows this file word for word.
       - run: cargo run --example add_picr
+      - name: Build with the oldest Rust that Cargo.toml allows
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked --all-targets
 
   fuzz:
     runs-on: ubuntu-latest

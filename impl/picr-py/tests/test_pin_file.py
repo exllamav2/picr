@@ -310,6 +310,20 @@ class ResetTest(unittest.TestCase):
             pins, _ = picr.load_pins(real, 10)
             self.assertEqual(pins, {})
 
+    @unittest.skipIf(os.name == "nt", "Windows removes '..' from the text")
+    def test_reset_refuses_a_path_through_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "pins")
+            other = os.path.join(directory, "other")
+            for file in (path, other):
+                seed(file, {PEER: picr.Pin(level=3, binding=True, last_refreshed=T0)})
+            for bad in (f"{path}/", f"{path}/../other"):
+                code, _, err = run("reset", bad, "--all")
+                self.assertEqual(code, 1, bad)
+                self.assertIn(bad, err)
+            for file in (path, other):
+                self.assertIn(PEER, picr.load_pins(file, 10)[0])
+
     def test_reset_refuses_bad_or_missing_peers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "pins")

@@ -392,11 +392,16 @@ file. That takes three calls:
 - Open takes the place of the constructor (`NewGuard`, `Guard::new`,
   `new Guard`, `Guard()`). The rest of the program stays as it is. In
   JavaScript both functions come from `picr-libp2p-js/persist`.
+- If you keep pins in storage of your own, as with v0.2.0-alpha, move them once:
+  open the guard, call `RestorePin` (`restore_pin`, `restorePin`) for each one,
+  and flush.
 - Open fails when the file is missing or damaged. Then stop the start. A node
   that goes on with an empty guard, or that creates the file at every start,
   gives up its protection when somebody deletes the file.
 - The guard saves a new pin after a second, or up to ten seconds later when
-  saving is slow, and writes in the background. Close saves what is left.
+  saving is slow, and writes in the background. Close saves what is left. A
+  service that is stopped with a signal, such as SIGTERM, has to handle it and
+  call close.
 
 The file is the same in all four languages. `python -m picr.pin_file` lists,
 checks and resets the pins of a stopped node.

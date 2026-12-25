@@ -192,6 +192,23 @@ test("the replay refuses a muxer negotiation without a header", () => {
   }
 });
 
+test("the replay sends nothing in place of the header", () => {
+  const header = Buffer.from("\x13/multistream/1.0.0\n");
+  const muxer = Buffer.from("\x0d/yamux/1.0.0\n");
+  for (const size of [1, header.length]) {
+    const [connection] = multiaddrConnectionPair({ capacity: Infinity });
+    const sent: string[] = [];
+    connection.send = (data) => sent.push(Buffer.from(data.subarray()).toString()) > 0;
+    replayNegotiation(connection, new Uint8Array());
+    for (const piece of pieces(header, size)) {
+      assert.equal(connection.send(piece), true);
+    }
+    assert.deepEqual(sent, []);
+    connection.send(muxer);
+    assert.deepEqual(sent, [muxer.toString()]);
+  }
+});
+
 test("protocol lists that do not fit into a message are rejected", () => {
   for (const [protocols, message] of [
     [[], "the protocol list is empty"],

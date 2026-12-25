@@ -239,8 +239,13 @@ func TestPinFileOnAFullDisk(t *testing.T) {
 func TestPinFileIsNeverMadeOrReplacedByMistake(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "pins")
 	_, err := OpenGuard(missing, picr.DefaultPinPolicy())
-	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "CreatePinFile") || !strings.Contains(err.Error(), "backup") {
-		t.Fatalf("open without a file: %v, want fs.ErrNotExist and what to do", err)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("open without a file: %v, want fs.ErrNotExist", err)
+	}
+	for _, want := range []string{string(filepath.Separator) + "pins: ", "CreatePinFile", "backup"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("open without a file: %v, want the file and what to do", err)
+		}
 	}
 	if entries, err := os.ReadDir(filepath.Dir(missing)); err != nil || len(entries) != 0 {
 		t.Fatalf("open without a file left %v, %v", entries, err)
@@ -606,6 +611,19 @@ func TestPinFileBehindARelativePathOrALink(t *testing.T) {
 				t.Fatalf("the save replaced the link: %q, %v", target, err)
 			}
 		})
+	}
+}
+
+func TestPinFileErrorNamesThePath(t *testing.T) {
+	path := newPinFile(t)
+	loop := filepath.Join(filepath.Dir(path), "loop")
+	if err := os.Symlink("loop", loop); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{filepath.Join(path, "x"), loop} {
+		if _, err := OpenGuard(bad, picr.DefaultPinPolicy()); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("open %s: %v, want an error with the path", bad, err)
+		}
 	}
 }
 
