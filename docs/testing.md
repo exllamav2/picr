@@ -74,9 +74,9 @@ of audit events, their fields, what is deleted and what is saved all count.
   on 24 December 2026.
 - **Fuzzing is short.** Each target runs for 30 seconds on a pull request, and
   for ten minutes once a week.
-- **The disk is healthy.** The tests kill the process and fill the disk. A power
-  loss was tried [by hand](#long-runs), on a simulated disk that keeps what it has
-  confirmed. No test uses a network file system.
+- **The disk is healthy.** The tests kill the process and fill the disk. Power
+  losses, on a simulated disk that keeps what it has confirmed, and a network file
+  system were tried only [by hand](#long-runs).
 - **Linux comes first.** On macOS and Windows, CI runs only the tests of each
   package.
 - **Time is not measured.** No test looks for something that an attacker could
@@ -261,6 +261,19 @@ be missing or damaged, and open refuses both. In a virtual machine the same held
 cut the superblock of btrfs, which then could not be mounted. On
 [FAT and exFAT](design/pin-files.md#limits) a finished save can be lost. No drive that
 loses synced data was tried.
+
+**NFS.** On 25 December 2026 the tests of the pin files ran by hand on NFS 3 and 4.2
+too, for every core and guard, but without the shared cases of the Rust core. One virtual
+machine was the server and the client. Two tests failed, and no pin was wrong. The one
+that reads the file while another program replaces it got the error "stale file handle" on
+NFS 4.2, in all four cores. And one Go test could not remove its folder, because NFS
+keeps a deleted file there while it is open.
+
+In 32 more runs the server went away for 8 seconds in the middle of a save. The save
+waited, and no pin was lost. In JavaScript the whole program stood still meanwhile: 9
+seconds on NFS 3, and 23 on NFS 4.2, where a new server first waits for its old clients.
+It waited 10 seconds here, and Linux has 90 as the default. The [limits of pin
+files](design/pin-files.md#limits) say what this means for a node.
 
 ## Planted faults
 

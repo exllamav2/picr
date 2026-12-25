@@ -125,6 +125,8 @@ await guard.close();
   uncaught error end it at once, and the changes that were not saved yet are
   missing. So a service handles `SIGINT` and `SIGTERM` and runs the two calls
   above.
+- Keep the file on a local disk. While a network drive does not answer, a save holds
+  up the whole node.
 - `pinFileStatus()` says how many pins there are and whether the last save worked.
 - In a browser there is no file. Use `exportPins` and `restorePin` with storage of
   your own.
