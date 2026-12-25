@@ -6,8 +6,10 @@ protocol, the reason and the advice. At most one line per peer in 10
 minutes, and lines for at most 100 peers in that time, so a peer that
 keeps trying cannot fill the log. A peer below its static pin gets its
 line even after 100 others. Each line says how many were left out since
-the last one. Refusals and accepted sessions are counted apart. The guards
-in all four languages use the same messages, fields and texts.
+the last one. Refusals and accepted sessions are counted apart. A full pin
+store has a line of its own, at most once in an hour, and a key exchange
+that the guard cannot see has one, once for each protocol. The guards in all
+four languages use the same messages, fields and texts.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import logging
 import re
 import threading
 import time
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 import picr
 
@@ -27,10 +29,14 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 PERIOD_SECONDS = 600
 MAX_PEERS = 100
+STORE_FULL_PERIOD_SECONDS = 3600
+MAX_UNSEEN_PROTOCOLS = 16
 
 REFUSED_SESSION = "picr: refused session"
 REFUSED_NEGOTIATION = "picr: refused negotiation check"
 WEAKER_SESSION = "picr: weaker session accepted"
+STORE_FULL = "picr: pin store is full"
+UNSEEN = "picr: cannot see the key exchange"
 
 # Peer IDs and protocol ids are written as they are. Anything else is quoted,
 # so that no value can start a new line in the log.
@@ -66,6 +72,13 @@ _ADVICE_UNPROVEN = (
 _ADVICE_REGISTRY = "add the suite to the registry if it is strong enough"
 _ADVICE_RESET = "if the peer changed on purpose, call reset(peer)"
 ADVICE_ACCEPTED = "the default policy would refuse this session"
+_ADVICE_STORE_FULL = (
+    "new peers get no pin: raise the capacity of the pin policy"
+)
+_ADVICE_UNSEEN = (
+    "no learned pin is made or checked for such sessions, see 'What the "
+    "guard sees' in the README"
+)
 # Several findings can refuse one session. The first of their texts in this
 # order is the advice, because it holds even if the others are solved.
 _ADVICE_ORDER = (
@@ -190,7 +203,7 @@ def refusal_text(outcome: picr.Outcome[str]) -> str:
 
 
 def protocol_name(protocol_id: Optional[str]) -> str:
-    """The protocol of a refused session: its security protocol, or the
+    """The protocol of a session for the log: its security protocol, or the
     name of a transport that secures itself."""
     if protocol_id in _TRANSPORT_KEYS:
         return protocol_id[1:]
@@ -202,6 +215,67 @@ def negotiation_advice(kind: NegotiationErrorKind) -> str:
     if kind is NegotiationErrorKind.Absent:
         return "update the peer or do not require the check"
     return "a reset does not help against a refused negotiation check"
+
+
+class StoreFullLog:
+    """Writes that the pin store is full, at most once in an hour."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._written: Optional[float] = None
+
+    def write(self, pins: int) -> None:
+        """Write the line, unless the last one is less than an hour old."""
+        with self._lock:
+            now = self.clock()
+            if (
+                self._written is not None
+                and now - self._written < STORE_FULL_PERIOD_SECONDS
+            ):
+                return
+            self._written = now
+        try:
+            logger.warning(
+                STORE_FULL + " pins=%d advice=%s",
+                pins,
+                json.dumps(_ADVICE_STORE_FULL),
+            )
+        except Exception:
+            # A broken logging setup must not change what happens to the
+            # connection.
+            pass
+
+
+class UnseenLog:
+    """Writes that the guard cannot see the key exchange, once for each
+    protocol."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # The protocols that have had their line. The host chooses the names,
+        # so their number has a limit.
+        self._written: Set[str] = set()
+
+    def write(self, protocol: str) -> None:
+        """Write the line, unless this protocol has had it."""
+        with self._lock:
+            if (
+                protocol in self._written
+                or len(self._written) >= MAX_UNSEEN_PROTOCOLS
+            ):
+                return
+            self._written.add(protocol)
+        try:
+            logger.warning(
+                UNSEEN + " protocol=%s advice=%s",
+                log_field(protocol),
+                json.dumps(_ADVICE_UNSEEN),
+            )
+        except Exception:
+            # A broken logging setup must not change what happens to the
+            # connection.
+            pass
 
 
 class SessionLog:

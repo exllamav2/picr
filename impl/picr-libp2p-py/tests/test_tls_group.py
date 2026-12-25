@@ -1,6 +1,7 @@
 """The TLS group that Python's ssl module reports for /tls/1.0.0."""
 
 import json
+import logging
 import ssl
 import sys
 import unittest
@@ -139,7 +140,17 @@ class TlsGroupIntegrationTest(unittest.TestCase):
         openssl = ssl.OPENSSL_VERSION_INFO
         reported = hasattr(ssl.SSLObject, "group") and openssl >= (3, 2)
         hybrid = openssl >= (3, 5)
-        guards = trio.run(self.connect_twice)
+        unseen = "picr: cannot see the key exchange protocol=/tls/1.0.0 "
+        with self.assertLogs("picr_libp2p.refusal", "DEBUG") as logs:
+            logging.getLogger("picr_libp2p.refusal").debug("start")
+            guards = trio.run(self.connect_twice)
+        lines = [record.getMessage() for record in logs.records]
+        # One from each guard, also after two connections.
+        self.assertEqual(
+            sum(line.startswith(unseen) for line in lines),
+            0 if reported else 2,
+            lines,
+        )
         for guard in guards:
             stats = guard.stats()
             if not reported:

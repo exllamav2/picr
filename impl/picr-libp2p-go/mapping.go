@@ -13,7 +13,7 @@ import (
 )
 
 // tlsConnectionState is the method promoted onto go-libp2p's TLS secure
-// connection. In go-libp2p v0.52.0, p2p/security/tls/conn.go defines
+// connection. In go-libp2p v0.55.0, p2p/security/tls/conn.go defines
 // type conn struct { *tls.Conn; ... }, so the returned sec.SecureConn has
 // ConnectionState() tls.ConnectionState from the embedded standard library
 // connection.

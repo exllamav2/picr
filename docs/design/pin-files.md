@@ -119,7 +119,8 @@ store could have (`level_above_maximum`, `no_evidence`).
   write, sync and rename run without it, so handshakes do not wait for the
   disk.
 - A second lock lets only one save run at a time. It is always taken first.
-- JavaScript has no locks. There the write must be asynchronous.
+- JavaScript has no locks. There the write must be asynchronous. The copy is not:
+  with 100,000 pins nothing else runs for about half of the save.
 
 In Go, on btrfs on an encrypted SSD where one sync takes 2 ms (medians of 15
 saves, Go 1.27.4, 24 December 2026):
@@ -189,7 +190,8 @@ bytes of memory in Go, Rust and JavaScript, and about 300 in Python. So a full s
 | failed saves, last error | Number of failed saves. The error is empty after a save that worked |
 
 A full store gives new peers no pin. The guard's counters have the number of
-sessions for which that happened (`StoreFull`, `store_full`, `storeFull`).
+sessions for which that happened (`StoreFull`, `store_full`, `storeFull`), and
+its log says that the store is full, see below.
 
 ## What the guard logs
 
@@ -203,6 +205,8 @@ says what a refusal means and what to do.
 | --- | --- | --- |
 | `picr: refused session`, `picr: refused negotiation check` | `peer`, `protocol`, `reason`, `advice`, `left_out` | At most one line per peer in 10 minutes, and for at most 100 peers in that time, see below |
 | `picr: weaker session accepted` | The same | The policy only logs weaker sessions (`on_weakened = Log`), and this one is below the learned pin. The same limits |
+| `picr: pin store is full` | `pins`, `advice` | A new peer gets no pin because the store is full. At most once in an hour. `pins` is the number that the store holds. Raise the capacity of the pin policy |
+| `picr: cannot see the key exchange` | `protocol`, `advice` | The guard accepts a session whose transport cannot report its key exchange. Such a session makes no learned pin and is held against none. Once for each protocol in the life of the guard, and for at most 16 protocols |
 | `picr: stored pins are ahead of the clock` | `path`, `pins` | Open |
 | `picr: saving the pins failed` | `path`, `error` | First failure of a series, and always when something else changed the file |
 | `picr: saving the pins works again` | `path` | First save after a failure |
@@ -295,6 +299,10 @@ shorten the pauses.
 - The sync of the folder after the rename is best effort. If it fails, the save
   counts as done, but a power failure in the next seconds can bring back the file
   from before it.
+- FAT and exFAT, the usual formats of USB sticks, have no journal, so keep the file
+  on another file system. On FAT a power failure can leave a damaged file, even
+  after the save has returned. On exFAT, one during a save can remove the file. ext4,
+  xfs, btrfs and F2FS lost nothing in [our tests](../testing.md#long-runs).
 - A process that is killed while it saves can leave a temporary file with a
   name like `.pins.tmp-123` next to the pin file. Delete it when the node is
   stopped.

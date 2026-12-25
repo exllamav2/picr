@@ -76,7 +76,7 @@ go 1.26.0
 require (
 	github.com/exllamav2/picr/impl/picr-go v0.0.0
 	github.com/exllamav2/picr/impl/picr-libp2p-go v0.0.0
-	github.com/libp2p/go-libp2p v0.52.0
+	github.com/libp2p/go-libp2p v0.55.0
 )
 
 replace github.com/exllamav2/picr/impl/picr-go => $SRC/impl/picr-go
@@ -206,8 +206,9 @@ EOF
 
 
 js_check() {
-    # The page installs the two tarballs of a release, and "Use a checkout"
-    # names the folders. A pushed tag builds the tarballs with this script.
+    # The page installs the two tarballs of a release together with libp2p,
+    # @libp2p/tcp and @libp2p/yamux, and "Use a checkout" names the folders. A
+    # pushed tag builds the tarballs with this script.
     "$SRC/tools/release/npm_pack.sh" "$WORK/npm"
     js_project tarballs "$WORK"/npm/picr-js-*.tgz "$WORK"/npm/picr-libp2p-js-*.tgz
     # The page tells the user to run this first: npm only links a file:
@@ -221,21 +222,26 @@ js_project() {
     dir=$WORK/js-$1
     mkdir "$dir"
     cp "$SRC/impl/picr-libp2p-js/examples/add_picr.ts" "$dir/"
-    cat >"$dir/package.json" <<EOF
+    if [ "$1" = tarballs ]; then
+        # The line of the page adds the dependencies itself, see below.
+        echo '{ "name": "consumer", "version": "1.0.0", "private": true, "type": "module" }' >"$dir/package.json"
+    else
+        cat >"$dir/package.json" <<EOF
 {
   "name": "consumer",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "libp2p": "3.5.6",
-    "@libp2p/tcp": "11.0.36",
-    "@libp2p/yamux": "8.0.14",
+    "libp2p": "3.6.2",
+    "@libp2p/tcp": "11.0.37",
+    "@libp2p/yamux": "8.0.16",
     "picr-js": "file:$2",
     "picr-libp2p-js": "file:$3"
   }
 }
 EOF
+    fi
     # docs/design/pin-files.md: create once, open at every start, close.
     cat >"$dir/pin.ts" <<'EOF'
 import { strict as assert } from "node:assert";
@@ -258,7 +264,12 @@ console.log("pin file kept the learned pin over a restart");
 EOF
     (
         cd "$dir"
-        npm install --ignore-scripts --no-audit --no-fund --prefer-offline
+        if [ "$1" = tarballs ]; then
+            npm install --ignore-scripts --no-audit --no-fund \
+                "$2" "$3" libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
+        else
+            npm install --ignore-scripts --no-audit --no-fund --prefer-offline
+        fi
         node add_picr.ts
         node pin.ts
     )
@@ -271,9 +282,9 @@ py_check() {
     mkdir "$dir"
     VENV="$dir/venv"
     python3 -m venv "$VENV"
-    # The page says: pip with git+https at the tag and #subdirectory=.
-    # The tag does not exist before the release, so the rehearsal uses the
-    # checkout itself (and the node needs libp2p==0.8.3 aioquic==1.9.3).
+    # The page says: pip with git+https at the tag and #subdirectory=, with the
+    # libp2p extra, which brings py-libp2p and aioquic. The tag does not exist
+    # before the release, so the rehearsal uses the checkout itself.
     rev=$(git -C "$ROOT" rev-parse HEAD)
     # pip asks git for a partial clone. From a shallow clone that never ends.
     if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" = true ]; then
@@ -282,8 +293,7 @@ py_check() {
     fi
     "$VENV/bin/pip" install \
         "picr @ git+file://$ROOT@$rev#subdirectory=impl/picr-py" \
-        "picr-libp2p @ git+file://$ROOT@$rev#subdirectory=impl/picr-libp2p-py" \
-        "libp2p==0.8.3" "aioquic==1.9.3"
+        "picr-libp2p[libp2p] @ git+file://$ROOT@$rev#subdirectory=impl/picr-libp2p-py"
     cp "$SRC/impl/picr-libp2p-py/examples/add_picr.py" "$dir/"
     # docs/design/pin-files.md: create once, open at every start, close.
     cat >"$dir/pin.py" <<'EOF'

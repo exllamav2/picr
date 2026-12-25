@@ -4,10 +4,10 @@ go 1.26.0
 
 require (
 	github.com/exllamav2/picr/impl/picr-go v0.3.0-alpha
-	github.com/libp2p/go-libp2p v0.52.0
+	github.com/libp2p/go-libp2p v0.55.0
 	github.com/libp2p/go-reuseport v0.4.0
 	github.com/multiformats/go-multiaddr v0.16.1
-	github.com/quic-go/quic-go v0.64.1
+	github.com/quic-go/quic-go v0.67.0
 )
 
 require (
@@ -75,7 +75,7 @@ require (
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
-	github.com/quic-go/webtransport-go v0.13.0 // indirect
+	github.com/quic-go/webtransport-go v0.14.0 // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	go.uber.org/dig v1.19.0 // indirect

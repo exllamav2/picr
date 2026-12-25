@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"maps"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/core/sec"
 )
 
 // testLog keeps the lines of a guard.
@@ -187,7 +190,6 @@ func TestOtherAcceptedSessionsAreNotLogged(t *testing.T) {
 		{"first contact", nil, plainNoiseProtocol, GuardStats{Accepted: 1}},
 		{"lost binding", bound, hybridNoiseProtocol, GuardStats{Accepted: 1, BindingLost: 1}},
 		{"unknown suite", nil, "/private/1.0.0", GuardStats{Accepted: 1, SuiteUnknown: 1}},
-		{"transport that cannot report", bound, "/tls/1.0.0", GuardStats{Accepted: 1, SuiteUnknown: 1, TransportUnobserved: 1}},
 		{"expired pin", expired, plainNoiseProtocol, GuardStats{Accepted: 1, PostExpiryBelowPrior: 1, PostExpiryBindingLost: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -395,6 +397,7 @@ func TestTheGuardIsUnlockedWhileItLogs(t *testing.T) {
 	go func() {
 		defer close(done)
 		observeForTest(guard, peerID, hybridNoiseProtocol)
+		observeForTest(guard, peerID, "/tls/1.0.0")
 		observeForTest(guard, peerID, plainNoiseProtocol)
 		guard.recordNegotiation(randomPeerID(t), plainNoiseProtocol, false, &NegotiationError{Kind: NegotiationAbsent})
 		if _, err := picr.SavePins(path, map[string]picr.Pin{peerID.String(): {Level: 1}}, picr.PinSnapshotStamp{}); err != nil {
@@ -410,8 +413,112 @@ func TestTheGuardIsUnlockedWhileItLogs(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guard holds a lock while it writes a line")
 	}
-	if lines != 3 {
-		t.Fatalf("got %d lines, want 3", lines)
+	if lines != 4 {
+		t.Fatalf("got %d lines, want 4", lines)
+	}
+}
+
+func TestAFullStoreIsLogged(t *testing.T) {
+	log := new(testLog)
+	policy := picr.DefaultPinPolicy()
+	policy.Capacity = 1
+	guard := newTestGuard(t, policy, WithLogger(log.logger()))
+	observeForTest(guard, "first", hybridNoiseProtocol)
+	if lines := log.find(""); len(lines) != 0 {
+		t.Fatalf("got the lines %v before a peer was turned away, want none", lines)
+	}
+	observeForTest(guard, "second", hybridNoiseProtocol)
+	observeForTest(guard, "third", hybridNoiseProtocol)
+	lines := log.find("")
+	if len(lines) != 1 {
+		t.Fatalf("got the lines %v, want one for two peers", lines)
+	}
+	delete(lines[0], "time")
+	want := map[string]any{
+		"level": "WARN", "msg": "picr: pin store is full", "pins": 1.0,
+		"advice": "new peers get no pin: raise the capacity of the pin policy",
+	}
+	if !maps.Equal(lines[0], want) {
+		t.Errorf("got the line %v, want %v", lines[0], want)
+	}
+
+	guard.mu.Lock()
+	written := guard.lastStoreFull
+	early := guard.storeFullDue(written.Add(time.Hour - time.Nanosecond))
+	due := guard.storeFullDue(written.Add(time.Hour))
+	guard.lastStoreFull = written.Add(-time.Hour)
+	guard.mu.Unlock()
+	if early || !due {
+		t.Errorf("due before an hour: %t, after an hour: %t, want false and true", early, due)
+	}
+	observeForTest(guard, "fourth", hybridNoiseProtocol)
+	if lines := log.find("picr: pin store is full"); len(lines) != 2 {
+		t.Errorf("got %d lines an hour later, want 2", len(lines))
+	}
+}
+
+// requireUnseen checks that the log has one line about an unseen key exchange for
+// each of these protocols, and no other line.
+func requireUnseen(t *testing.T, log *testLog, protocols ...string) {
+	t.Helper()
+	lines := log.find("")
+	if len(lines) != len(protocols) {
+		t.Fatalf("got the lines %v, want one for each of %v", lines, protocols)
+	}
+	for i, line := range lines {
+		delete(line, "time")
+		want := map[string]any{
+			"level": "WARN", "msg": "picr: cannot see the key exchange", "protocol": protocols[i],
+			"advice": "no learned pin is made or checked for such sessions, see 'What the guard sees' in the README",
+		}
+		if !maps.Equal(line, want) {
+			t.Errorf("got the line %v, want %v", line, want)
+		}
+	}
+}
+
+func TestUnseenKeyExchangesAreLogged(t *testing.T) {
+	log := new(testLog)
+	guard := newTestGuard(t, picr.ReportOnlyPolicy(), WithLogger(log.logger()))
+	pinned, named := randomPeerID(t), randomPeerID(t)
+	if !guard.RestorePin(pinned, picr.Pin{Level: 3, Binding: true, LastRefreshed: testTime}) {
+		t.Fatal("restore refused the pin")
+	}
+	if err := guard.SetStaticPin(named, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// A refused session has a line of its own, and does not use up this one.
+	requireVerdict(t, guard, named, "/tls/1.0.0", picr.VerdictRefuse)
+	if lines := log.find(""); len(lines) != 1 || lines[0]["msg"] != "picr: refused session" {
+		t.Fatalf("got the lines %v, want one about the refused session", lines)
+	}
+	log.data.Reset()
+
+	requireVerdict(t, guard, pinned, "/tls/1.0.0", picr.VerdictAccept)
+	requireUnseen(t, log, "/tls/1.0.0")
+	want := GuardStats{Accepted: 1, Refused: 1, BelowStaticPin: 1, SuiteUnknown: 2, TransportUnobserved: 2}
+	if got := guard.Stats(); got != want {
+		t.Errorf("got the counters %+v, want %+v", got, want)
+	}
+}
+
+// The line is about the installation and not about a peer. The host chooses the
+// names of the protocols, so their number has a limit.
+func TestUnseenLinesAreLimited(t *testing.T) {
+	log := new(testLog)
+	guard := newTestGuard(t, picr.DefaultPinPolicy(), WithLogger(log.logger()),
+		WithSuiteMapper(func(protocol.ID, sec.SecureConn) SuiteReport { return SuiteUnobservable() }))
+	var want []string
+	for i := range 20 {
+		name := fmt.Sprintf("/private/%d", i)
+		if i < 16 {
+			want = append(want, name)
+		}
+		for range 2 {
+			requireVerdict(t, guard, randomPeerID(t), name, picr.VerdictAccept)
+		}
+		requireUnseen(t, log, want...)
 	}
 }
 
@@ -421,8 +528,13 @@ func TestLoggerOption(t *testing.T) {
 	}
 	// Without the option the guard follows slog.SetDefault, also later.
 	early, late := new(testLog), new(testLog)
-	previous := slog.Default()
-	defer slog.SetDefault(previous)
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	defer func() {
+		slog.SetDefault(previous)
+		// SetDefault has sent the log package to the new logger. It does not send it back.
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	}()
 	slog.SetDefault(early.logger())
 	guard := newTestGuard(t, picr.DefaultPinPolicy())
 	if err := guard.SetStaticPin("peer", 3); err != nil {

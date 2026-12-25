@@ -45,7 +45,7 @@ Otherwise a pinned peer is refused there.
 
 ## What the caller sees of a refusal
 
-libp2p 3.5.6 catches errors of a connection encrypter and puts their text into an
+libp2p 3.6.2 catches errors of a connection encrypter and puts their text into an
 `EncryptionFailedError`. A caller of `node.dial` gets no `RefusedError` there, only
 its text. So the first words, `picr pin store refused session`, are part of the public
 interface and must not change. An error of the gater reaches the caller unchanged.
@@ -63,7 +63,7 @@ interface and must not change. An error of the gater reaches the caller unchange
 
 - Only `/noise-mlkem768-hfs/0.1.0` counts as hybrid, because the specification names
   that id. The ids 0.2.0 and 0.3.0 belong to implementation drafts and stay unknown
-  until the draft settles. `@libp2p/noise` 17.0.13 has only classical X25519.
+  until the draft settles. `@libp2p/noise` 17.0.16 has only classical X25519.
 - A `suiteMapper` gets the complete result of the encrypter, for Noise with its
   `remoteExtensions`. An extension is no proof of a binding. After the guard, js-libp2p
   drops `remoteExtensions`, so the final connection does not have them.
@@ -73,7 +73,7 @@ interface and must not change. An error of the gater reaches the caller unchange
 
 ## The TLS group on Node 26
 
-`@libp2p/tls` has no public way to the `TLSSocket`. In the JavaScript of version 3.1.18
+`@libp2p/tls` has no public way to the `TLSSocket`. In the JavaScript of version 3.1.20
 the returned stream has a normal property `socket`, and the guard reads that.
 
 The reader asks in this order:
@@ -192,15 +192,15 @@ tests on the versions below.
 |---|---|
 | Node.js used for the tests | v26.13.1 |
 | OpenSSL used by that Node runtime | 4.1.1 |
-| `libp2p` | 3.5.6 |
+| `libp2p` | 3.6.2 |
 | `@libp2p/interface` | 3.5.0 |
-| `@libp2p/noise` | 17.0.13 |
+| `@libp2p/noise` | 17.0.16 |
 | `@libp2p/peer-id` | 6.0.20 |
-| `@libp2p/tls` | 3.1.18 |
-| `@libp2p/utils` | 7.4.7 |
-| `@libp2p/tcp` | 11.0.36 |
-| `@libp2p/yamux` | 8.0.14 |
-| `@libp2p/crypto` | 5.2.1 |
+| `@libp2p/tls` | 3.1.20 |
+| `@libp2p/utils` | 7.4.9 |
+| `@libp2p/tcp` | 11.0.37 |
+| `@libp2p/yamux` | 8.0.16 |
+| `@libp2p/crypto` | 5.2.2 |
 | `@libp2p/circuit-relay-v2` | 4.2.22 |
 | `@libp2p/identify` | 4.1.23 |
 | `@libp2p/websockets` | 10.1.31 |

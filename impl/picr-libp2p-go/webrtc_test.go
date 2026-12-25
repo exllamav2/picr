@@ -58,13 +58,13 @@ func requireGuardStatsEventually(t *testing.T, guard *Guard, want GuardStats) {
 	}
 }
 
-func newWebRTCPair(t *testing.T) (host.Host, host.Host, *Guard, *Guard) {
+func newWebRTCPair(t *testing.T, options ...GuardOption) (host.Host, host.Host, *Guard, *Guard) {
 	t.Helper()
-	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	listenerGuard, err := NewGuard(picr.DefaultPinPolicy(), options...)
 	if err != nil {
 		t.Fatalf("listener guard: %v", err)
 	}
-	dialerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	dialerGuard, err := NewGuard(picr.DefaultPinPolicy(), options...)
 	if err != nil {
 		t.Fatalf("dialer guard: %v", err)
 	}
@@ -74,7 +74,8 @@ func newWebRTCPair(t *testing.T) (host.Host, host.Host, *Guard, *Guard) {
 }
 
 func TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero(t *testing.T) {
-	dialer, listener, dialerGuard, listenerGuard := newWebRTCPair(t)
+	log := new(testLog)
+	dialer, listener, dialerGuard, listenerGuard := newWebRTCPair(t, WithLogger(log.logger()))
 	requireConnect(t, dialer, listener)
 
 	conns := dialer.Network().ConnsToPeer(listener.ID())
@@ -94,6 +95,9 @@ func TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero(t *testing.T) {
 	if _, ok := listenerGuard.Pin(dialer.ID()); ok {
 		t.Fatal("unobservable WebRTC session learned a listener pin")
 	}
+	// Each guard writes its line right after it has counted the session.
+	waitUntil(t, 5*time.Second, "a line of each guard", func() bool { return len(log.find("")) == 2 })
+	requireUnseen(t, log, "webrtc-direct", "webrtc-direct")
 }
 
 func TestWebRTCDirectStaticPinRefuses(t *testing.T) {

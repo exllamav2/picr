@@ -224,6 +224,11 @@ type Guard struct {
 	// Lines about accepted weaker sessions have a limit of their own, so they
 	// never use up the line of a refusal.
 	refusals, weaker lineLimit
+	// lastStoreFull is when the guard last wrote that its pin store is full.
+	lastStoreFull time.Time
+	// unseen has the security protocols that got the line about a key exchange
+	// that the guard cannot see.
+	unseen map[protocol.ID]bool
 
 	// file is nil without a pin file. It is set before the guard is shared.
 	file *pinFile
@@ -325,6 +330,7 @@ func NewGuard(policy picr.PinPolicy, options ...GuardOption) (*Guard, error) {
 		static:          make(map[peer.ID]uint8),
 		refusals:        lineLimit{lines: make(map[peer.ID]time.Time)},
 		weaker:          lineLimit{lines: make(map[peer.ID]time.Time)},
+		unseen:          make(map[protocol.ID]bool),
 	}
 	for _, option := range options {
 		if option == nil {
@@ -749,10 +755,14 @@ func (g *Guard) observeSession(peerID peer.ID, protocolID protocol.ID, at sessio
 }
 
 func (g *Guard) logOutcome(peerID peer.ID, protocolID protocol.ID, outcome picr.Outcome[peer.ID]) {
+	g.logStoreFull(outcome.Events)
 	if outcome.Verdict == picr.VerdictRefuse {
 		reason, advice := describeRefusal(outcome.Events)
 		g.logLine(&g.refusals, refusedSession, peerID, protocolID, reason, advice)
-	} else if reason := describeWeaker(outcome.Events); reason != "" {
+		return
+	}
+	g.logUnseen(protocolID, outcome.Events)
+	if reason := describeWeaker(outcome.Events); reason != "" {
 		g.logLine(&g.weaker, weakerSession, peerID, protocolID, reason, adviceAccepted)
 	}
 }

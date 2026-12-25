@@ -8,7 +8,7 @@ and nothing changes on the wire.
 
 ## Use
 
-Go 1.26 or newer, with go-libp2p v0.52.0 or newer ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
+Go 1.26 or newer, with go-libp2p v0.55.0 or newer ([tested versions](../../docs/add-picr-to-a-node.md#tested-libp2p-versions)):
 
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
@@ -119,7 +119,11 @@ worked. [Pin files](../../docs/design/pin-files.md) has the rules and limits.
   ```
 
   If the policy only logs weaker sessions, they get the line
-  `picr: weaker session accepted` instead.
+  `picr: weaker session accepted` instead. When the pin store is full and a new peer
+  gets no pin, the guard writes `picr: pin store is full`, at most once in an hour.
+  Raise the `Capacity` of the pin policy then. When the guard accepts a session whose
+  key exchange it [cannot see](#what-the-guard-sees), such as one over WebRTC, it writes
+  `picr: cannot see the key exchange`, once for each protocol.
 - **The counters.** `guard.Stats()` counts accepted and refused sessions, every kind
   of finding and more. It never loses anything.
 - **The audit events.** Read `guard.Events()` or call `guard.DrainEvents()`, but not

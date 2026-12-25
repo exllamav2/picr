@@ -46,7 +46,9 @@ let swarm = SwarmBuilder::with_existing_identity(keypair)
 which CI runs.
 
 - **Wrap every security protocol, and put TLS first.** Only TLS can have a
-  post-quantum key exchange today.
+  post-quantum key exchange today. A protocol that is not wrapped is never judged: with a
+  `noise::Config::new` next to a guarded TLS, an attacker in the middle can move the
+  session to Noise, and no pin stops it.
 - **QUIC and WebRTC secure themselves.** `quic_transport` guards QUIC, and
   `self_securing_transport` any other transport of this kind, such as WebRTC with the
   protocol id `webrtc-direct`. With `with_quic()` in the builder nothing judges QUIC,
@@ -129,6 +131,11 @@ guard.close()?;
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
   line in 10 minutes, and `left_out` counts the refusals without a line. If the policy
   only logs weaker sessions, they get the line `picr: weaker session accepted` instead.
+  When the pin store is full and a new peer gets no pin, the guard writes
+  `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
+  policy then. When the guard accepts a session whose key exchange it
+  [cannot see](#what-the-guard-sees), such as one over QUIC, it writes
+  `picr: cannot see the key exchange`, once for each protocol.
   A program shows these lines only if it has a `tracing` subscriber that lets warnings
   through. With `EnvFilter::from_default_env()` that needs `RUST_LOG=warn`.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of

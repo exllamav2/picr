@@ -6,8 +6,10 @@
  * line per peer in 10 minutes, and lines for at most 100 peers in that time, so
  * a peer that keeps trying cannot fill the log. A peer below its static pin
  * gets its line even after 100 others. left_out counts the lines that were left
- * out since the last one. Refusals and accepted sessions are counted apart. The
- * guards in all four languages use the same messages, fields and texts.
+ * out since the last one. Refusals and accepted sessions are counted apart. A
+ * full pin store has a line of its own, at most once in an hour, and a key
+ * exchange that the guard cannot see has one, once for each protocol. The guards
+ * in all four languages use the same messages, fields and texts.
  */
 import { Action } from "picr-js";
 import type { Outcome } from "picr-js";
@@ -19,10 +21,17 @@ declare const performance: { now(): number };
 
 const PERIOD_MS = 600_000;
 const MAX_PEERS = 100;
+const STORE_FULL_PERIOD_MS = 3_600_000;
+const MAX_UNSEEN_PROTOCOLS = 16;
 
 export const REFUSED_SESSION = "picr: refused session";
 export const REFUSED_NEGOTIATION = "picr: refused negotiation check";
 export const WEAKER_SESSION = "picr: weaker session accepted";
+export const STORE_FULL = "picr: pin store is full";
+export const ADVICE_STORE_FULL = "new peers get no pin: raise the capacity of the pin policy";
+const UNSEEN = "picr: cannot see the key exchange";
+const ADVICE_UNSEEN = "no learned pin is made or checked for such sessions, "
+  + "see 'What the guard sees' in the README";
 
 // A level in a reason can have a note that explains it.
 const NOTE_UNOBSERVED = " (the transport cannot report its key exchange)";
@@ -132,6 +141,55 @@ export function describeWeaker(outcome: Outcome): string | null {
 
 function belowLearnedPin({ actual, pinned }: { actual: number; pinned: number }, note: string): string {
   return `level ${actual} is below the learned pin ${pinned}${note}`;
+}
+
+/** Writes that the pin store is full, at most once in an hour. */
+export class StoreFullLog {
+  readonly #logger: GuardLogger;
+  #written: number | null = null;
+
+  constructor(logger: GuardLogger) {
+    this.#logger = logger;
+  }
+
+  /** Write the line, unless the last one is less than an hour old. */
+  write(pins: number): void {
+    const now = performance.now();
+    if (this.#written !== null && now - this.#written < STORE_FULL_PERIOD_MS) {
+      return;
+    }
+    this.#written = now;
+    try {
+      this.#logger.warn(STORE_FULL, { pins, advice: ADVICE_STORE_FULL });
+    } catch {
+      // A broken logger must not change what happens to the connection.
+    }
+  }
+}
+
+/** Writes that the guard cannot see the key exchange, once for each protocol. */
+export class UnseenLog {
+  readonly #logger: GuardLogger;
+  // The protocols that have had their line. The host chooses the names, so their
+  // number has a limit.
+  readonly #written = new Set<string>();
+
+  constructor(logger: GuardLogger) {
+    this.#logger = logger;
+  }
+
+  /** Write the line, unless this protocol has had it. */
+  write(protocol: string): void {
+    if (this.#written.has(protocol) || this.#written.size >= MAX_UNSEEN_PROTOCOLS) {
+      return;
+    }
+    this.#written.add(protocol);
+    try {
+      this.#logger.warn(UNSEEN, { protocol, advice: ADVICE_UNSEEN });
+    } catch {
+      // A broken logger must not change what happens to the connection.
+    }
+  }
 }
 
 /** Writes the lines of one kind and counts the ones that are left out. */

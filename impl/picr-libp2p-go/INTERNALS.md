@@ -5,7 +5,7 @@ guard implements [draft v0.2](../../spec/draft-v0.2.md) section 7 for go-libp2p.
 [Research note 014](../../docs/research/014-go-libp2p-integration.md) has the
 first analysis of go-libp2p.
 
-Line numbers below refer to go-libp2p v0.52.0 and quic-go v0.64.1.
+Line numbers below refer to go-libp2p v0.55.0 and quic-go v0.67.0.
 
 ## Two places that judge a session
 
@@ -85,8 +85,8 @@ in this way at `transport.go` line 158.
   connection only to its muxer, and the bundled yamux connection at
   `p2p/muxer/yamux/conn.go:16-22` exposes only `**yamux.Session`.
 
-In quic-go, `interface.go:207-210` defines `ConnectionState.TLS` as a
-`tls.ConnectionState`, and `connection.go:777-784` copies the current state before it
+In quic-go, `interface.go:228-231` defines `ConnectionState.TLS` as a
+`tls.ConnectionState`, and `connection.go:770-777` copies the current state before it
 returns it. When `Conn.As` leads to no quic-go connection, the session is
 unobservable. The address of a connection names the transport, but never the group.
 
@@ -248,7 +248,7 @@ released version.
 | `TestRealWebTransportHybridPinsDialer` | Two real go-libp2p hosts over loopback WebTransport are observed through the same gater path and pin level 3 | Nothing |
 | `TestConcurrentQUICConnectionsShareGuard` | Many parallel real loopback QUIC v1 connections share one dialer guard under the race detector | Nothing |
 | `TestTLSOverTCPIsNotObservedByQUICGater` | A real TCP plus TLS connection with the gater installed is observed exactly once by the security wrapper and zero times by the QUIC mapper | Nothing |
-| `TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero`, `TestWebRTCDirectStaticPinRefuses` | Two real WebRTC-direct hosts; every session is unobservable, floor zero accepts it and a static pin refuses it | Nothing |
+| `TestWebRTCDirectIsUnobservableAndAcceptedAtFloorZero`, `TestWebRTCDirectStaticPinRefuses` | Two real WebRTC-direct hosts; every session is unobservable, floor zero accepts it with one line in the log and a static pin refuses it | Nothing |
 | `TestGaterOnlyPlainTCPIsUnobservable`, `TestGaterOnlyPlainTCPStaticPinRefuses` | Real TCP hosts with stock TLS and only the PICR gater; the otherwise invisible session is unobservable evidence and static-pin enforcement applies | Nothing |
 | `TestUnwrappedNoiseIsBelowATLSPin`, `TestPlaintextCannotPassForAPinnedPeer`, `TestUnwrappedNoiseBehindARelayIsBelowATLSPin` | Real hosts that wrap TLS and forget Noise or plaintext. A pinned peer that comes back over Noise is refused, directly and on both sides of a relay, and so is a stranger that claims to be the pinned peer. The pin does not change | Nothing |
 | `TestSuiteOfAnUnwrappedProtocol`, `TestUnguardedSessionIsHeldAgainstThePins` | What the name of a protocol says, and every pin and policy that can refuse a session without a guard | A fake connection, no network |
@@ -266,16 +266,15 @@ the refused second handshake.
 
 | Module or toolchain | Version |
 |---|---|
-| `github.com/libp2p/go-libp2p` | v0.52.0 |
+| `github.com/libp2p/go-libp2p` | v0.55.0 |
 | Go language version in `go.mod` | 1.26.0 |
 | Go toolchains used for the tests here | go1.27.4 and go1.26.0 |
 | `github.com/flynn/noise` | v1.1.0 |
-| `github.com/quic-go/quic-go` | v0.64.1 |
+| `github.com/quic-go/quic-go` | v0.67.0 |
 | `github.com/multiformats/go-multiaddr` | v0.16.1 |
 | `github.com/multiformats/go-multistream` | v0.6.1 |
 | `github.com/libp2p/go-yamux/v5` | v5.1.0 |
 
 Note 014 read go-libp2p `main` at `070481b48e0cd5c02039f94c2b255e0713f589ef` from
-7 December 2026. The release v0.52.0 is commit
-`ca96fd813d33c56dc2168459c10fdfb884640147` from 14 November 2026. The Go module proxy
-had no newer release when this module was written.
+7 December 2026. The release v0.55.0 is commit
+`12643726f44c21665f8321ca47fb43565a30c0c0` from 21 December 2026.

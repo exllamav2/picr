@@ -1508,8 +1508,12 @@ class QuicObservationTest(unittest.TestCase):
                     )
                 )
         lines = [record.getMessage() for record in logs.records]
-        self.assertEqual(len(lines), 2, lines)
-        for line in lines:
+        self.assertEqual(len(lines), 3, lines)
+        refused = "picr: refused session "
+        # The second connection was accepted before the strict call.
+        unseen = "picr: cannot see the key exchange "
+        for line, message in zip(lines, (refused, unseen, refused)):
+            self.assertTrue(line.startswith(message), line)
             self.assertIn(" protocol=webrtc ", line)
 
     def test_a_connection_is_closed_when_judging_it_fails(self) -> None:

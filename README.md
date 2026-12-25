@@ -152,7 +152,7 @@ npm install \
 ```sh
 pip install \
   "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr-libp2p[libp2p] @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
 
 <!-- changes from: impl/picr-libp2p-py/examples/add_picr.py -->
@@ -212,15 +212,16 @@ protection of production traffic.
 - **Cores.** Rust is the reference. Go, TypeScript and Python run the same
   test vectors and replay random traces of the Rust core. A bounded model
   check covers the Rust pin store.
-- **Guards.** Prototypes for go-libp2p 0.52.0, rust-libp2p 0.57.1, js-libp2p
-  3.5.6 and py-libp2p 0.8.3. They are tested with real connections on loopback
+- **Guards.** Prototypes for go-libp2p 0.55.0, rust-libp2p 0.57.1, js-libp2p
+  3.6.2 and py-libp2p 0.8.3. They are tested with real connections on loopback
   and against each other. [Tested libp2p
   versions](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the other
   versions that the tests passed with. Kubo, Helia and two example programs of
   libp2p were [tried with a guard](docs/ADOPTION.md#tried-with-real-programs).
 - **What a guard can see.** Some transports do not report their key exchange,
-  for example WebRTC, QUIC in rust-libp2p and inbound TLS on Node.js. Floors
-  and static pins apply there, learned pins do not. The [threat
+  for example WebRTC, QUIC in rust-libp2p, inbound TLS on Node.js, and TLS over
+  TCP with a Python older than 3.15. Floors and static pins apply there, learned
+  pins do not, and the guard writes a warning. The [threat
   model](docs/threat-model.md) lists every transport.
 - **Packages.** Every package has the same version, `0.3.0-alpha`, in Python
   written as `0.3.0a0`. Nothing is on crates.io, npm or PyPI, so install a guard

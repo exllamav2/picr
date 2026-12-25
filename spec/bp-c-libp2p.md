@@ -350,5 +350,5 @@ answers the proposal.
   libp2p-tls 0.7.0 fixes its ALPN to `libp2p`. TLS ALPN lets the server
   answer with one of the client's names, never with its own list.
   `@libp2p/noise` fails a handshake whose `stream_muxers` has no muxer in
-  common, and `@libp2p/tls` reads only the first certificate extension,
-  so an extra extension in front breaks JavaScript peers.
+  common, and `@libp2p/tls` before 3.1.20 reads only the first certificate
+  extension, so an extra extension in front breaks JavaScript peers.

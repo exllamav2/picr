@@ -13,8 +13,11 @@ Python 3.11 or newer, for py-libp2p 0.8.3 ([tested versions](../../docs/add-picr
 ```sh
 pip install \
   "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr-libp2p[libp2p] @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
+
+`[libp2p]` also installs py-libp2p 0.8.3 and a tested aioquic. Leave it out if your
+program has its own versions of them.
 
 `install` puts every connection of the host in front of one guard:
 
@@ -151,7 +154,11 @@ async def serve(host, listen_addrs):
   `left_out`. A peer gets at most one line in 10 minutes, and `left_out` counts the
   refusals without a line.
   If the policy only logs weaker sessions, they get the line `picr: weaker session accepted`
-  instead.
+  instead. When the pin store is full and a new peer gets no pin, the guard writes
+  `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
+  policy then. When the guard accepts a session whose key exchange it
+  [cannot see](#what-the-guard-sees), such as TLS with a Python older than 3.15, it writes
+  `picr: cannot see the key exchange`, once for each protocol.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** There is no queue. The result of `after_handshake` and of `reset` has

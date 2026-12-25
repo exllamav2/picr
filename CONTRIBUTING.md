@@ -33,6 +33,11 @@ A change to the rules or to the bytes on the wire starts in the specification.
 It then goes into the shared vectors and into all four languages in the same
 change. If the change is large, open an issue first.
 
+Every week CI compares the versions in the lock files with the security notices
+of the upstream projects (`tools/check_upstream_advisories.py`). If the job fails,
+update the package. If the notice does not concern us, add it to
+`tools/upstream_advisories.ignore` with the reason.
+
 No "we solved X" without a demonstration. That goes for documents too.
 
 ## Test policy

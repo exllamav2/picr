@@ -9,6 +9,11 @@ pins over a restart. Two peers that both take part can now protect their first
 contact too. The guards judge more transports and say why they refuse a session.
 Many public names have changed, because the four languages now use the same words.
 
+You can upgrade one node after the other. In all four languages, a node with this
+version and one with v0.2.0-alpha connect to each other over TLS and over Noise.
+Only a JavaScript node with v0.2.0-alpha and a Python node cannot do so over TLS,
+because its js-libp2p does not read the certificates of py-libp2p.
+
 ### Security
 
 - **A verified binding no longer exempts a session from the learned level.** You
@@ -204,6 +209,15 @@ true, and in TypeScript `undefined`.
   minutes, and at most 100 peers get one in that time. A peer below its static pin
   always gets its line. With a policy that only logs, an accepted session below the
   pin gets a line too. The logger can be changed in Go and JavaScript.
+- **A full pin store is in the log.** When a new peer gets no pin because the store
+  is full, a guard writes `picr: pin store is full`, with the number of pins and
+  the advice to raise the capacity of the pin policy, at most once in an hour.
+- **So is a key exchange that the guard cannot see.** When a guard accepts a session
+  whose transport cannot report its key exchange, it writes
+  `picr: cannot see the key exchange`, once for each protocol. Such a session makes
+  no learned pin and is held against none. That is so for WebRTC, for QUIC in Rust
+  and JavaScript, for WebTransport in JavaScript, for TLS connections that Node
+  accepts, and for TLS over TCP with a Python older than 3.15.
 - **Counters.** Rust, JavaScript and Python have the statistics that Go had. They
   count sessions, findings, results of the negotiation check, and new peers that
   got no pin because the store was full.
@@ -223,7 +237,9 @@ true, and in TypeScript `undefined`.
   two hosts with that list never use TLS over TCP. The example puts TLS first.
 - **Newer libp2p releases.** The Rust guard accepts libp2p 0.57.1 and every later
   0.57 release, and the JavaScript guard later releases of its `@libp2p` packages
-  with the same major version. Before, both asked for one exact version. [The
+  with the same major version. Before, both asked for one exact version. The Go
+  guard needs go-libp2p v0.55.0 or newer, because older versions have [published
+  security holes](https://github.com/libp2p/go-libp2p/security/advisories). [The
   guide](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the versions that
   the tests ran with in each language.
 - **Withdrawing a suite.** `without` (`Without` in Go) gives a registry that no
@@ -293,6 +309,9 @@ true, and in TypeScript `undefined`.
   the pin file of every other one. `tools/mitm` has 70 cases.
 - `tools/try_libp2p_version.py` runs the tests of a guard with other versions of
   libp2p.
+- `tools/check_upstream_advisories.py` compares the versions in the lock files with
+  the security notices that the libp2p projects and their QUIC and TLS libraries
+  publish. CI runs it every week.
 - Programs planted small faults in all eight packages, one after the other, to see
   which ones no test notices. [The testing page](docs/testing.md#planted-faults) has
   the numbers and what was left.
