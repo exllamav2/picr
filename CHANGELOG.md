@@ -9,6 +9,11 @@ pins over a restart. Two peers that both take part can now protect their first
 contact too. The guards judge more transports and say why they refuse a session.
 Many public names have changed, because the four languages now use the same words.
 
+You can upgrade one node after the other. In all four languages, a node with this
+version and one with v0.2.0-alpha connect to each other over TLS and over Noise.
+Only a JavaScript node with v0.2.0-alpha and a Python node cannot do so over TLS,
+because its js-libp2p does not read the certificates of py-libp2p.
+
 ### Security
 
 - **A verified binding no longer exempts a session from the learned level.** You
