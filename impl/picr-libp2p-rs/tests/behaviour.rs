@@ -1005,7 +1005,13 @@ async fn of_two_sessions_at_the_same_moment_the_judged_one_stays() {
         assert!(guard.restore_pin(id, learned_pin()));
         let mut host = host(&Keypair::generate_ed25519(), &guard, Wrapped::OnlyTls);
         let host_id = *host.local_peer_id();
-        let address = listen(&mut host, TCP).await;
+        // A host that listens too would dial from the port of its listener, and not every
+        // system allows that.
+        let address = if host_dials {
+            Multiaddr::empty()
+        } else {
+            listen(&mut host, TCP).await
+        };
 
         let mut tasks = Vec::new();
         for judged in [judged_first, !judged_first] {
