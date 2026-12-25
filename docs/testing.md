@@ -236,6 +236,15 @@ At the end, the store, the file and a model of the pins were the same on every
 node. In JavaScript and Python every result on the way was compared with the model
 too, 65,812 and 13,012 times, without a difference.
 
+**A mixed network.** On 25 December 2026, two nodes of each language ran for two
+hours on a simulated network with a delay of 40 ± 20 ms and 1 % of lost packets. They
+dialed each other with TLS, Noise and QUIC, only JavaScript without QUIC. Nodes were
+killed 186 times and closed 13 times, and no restart lost a saved pin. No guard refused
+any of the 5,665 honest dials. 75 of them failed, all over QUIC to a Python node,
+which [also happens without PICR](add-picr-to-a-node.md#tested-libp2p-versions). 70
+times a program with the key of a known peer offered nothing but Noise, and was refused
+each time.
+
 The runs also showed two things that are different now. On a slow disk a new pin
 reached its file up to a minute late; the limit is [ten seconds
 now](design/pin-files.md#when-the-guard-saves). And after a refusal, `reset` alone
