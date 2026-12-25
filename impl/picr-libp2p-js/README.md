@@ -43,7 +43,8 @@ program, which CI runs.
 - **Your own gater still works.** Leave it in `connectionGater`. The guard judges
   first, and then yours is asked.
 - **Give `protect` all options.** If the encrypters or the gater are replaced after
-  it, the node does not start.
+  it, the node does not start. But if both are replaced, nothing of the guard is left
+  in the node, and it starts without protection.
 - **Plaintext is not possible.** It does not prove who the peer is, so anyone could
   write the pin of another peer. Such a node does not start.
 

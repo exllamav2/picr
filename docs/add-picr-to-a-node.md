@@ -232,6 +232,9 @@ also adds a connection gater, which covers QUIC, WebTransport and WebRTC. If it
 cannot do that, for example because the encrypters are replaced after it, the
 node does not start.
 
+- Put `protect` around all options. If both the encrypters and the gater are
+  replaced after it, nothing of the guard is left in the node, and it starts without
+  protection.
 - `protect` keeps the order of your `connectionEncrypters`, so put TLS first.
   Without this option the node gets TLS and then Noise.
 - Your own gater stays in `connectionGater`. The guard judges first, and then
