@@ -45,7 +45,8 @@ program, which CI runs.
 - **Give `protect` all options.** If the encrypters or the gater are replaced after
   it, the node does not start. But if both are replaced, nothing of the guard is left
   in the node, and it starts without protection. With an empty list of encrypters, a
-  replaced gater is enough for that.
+  replaced gater is enough for that. And encrypters that are added after `protect` do
+  not stop such a node. The gater still judges its sessions, but the guard learns no pins.
 - **Plaintext is not possible.** It does not prove who the peer is, so anyone could
   write the pin of another peer. Such a node does not start.
 
