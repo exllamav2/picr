@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -42,7 +43,8 @@ func TestInteropAtomicWriteUsesPrivateUniqueTemp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no Unix modes: Go reports 0666 for every file that can be written.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode=%#o want 0600", info.Mode().Perm())
 	}
 	leftover, err := os.ReadFile(fixedTemporary)
