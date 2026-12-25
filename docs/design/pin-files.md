@@ -293,7 +293,9 @@ shorten the pauses.
 ## Limits
 
 - A crash loses the changes of the last second. On a slow disk it can be the
-  last ten seconds and the time that the save takes.
+  last ten seconds and the time that the save takes. A change of only the time
+  or the suite of a pin can wait up to an hour, so a crash can lose an hour of
+  those.
 - Open only reads. If the node may not write to the directory, the log says so
   after the first change, which can take an hour if no new peer comes.
 - A pin file has at most 64 MiB. That is enough for about 900,000 pins. With
