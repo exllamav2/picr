@@ -194,7 +194,11 @@ func TestRealQUICHybridPinMakesLaterClassicalQUICRefuse(t *testing.T) {
 
 	listenerKey := generateIdentity(t)
 	dialerKey := generateIdentity(t)
-	listenerGuard, err := NewGuard(picr.DefaultPinPolicy())
+	// The listener has a pin too. If it refused first, the dial could end before
+	// the guard under test sees the session.
+	listenerPolicy := picr.DefaultPinPolicy()
+	listenerPolicy.OnWeakened = picr.ActionLog
+	listenerGuard, err := NewGuard(listenerPolicy)
 	if err != nil {
 		t.Fatalf("listener guard: %v", err)
 	}
