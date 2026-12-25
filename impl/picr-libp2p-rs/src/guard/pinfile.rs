@@ -743,6 +743,16 @@ mod tests {
         panic!("pin file was not saved: {:?}", guard.pin_file_status());
     }
 
+    fn wait_for_the_end_of_the_worker(guard: &Guard) {
+        // The guard and its shared state have the writer too.
+        let writer = guard.pin_file_writer.as_ref().expect("pin file writer");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(writer) > 2 {
+            assert!(Instant::now() < deadline, "the worker goes on");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn learn(guard: &Guard, peer: PeerId) {
         let outcome = guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
         assert_eq!(outcome.verdict, Verdict::Accept);
@@ -784,27 +794,43 @@ mod tests {
     fn a_refused_session_makes_no_pin_file_change() {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
-        create_pin_file(&path).unwrap();
-        let guard = Guard::open(
-            &path,
-            PinPolicy {
-                global_min_pq_level: 1,
-                ..PinPolicy::default()
-            },
-        )
-        .expect("open pin file");
+        let old = PeerId::random();
+        let pin = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: 0,
+            last_suite: None,
+        };
+        let pins = BTreeMap::from([(old.to_base58(), pin)]);
+        save_pins(&path, &pins, None).unwrap();
+        let policy = PinPolicy {
+            global_min_pq_level: 1,
+            max_age: 10,
+            ..PinPolicy::default()
+        };
+        let guard = Guard::open_with_clock(&path, policy, || 1_000).expect("open pin file");
         fast_delays(&guard);
-        let peer = PeerId::random();
-        let outcome = guard.observe(&peer, "/noise", &NoEvidence);
-        assert_eq!(outcome.verdict, Verdict::Refuse);
+        let refuse = |peer| {
+            let outcome = guard.observe(&peer, "/noise", &NoEvidence);
+            assert_eq!(outcome.verdict, Verdict::Refuse);
+            outcome.events
+        };
+        refuse(PeerId::random());
+        // Only an accepted session removes an expired pin.
+        let events = refuse(old);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::Expired { .. })),
+            "{events:?}"
+        );
 
         thread::sleep(Duration::from_millis(60));
         guard.flush().unwrap();
         let status = guard.pin_file_status();
         assert!(!status.unsaved);
         assert_eq!(status.last_saved, None, "a refused session was saved");
-        let (pins, _) = load_pins(&path, 100).unwrap();
-        assert!(pins.is_empty());
+        assert_eq!(load_pins(&path, 100).unwrap().0, pins);
     }
 
     #[test]
@@ -824,7 +850,18 @@ mod tests {
         let peer = PeerId::random();
         assert_planned(&guard, save, || learn(&guard, peer));
         guard.flush().unwrap();
-        assert_eq!(due(&guard), None);
+        learn(&guard, peer);
+        assert_eq!(due(&guard), None, "nothing is new in the same second");
+        let nobody = PeerId::random();
+        assert!(guard.reset(&nobody).is_none());
+        let impossible = Pin {
+            level: 0,
+            binding: false,
+            last_refreshed: 1_000,
+            last_suite: None,
+        };
+        assert!(!guard.restore_pin(nobody, impossible));
+        assert_eq!(due(&guard), None, "the pins are the same as before");
 
         clock.store(1_100, Ordering::Relaxed);
         assert_planned(&guard, refresh, || learn(&guard, peer));
@@ -902,7 +939,9 @@ mod tests {
         let last_save_took = |seconds| {
             guard.flush().unwrap();
             let mut shared = lock(&guard.shared);
-            shared.pin_file.as_mut().unwrap().took = Duration::from_secs(seconds);
+            let took = &mut shared.pin_file.as_mut().unwrap().took;
+            assert!(!took.is_zero(), "the time of the save was not measured");
+            *took = Duration::from_secs(seconds);
         };
         let peer = PeerId::random();
         learn(&guard, peer);
@@ -920,6 +959,12 @@ mod tests {
         });
         last_save_took(20);
         assert_planned(&guard, slow, || learn(&guard, PeerId::random()));
+
+        // Only the end of a save shows how long the next one has to wait.
+        guard.flush().unwrap();
+        lock(&guard.shared).pin_file.as_mut().unwrap().running = true;
+        learn(&guard, PeerId::random());
+        assert_eq!(due(&guard), None, "planned during a save");
     }
 
     #[test]
@@ -941,6 +986,12 @@ mod tests {
         guard.flush().unwrap();
         let (pins, _) = load_pins(&path, 100).unwrap();
         assert!(pins.contains_key(&after_close.to_base58()));
+
+        let nothing_to_save = open_fast(&path);
+        // Its worker sleeps by now, so close must wake it.
+        thread::sleep(Duration::from_millis(60));
+        nothing_to_save.close().unwrap();
+        wait_for_the_end_of_the_worker(&nothing_to_save);
     }
 
     #[test]
@@ -973,7 +1024,7 @@ mod tests {
             last_suite: None,
         };
         // The clock shows 1000, and a pin lasts for 10.
-        let pins = [0, 990, 991, 1_000, 1_001, u64::MAX].map(|last_refreshed| {
+        let pins = [0, 989, 990, 991, 1_000, 1_001, u64::MAX].map(|last_refreshed| {
             let pin = Pin {
                 last_refreshed,
                 ..pin
@@ -982,15 +1033,15 @@ mod tests {
         });
         save_pins(&path, &BTreeMap::from(pins), None).unwrap();
         let policy = PinPolicy {
-            capacity: 7,
+            capacity: 8,
             max_age: 10,
             ..PinPolicy::default()
         };
         let guard = Guard::open_with_clock(&path, policy, || 1_000).expect("open pin file");
         let status = guard.pin_file_status();
-        assert_eq!(status.pins, 6);
-        assert_eq!(status.capacity, 7);
-        assert_eq!(status.expired, 2);
+        assert_eq!(status.pins, 7);
+        assert_eq!(status.capacity, 8);
+        assert_eq!(status.expired, 3);
         assert_eq!(status.future, 2);
         assert!(status.last_saved.is_none());
 
@@ -1004,7 +1055,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.path().join("pins.bin");
         // A pin of this second is not ahead of the clock.
-        let pins = [1_000, 1_001].map(|last_refreshed| {
+        let pins = [1_000, 1_001, 1_002].map(|last_refreshed| {
             let pin = Pin {
                 level: 3,
                 binding: true,
@@ -1014,12 +1065,15 @@ mod tests {
             (PeerId::random().to_base58(), pin)
         });
         save_pins(&path, &BTreeMap::from(pins), None).unwrap();
-        let (subscriber, lines) = capture();
-        {
+        let open_at = |now| {
+            let (subscriber, lines) = capture();
             let _default = tracing::subscriber::set_default(subscriber);
-            let _guard = Guard::open_with_clock(&path, PinPolicy::default(), || 1_000)
+            Guard::open_with_clock(&path, PinPolicy::default(), move || now)
                 .expect("open pin file");
-        }
+            lines
+        };
+        assert!(open_at(1_002).lock().unwrap().is_empty());
+        let lines = open_at(1_000);
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
@@ -1027,7 +1081,7 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[0].contains("pins=1"), "{}", lines[0]);
+        assert!(lines[0].contains("pins=2"), "{}", lines[0]);
     }
 
     #[test]
@@ -1410,6 +1464,65 @@ stderr:
             1,
             "{lines:?}"
         );
+    }
+
+    /// Without these pauses a busy node would write its pins all the time, and so
+    /// would a node whose disk is full.
+    #[test]
+    fn the_worker_waits_for_the_planned_time() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = Guard::open(&path, PinPolicy::default()).expect("open pin file");
+        let (short, hour) = (Duration::from_millis(5), Duration::from_secs(3600));
+        set_delays(&guard, hour, hour, hour, hour);
+        learn(&guard, PeerId::random());
+        thread::sleep(Duration::from_millis(60));
+        let status = guard.pin_file_status();
+        assert!(status.last_saved.is_none(), "saved too early");
+
+        let Some(repair) = fail_saves(&path) else {
+            return;
+        };
+        set_delays(&guard, short, hour, hour, short);
+        learn(&guard, PeerId::random());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while guard.pin_file_status().failed_saves == 0 {
+            assert!(Instant::now() < deadline, "the worker did not try to save");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let retry = due(&guard).expect("the next try is planned");
+        assert!(
+            retry > Instant::now() + hour / 2,
+            "the next try is too early"
+        );
+        repair();
+    }
+
+    /// Nothing is saved to a file that another program has changed. A worker that
+    /// goes on would find a plan that it can never carry out, and never sleep again.
+    #[test]
+    fn a_changed_file_ends_the_worker() {
+        let dir = TestDir::new();
+        let path = dir.path().join("pins.bin");
+        create_pin_file(&path).unwrap();
+        let guard = open_fast(&path);
+        let external = Pin {
+            level: 3,
+            binding: true,
+            last_refreshed: 1,
+            last_suite: None,
+        };
+        let pins = BTreeMap::from([(PeerId::random().to_base58(), external)]);
+        save_pins(&path, &pins, None).unwrap();
+        learn(&guard, PeerId::random());
+
+        wait_for_the_end_of_the_worker(&guard);
+        let status = guard.pin_file_status();
+        assert_eq!(status.failed_saves, 1, "{status:?}");
+        learn(&guard, PeerId::random());
+        assert_eq!(due(&guard), None, "planned a save that cannot work");
+        assert_eq!(load_pins(&path, 100).unwrap().0, pins);
     }
 
     #[test]

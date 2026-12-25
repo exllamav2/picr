@@ -137,6 +137,14 @@ own level. So the text of the refusal is in the printed error of a dial once and
   settles. `libp2p-noise` 0.47.0 has only classical `/noise`.
 - A mapper answers with a `ProtocolSuite`. `ProtocolSuite::Unobservable` is for a transport that
   can never tell. To use it for a transport that can tell turns off its learned pins.
+- rust-libp2p gives rustls the same server name for every peer, so rustls remembers one key
+  exchange group for all of them. After a TLS dial to a peer without a post-quantum group, the next
+  dial offers a key share only for the classical group of that session, such as X25519 or P-384,
+  whoever the peer is. Before rustls 0.23.46, one forged answer was enough for that
+  ([RUSTSEC-2026-0349](https://rustsec.org/advisories/RUSTSEC-2026-0349.html)).
+  A listener with Go 1.26, OpenSSL 3.5 or 4.1, or rustls then asks for X25519MLKEM768, and the
+  session has level 3. That was tried by hand on 25 December 2026 with a listener in each language.
+  To the guard, a listener that took the classical share would look like a downgrade.
 - [`guard_mapping.json`](../../tests/vectors/guard_mapping.json) is the shared list. The unit tests
   compare it with the production mapping in both directions.
 
@@ -224,7 +232,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 
 | Test | What is real | What is simulated |
 |---|---|---|
-| `guard::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
+| `guard::tests::*` | Protocol mapping, a suite table of the program, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `marks::tests::*` | How a connection finds its own mark, step by step, and in 4,000 random orders of 40 events with up to eight sessions of one peer. A judged connection is never refused, and an unjudged one is always found | Polls and tasks are simulated; no network I/O |
 | `behaviour::tests::*` | The transport that an address names, also in crafted addresses and behind a `/dnsaddr` name, and one log line for each transport that nobody wraps | No network I/O and no DNS |
@@ -242,6 +250,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `combined_tls_noise_security_uses_wrapped_arms` | Two real swarms using the standard builder tuple with wrapped TLS and Noise arms; TLS is negotiated and its rustls group is read | Nothing |
 | `real_tls_hybrid_pin_makes_later_plain_noise_refuse` | A real TLS session pins X25519MLKEM768 at level 3, then a real classical Noise session to the same peer is refused | Nothing. This is a cross-transport test, not a claim that hybrid Noise exists |
 | `negotiation::tests::*` | The message code, the check, one side of the exchange and the stream that hides it, against `../../tests/vectors/bp_c_libp2p.json` | The channel is a recorded byte stream, read in pieces of 1, 7 and 4096 bytes |
+| `security::tests::*` | The log line about a connection that the check refused | The peer is a recorded message |
 | `first_contact_attack_succeeds_without_the_check`, `first_contact_attack_is_refused_by_both_peers` | Two peers that have never met, and an attacker between them on loopback TCP that removes TLS from the plaintext negotiation. Without the check they connect with Noise and exchange data over yamux. With it both refuse and give the reason | Nothing |
 | `honest_peers_are_verified`, `different_honest_lists_are_verified` | Undisturbed connections with TLS or Noise, and data over yamux, with `Version::V1` and `V1Lazy` where noted in the test | Nothing |
 | `stock_peers_still_connect`, `required_check_refuses_stock_peers` | A checked peer and an unmodified libp2p-tls or libp2p-noise peer, in both directions | Nothing |
@@ -253,6 +262,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `default_global_floor_refuses_quic_before_registration` | Two real QUIC localhost hosts with default guards; a nonzero global floor refuses the unobservable session before dialer swarm registration | Nothing |
 | `default_floor_zero_accepts_and_logs_unknown` | Two real QUIC localhost hosts with default guards connect with floor 0 and log exactly one `SuiteUnknown` plus `TransportUnobserved` per endpoint | Nothing |
 | `opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store` | Two real QUIC localhost hosts with the opt-out connect despite a static pin, and both audit queues stay empty | Rule 8 is disabled on QUIC by the explicit opt-out |
+| `a_transport_that_the_program_wraps_is_judged_once_and_keeps_its_name` | Two real QUIC localhost hosts whose transport is wrapped with `self_securing_transport` under the name `webrtc-direct`. They connect with floor 0, each guard counts one session, and with a static pin at level 3 the refusal has that name | The name. QUIC takes the place of WebRTC |
 | `quic_session_is_unobservable_and_later_tcp_noise_is_not_a_downgrade` | Real QUIC followed by real TCP/Noise for the same peer identity; QUIC emits `SuiteUnknown` plus `TransportUnobserved`, creates no pin, and therefore cannot make the later Noise session a learned-pin downgrade | Nothing |
 | `quic_fallback_after_hybrid_tls_pin_is_unobservable_and_preserves_pin` | Real TCP/TLS creates a level 3 pin, then real QUIC connects as unobservable evidence without reading, refreshing, weakening, or erasing that pin | Nothing |
 | `tcp_noise_fallback_after_hybrid_pin_is_refused_and_preserves_pin` | Real TCP/TLS X25519MLKEM768 creates a level 3 pin, a later real TCP/Noise session is refused before registration, and the pin stays at level 3 | Nothing |
@@ -288,11 +298,11 @@ versions in the committed `Cargo.lock`:
 | `libp2p-quic` | 0.14.0 |
 | `libp2p-yamux` | 0.48.0 |
 | `quinn` | 0.11.12 |
-| `rustls` | 0.23.48 |
+| `rustls` | 0.23.49 |
 | `futures-rustls` | 0.26.0 |
 | `snow` | 0.10.3 |
 | `multistream-select` | 0.14.0 |
 | `tokio` (tests only) | 1.55.0 |
 
 Note 012 read rust-libp2p `main`, with rustls 0.23.46 and multistream-select 0.15.0. The method
-`CommonState::negotiated_key_exchange_group()` that the guard uses is also in rustls 0.23.48.
+`CommonState::negotiated_key_exchange_group()` that the guard uses is also in rustls 0.23.49.

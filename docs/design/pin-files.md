@@ -209,6 +209,8 @@ says what a refusal means and what to do.
 | `picr: weaker session accepted` | The same | The policy only logs weaker sessions (`on_weakened = Log`), and this one is below the learned pin. The same limits |
 | `picr: pin store is full` | `pins`, `advice` | A new peer gets no pin because the store is full. At most once in an hour. `pins` is the number that the store holds. Raise the capacity of the pin policy |
 | `picr: cannot see the key exchange` | `protocol`, `advice` | The guard accepts a session whose transport cannot report its key exchange. Such a session makes no learned pin and is held against none. Once for each protocol in the life of the guard, and for at most 16 protocols |
+| `picr: no guard wraps the security protocol of a connection` | `transport`, `advice` | Only in Rust: the `Behaviour` accepts a connection over a security protocol that is not wrapped. It changes no pin. Once for each transport |
+| `picr: …, so a peer without a pin could be anybody. …` | None | Only in Python: `install` finds a security protocol that does not always prove who the peer is, such as plaintext. Once for each protocol |
 | `picr: stored pins are ahead of the clock` | `path`, `pins` | Open |
 | `picr: saving the pins failed` | `path`, `error` | First failure of a series, and always when something else changed the file |
 | `picr: saving the pins works again` | `path` | First save after a failure |
@@ -225,6 +227,10 @@ says what a refusal means and what to do.
   or `native` if the guard cannot tell.
 - The line is written after the guard has released its locks, so a slow log
   does not hold up other handshakes.
+- The Python guard also writes the audit events of every session, at level INFO.
+  And it has warnings without `picr:` in front: about QUIC sessions whose key
+  exchange it cannot read, about values from a security transport of your own that
+  it cannot use, and about connections that do not close.
 
 The reason names every finding that refused, joined with `; `. The advice is
 one text. If several fit, the one that is higher in this table counts.
@@ -293,7 +299,7 @@ shorten the pauses.
   clock is corrected. Start the node after the time service.
 - When the clock jumps ahead by more than `max_age`, a peer that connects at
   that time loses its pin. The other pins count again after a restart with the
-  right time.
+  right time, unless the store was full: then the first new pin removes them all.
 - A pin that is dated in the future lasts longer than `max_age`. Reset removes
   it.
 - Another program can still change the file between the last check and the

@@ -1823,6 +1823,36 @@ mod tests {
         assert!(guard.pin(&peer).is_none());
     }
 
+    /// `docs/ADOPTION.md`, "Withdrawing a suite".
+    #[test]
+    fn a_withdrawn_suite_is_refused_on_first_contact() {
+        let registry = SuiteRegistry::standard()
+            .without(&[group::X25519_MLKEM768])
+            .expect("a suite of the standard registry");
+        let guard = guard(PinPolicy {
+            on_unknown_suite: Action::Refuse,
+            ..PinPolicy::default()
+        })
+        .with_registry(registry);
+        let peer = PeerId::random();
+
+        let outcome = guard.observe(&peer, HYBRID_NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Refuse);
+        assert_eq!(outcome.events.len(), 1, "{:?}", outcome.events);
+        assert_eq!(outcome.events[0].suite, Some(group::X25519_MLKEM768));
+        assert!(matches!(
+            outcome.events[0].kind,
+            EventKind::Finding {
+                finding: Finding::SuiteUnknown,
+                action: Action::Refuse
+            }
+        ));
+        assert!(guard.pin(&peer).is_none());
+
+        let outcome = guard.observe(&peer, NOISE, &NoEvidence);
+        assert_eq!(outcome.verdict, Verdict::Accept, "X25519 is still known");
+    }
+
     #[test]
     fn unreadable_tls_group_after_pin_is_refused_by_default_policy() {
         // The default policy refuses a weakened session (`on_weakened`) and

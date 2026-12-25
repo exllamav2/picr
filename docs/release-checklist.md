@@ -39,8 +39,11 @@ release.
 4. Build the tarball twice as described below and compare the two.
 5. Gate G4: the owner tags this commit as `v0.3.0-alpha`,
    `impl/picr-go/v0.3.0-alpha` and `impl/picr-libp2p-go/v0.3.0-alpha`, and
-   pushes the three tags. Go needs the two longer names to find the
-   modules.
+   pushes the three tags by name. Go needs the two longer names to find the
+   modules. Do not use `git push --tags`. It sends every other local tag too,
+   and GitHub
+   [starts no workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)
+   when more than three tags arrive at once.
 6. `release.yml` builds a draft release. Check it as in
    [Verifying a release](../README.md#verifying-a-release).
 7. Gate G5: the owner publishes the draft.
@@ -125,5 +128,10 @@ A fresh clone got the version change above. In that clone:
     after a restart.
   - Python: both wheels installed in a new environment as `0.3.0a0`.
 
-Not rehearsed: the workflow steps that need a pushed tag, and Go module
+On 25 December both jobs of `release.yml` ran step by step in a fresh clone,
+with a tag that existed only there and with the shell, `awk` and core tools of
+Ubuntu 26.04, as on GitHub's machines. The SBOM, the attestation, the signatures
+and the draft release were stand-ins. They only show that the file names fit.
+
+Not rehearsed: these four steps with the real services, and Go module
 resolution through the real tag.

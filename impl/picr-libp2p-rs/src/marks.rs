@@ -305,12 +305,19 @@ impl fmt::Debug for Search {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::pin::Pin;
     use std::sync::atomic::AtomicUsize;
-    use std::task::{RawWaker, RawWakerVTable};
+    use std::task::{Poll, RawWaker, RawWakerVTable};
 
+    use libp2p::Multiaddr;
+    use libp2p::core::muxing::{StreamMuxer, StreamMuxerEvent};
     use libp2p::futures::task::{ArcWake, waker};
+    use libp2p::futures::{AsyncRead, AsyncWrite};
 
     use super::*;
+    use crate::evidence::{GuardedConnection, GuardedStream};
+    use crate::negotiation::{CheckedStream, Exchange};
 
     /// A task that counts how often it is woken.
     #[derive(Default)]
@@ -376,6 +383,140 @@ mod tests {
         assert!(marks.search(peer).is_none());
         drop(search);
         assert!(is_empty(&marks));
+    }
+
+    /// What a wrapper has inside. It gives the same answer to every poll.
+    struct Inner(bool);
+
+    impl Inner {
+        fn answer<T>(&self, value: T) -> Poll<io::Result<T>> {
+            if self.0 == WAITS {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(value))
+            }
+        }
+    }
+
+    impl AsyncRead for Inner {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            self.answer(0)
+        }
+    }
+
+    impl AsyncWrite for Inner {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.answer(0)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.answer(())
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.answer(())
+        }
+    }
+
+    impl StreamMuxer for Inner {
+        type Substream = Self;
+        type Error = io::Error;
+
+        fn poll_inbound(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<Self>> {
+            self.answer(Self(WAITS))
+        }
+
+        fn poll_outbound(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<Self>> {
+            self.answer(Self(WAITS))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.answer(())
+        }
+
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<StreamMuxerEvent>> {
+            self.answer(StreamMuxerEvent::AddressChange(Multiaddr::empty()))
+        }
+    }
+
+    /// Polls a wrapper in one way, and tells whether it had to wait.
+    type Once<S> = fn(Pin<&mut S>, &mut Context<'_>) -> bool;
+
+    fn polls_of_a_stream<S: AsyncRead + AsyncWrite>() -> [(&'static str, Once<S>); 4] {
+        [
+            ("read", |s, cx| s.poll_read(cx, &mut [0]).is_pending()),
+            ("write", |s, cx| s.poll_write(cx, &[]).is_pending()),
+            ("flush", |s, cx| s.poll_flush(cx).is_pending()),
+            ("close", |s, cx| s.poll_close(cx).is_pending()),
+        ]
+    }
+
+    /// The multiplexer decides how it polls a new connection first. So every poll has
+    /// to tell the mark which task it runs in, and whether the stream had to wait.
+    #[test]
+    fn every_poll_of_a_wrapper_tells_its_mark() {
+        fn check<S: Unpin>(
+            wrapper: &str,
+            wrap: impl Fn(Inner, Option<StreamMark>) -> S,
+            polls: &[(&str, Once<S>)],
+        ) {
+            for (name, once) in polls {
+                for waits in [WAITS, READY] {
+                    let marks = marks();
+                    let peer = PeerId::random();
+                    let wrapped = || wrap(Inner(waits), marks.add(peer));
+                    let once = |stream: &mut S, task: &Waker| {
+                        let waited = once(Pin::new(stream), &mut Context::from_waker(task));
+                        assert_eq!(waited, waits, "{wrapper} {name}");
+                    };
+
+                    let mut stream = wrapped();
+                    let search = marks.search(peer).expect("a candidate");
+                    let (_, own) = task();
+                    assert_eq!(search.claim(&own), Claim::Later);
+                    once(&mut stream, &own);
+                    assert_eq!(search.claim(&own), Claim::Judged, "{wrapper} {name}");
+
+                    // A session that still waits is no candidate for a new connection.
+                    let mut stream = wrapped();
+                    once(&mut stream, &task().1);
+                    assert_eq!(marks.search(peer).is_none(), waits, "{wrapper} {name}");
+                }
+            }
+        }
+
+        let guard = crate::Guard::new(picr_core::PinPolicy::default()).expect("valid policy");
+        check(
+            "GuardedStream",
+            |inner, mark| GuardedStream::new(inner, guard.guard_id()).marked(mark),
+            &polls_of_a_stream(),
+        );
+        check(
+            "CheckedStream",
+            |inner, mark| {
+                let exchange = Exchange::Absent { unread: Vec::new() };
+                CheckedStream::new(inner, exchange, None).marked(mark)
+            },
+            &polls_of_a_stream(),
+        );
+        check(
+            "GuardedConnection",
+            GuardedConnection::new,
+            &[
+                ("inbound", |c, cx| c.poll_inbound(cx).is_pending()),
+                ("outbound", |c, cx| c.poll_outbound(cx).is_pending()),
+                ("close", |c, cx| c.poll_close(cx).is_pending()),
+                ("poll", |c, cx| c.poll(cx).is_pending()),
+            ],
+        );
     }
 
     /// A library can add the behaviour, and the program too. Then one connection has

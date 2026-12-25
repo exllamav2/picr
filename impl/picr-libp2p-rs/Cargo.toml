@@ -46,3 +46,8 @@ tokio = { version = "1.54.1", default-features = false, features = [
     "rt-multi-thread",
     "time",
 ] }
+
+# So that `cargo test` runs the tests inside the example too.
+[[example]]
+name = "interop"
+test = true

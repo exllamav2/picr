@@ -144,7 +144,8 @@ guard.close()?;
   ```
 
   If the behaviour has let a connection in and closes it [a moment later](#limits), the
-  refusal is its event, `MyBehaviourEvent::Picr(refused)`.
+  refusal is its event, `MyBehaviourEvent::Picr(refused)`. Give your event loop an arm for
+  it, above all if the loop panics on an event that it does not know.
 
 - **The log.** The guard writes one `tracing` warning, `picr: refused session`, with the
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one

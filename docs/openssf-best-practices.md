@@ -145,9 +145,11 @@ Status: **Partial**.
 
 - Both Rust jobs treat Clippy warnings as errors.
 - Both Go jobs run `go vet`.
-- The `python-lint` job runs `ruff --select E9,F` and `mypy` (pinned to
-  `ruff==0.17.8` and `mypy==2.5.0`) over `impl/picr-py`,
-  `impl/picr-libp2p-py`, `tools/` and `fuzz/python`.
+- The `python-lint` job runs `ruff --select E9,F` over `impl/picr-py`,
+  `impl/picr-libp2p-py`, `tools/`, `fuzz/python` and `docs/research`, and
+  `mypy` over the two packages `picr` and `picr_libp2p`. The versions are
+  pinned to `ruff==0.17.8` and `mypy==2.5.0`. The `libp2p-py` job runs `mypy`
+  over the guard again, with py-libp2p installed.
 - Both TypeScript packages are type-checked in CI with
   `tsc -p tsconfig.json --noEmit` under `strict`. No eslint-style linter
   runs for TypeScript yet.
@@ -156,9 +158,10 @@ Status: **Partial**.
 
 Status: **Met**.
 
-- The `fuzz` job in `ci.yml` runs every fuzz target for 30 seconds on
-  each pull request, and `.github/workflows/fuzz.yml` repeats all of
-  them for ten minutes every week and can be started by hand:
+- On each pull request, `ci.yml` runs every fuzz target for 30 seconds:
+  `FuzzDecodeOffer` in the `go` job and all others in the `fuzz` job.
+  `.github/workflows/fuzz.yml` repeats all of them for ten minutes every
+  week and can be started by hand:
   - the Go native fuzz targets in `impl/picr-go` and
     `impl/picr-libp2p-go` (`-fuzztime`),
   - the four libFuzzer targets `offer`, `pin_snapshot`, `bp_t_noise`
@@ -182,11 +185,12 @@ contributions are Apache-2.0.
 Status: **Met for the source-only alpha; no registry uploads**.
 
 - [CHANGELOG.md](../CHANGELOG.md) has one curated `0.3.0-alpha` section
-  after "Unreleased". It covers changes in functionality, the "Known
-  alpha limits" section, and the version-naming rules.
-- The entry identifies the alpha as source-only: no crates.io, PyPI or npm
-  uploads. The [release workflow](../.github/workflows/release.yml)
-  prepares a draft on a `v*` tag. The owner publishes it separately.
+  after "Unreleased". It covers security fixes, breaking changes, new
+  features, other fixes, and tests, tools and documentation.
+- The [release checklist](release-checklist.md) says that this is a source
+  release: no crates.io, PyPI or npm uploads. The
+  [release workflow](../.github/workflows/release.yml) prepares a draft on a
+  `v*` tag. The owner publishes it separately.
 
 ## version_unique
 
@@ -194,7 +198,7 @@ Status: **Met**. The [release checklist](release-checklist.md) lists
 the source and Go module tags for the release commit, and
 `tools/check_release_version.sh` (run by `release.yml` on the tag)
 requires every manifest and the changelog to name the same version.
-The changelog documents the Python spelling `0.3.0a0`.
+The checklist also gives the Python spelling `0.3.0a0`.
 
 ## Not answered in this document
 

@@ -20,6 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PROXY_SCRIPT = ROOT / "tools" / "mitm" / "multistream_strip.py"
 SUITE_HYBRID = "0x11ec"
 SUITE_CLASSICAL = "0x001d"
+# TLS between the two nodes without a post-quantum group. Since 0.23.49, rustls
+# sends a key share for its first classical group, P-384, and no longer one for
+# X25519. Go takes a group that already has a key share.
+SUITE_CLASSICAL_TLS = "0x0018"
 TLS_PROTOCOL = "/tls/1.0.0"
 NOISE_PROTOCOL = "/noise"
 REFUSAL_EXIT = 2
@@ -641,7 +645,7 @@ def evaluate_classical(record, run):
     check(failures, record["listener_exit"] == 0, f"listener exit {record['listener_exit']}, want 0")
     check(failures, record["verdict"] == "Accept", f"verdict {record['verdict']}, want Accept")
     check(failures, record["security"] == TLS_PROTOCOL, f"security {record['security']}, want {TLS_PROTOCOL}")
-    check(failures, record["suite"] == SUITE_CLASSICAL, f"suite {record['suite']}, want {SUITE_CLASSICAL}")
+    check(failures, record["suite"] == SUITE_CLASSICAL_TLS, f"suite {record['suite']}, want {SUITE_CLASSICAL_TLS}")
     check(failures, record["level"] == 0, f"level {record['level']}, want 0")
     check(failures, record["pin_present"] is False, "classical TLS unexpectedly created a pin")
     check(failures, record["findings"] == [], f"findings {record['findings']}, want []")
@@ -810,7 +814,7 @@ def expectations_for(evaluator):
             "expected_helper_exit": 0,
             "expected_verdict": "Accept",
             "expected_security": TLS_PROTOCOL,
-            "expected_suite": SUITE_CLASSICAL,
+            "expected_suite": SUITE_CLASSICAL_TLS,
             "expected_level": 0,
             "expected_findings": [],
         }

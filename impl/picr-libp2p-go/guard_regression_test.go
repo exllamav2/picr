@@ -198,6 +198,35 @@ func TestGuardFreezesRegistryAtConstruction(t *testing.T) {
 	}
 }
 
+// docs/ADOPTION.md, "Withdrawing a suite".
+func TestAWithdrawnSuiteIsRefusedOnFirstContact(t *testing.T) {
+	registry, err := picr.StandardRegistry().Without([]picr.SuiteID{picr.GroupX25519MLKEM768})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := picr.DefaultPinPolicy()
+	policy.OnUnknownSuite = picr.ActionRefuse
+	guard := newTestGuard(t, policy, WithRegistry(registry))
+	peerID := randomPeerID(t)
+
+	outcome := observeForTest(guard, peerID, hybridNoiseProtocol)
+	if outcome.Verdict != picr.VerdictRefuse || len(outcome.Events) != 1 {
+		t.Fatalf("the withdrawn suite: verdict %v, events %#v", outcome.Verdict, outcome.Events)
+	}
+	finding, ok := outcome.Events[0].Kind.(picr.FindingEvent)
+	if _, unknown := finding.Finding.(picr.SuiteUnknown); !ok || !unknown {
+		t.Fatalf("the withdrawn suite: %#v, want SuiteUnknown", outcome.Events[0].Kind)
+	}
+	if pin, ok := guard.Pin(peerID); ok {
+		t.Fatalf("the withdrawn suite made the pin %+v", pin)
+	}
+
+	// X25519 is still known.
+	if outcome := observeForTest(guard, peerID, plainNoiseProtocol); outcome.Verdict != picr.VerdictAccept {
+		t.Fatalf("X25519: verdict %v, events %#v", outcome.Verdict, outcome.Events)
+	}
+}
+
 func TestInvalidOfferErrorHandlesNilCause(t *testing.T) {
 	var zero OfferCarrierInvalidOfferError
 	if got := zero.Error(); got != "invalid picr offer" {

@@ -133,7 +133,10 @@ func main() {
   your node calls them.
 - `picr_libp2p::Behaviour` judges the connections that no wrapped part has
   judged, for example one over a security protocol that you did not wrap. Make
-  it the first field of your behaviour.
+  it the first field of your behaviour. Its only event is a `RefusedError`, when
+  it closes a connection that it had let in. Give your event loop an arm for it:
+  some programs, such as the file-sharing example of rust-libp2p, panic on an
+  event that they do not know.
 
 QUIC has its own wrapper, `quic_transport`, shown below. Without it the
 `Behaviour` still judges QUIC, but only after the dial has chosen the
@@ -232,6 +235,10 @@ also adds a connection gater, which covers QUIC, WebTransport and WebRTC. If it
 cannot do that, for example because the encrypters are replaced after it, the
 node does not start.
 
+- Put `protect` around all options. If both the encrypters and the gater are
+  replaced after it, nothing of the guard is left in the node, and it starts without
+  protection. Its [README](../impl/picr-libp2p-js/README.md) says what an empty list
+  of encrypters changes.
 - `protect` keeps the order of your `connectionEncrypters`, so put TLS first.
   Without this option the node gets TLS and then Noise.
 - Your own gater stays in `connectionGater`. The guard judges first, and then
@@ -425,6 +432,10 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   not notice that. v0.55.0 needs quic-go v0.67.0.
 - The Rust guard does not work with libp2p 0.56.0. A TLS session there
   gives the guard no evidence.
+- Use rustls 0.23.49 or newer in Rust: `cargo update -p rustls`. A listener with
+  0.23.45 to 0.23.48 [rejects some TLS dials from Rust
+  nodes](https://github.com/rustls/rustls/issues/3520), with and without PICR. The
+  dialer then gets the alert `MissingExtension`.
 - The six JavaScript sets are libp2p 3.3.12, 3.5.1, 3.5.5, 3.5.6, 3.6.1
   and 3.6.2, each with the `@libp2p` packages of about the same date. The
   oldest set has `@libp2p/noise` 17.0.4 and `@libp2p/tls` 3.1.11, the

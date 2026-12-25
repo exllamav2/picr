@@ -7,7 +7,7 @@ import type { TestContext } from "node:test";
 
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 import type { MessageStream } from "@libp2p/interface";
-import { Action, Verdict, defaultPinPolicy, reportOnlyPolicy } from "picr-js";
+import { Action, GROUP, Verdict, defaultPinPolicy, reportOnlyPolicy, standardRegistry } from "picr-js";
 import type { AuditEvent, Pin, PinPolicy } from "picr-js";
 
 import { Guard, NegotiationError, RefusedError, wrapConnectionEncrypter } from "../src/index.ts";
@@ -255,6 +255,27 @@ test("an unknown suite is no reason to reset", () => {
   ]);
 });
 
+test("a suite that the host withdraws is refused on first contact", () => {
+  // docs/ADOPTION.md, "Withdrawing a suite".
+  const lines: Line[] = [];
+  const guard = new Guard(
+    { ...defaultPinPolicy(), onUnknownSuite: Action.Refuse },
+    {
+      registry: standardRegistry().without([GROUP.X25519_MLKEM768]),
+      clock: () => 1_000n,
+      logger: collect(lines),
+    },
+  );
+  assert.equal(observe(guard, HYBRID, "peer").verdict, Verdict.Refuse);
+  assert.deepEqual(lines.map(says), [
+    ["the suite is unknown", "a reset does not help: the policy refuses unknown suites"],
+  ]);
+  assert.equal(guard.pin(pid("peer")), null);
+
+  // X25519 is still known.
+  assert.equal(observe(guard, NOISE, "peer").verdict, Verdict.Accept);
+});
+
 test("a transport that secures itself has its name as protocol", () => {
   for (const [transport, name] of [[undefined, "native"], ["webrtc-direct", "webrtc-direct"]] as const) {
     const { guard, lines } = makeGuard();
@@ -358,6 +379,8 @@ test("a full store is logged once in an hour", (t) => {
   observe(guard, HYBRID, "first");
   assert.equal(lines.length, 0);
   observe(guard, HYBRID, "second");
+  // Right here: a line that only comes later passes the next assertion too.
+  assert.equal(lines.length, 1);
   clock.now += ONE_HOUR - 1;
   observe(guard, HYBRID, "third");
   const line = {
