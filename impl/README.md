@@ -11,8 +11,8 @@ node](../docs/add-picr-to-a-node.md).
 | [`picr-js`](picr-js/README.md) | The core in TypeScript | Node 26 |
 | [`picr-py`](picr-py/README.md) | The core in Python | Python 3.11 |
 | [`picr-libp2p-rs`](picr-libp2p-rs/README.md) | The guard for rust-libp2p 0.57.1 | Rust 1.88 |
-| [`picr-libp2p-go`](picr-libp2p-go/README.md) | The guard for go-libp2p 0.52.0 | Go 1.26 |
-| [`picr-libp2p-js`](picr-libp2p-js/README.md) | The guard for js-libp2p 3.5.6 | Node 26.5 |
+| [`picr-libp2p-go`](picr-libp2p-go/README.md) | The guard for go-libp2p 0.55.0 | Go 1.26 |
+| [`picr-libp2p-js`](picr-libp2p-js/README.md) | The guard for js-libp2p 3.6.2 | Node 26.5 |
 | [`picr-libp2p-py`](picr-libp2p-py/README.md) | The guard for py-libp2p 0.8.3 | Python 3.11 |
 | [`picr-demo`](picr-demo/README.md) | Ten scenes on a Noise handshake, with and without an attacker | Rust 1.88, a C compiler |
 

@@ -23,9 +23,6 @@ PYTHON_HELPER = ROOT / "impl/picr-libp2p-py/tests/interop.py"
 TLS = "/tls/1.0.0"
 NOISE = "/noise"
 RESULTS = ("verified", "absent", "refused")
-# js-libp2p 3.5.6 rejects the TLS certificates of py-libp2p 0.8.3. It reads only
-# the first certificate extension, and that is not the one with the peer's key.
-NO_TLS = {"js", "python"}
 
 
 @dataclass(frozen=True)
@@ -194,7 +191,6 @@ def main() -> int:
             )
             for case in CASES
             for dialer, listener in itertools.permutations(commands, 2)
-            if case.security != TLS or {dialer, listener} != NO_TLS
         ]
         for label, run in runs:
             problem = run.result()
