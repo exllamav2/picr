@@ -1,0 +1,74 @@
+[
+ {
+  "ghsa_id": "GHSA-c8m5-c952-6cm4",
+  "severity": "medium",
+  "published_at": "2026-10-14T09:54:58Z",
+  "summary": "Session Debug formatting exposes TLS master secrets and resumption PSKs",
+  "html_url": "https://github.com/rustls/rustls/security/advisories/GHSA-c8m5-c952-6cm4",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "rustls"
+    },
+    "vulnerable_version_range": "< 0.23.46, > 0.24.0-dev.1",
+    "patched_versions": ">= 0.23.46, >= 0.24.0-dev.2",
+    "vulnerable_functions": []
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-h2v8-394m-p7vv",
+  "severity": "low",
+  "published_at": "2026-10-14T09:54:52Z",
+  "summary": "Brotli certificate decompression can allocate an attacker-controlled amount of memory up to 1 GiB before authentication.",
+  "html_url": "https://github.com/rustls/rustls/security/advisories/GHSA-h2v8-394m-p7vv",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "rustls"
+    },
+    "vulnerable_version_range": "< 0.23.46",
+    "patched_versions": ">= 0.23.46, >= 0.24.0-dev.2",
+    "vulnerable_functions": []
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-w44r-93j7-qv28",
+  "severity": "low",
+  "published_at": "2026-10-14T09:55:05Z",
+  "summary": "An unauthenticated ServerHello poisons the per-name key-exchange record, so later ClientHellos carry only a classical X25519 share",
+  "html_url": "https://github.com/rustls/rustls/security/advisories/GHSA-w44r-93j7-qv28",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "rustls"
+    },
+    "vulnerable_version_range": "< 0.23.46",
+    "patched_versions": ">= 0.23.46, >= 0.24.0-dev.2",
+    "vulnerable_functions": []
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-vp88-798v-h67f",
+  "severity": "low",
+  "published_at": "2026-10-14T09:55:10Z",
+  "summary": "ECH rejection can expose buffered application data to authenticated outer server before `ech_required` alert",
+  "html_url": "https://github.com/rustls/rustls/security/advisories/GHSA-vp88-798v-h67f",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "rustls"
+    },
+    "vulnerable_version_range": "0.23.44,0.23.45",
+    "patched_versions": "",
+    "vulnerable_functions": []
+   }
+  ]
+ }
+]

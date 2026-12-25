@@ -1,0 +1,20 @@
+[
+ {
+  "ghsa_id": "GHSA-rfjw-28mx-5937",
+  "severity": "high",
+  "published_at": "2026-12-19T14:55:47Z",
+  "summary": "WebTransport dialer checks the certhash against the last certificate in the chain, not the leaf, which allows a full MITM that impersonates any peer",
+  "html_url": "https://github.com/libp2p/go-libp2p/security/advisories/GHSA-rfjw-28mx-5937",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<= 0.54.0",
+    "patched_versions": "",
+    "vulnerable_functions": []
+   }
+  ]
+ }
+]

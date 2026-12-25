@@ -1,0 +1,30 @@
+name: advisories
+
+# Weekly: the security notices that our upstream projects publish on their
+# own pages, against the versions this tree asks for. OSV and the audit
+# commands learn of such notices days or weeks late. The job is not
+# required for a merge; an AFFECTED line means a human has to look.
+
+on:
+  schedule:
+    - cron: "33 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  upstream-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check upstream security advisories
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/check_upstream_advisories.py
