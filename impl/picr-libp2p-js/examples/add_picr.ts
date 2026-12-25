@@ -4,8 +4,8 @@ import { createLibp2p } from "libp2p";
 import { defaultPinPolicy } from "picr-js";
 import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
 
-// The default refuses a live pinned peer that weakens. Set onWeakened
-// to Action.Log explicitly for a measurement-only migration.
+// The default policy refuses a peer that comes back weaker than its pin.
+// reportOnlyPolicy() only logs it, for a migration that measures first.
 const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 

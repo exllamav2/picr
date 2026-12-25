@@ -39,8 +39,8 @@ its imports, and CI runs it.
   never use TLS over TCP, and the guard learns nothing there. It also ends with
   `/plaintext/2.0.0`, which proves nothing: whoever answers can claim to be any peer.
   `install` writes a warning about such a list.
-- **Use Python 3.15 or newer, with OpenSSL 3.2 or newer.** Older versions cannot tell
-  which group a TLS session ran.
+- **For TLS, use Python 3.15 or newer, with OpenSSL 3.2 or newer.** Older versions cannot
+  tell which group a TLS session ran.
   On Windows, 3.13 is the newest version that needs no C compiler: `miniupnpc`, which
   py-libp2p 0.8.3 uses, has no ready-made package for later ones (24 December 2026).
 - **Install the guard before the host listens or dials.** It does not judge connections
@@ -146,9 +146,10 @@ async def serve(host, listen_addrs):
   network.unblock_peer(peer_id)
   network.dial_backoff.clear(peer_id)
   ```
-- **The log.** The guard writes one warning to the logger `picr_libp2p.refusal`, `picr:
-  refused session`, with the fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A
-  peer gets at most one line in 10 minutes, and `left_out` counts the refusals without a line.
+- **The log.** The guard writes one warning, `picr: refused session`, to the logger
+  `picr_libp2p.refusal`, with the fields `peer`, `protocol`, `reason`, `advice` and
+  `left_out`. A peer gets at most one line in 10 minutes, and `left_out` counts the
+  refusals without a line.
   If the policy only logs weaker sessions, they get the line `picr: weaker session accepted`
   instead.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
