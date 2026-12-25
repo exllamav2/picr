@@ -13,10 +13,11 @@ import (
 //
 //	go test -run '^$' -bench . -benchmem -count 5
 
+const benchNow Time = 20_000_000
+
 const (
-	benchNow          Time = 20_000_000
-	benchBigCap            = 1_000_000
-	benchNewPeerBatch      = 2_048
+	benchBigCap       = 1_000_000
+	benchNewPeerBatch = 2_048
 )
 
 // benchKey is the stand-in for a peer identity, matching the Rust

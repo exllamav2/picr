@@ -67,7 +67,7 @@ func TestSharedNegotiationDecodeConformance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: frame read failed: %v", tc.Name, err)
 				}
-				if bytes.Compare(raw, fromHex(t, tc.Expect.RawHex)) != 0 {
+				if !bytes.Equal(raw, fromHex(t, tc.Expect.RawHex)) {
 					t.Fatalf("%s: read %x, want frame %s", tc.Name, raw, tc.Expect.RawHex)
 				}
 				if _, err := decodeNegotiation(line, role); err == nil {
@@ -80,7 +80,7 @@ func TestSharedNegotiationDecodeConformance(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: frame read failed: %v", tc.Name, err)
 			}
-			if bytes.Compare(raw, fromHex(t, tc.Expect.RawHex)) != 0 {
+			if !bytes.Equal(raw, fromHex(t, tc.Expect.RawHex)) {
 				t.Fatalf("%s: read %x, want frame %s", tc.Name, raw, tc.Expect.RawHex)
 			}
 			protocols, err := decodeNegotiation(line, role)
@@ -99,7 +99,7 @@ func TestSharedNegotiationDecodeConformance(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: decoded list does not encode: %v", tc.Name, err)
 			}
-			if bytes.Compare(encoded, raw) != 0 {
+			if !bytes.Equal(encoded, raw) {
 				t.Fatalf("%s: %x encodes to %x", tc.Name, raw, encoded)
 			}
 		default:
