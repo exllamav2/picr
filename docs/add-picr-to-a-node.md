@@ -133,7 +133,8 @@ is unguarded. Many programs set up Noise only. The guard learns nothing from
 Noise, so add TLS, and replace `noise::Config::new` with `noise_config`, as the
 program below does. A `noise::Config::new` that stays next to a guarded TLS is
 never judged: an attacker in the middle can move the session to Noise, no pin
-stops it and nothing is logged.
+stops it and nothing is logged. `with_websocket` and `with_relay_client` take
+security upgrades of their own, so guard those too.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
