@@ -756,6 +756,17 @@ class PinRecordTests(unittest.TestCase):
             picr.create_pin_file(directory / ("p" * 250))
         self.assertEqual(os.listdir(directory), [])
 
+        # Some file systems report an error only when a file is closed.
+        close = os.close
+
+        def failing_close(fd: int) -> None:
+            close(fd)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        with patch("os.close", failing_close), self.assertRaises(OSError):
+            picr.create_pin_file(directory / "pins")
+        self.assertEqual(os.listdir(directory), [])
+
     def test_load_refuses_more_records_than_the_capacity(self) -> None:
         path = self.path()
         picr.save_pins(path, records())
