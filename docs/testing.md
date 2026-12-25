@@ -306,9 +306,10 @@ A planted fault shows whether a test would notice: change one thing in the code,
 the tests, and put it back. On 24 and 25 December 2026 programs did this for every
 small change of these kinds, one after the other: a comparison or another operator
 swapped, a condition that always or never holds, a number plus one, a `true` for a
-`false`, and a statement left out. For Rust the program was cargo-mutants 27.1.0,
-which also makes a function return a default value. For the other languages it was a
-script of our own, which is not in this repository. A fault that makes a test hang
+`false`, and a statement left out. That was a script of our own, which is not in this
+repository. Rust had cargo-mutants 27.1.0 instead. It swaps operators too, and makes a
+function return a default value, but it does not leave out statements, change numbers,
+or let an `if` always or never hold. A fault that makes a test hang
 counts as noticed. TypeScript ran without a check of its types.
 
 The numbers are of 25 December 2026, 01:17 UTC, and those of the Rust guard of 06:20 UTC.
@@ -330,8 +331,8 @@ test now, and 4 change nothing.
 | `picr-libp2p-py` | 1,365 | 2 | 1,280 | 83 |
 
 The newer code of these three guards is `Protect` in Go, `protect` in JavaScript, the
-latest log lines, and changed lines in the older files. Here the types of TypeScript were
-checked too:
+latest log lines, and changed lines in the older files. TypeScript ran without a check of
+its types here too, so its faults that do not compile are those that do not parse:
 
 | Package | Changes | Do not compile | Noticed by a test | Left |
 |---|---|---|---|---|
