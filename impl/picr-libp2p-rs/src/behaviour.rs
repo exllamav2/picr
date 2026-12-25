@@ -300,7 +300,53 @@ impl ConnectionHandler for Handler {
 
 #[cfg(test)]
 mod tests {
+    use picr_core::PinPolicy;
+
     use super::*;
+
+    const TCP: Transport = Transport {
+        name: "tcp",
+        secures_itself: false,
+    };
+
+    /// A program that forgot to wrap a protocol learns it from the first connection,
+    /// and not only when an attacker uses the hole.
+    #[test]
+    fn the_log_names_each_transport_that_nobody_wraps_once() {
+        let (subscriber, lines) = crate::guard::testlog::capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = Guard::new(PinPolicy::default()).unwrap();
+        let mut behaviour = Behaviour::new(guard);
+        let line = |transport: &str| {
+            format!(
+                "WARN message=picr: no guard wraps the security protocol of a connection \
+                 transport={transport:?} advice=\"wrap every security protocol, and leave out \
+                 those that do not prove who the peer is, such as plaintext\""
+            )
+        };
+        let ws = Transport { name: "ws", ..TCP };
+        for transport in [TCP, ws, TCP, ws] {
+            assert!(behaviour.judge(PeerId::random(), transport).is_ok());
+        }
+        assert_eq!(*lines.lock().unwrap(), [line("tcp"), line("ws")]);
+    }
+
+    /// The refusal has a line of its own, with the same advice.
+    #[test]
+    fn a_refused_connection_does_not_use_up_the_line_of_its_transport() {
+        let (subscriber, lines) = crate::guard::testlog::capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = Guard::new(PinPolicy::default()).unwrap();
+        let peer = PeerId::random();
+        guard.set_static_pin(peer, 1).unwrap();
+        let mut behaviour = Behaviour::new(guard);
+        assert!(behaviour.judge(peer, TCP).is_err());
+        assert!(behaviour.judge(PeerId::random(), TCP).is_ok());
+        let lines = lines.lock().unwrap();
+        assert!(lines[0].contains("picr: refused session"), "{lines:?}");
+        assert!(lines[1].contains("picr: no guard wraps"), "{lines:?}");
+        assert_eq!(lines.len(), 2);
+    }
 
     #[test]
     fn only_the_last_protocol_of_an_address_names_the_transport() {

@@ -2584,6 +2584,194 @@ mod tests {
         }
     }
 
+    // The guards for Go and JavaScript have the same cases in their tests.
+    #[test]
+    fn a_session_that_nobody_wraps_is_held_against_every_pin_and_changes_nothing() {
+        struct Case {
+            name: &'static str,
+            policy: PinPolicy,
+            pin: Option<Pin>,
+            static_pin: u8,
+            stats: GuardStats,
+            line: Option<(&'static str, &'static str)>,
+        }
+        let plain = Case {
+            name: "no pin",
+            policy: PinPolicy {
+                max_age: 10,
+                ..PinPolicy::default()
+            },
+            pin: None,
+            static_pin: 0,
+            stats: GuardStats {
+                accepted: 1,
+                suite_unknown: 1,
+                ..GuardStats::default()
+            },
+            line: None,
+        };
+        let policy = plain.policy.clone();
+        let refused = GuardStats {
+            accepted: 0,
+            refused: 1,
+            ..plain.stats
+        };
+        for case in [
+            Case {
+                name: "learned pin of the lowest level",
+                pin: Some(pin(1, false, T0)),
+                stats: GuardStats {
+                    suite_weakened: 1,
+                    ..refused
+                },
+                line: Some((
+                    "level 0 is below the learned pin 1 (no guard wraps its security protocol)",
+                    ADVICE_UNGUARDED,
+                )),
+                policy: policy.clone(),
+                ..plain
+            },
+            Case {
+                name: "learned pin",
+                pin: Some(pin(3, false, T0)),
+                stats: GuardStats {
+                    suite_weakened: 1,
+                    ..refused
+                },
+                line: Some((
+                    "level 0 is below the learned pin 3 (no guard wraps its security protocol)",
+                    ADVICE_UNGUARDED,
+                )),
+                policy: policy.clone(),
+                ..plain
+            },
+            Case {
+                name: "learned pin, report only",
+                policy: PinPolicy::report_only(),
+                pin: Some(pin(3, false, T0)),
+                stats: GuardStats {
+                    suite_weakened: 1,
+                    ..plain.stats
+                },
+                line: Some((
+                    "level 0 is below the learned pin 3 (no guard wraps its security protocol)",
+                    "the default policy would refuse this session",
+                )),
+                ..plain
+            },
+            Case {
+                name: "static pin, report only",
+                policy: PinPolicy::report_only(),
+                static_pin: 1,
+                stats: GuardStats {
+                    below_static_pin: 1,
+                    ..refused
+                },
+                line: Some((
+                    "level 0 is below the static pin 1 (no guard wraps its security protocol)",
+                    "a reset does not help against a static pin",
+                )),
+                ..plain
+            },
+            Case {
+                name: "binding",
+                policy: PinPolicy {
+                    on_binding_lost: Action::Refuse,
+                    ..policy.clone()
+                },
+                pin: Some(pin(0, true, T0)),
+                stats: GuardStats {
+                    binding_lost: 1,
+                    ..refused
+                },
+                line: Some((
+                    "the session has no binding, but earlier sessions had one",
+                    ADVICE_UNGUARDED,
+                )),
+                ..plain
+            },
+            Case {
+                name: "global floor",
+                policy: PinPolicy {
+                    global_min_pq_level: 1,
+                    ..policy.clone()
+                },
+                stats: GuardStats {
+                    below_global_floor: 1,
+                    ..refused
+                },
+                line: Some((
+                    "level 0 is below the global floor 1 (no guard wraps its security protocol)",
+                    "a reset does not help against the global floor",
+                )),
+                ..plain
+            },
+            Case {
+                name: "unknown suite",
+                policy: PinPolicy {
+                    on_unknown_suite: Action::Refuse,
+                    ..policy.clone()
+                },
+                stats: refused,
+                line: Some((
+                    "the suite is unknown (no guard wraps its security protocol)",
+                    "a reset does not help: the policy refuses unknown suites",
+                )),
+                ..plain
+            },
+            Case {
+                name: "expired pin",
+                pin: Some(pin(3, true, T0 - 10)),
+                policy: policy.clone(),
+                ..plain
+            },
+            plain,
+        ] {
+            let name = case.name;
+            let (subscriber, lines) = capture();
+            let _default = tracing::subscriber::set_default(subscriber);
+            let guard = guard(case.policy);
+            let peer = PeerId::random();
+            guard.set_static_pin(peer, case.static_pin).unwrap();
+            if let Some(pin) = case.pin {
+                assert!(guard.restore_pin(peer, pin), "{name}");
+            }
+            let before = guard.export_pins();
+
+            let result = guard.check_unguarded(peer);
+            assert_eq!(guard.stats(), case.stats, "{name}");
+            assert_eq!(result.is_err(), case.stats.refused == 1, "{name}");
+            assert_eq!(guard.export_pins(), before, "{name}");
+            let events = guard.drain_events();
+            if let Err(error) = result {
+                assert_eq!((error.peer, &*error.protocol), (peer, "unknown"));
+                assert_eq!(error.outcome.events, events, "{name}");
+            }
+            let unauthenticated = |event: &&AuditEvent<_>| event.kind == EventKind::Unauthenticated;
+            assert_eq!(events.iter().filter(unauthenticated).count(), 1, "{name}");
+            let message = if case.stats.refused == 1 {
+                "refused session"
+            } else {
+                "weaker session accepted"
+            };
+            let expected: Vec<String> = case
+                .line
+                .iter()
+                .map(|(reason, advice)| {
+                    format!(
+                        "WARN message=picr: {message} peer={peer} protocol=\"unknown\" \
+                         reason={reason:?} advice={advice:?} left_out=0"
+                    )
+                })
+                .collect();
+            assert_eq!(*lines.lock().unwrap(), expected, "{name}");
+            if case.static_pin > 0 {
+                guard.set_static_pin(peer, 0).unwrap();
+                assert!(guard.check_unguarded(peer).is_ok(), "taken back");
+            }
+        }
+    }
+
     #[test]
     fn weaker_session_log_ignores_other_findings() {
         let policy = PinPolicy {

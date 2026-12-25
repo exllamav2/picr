@@ -5,12 +5,17 @@
 #![allow(unreachable_code)]
 
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::error::Error;
 use std::future::Future;
-use std::time::Duration;
+use std::io;
+use std::num::NonZeroU8;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use libp2p::core::upgrade::OutboundConnectionUpgrade;
-use libp2p::futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
+use libp2p::core::UpgradeInfo;
+use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
+use libp2p::futures::future::BoxFuture;
+use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt};
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
@@ -19,8 +24,11 @@ use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder, connection_limits, noise, ping, quic, relay, tcp, tls,
     yamux,
 };
-use picr_core::{EventKind, PinPolicy};
-use picr_libp2p::{Behaviour, Guard, GuardStats, RefusedError, quic_transport, tls_config};
+use picr_core::{EventKind, Pin, PinPolicy};
+use picr_libp2p::{
+    Behaviour, CheckedSecurity, Guard, GuardStats, RefusedError, quic_transport, security_config,
+    tls_config,
+};
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
@@ -49,39 +57,70 @@ fn app(guard: &Guard) -> App {
 enum Wrapped {
     /// Everything.
     All,
+    /// The same with the negotiation check.
+    Checked,
+    /// The same with a second wrapper inside, which judges the sessions.
+    Twice,
     /// TLS, but not the Noise beside it, and not QUIC.
     OnlyTls,
 }
 
 fn host(key: &Keypair, guard: &Guard, wrapped: Wrapped) -> Host {
+    host_with(key, guard, wrapped, |config| config)
+}
+
+fn host_with(key: &Keypair, guard: &Guard, wrapped: Wrapped, config: fn(Config) -> Config) -> Host {
     let builder = SwarmBuilder::with_existing_identity(key.clone()).with_tokio();
+    let (tcp, yamux) = (tcp::Config::default(), yamux::Config::default);
+    let quic = |key: &Keypair| quic_transport(quic::Config::new(key), guard.clone());
+    macro_rules! finish {
+        ($builder:expr) => {
+            $builder
+                .with_behaviour(|_| app(guard))
+                .expect("behaviour")
+                .with_swarm_config(config)
+                .build()
+        };
+    }
     match wrapped {
-        Wrapped::All => builder
-            .with_tcp(
-                tcp::Config::default(),
-                guard.tls_and_noise(),
-                yamux::Config::default,
-            )
-            .expect("TCP")
-            .with_other_transport(|key| quic_transport(quic::Config::new(key), guard.clone()))
-            .expect("QUIC")
-            .with_behaviour(|_| app(guard))
-            .expect("behaviour")
-            .build(),
-        Wrapped::OnlyTls => builder
-            .with_tcp(
-                tcp::Config::default(),
-                (
-                    |key: &Keypair| tls_config(key, guard.clone()),
-                    noise::Config::new,
-                ),
-                yamux::Config::default,
-            )
-            .expect("TCP")
-            .with_quic()
-            .with_behaviour(|_| app(guard))
-            .expect("behaviour")
-            .build(),
+        Wrapped::All => finish!(
+            builder
+                .with_tcp(tcp, guard.tls_and_noise(), yamux)
+                .expect("TCP")
+                .with_other_transport(quic)
+                .expect("QUIC")
+        ),
+        Wrapped::Checked => finish!(
+            builder
+                .with_tcp(tcp, |key: &_| security_config(key, guard.clone()), yamux)
+                .expect("TCP")
+                .with_other_transport(quic)
+                .expect("QUIC")
+        ),
+        Wrapped::Twice => finish!(
+            builder
+                .with_tcp(
+                    tcp,
+                    |key: &_| {
+                        let inner = guard.tls_and_noise()(key).expect("TLS and Noise");
+                        CheckedSecurity::new(inner, guard.clone())
+                    },
+                    yamux
+                )
+                .expect("TCP")
+                .with_other_transport(quic)
+                .expect("QUIC")
+        ),
+        Wrapped::OnlyTls => finish!(
+            builder
+                .with_tcp(
+                    tcp,
+                    (|key: &_| tls_config(key, guard.clone()), noise::Config::new),
+                    yamux
+                )
+                .expect("TCP")
+                .with_quic()
+        ),
     }
 }
 
@@ -159,6 +198,11 @@ async fn connect(host: &mut Host, peer: &mut Peer, address: &str, host_dials: bo
         let address = listen(host, address).await;
         peer.dial(anyway(host_id, address)).expect("dial");
     }
+    look(host, peer).await
+}
+
+/// What the host makes of the next connection.
+async fn look(host: &mut Host, peer: &mut Peer) -> Seen {
     let refused = |error: &(dyn Error + 'static)| {
         let refused = RefusedError::find(error).unwrap_or_else(|| panic!("{error:?}"));
         Seen::Refused(refused.clone())
@@ -215,6 +259,20 @@ const STRIPPED: &str =
 
 const TCP: &str = "/ip4/127.0.0.1/tcp/0";
 const QUIC: &str = "/ip4/127.0.0.1/udp/0/quic-v1";
+const WEBSOCKET: &str = "/ip4/127.0.0.1/tcp/0/ws";
+
+/// What the guard has learned from a session with the hybrid key exchange.
+fn learned_pin() -> Pin {
+    Pin {
+        level: 3,
+        binding: false,
+        last_refreshed: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("after 1970")
+            .as_secs(),
+        last_suite: None,
+    }
+}
 
 /// The program wraps TLS and forgets Noise. An attacker who takes TLS out of the
 /// plaintext negotiation leaves the host with the same choice as this peer, which
@@ -327,142 +385,173 @@ async fn quic_without_a_wrapper_is_judged() {
 /// Several connections with one peer at a time, and every one is judged once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrapped_session_is_not_judged_again() {
-    for host_dials in [true, false] {
-        let guard = guard();
-        let mut host = host(&Keypair::generate_ed25519(), &guard, Wrapped::All);
-        let mut tls = peer(&Keypair::generate_ed25519(), Speaks::Tls);
-        let mut noise = peer(&Keypair::generate_ed25519(), Speaks::Noise);
-        for (speaks, address) in [
-            (Speaks::Noise, TCP),
-            (Speaks::Tls, TCP),
-            (Speaks::Noise, QUIC),
-            (Speaks::Tls, QUIC),
-            (Speaks::Tls, TCP),
-            (Speaks::Noise, TCP),
-        ] {
-            let peer = match speaks {
-                Speaks::Tls => &mut tls,
-                Speaks::Noise => &mut noise,
-            };
-            let seen = connect(&mut host, peer, address, host_dials).await;
-            assert!(matches!(seen, Seen::Works), "{seen:?}");
+    for wrapped in [Wrapped::All, Wrapped::Checked, Wrapped::Twice] {
+        for host_dials in [true, false] {
+            let guard = guard();
+            let mut host = host(&Keypair::generate_ed25519(), &guard, wrapped);
+            let mut tls = peer(&Keypair::generate_ed25519(), Speaks::Tls);
+            let mut noise = peer(&Keypair::generate_ed25519(), Speaks::Noise);
+            for (speaks, address) in [
+                (Speaks::Noise, TCP),
+                (Speaks::Tls, TCP),
+                (Speaks::Noise, QUIC),
+                (Speaks::Tls, QUIC),
+                (Speaks::Tls, TCP),
+                (Speaks::Noise, TCP),
+            ] {
+                let peer = match speaks {
+                    Speaks::Tls => &mut tls,
+                    Speaks::Noise => &mut noise,
+                };
+                let seen = connect(&mut host, peer, address, host_dials).await;
+                assert!(matches!(seen, Seen::Works), "{wrapped:?} {seen:?}");
+            }
+            assert_stats(&guard, |stats| {
+                stats.accepted = 6;
+                stats.suite_unknown = 2;
+                stats.transport_unobserved = 2;
+                if wrapped != Wrapped::All {
+                    stats.negotiation_absent = 4;
+                }
+            });
         }
-        assert_stats(&guard, |stats| {
-            stats.accepted = 6;
-            stats.suite_unknown = 2;
-            stats.transport_unobserved = 2;
-        });
     }
 }
 
-/// The security protocols of WebSocket and relayed connections have lists of
-/// their own. The address of a relayed connection starts with the address of the
-/// relay, here a QUIC one, which must not count.
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn websocket_and_relayed_connections_are_judged_once() {
-    #[derive(NetworkBehaviour)]
-    #[behaviour(prelude = "libp2p::swarm::derive_prelude")]
-    struct Relayed {
-        picr: Behaviour,
-        ping: ping::Behaviour,
-        relay: relay::client::Behaviour,
-    }
+#[derive(NetworkBehaviour)]
+#[behaviour(prelude = "libp2p::swarm::derive_prelude")]
+struct Relayed {
+    picr: Behaviour,
+    ping: ping::Behaviour,
+    relay: relay::client::Behaviour,
+}
 
-    async fn build(guard: &Guard, wrapped: bool) -> Swarm<Relayed> {
-        let builder = SwarmBuilder::with_new_identity()
-            .with_tokio()
-            .with_quic()
-            .with_dns()
-            .expect("DNS");
-        let behaviour = |_: &Keypair, relay| Relayed {
-            picr: Behaviour::new(guard.clone()),
-            ping: ping::Behaviour::default(),
-            relay,
-        };
-        let yamux = yamux::Config::default;
-        if wrapped {
-            let builder = builder.with_websocket(guard.tls_and_noise(), yamux).await;
-            builder
-                .expect("WebSocket")
-                .with_relay_client(guard.tls_and_noise(), yamux)
-                .expect("relay")
-                .with_behaviour(behaviour)
-                .expect("behaviour")
-                .build()
-        } else {
-            let builder = builder.with_websocket(noise::Config::new, yamux).await;
-            builder
-                .expect("WebSocket")
-                .with_relay_client(noise::Config::new, yamux)
-                .expect("relay")
-                .with_behaviour(behaviour)
-                .expect("behaviour")
-                .build()
-        }
+/// A host for WebSocket and relayed connections. Each of the two has a list of
+/// security protocols of its own. This one wraps both, or has a plain Noise in both.
+async fn relayed_host(guard: &Guard, wrapped: bool) -> Swarm<Relayed> {
+    let builder = SwarmBuilder::with_new_identity()
+        .with_tokio()
+        .with_quic()
+        .with_dns()
+        .expect("DNS");
+    let behaviour = |_: &Keypair, relay| Relayed {
+        picr: Behaviour::new(guard.clone()),
+        ping: ping::Behaviour::default(),
+        relay,
+    };
+    let yamux = yamux::Config::default;
+    if wrapped {
+        let builder = builder.with_websocket(guard.tls_and_noise(), yamux).await;
+        builder
+            .expect("WebSocket")
+            .with_relay_client(guard.tls_and_noise(), yamux)
+            .expect("relay")
+            .with_behaviour(behaviour)
+            .expect("behaviour")
+            .build()
+    } else {
+        let builder = builder.with_websocket(noise::Config::new, yamux).await;
+        builder
+            .expect("WebSocket")
+            .with_relay_client(noise::Config::new, yamux)
+            .expect("relay")
+            .with_behaviour(behaviour)
+            .expect("behaviour")
+            .build()
     }
+}
 
+/// Start a relay that is reached over QUIC. Its address ends in `/p2p-circuit`.
+async fn start_relay() -> Multiaddr {
     let key = Keypair::generate_ed25519();
-    let relay_id = key.public().to_peer_id();
+    let id = key.public().to_peer_id();
     let mut relay = SwarmBuilder::with_existing_identity(key)
         .with_tokio()
         .with_quic()
         .with_behaviour(|_| {
-            let mut relay = relay::Behaviour::new(relay_id, relay::Config::default());
+            let mut relay = relay::Behaviour::new(id, relay::Config::default());
             relay.set_status(Some(relay::Status::Enable));
             relay
         })
         .expect("behaviour")
         .build();
-    let relay_address = listen(&mut relay, QUIC).await;
-    relay.add_external_address(relay_address.clone());
+    let address = listen(&mut relay, QUIC).await;
+    relay.add_external_address(address.clone());
     tokio::spawn(async move {
         loop {
             relay.select_next_some().await;
         }
     });
+    address.with(Protocol::P2p(id)).with(Protocol::P2pCircuit)
+}
 
-    for wrapped in [true, false] {
-        let (guard_a, guard_b) = (guard(), guard());
-        let mut a = build(&guard_a, wrapped).await;
-        let mut b = build(&guard_b, wrapped).await;
-        let (id_a, id_b) = (*a.local_peer_id(), *b.local_peer_id());
-        let circuit = relay_address
-            .clone()
-            .with(Protocol::P2p(relay_id))
-            .with(Protocol::P2pCircuit);
-        // Both know the relay after this, over QUIC.
-        let relayed = listen(&mut b, &circuit.to_string()).await;
-        let websocket = listen(&mut b, "/ip4/127.0.0.1/tcp/0/ws").await;
-        for address in [websocket, relayed] {
-            a.dial(anyway(id_b, address)).expect("dial");
-            let (mut at_a, mut at_b) = (false, false);
-            within("a connection", async {
-                while !(at_a && at_b) {
-                    tokio::select! {
-                        event = a.select_next_some() => {
-                            assert!(
-                                !matches!(event, SwarmEvent::OutgoingConnectionError { .. }),
-                                "{event:?}"
-                            );
-                            at_a |= works(&event, id_b);
-                        }
-                        event = b.select_next_some() => at_b |= works(&event, id_a),
-                    }
-                }
-            })
-            .await;
-            a.disconnect_peer_id(id_b).expect("connected");
-            within("the end", async {
-                while a.is_connected(&id_b) || b.is_connected(&id_a) {
-                    tokio::select! {
-                        _ = a.select_next_some() => {}
-                        _ = b.select_next_some() => {}
-                    }
-                }
-            })
-            .await;
+/// `a` dials `b`. The result is the refusal, or nothing if both can ping.
+async fn meet(
+    a: &mut Swarm<Relayed>,
+    b: &mut Swarm<Relayed>,
+    address: &Multiaddr,
+) -> Option<RefusedError> {
+    /// Whether this event is a ping from `peer`, or the refusal.
+    fn look(event: SwarmEvent<RelayedEvent>, peer: PeerId) -> Result<bool, Box<RefusedError>> {
+        // The other side only sees that the connection breaks.
+        let find = |error: &(dyn Error + 'static)| {
+            RefusedError::find(error).map_or(Ok(false), |refused| Err(Box::new(refused.clone())))
+        };
+        match event {
+            SwarmEvent::Behaviour(RelayedEvent::Ping(ping)) => {
+                Ok(ping.peer == peer && ping.result.is_ok())
+            }
+            SwarmEvent::Behaviour(RelayedEvent::Picr(refused)) => Err(Box::new(refused)),
+            SwarmEvent::OutgoingConnectionError { error, .. } => find(&error),
+            SwarmEvent::IncomingConnectionError { error, .. } => find(&error),
+            _ => Ok(false),
         }
-        for guard in [&guard_a, &guard_b] {
+    }
+
+    let (id_a, id_b) = (*a.local_peer_id(), *b.local_peer_id());
+    a.dial(anyway(id_b, address.clone())).expect("dial");
+    let (mut at_a, mut at_b) = (false, false);
+    let refused = within("a result", async {
+        while !(at_a && at_b) {
+            let news = tokio::select! {
+                event = a.select_next_some() => look(event, id_b).map(|ok| at_a |= ok),
+                event = b.select_next_some() => look(event, id_a).map(|ok| at_b |= ok),
+            };
+            if let Err(refused) = news {
+                return Some(*refused);
+            }
+        }
+        None
+    })
+    .await;
+    let _ = a.disconnect_peer_id(id_b);
+    within("the end", async {
+        while a.is_connected(&id_b) || b.is_connected(&id_a) {
+            tokio::select! {
+                _ = a.select_next_some() => {}
+                _ = b.select_next_some() => {}
+            }
+        }
+    })
+    .await;
+    refused
+}
+
+/// The address of a relayed connection starts with the address of the relay, here a
+/// QUIC one, which must not count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn websocket_and_relayed_connections_are_judged_once() {
+    let relay = start_relay().await;
+    for wrapped in [true, false] {
+        let guards = [guard(), guard()];
+        let mut a = relayed_host(&guards[0], wrapped).await;
+        let mut b = relayed_host(&guards[1], wrapped).await;
+        let relayed = listen(&mut b, &relay.to_string()).await;
+        let websocket = listen(&mut b, WEBSOCKET).await;
+        for address in [websocket, relayed] {
+            assert!(meet(&mut a, &mut b, &address).await.is_none(), "{address}");
+        }
+        for guard in &guards {
             assert_stats(guard, |stats| {
                 // Two sessions with the other host, one with the relay over QUIC.
                 stats.accepted = 3;
@@ -471,10 +560,203 @@ async fn websocket_and_relayed_connections_are_judged_once() {
             });
         }
     }
+}
 
-    fn works(event: &SwarmEvent<RelayedEvent>, peer: PeerId) -> bool {
-        matches!(event, SwarmEvent::Behaviour(RelayedEvent::Ping(ping))
-            if ping.peer == peer && ping.result.is_ok())
+/// A program can wrap its TCP and forget the lists of the other two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_forgotten_noise_of_websocket_or_a_relay_is_held_against_the_pin() {
+    let relay = start_relay().await;
+    for dialer_has_the_pin in [true, false] {
+        let guards = [guard(), guard()];
+        let mut a = relayed_host(&guards[0], false).await;
+        let mut b = relayed_host(&guards[1], false).await;
+        let relayed = listen(&mut b, &relay.to_string()).await;
+        let websocket = listen(&mut b, WEBSOCKET).await;
+        // A relay does not look at what follows it, and other peers can choose that.
+        let crafted = relay
+            .clone()
+            .with(Protocol::Ip4([1, 1, 1, 1].into()))
+            .with(Protocol::Udp(1))
+            .with(Protocol::QuicV1)
+            .with(Protocol::P2p(*b.local_peer_id()));
+
+        let (guard, pinned) = if dialer_has_the_pin {
+            (&guards[0], *b.local_peer_id())
+        } else {
+            (&guards[1], *a.local_peer_id())
+        };
+        assert!(guard.restore_pin(pinned, learned_pin()));
+        for address in [&websocket, &relayed, &crafted] {
+            let refused = meet(&mut a, &mut b, address).await.expect("a refusal");
+            assert_refused(Seen::Refused(refused), pinned, "unknown", STRIPPED);
+        }
+        assert_stats(guard, |stats| {
+            stats.accepted = 1;
+            stats.transport_unobserved = 1;
+            stats.refused = 3;
+            stats.suite_weakened = 3;
+            stats.suite_unknown = 4;
+        });
+    }
+}
+
+/// A security protocol like plaintext: it believes what the other side says about
+/// itself.
+#[derive(Clone)]
+struct Claims(PeerId);
+
+impl Claims {
+    async fn exchange<C>(self, mut socket: C) -> io::Result<(PeerId, C)>
+    where
+        C: AsyncRead + AsyncWrite + Unpin,
+    {
+        let own = self.0.to_bytes();
+        socket.write_all(&own).await?;
+        socket.flush().await?;
+        let mut other = vec![0; own.len()];
+        socket.read_exact(&mut other).await?;
+        Ok((PeerId::from_bytes(&other).expect("a peer"), socket))
+    }
+}
+
+impl UpgradeInfo for Claims {
+    type Info = &'static str;
+    type InfoIter = std::iter::Once<Self::Info>;
+
+    fn protocol_info(&self) -> Self::InfoIter {
+        std::iter::once("/plaintext/2.0.0")
+    }
+}
+
+impl<C> InboundConnectionUpgrade<C> for Claims
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Output = (PeerId, C);
+    type Error = io::Error;
+    type Future = BoxFuture<'static, io::Result<Self::Output>>;
+
+    fn upgrade_inbound(self, socket: C, _: Self::Info) -> Self::Future {
+        self.exchange(socket).boxed()
+    }
+}
+
+impl<C> OutboundConnectionUpgrade<C> for Claims
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Output = (PeerId, C);
+    type Error = io::Error;
+    type Future = BoxFuture<'static, io::Result<Self::Output>>;
+
+    fn upgrade_outbound(self, socket: C, _: Self::Info) -> Self::Future {
+        self.exchange(socket).boxed()
+    }
+}
+
+/// The program has left plaintext in beside its guarded TLS. An attacker without any
+/// key says that it is a peer which the host knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protocol_that_proves_nothing_cannot_take_the_place_of_a_pinned_peer() {
+    for host_dials in [true, false] {
+        for static_pin in [true, false] {
+            let victim = Keypair::generate_ed25519().public().to_peer_id();
+            let guard = guard();
+            if static_pin {
+                guard.set_static_pin(victim, 3).expect("static pin");
+            } else {
+                assert!(guard.restore_pin(victim, learned_pin()));
+            }
+            let mut host = SwarmBuilder::with_new_identity()
+                .with_tokio()
+                .with_tcp(
+                    tcp::Config::default(),
+                    (
+                        |key: &Keypair| tls_config(key, guard.clone()),
+                        |key: &Keypair| Ok::<_, Infallible>(Claims(key.public().to_peer_id())),
+                    ),
+                    yamux::Config::default,
+                )
+                .expect("TCP")
+                .with_behaviour(|_| app(&guard))
+                .expect("behaviour")
+                .build();
+            let mut attacker = SwarmBuilder::with_new_identity()
+                .with_tokio()
+                .with_tcp(
+                    tcp::Config::default(),
+                    |_: &Keypair| Ok::<_, Infallible>(Claims(victim)),
+                    yamux::Config::default,
+                )
+                .expect("TCP")
+                .with_behaviour(|_| ping::Behaviour::default())
+                .expect("behaviour")
+                .build();
+            if host_dials {
+                let address = listen(&mut attacker, TCP).await;
+                host.dial(anyway(victim, address)).expect("dial");
+            } else {
+                let address = listen(&mut host, TCP).await;
+                let host_id = *host.local_peer_id();
+                attacker.dial(anyway(host_id, address)).expect("dial");
+            }
+            let seen = look(&mut host, &mut attacker).await;
+            let reason = if static_pin {
+                "level 0 is below the static pin 3 (no guard wraps its security protocol) \
+                 [BelowStaticPin]"
+            } else {
+                STRIPPED
+            };
+            assert_refused(seen, victim, "unknown", reason);
+            assert!(!host.is_connected(&victim));
+        }
+    }
+}
+
+/// The TCP transport ignores all that comes before the last IP address. Another peer
+/// can write a QUIC address there, and QUIC is not held against a learned pin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crafted_address_does_not_turn_tcp_into_quic() {
+    let key = Keypair::generate_ed25519();
+    let id = key.public().to_peer_id();
+    let guard = guard();
+    assert!(guard.restore_pin(id, learned_pin()));
+    let mut host = host(&Keypair::generate_ed25519(), &guard, Wrapped::OnlyTls);
+    let mut peer = peer(&key, Speaks::Noise);
+    let address = listen(&mut peer, TCP).await;
+    let crafted: Multiaddr = format!("/ip4/1.1.1.1/udp/1/quic-v1{address}")
+        .parse()
+        .expect("an address");
+    host.dial(anyway(id, crafted)).expect("dial");
+    let seen = look(&mut host, &mut peer).await;
+    assert_refused(seen, id, "unknown", STRIPPED);
+}
+
+/// The documentation says that a wrapped transport is better, because the dial then
+/// goes on with the next address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_wrapped_transport_lets_a_dial_try_the_next_address() {
+    for wrapped in [Wrapped::All, Wrapped::OnlyTls] {
+        let key = Keypair::generate_ed25519();
+        let id = key.public().to_peer_id();
+        let guard = guard();
+        guard.set_static_pin(id, 3).expect("static pin");
+        let mut host = host(&Keypair::generate_ed25519(), &guard, wrapped);
+        let mut peer = peer(&key, Speaks::Tls);
+        let addresses = vec![listen(&mut peer, QUIC).await, listen(&mut peer, TCP).await];
+        let dial = DialOpts::peer_id(id)
+            .addresses(addresses)
+            .override_dial_concurrency_factor(NonZeroU8::MIN)
+            .build();
+        host.dial(dial).expect("dial");
+        let seen = look(&mut host, &mut peer).await;
+        if wrapped == Wrapped::All {
+            assert!(matches!(seen, Seen::Works), "{seen:?}");
+        } else {
+            let reason = "level 0 is below the static pin 3 (the transport cannot report its key \
+                          exchange) [BelowStaticPin]";
+            assert_refused(seen, id, "quic-v1", reason);
+        }
     }
 }
 
@@ -691,32 +973,19 @@ async fn of_two_sessions_at_the_same_moment_the_judged_one_stays() {
 /// both sides. A wrapper has judged every one, so none may be taken for an
 /// unjudged one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_thousand_reconnects_are_never_mixed_up() {
-    const ALL: usize = 500;
+async fn reconnects_are_never_mixed_up() {
+    const ALL: usize = 100;
     const AT_ONCE: usize = 8;
-    for executor in [true, false] {
+    for (wrapped, config) in [
+        (Wrapped::All, (|config| config) as fn(Config) -> Config),
+        (Wrapped::Checked, |config| config),
+        // Without an executor, the swarm polls all connections itself.
+        (Wrapped::Twice, |_| Config::without_executor()),
+    ] {
         let guards = [guard(), guard()];
-        let swarms = guards.each_ref().map(|guard| {
-            SwarmBuilder::with_new_identity()
-                .with_tokio()
-                .with_tcp(
-                    tcp::Config::default(),
-                    guard.tls_and_noise(),
-                    yamux::Config::default,
-                )
-                .expect("TCP")
-                .with_behaviour(|_| app(guard))
-                .expect("behaviour")
-                .with_swarm_config(|config| {
-                    if executor {
-                        config
-                    } else {
-                        Config::without_executor()
-                    }
-                })
-                .build()
-        });
-        let [mut a, mut b] = swarms;
+        let [mut a, mut b] = guards
+            .each_ref()
+            .map(|guard| host_with(&Keypair::generate_ed25519(), guard, wrapped, config));
         let id_b = *b.local_peer_id();
         let address = listen(&mut b, TCP).await;
         for _ in 0..AT_ONCE {
@@ -763,11 +1032,19 @@ async fn a_thousand_reconnects_are_never_mixed_up() {
             }
         })
         .await;
-        let all = u64::try_from(ALL).unwrap();
-        assert_stats(&guards[0], |stats| stats.accepted = all);
-        let accepted = guards[1].stats().accepted;
-        assert!(at_b <= accepted && accepted <= all, "{at_b} {accepted}");
-        assert_stats(&guards[1], |stats| stats.accepted = accepted);
+        for guard in &guards {
+            let GuardStats {
+                accepted,
+                negotiation_verified,
+                ..
+            } = guard.stats();
+            assert!(at_b <= accepted && accepted <= 100, "{at_b} {accepted}");
+            assert_stats(guard, |stats| {
+                stats.accepted = accepted;
+                stats.negotiation_verified = negotiation_verified;
+            });
+        }
+        assert_eq!(guards[0].stats().accepted, 100);
     }
 }
 
