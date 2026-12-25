@@ -154,9 +154,9 @@ impl Guard {
     /// # }
     /// ```
     ///
-    /// The guard never sees a protocol that is not wrapped. With a plain Noise
-    /// beside a wrapped TLS, an attacker in the middle can move a session to Noise,
-    /// and no pin stops it. This wraps both, so neither can be forgotten.
+    /// With a plain Noise beside a wrapped TLS, an attacker in the middle can move a
+    /// session to Noise, and only a [`Behaviour`](crate::Behaviour) notices it. This
+    /// wraps both, so neither can be forgotten.
     pub fn tls_and_noise(
         &self,
     ) -> impl Fn(

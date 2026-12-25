@@ -37,18 +37,20 @@ because its js-libp2p does not read the certificates of py-libp2p.
   it claims: below a static pin it is refused, below a learned pin `on_weakened`
   decides. It still changes no pin. `install` warns
   about a security list with a protocol that does not prove the peer.
-- **Go and JavaScript: a security protocol without a guard no longer lets a
+- **Go, JavaScript and Rust: a security protocol without a guard no longer lets a
   session past the pins.** You are affected if your host offers a security
   protocol that the guard does not wrap, such as Noise beside a wrapped TLS, or
   plaintext. v0.2.0-alpha judged such a session nowhere: the Go gater looked only
-  at QUIC and WebTransport, and JavaScript had no gater. So an attacker who
+  at QUIC and WebTransport, JavaScript had no gater, and Rust saw only what the
+  program had wrapped. So an attacker who
   removed TLS from the negotiation got classical Noise accepted for a peer with a
   hybrid pin, and over plaintext anybody could pass for a peer with a pin, also
   with a static pin. Now the gater, `NewGater` in Go and the new `guardedGater` in
   JavaScript, holds such a session against every pin of the peer that it claims,
-  as level 0. A session of plaintext, or of a protocol that the gater cannot
-  name, changes no pin, and its log line says to wrap every protocol. Without the
-  gater, nothing sees such a session. The new `Protect(guard)` in Go and
+  as level 0. In Rust the new `Behaviour` does this. A session of plaintext, or of a
+  protocol that they cannot name, changes no pin, and its log line says to wrap
+  every protocol. Without them, nothing sees such a session. The new
+  `Protect(guard)` in Go and
   `protect(guard, options)` in JavaScript do all of this in one line.
   `Security(guard)` in Go and `checkedEncrypters(guard)` in JavaScript wrap every
   protocol, and a host with another one does not start.
@@ -61,8 +63,17 @@ because its js-libp2p does not read the certificates of py-libp2p.
     wrapped counts as level 0 too, even when it was hybrid. WebRTC through a relay
     needs wrapped encrypters for a peer with a pin, because its signalling
     connection runs over the relay.
-  - Rust has the same gap, and this version does not close it: the guard does not
-    see a security protocol that it does not wrap. Wrap each one.
+  - In Rust, add `picr_libp2p::Behaviour` to the behaviour of your swarm, as the
+    first field. The new `guard.tls_and_noise()` wraps both protocols for
+    `with_tcp`, `with_websocket` and `with_relay_client`. libp2p does not tell a
+    behaviour which protocol ran, so TLS that is not wrapped counts as level 0,
+    even when it was hybrid. When two sessions with one peer are finished at the
+    same moment, one wrapped and one not, both get in, and the guard closes the
+    second one as soon as the first one runs. The behaviour needs Yamux: with
+    mplex it would refuse every peer that has a pin. When the guard accepts a
+    session that nobody wraps, it writes
+    `picr: no guard wraps the security protocol of a connection`, once for each
+    transport.
 
 ### Breaking changes
 
@@ -156,6 +167,9 @@ true, and in TypeScript `undefined`.
   `picr pin store refused session with <peer> negotiated as <protocol>: <reason> [<findings>]`.
   In Rust it was only a variant of a generic enum. `quic_transport` returns
   `GuardError<E>` too.
+- In Rust, the connection of `quic_transport` is a `GuardedConnection` around the one
+  of libp2p. It is a `StreamMuxer` like the inner one, so only code that names the
+  type has to change.
 - **A suite mapper in Go and Rust gives one of three answers:** the suite that
   ran, no suite this time, or a transport that can never tell. In Go it returns a
   `SuiteReport` instead of a suite and a boolean: `SuiteRan(suite)`,
@@ -245,8 +259,9 @@ true, and in TypeScript `undefined`.
     connection of an encrypter that is not wrapped.
   - Python: the guard judges every connection of the host. A transport of your own
     can report its sessions with `after_unobservable_handshake`.
-  - Rust: `self_securing_transport` wraps a transport that authenticates its peer
-    but cannot report the suite, such as WebRTC.
+  - Rust: the new `Behaviour` judges every connection that no wrapper has judged,
+    also QUIC from `with_quic()`. `self_securing_transport` wraps a transport that
+    authenticates its peer but cannot report the suite, such as WebRTC.
 - **The TLS group in Python.** With Python 3.15 and OpenSSL 3.2 or newer, the guard
   learns which group a TLS session ran, so a hybrid one makes a pin. An older
   Python cannot report it. py-libp2p's default security list puts Noise first, so

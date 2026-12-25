@@ -6,6 +6,9 @@
 //! records what ran in a shared `PinStore<PeerId>` and fails the upgrade
 //! when the store returns `Refuse`.
 //!
+//! [`Behaviour`] judges the connections of a swarm that no wrapper has judged,
+//! for example because the program has forgotten to wrap a security protocol.
+//!
 //! No current rust-libp2p release carries PICR offers in its security
 //! handshake, so every session is observed as `Session::unbound`. The
 //! per-handshake PICR check needs upstream libp2p-noise changes and is

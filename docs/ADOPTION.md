@@ -22,7 +22,7 @@ node](add-picr-to-a-node.md) has the code for one node.
 | The node runs | Use | Good to know |
 |---|---|---|
 | go-libp2p | [`impl/picr-libp2p-go`](../impl/picr-libp2p-go/README.md) | `Protect` covers every connection, and the gater of the application is still asked. WebRTC does not report its key exchange, so learned pins do not apply there. |
-| rust-libp2p | [`impl/picr-libp2p-rs`](../impl/picr-libp2p-rs/README.md) | QUIC needs `quic_transport`, and WebRTC needs `self_securing_transport`. Neither reports its key exchange, so learned pins do not apply there. |
+| rust-libp2p | [`impl/picr-libp2p-rs`](../impl/picr-libp2p-rs/README.md) | `tls_and_noise` wraps TLS and Noise, `quic_transport` wraps QUIC, and the `Behaviour` judges every connection that the program has not wrapped. QUIC and WebRTC do not report their key exchange, so learned pins do not apply there. |
 | js-libp2p | [`impl/picr-libp2p-js`](../impl/picr-libp2p-js/README.md) | `protect` covers every connection, and the gater of the application is still asked. QUIC, WebTransport and WebRTC do not report their key exchange, so learned pins do not apply there. On Node.js only the dialer can read the group of a TLS session. |
 | py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. Set a security list with TLS first, because the default starts with Noise. TLS reports its group from Python 3.15 on, with OpenSSL 3.2 or newer. |
 | Something else | A core: [Rust](../impl/picr-core/README.md), [Go](../impl/picr-go/README.md), [TypeScript](../impl/picr-js/README.md) or [Python](../impl/picr-py/README.md) | See [Other transports](#cometbft-and-other-transports) below. |
@@ -40,9 +40,9 @@ Five rules hold for every node:
   is.** Leave plaintext out of the list, also where the libp2p stack has it by
   default, as py-libp2p does. Over plaintext anybody can claim to be any peer.
   The guards refuse such a claim for a peer with a pin, in Go and JavaScript
-  with the gater. Two gaps are left. A Go host without `Protect` whose guard
-  wraps no TLS does not hold a dial through a relay against the learned pin.
-  And the guard for Rust does not see a protocol that it does not wrap.
+  with the gater and in Rust with the `Behaviour`. One gap is left: a Go host
+  without `Protect` whose guard wraps no TLS does not hold a dial through a relay
+  against the learned pin.
 - **Pins in a [pin file](design/pin-files.md).** Without one, every restart
   turns every peer into a first contact.
 - **Somebody looks.** The guard writes a warning to the log of the program when
@@ -228,7 +228,7 @@ and every session whose suite the transport cannot report:
 | Stack | Refused in step 2, whatever suite ran |
 |---|---|
 | go-libp2p | WebRTC. With `NewGater` in place of `Protect`, also TLS that is not wrapped |
-| rust-libp2p | QUIC, and WebRTC behind `self_securing_transport` |
+| rust-libp2p | QUIC and WebRTC. With the `Behaviour`, also every security protocol that is not wrapped |
 | js-libp2p | Inbound TLS on Node.js, QUIC, WebTransport and WebRTC |
 | py-libp2p | TLS before Python 3.15, and WebRTC. QUIC and WebTransport too if the guard cannot read the group from aioquic |
 

@@ -138,26 +138,30 @@ connect there.
 | --- | --- | --- | --- | --- |
 | TLS over TCP, WebSocket or a relay | Suite known | Suite known | Suite known when dialed, unobservable when accepted | Suite known from Python 3.15 on, unobservable before |
 | Noise over the same | X25519, level 0 | X25519, level 0 | X25519, level 0 | X25519, level 0 |
-| QUIC | Suite known, with `Protect` or `NewGater` | Unobservable, with `quic_transport` | Unobservable, with `protect` or `guardedGater` | Suite known |
-| WebTransport | Suite known, with `Protect` or `NewGater` | Not covered | Unobservable, with `protect` or `guardedGater` | Suite known |
-| WebRTC | Unobservable, with `Protect` or `NewGater` | Unobservable, with `self_securing_transport` | Unobservable, with `protect` or `guardedGater` | Unobservable |
+| QUIC | Suite known, with `Protect` or `NewGater` | Unobservable, with `quic_transport` or `Behaviour` | Unobservable, with `protect` or `guardedGater` | Suite known |
+| WebTransport | Suite known, with `Protect` or `NewGater` | Unobservable, with `Behaviour` | Unobservable, with `protect` or `guardedGater` | Suite known |
+| WebRTC | Unobservable, with `Protect` or `NewGater` | Unobservable, with `self_securing_transport` or `Behaviour` | Unobservable, with `protect` or `guardedGater` | Unobservable |
 
 Where the table names a function, the guard does not see the connection without
 it. No floor, pin or check then applies. The same holds for every other
 transport that a host adds beside the guard: to protect TCP does not protect
 QUIC.
 
-- **Go and JavaScript:** a security protocol that the host has forgotten to wrap
-  still reaches the gater. Its sessions count as level 0 there. So a pinned peer
-  is refused, and so is anybody who claims over plaintext to be that peer. Go
-  cannot see the group of TLS that is not wrapped, so that is unobservable. Nor
-  can it see which protocol ran when it has dialed through a relay. If the guard
-  wraps no TLS, every such dial without a guard is unobservable. A host with
-  `Protect`, or `protect` in JavaScript, has none of this, because every protocol
-  is wrapped there.
-- **Rust:** the guard does not see a security protocol that it does not wrap.
-  `with_observe_unguarded_transports(false)` turns all checks off for the
-  transports that secure themselves, such as QUIC.
+- **Go, JavaScript and Rust:** a security protocol that the host has forgotten to
+  wrap still reaches the gater, or in Rust the `Behaviour`. Its sessions count as
+  level 0 there. So a pinned peer is refused, and so is anybody who claims over
+  plaintext to be that peer.
+- **Go:** the guard cannot see the group of TLS that is not wrapped, so that is
+  unobservable. Nor can it see which protocol ran when it has dialed through a
+  relay. If the guard wraps no TLS, every such dial without a guard is
+  unobservable. A host with `Protect` has none of this, because every protocol is
+  wrapped there. The same holds for `protect` in JavaScript.
+- **Rust:** the `Behaviour` can be a moment late. If two sessions with one peer are
+  finished at the same moment, one wrapped and one not, both get in. The guard
+  closes the second one as soon as the first one runs, and protocol handlers can
+  run until then. It does not work with the multiplexer mplex, where it would
+  refuse every peer that has a pin. `with_observe_unguarded_transports(false)` turns all checks off
+  for the transports that secure themselves, such as QUIC.
 - **JavaScript:** a global floor above 0 or `onUnknownSuite: Action.Refuse`
   refuses every accepted TLS connection on Node 26, also an honest one.
 - **Python:** the guard reads the suite of QUIC and WebTransport from private

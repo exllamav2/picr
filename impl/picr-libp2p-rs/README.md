@@ -22,37 +22,52 @@ One guard judges all connections of the host. Its clones share the same pins:
 
 ```rust
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Guard, quic_transport};
+
+#[derive(NetworkBehaviour)] // needs the feature `macros` of libp2p
+struct MyBehaviour {
+    picr: picr_libp2p::Behaviour, // the first field
+    // … your other behaviours …
+}
 
 let guard = Guard::new(PinPolicy::default())?;
-let (tls_guard, noise_guard, quic_guard) = (guard.clone(), guard.clone(), guard.clone());
 
 let swarm = SwarmBuilder::with_existing_identity(keypair)
     .with_tokio()
-    .with_tcp(
-        tcp::Config::default(),
-        (
-            move |key: &identity::Keypair| tls_config(key, tls_guard.clone()),
-            move |key: &identity::Keypair| noise_config(key, noise_guard.clone()),
-        ),
-        yamux::Config::default,
-    )?
-    .with_other_transport(move |key| quic_transport(quic::Config::new(key), quic_guard))?
-    .with_behaviour(|_| my_behaviour)?
+    .with_tcp(tcp::Config::default(), guard.tls_and_noise(), yamux::Config::default)?
+    .with_other_transport(|key| quic_transport(quic::Config::new(key), guard.clone()))?
+    .with_behaviour(|_| MyBehaviour {
+        picr: picr_libp2p::Behaviour::new(guard.clone()),
+        // … your other behaviours …
+    })?
     .build();
 ```
+
+`tls_and_noise` wraps TLS and then Noise, and `quic_transport` wraps QUIC. The
+behaviour judges every connection that none of the wrappers has judged.
 
 [Add PICR to a node](../../docs/add-picr-to-a-node.md#rust) has the complete program,
 which CI runs.
 
-- **Wrap every security protocol, and put TLS first.** Only TLS can have a
-  post-quantum key exchange today. A protocol that is not wrapped is never judged: with a
-  `noise::Config::new` next to a guarded TLS, an attacker in the middle can move the
-  session to Noise, and no pin stops it.
+- **Add the behaviour, also when you wrap everything.** Nothing else notices a protocol
+  that you have forgotten. With a `noise::Config::new` next to a guarded TLS, an attacker
+  in the middle can move the session to Noise. For the behaviour such a session has level
+  0, so a pinned peer is refused. Without the behaviour no pin stops it.
+- **Use Yamux.** The behaviour does not work with `libp2p-mplex`, or with any other
+  multiplexer that polls the connection with a waker of its own: it would refuse every
+  peer that has a pin. With such a multiplexer, leave the behaviour out and wrap every
+  security protocol.
+- **Wrap all you can, also with the behaviour.** Only a wrapped TLS teaches the guard a
+  pin. And a wrapper refuses earlier: libp2p then tries the next address of the peer, and
+  no refused connection gets in [for a moment](#limits).
+- **`with_websocket` and `with_relay_client` take security protocols of their own.** Give
+  them `guard.tls_and_noise()` too.
+- **Put TLS first**, as `tls_and_noise` does. Only TLS can have a post-quantum key
+  exchange today. For a list of your own, `tls_config` and `noise_config` wrap one
+  protocol each.
 - **QUIC and WebRTC secure themselves.** `quic_transport` guards QUIC, and
   `self_securing_transport` any other transport of this kind, such as WebRTC with the
-  protocol id `webrtc-direct`. With `with_quic()` in the builder nothing judges QUIC,
-  not even a static pin.
+  protocol id `webrtc-direct`. The behaviour judges QUIC from `with_quic()` too.
 - **Wrap only that one transport.** A combined transport that also contains TCP would
   give the guard each TCP session twice.
 - **Never wrap a transport that does not authenticate the peer**, such as plaintext.
@@ -65,6 +80,7 @@ which CI runs.
 | TCP, WebSocket or relay with TLS | The group that ran, for example X25519MLKEM768 (level 3) |
 | TCP, WebSocket or relay with Noise | X25519 (level 0) |
 | QUIC, WebRTC | Nothing |
+| A security protocol that is not wrapped, such as Noise or plaintext | Level 0, with the behaviour. Without it, the guard does not see the connection. |
 
 - **A session of level 1 or higher makes a pin.** Noise is classical, so a host that
   has only Noise never learns a pin.
@@ -127,6 +143,9 @@ guard.close()?;
   }
   ```
 
+  If the behaviour has let a connection in and closes it [a moment later](#limits), the
+  refusal is its event, `MyBehaviourEvent::Picr(refused)`.
+
 - **The log.** The guard writes one `tracing` warning, `picr: refused session`, with the
   fields `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at most one
   line in 10 minutes, and `left_out` counts the refusals without a line. If the policy
@@ -135,7 +154,9 @@ guard.close()?;
   `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
   policy then. When the guard accepts a session whose key exchange it
   [cannot see](#what-the-guard-sees), such as one over QUIC, it writes
-  `picr: cannot see the key exchange`, once for each protocol.
+  `picr: cannot see the key exchange`, once for each protocol. When the behaviour accepts
+  a connection with a security protocol that is not wrapped, it writes
+  `picr: no guard wraps the security protocol of a connection`, once for each transport.
   A program shows these lines only if it has a `tracing` subscriber that lets warnings
   through. With `EnvFilter::from_default_env()` that needs `RUST_LOG=warn`.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
@@ -217,6 +238,14 @@ connections.
   attacker from a peer that never had TLS. The negotiation check can.
 - **Bytes can arrive before the refusal.** The QUIC layer accepts data from a peer before the
   guard is asked. Your protocol handlers never see it.
+- **The behaviour can be a moment late.** Two sessions with one peer can be finished at the
+  same moment, one of them wrapped and one not. libp2p does not say which connection has
+  which session, so the behaviour lets both in. It closes the second one as soon as the
+  first one runs, and protocol handlers can run until then. A wrapped protocol does not have
+  this gap.
+- **The behaviour does not know what a `/dnsaddr` address leads to.** With a plain
+  `with_quic()`, a QUIC connection to such an address counts as level 0. `quic_transport`
+  does not have this problem.
 - **The clock.** Within a process the guard never lets it go backwards. A restart with a clock
   that is behind loses no pin, but one that is far ahead can expire pins.
 

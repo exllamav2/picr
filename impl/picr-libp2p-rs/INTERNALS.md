@@ -5,7 +5,7 @@ implements [draft v0.2](../../spec/draft-v0.2.md) section 7 for rust-libp2p. [Re
 012](../../docs/research/012-rust-libp2p-integration.md) has the first analysis of
 rust-libp2p.
 
-## Two places that judge a session
+## Three places that judge a session
 
 **`GuardedSecurity<U>`** wraps a libp2p security upgrade at the authenticate step. It leaves the
 protocol list and the handshake to the inner upgrade. After that returns `(PeerId, stream)`,
@@ -25,9 +25,78 @@ authenticate the peer and multiplex by themselves. It uses `Transport::and_then`
 transport has authenticated the peer and before the swarm can register the connection. A refusal
 is a transport error, and the connection object is dropped.
 
+**`Behaviour`** judges the connections that neither of the two has judged. libp2p asks each
+behaviour about a new connection in `handle_established_inbound_connection` or
+`handle_established_outbound_connection`. The muxer is negotiated by then, but the connection does
+not run yet. libp2p names the peer and the addresses, but not the security protocol, and it does not
+give out the stream.
+
+- QUIC, WebRTC and WebTransport secure themselves. The behaviour gives such a session to the store as
+  `Session::unobservable`, as `quic_transport` does.
+- On every other transport the program has forgotten to wrap a security protocol. It can be
+  plaintext, which does not prove who the peer is. So the session counts as level 0 without a binding
+  against every pin of the peer that it claims, and it changes no pin (section 7.6 of the
+  specification). TLS that is not wrapped counts as level 0 too, even when it was hybrid.
+
+Only the last protocol of an address names the transport, without `/p2p` and `/certhash`. Other peers
+can choose the address, and libp2p ignores some parts of it. `libp2p-tcp` 0.45 dials
+`/ip4/1.1.1.1/udp/1/quic-v1/ip4/1.2.3.4/tcp/4001` over TCP, and a relay ignores what follows
+`/p2p-circuit`. A guard that looked for `quic-v1` anywhere in the address would take both for QUIC,
+where a learned pin does not count.
+
 **No session is judged twice.** The stream of a guarded upgrade is a `GuardedStream`. It says
 which guard has judged it, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
 with the same guard counts once. Two different guards both judge; do not nest them by accident.
+The next section says how the behaviour finds out.
+
+## How the behaviour knows a judged connection
+
+libp2p gives a behaviour nothing that leads from a new connection to its stream. So a wrapper that
+has judged a session leaves a mark, under the peer, in the guard. The mark belongs to the stream and is
+gone when the stream is. A connection finds its own mark in two steps, in `src/marks.rs`:
+
+1. **Candidates.** When libp2p asks about a new connection, the behaviour takes the marks of the peer
+   that no connection has claimed. It leaves out those whose stream had to wait when it was polled
+   last. Such a session is still being set up and waits for the other side, while the stream of a
+   finished one was ready at the last poll. Without a candidate, nobody has judged the new connection.
+   The behaviour judges it right there, and a refusal is a `ConnectionDenied`.
+2. **The task.** With candidates the connection gets in at first. libp2p polls the handler of a
+   connection and then its stream, both in the task of the connection. So a candidate that is polled in
+   this task is its own. One that is polled in another task is not, and neither is one whose stream is
+   gone. When no candidate is left, the handler tells the behaviour, which judges the connection and
+   closes it if the guard refuses.
+
+Step 2 is only needed when a judged session with the same peer is finished and the swarm has not taken
+it yet. The candidates of a connection never become more, so nobody can keep it undecided by opening new
+sessions.
+
+A count of judged sessions for each peer would be simpler, and wrong. An old connection can end while a
+new one is made, and then the count is short of one. An attacker could also keep an old connection open
+and hide a new one behind it.
+
+The task is named by the data of its waker, not by `Waker::will_wake`. That also compares the addresses
+of the waker's functions, and an optimised build can have the same functions twice.
+
+This depends on four things that libp2p does not promise. The tests with real swarms fail if one of
+them changes:
+
+- `libp2p-swarm` 0.48 polls the handler of a connection before its stream, in the same task.
+- Each connection has a task of its own. That is so with every executor of `SwarmBuilder`, and also with
+  `Config::without_executor`, where the swarm polls all connections itself.
+- The multiplexer passes the waker of this task on to the stream. Yamux does. `libp2p-mplex` 0.44 polls
+  the stream with a waker of its own, so the behaviour takes each of its connections for one that nobody
+  has judged. The thread could tell in most cases, because the stream is polled right after the handler.
+  But it can also name the wrong connection, for example when one is closed at that moment, so the guard
+  does not guess.
+- After the last message of its negotiation, `multistream-select` 0.14 does not poll the stream again
+  until the connection runs, and Yamux needs no messages to start.
+
+Two cases make a connection wait longer for its decision:
+
+- **An upgrade of your own that waits for something else than its stream**, for example for a timer. The
+  session looks finished meanwhile, so an unjudged connection of the same peer stays until it is.
+- **Swarms that share a guard.** They also share the marks. A connection of one swarm can be undecided
+  until the other swarm has taken its own.
 
 ## What the caller sees of a refusal
 
@@ -37,6 +106,11 @@ libp2p. The `source` of an `io::Error` is the source of the error inside, so a l
 passes the error itself. `RefusedError::find` and `NegotiationError::find` look into both.
 `tests/errors.rs` and `hosts_report_the_reason` check them with the errors of real swarms. A new
 version of libp2p can add another error that hides its cause, and then these tests fail.
+
+A refusal of the behaviour is a `DialError::Denied` or a `ListenError::Denied`, and `find` gets it out
+of these too. libp2p asks the behaviours in the order of the fields and stops at the first that refuses,
+so the ones after the guard are not asked. All of them hear of a dial or an incoming connection that
+failed. After such a refusal the dial is over: libp2p tries no other address of the peer.
 
 Like the errors of libp2p, `GuardError` and `CheckedSecurityError` say only what failed on their
 own level. So the text of the refusal is in the printed error of a dial once and not several times.
@@ -80,14 +154,20 @@ classical QUIC. That says something about the current implementation. It is no e
 store, because a peer with only classical groups looks the same here.
 
 `with_observe_unguarded_transports(false)`, set before the guard is cloned into the transports,
-turns this off. The store is then not called for QUIC, which leaves QUIC unguarded in the sense of
-section 7.6 of the specification.
+turns this off, in the behaviour too. The store is then not called for QUIC, which leaves QUIC unguarded
+in the sense of section 7.6 of the specification.
+
+The behaviour judges QUIC from `with_quic()` by its address. A `/dnsaddr` address does not say which
+transport it leads to, so there such a connection counts as one that nobody wraps. For the same reason
+the connection of `quic_transport` is a `GuardedConnection` around that of libp2p: it has the mark that
+a stream has elsewhere.
 
 QUIC packets and stream bytes can reach the local QUIC stack before the decision. A refusal
 prevents the registration in the swarm and the call of a protocol handler, not the input.
 
 WebRTC of rust-libp2p was tried by hand with `self_securing_transport` and the alpha of
-`libp2p-webrtc` 0.10 on 24 December 2026. No test covers it.
+`libp2p-webrtc` 0.10 on 24 December 2026. No test covers it. For WebRTC and WebTransport the tests of the
+behaviour cover only their addresses, not a connection.
 
 ## No binding
 
@@ -140,6 +220,11 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 |---|---|---|
 | `guard::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
+| `marks::tests::*` | How a connection finds its own mark, step by step, and in 4,000 random orders of 40 events with up to eight sessions of one peer. A judged connection is never refused, and an unjudged one is always found | Polls and tasks are simulated; no network I/O |
+| `behaviour::tests::*` | The transport that an address names, also in crafted addresses, and one log line for each transport that nobody wraps | No network I/O |
+| `guard::tests::a_session_that_nobody_wraps_is_held_against_every_pin_and_changes_nothing` | Every pin and policy that can refuse such a session, with the text and the advice of the refusal | No network I/O |
+| `tests/behaviour.rs` | Hosts with the behaviour and stock libp2p peers. Noise that the program has not wrapped is refused below a pin, over TCP, WebSocket and a relay, for the dialer and the listener, also beside an open or a stalled session that was judged. Of two sessions at the same moment the judged one stays. Wrapped sessions are judged once, also in 300 connections, eight at a time, where one ends while the next one begins. A multiplexer with a waker of its own shows the limit above | A small protocol without any proof stands for plaintext, and Yamux behind a waker of its own for mplex |
+| `one_call_guards_tls_and_noise` | Two real TCP hosts with `tls_and_noise` choose TLS and make a pin, and the same peer with Noise alone is refused | Nothing |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `guard::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
 | `guard::tests::*refusal_log*`, `guard::tests::weaker_session_log*` | Exact tracing line, reason, advice, throttling, reset and static-pin exception, and that both kinds of lines have limits of their own | Log lines are captured in process |

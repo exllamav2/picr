@@ -1283,13 +1283,8 @@ mod tests {
         for row in rows {
             assert_eq!(row["kind"], "tls-negotiated-group");
             let id = row["id"].as_str().expect("transport protocol id");
-            let expected = match id {
-                "/quic" | "/quic-v1" => "unobservable",
-                "/webtransport" | "/webrtc-direct" => "unguarded",
-                other => panic!("unreviewed Rust support row for {other}"),
-            };
             assert_eq!(
-                row["support"]["rust"], expected,
+                row["support"]["rust"], "unobservable",
                 "Rust support state for {id}"
             );
         }
