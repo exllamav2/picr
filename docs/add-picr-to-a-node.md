@@ -419,7 +419,7 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   Python 3.13, 0.8.2 failed a test with real QUIC connections.
 - A QUIC listener of py-libp2p 0.8.3 runs no timer that sends a lost packet of its
   handshake again. If a packet gets lost or overtakes another one, the dial can
-  time out, with and without PICR. Without PICR, 57 of 116 dials from rust-libp2p
+  time out, with and without PICR. Without PICR, 40 of 82 dials from rust-libp2p
   did so on a simulated network with varying delays. Dials from go-libp2p almost
   always connected.
 - py-libp2p 0.8.3 takes zeroconf from 0.149.16 up to, not including,

@@ -60,6 +60,8 @@ because its js-libp2p does not read the certificates of py-libp2p.
     wrapped counts as level 0 too, even when it was hybrid. WebRTC through a relay
     needs wrapped encrypters for a peer with a pin, because its signalling
     connection runs over the relay.
+  - Rust has the same gap, and this version does not close it: the guard does not
+    see a security protocol that it does not wrap. Wrap each one.
 
 ### Breaking changes
 
