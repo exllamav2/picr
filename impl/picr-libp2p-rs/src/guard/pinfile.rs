@@ -646,13 +646,11 @@ mod tests {
     struct NoEvidence;
     impl StreamEvidence for NoEvidence {}
 
+    /// How many threads this process has. A new thread sets its name only when it
+    /// runs, so a count by name can miss the worker on a busy machine.
     #[cfg(target_os = "linux")]
-    fn pin_file_workers() -> usize {
-        fs::read_dir("/proc/self/task")
-            .unwrap()
-            .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("comm")).ok())
-            .filter(|name| name.trim_end() == "picr-pin-file")
-            .count()
+    fn threads() -> usize {
+        fs::read_dir("/proc/self/task").unwrap().count()
     }
 
     fn set_delays(
@@ -1219,6 +1217,8 @@ mod tests {
         let Some(path) = std::env::var_os("PICR_WORKER_CHILD") else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        let before = threads();
         let clock = Arc::new(AtomicU64::new(1_000));
         let guard_clock = clock.clone();
         let guard = Guard::open_with_clock(PathBuf::from(path), PinPolicy::default(), move || {
@@ -1240,10 +1240,7 @@ mod tests {
         }
 
         #[cfg(target_os = "linux")]
-        {
-            let workers = pin_file_workers();
-            assert_eq!(workers, 1, "replanning started {workers} workers");
-        }
+        assert_eq!(threads(), before + 1, "a guard has one worker");
     }
 
     #[cfg(target_os = "linux")]
@@ -1252,6 +1249,7 @@ mod tests {
         let Some(path) = std::env::var_os("PICR_DROP_CHILD") else {
             return;
         };
+        let before = threads();
         {
             let guard =
                 Guard::open(PathBuf::from(path), PinPolicy::default()).expect("open pin file");
@@ -1260,7 +1258,7 @@ mod tests {
             learn(&guard, PeerId::random());
         }
         for _ in 0..1000 {
-            if pin_file_workers() == 0 {
+            if threads() == before {
                 return;
             }
             thread::sleep(Duration::from_millis(2));
@@ -1301,11 +1299,12 @@ stderr:
         let Some(path) = std::env::var_os("PICR_CLOSE_CHILD") else {
             return;
         };
+        let before = threads();
         let guard = open_fast(Path::new(&path));
         learn(&guard, PeerId::random());
         guard.close().unwrap();
         for _ in 0..1000 {
-            if pin_file_workers() == 0 {
+            if threads() == before {
                 return;
             }
             thread::sleep(Duration::from_millis(2));
