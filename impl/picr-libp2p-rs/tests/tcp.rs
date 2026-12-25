@@ -68,6 +68,21 @@ fn combined_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
         .build()
 }
 
+/// Like `combined_swarm`, with the one call that wraps both protocols.
+fn protected_swarm(keypair: identity::Keypair, guard: &Guard) -> TestSwarm {
+    SwarmBuilder::with_existing_identity(keypair)
+        .with_tokio()
+        .with_tcp(
+            tcp::Config::default(),
+            guard.tls_and_noise(),
+            yamux::Config::default,
+        )
+        .expect("security config")
+        .with_behaviour(|_| dummy::Behaviour)
+        .expect("dummy behaviour")
+        .build()
+}
+
 fn strict_guard() -> Guard {
     let policy = PinPolicy {
         on_weakened: Action::Refuse,
@@ -411,4 +426,37 @@ async fn listener_refuses_noise_before_registering_a_tls_pinned_dialer() {
     assert!(!listener.is_connected(&dialer_peer));
     assert_weakened_refusal(&guard, &dialer_peer);
     assert_eq!(guard.pin(&dialer_peer), Some(pin));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_call_guards_tls_and_noise() {
+    let host_key = identity::Keypair::generate_ed25519();
+    let peer_key = identity::Keypair::generate_ed25519();
+    let peer = peer_key.public().to_peer_id();
+    let guard = strict_guard();
+
+    // Two such hosts choose TLS, so TLS comes first.
+    let mut host = protected_swarm(host_key.clone(), &guard);
+    let mut other = protected_swarm(peer_key.clone(), &lenient_guard());
+    connect(&mut other, &mut host).await;
+    assert_eq!(guard.pin(&peer).expect("a pin from TLS").level, 3);
+    drop((host, other));
+    guard.drain_events();
+
+    // The same peer without TLS. An attacker who takes TLS out of the plaintext
+    // negotiation leaves the host with the same choice.
+    let mut host = protected_swarm(host_key, &guard);
+    let mut other = noise_swarm(peer_key, lenient_guard());
+    host.dial(listen_addr(&mut other).await).expect("dial");
+    let error = outgoing_error_while_driving(&mut other, &mut host).await;
+    assert_refused(&error, peer);
+    assert_weakened_refusal(&guard, &peer);
+    assert_eq!(
+        guard.stats(),
+        guard_stats(|stats| {
+            stats.accepted = 1;
+            stats.refused = 1;
+            stats.suite_weakened = 1;
+        })
+    );
 }

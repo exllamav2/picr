@@ -369,7 +369,7 @@ where
     }
 }
 
-/// Error returned by `security_config`.
+/// Error returned by `security_config` and by [`Guard::tls_and_noise`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SecurityConfigError {
