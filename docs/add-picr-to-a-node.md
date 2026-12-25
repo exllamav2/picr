@@ -215,19 +215,25 @@ async fn main() -> Result<(), String> {
 
 ## JavaScript
 
-`impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
-connection gater; see its [README](../impl/picr-libp2p-js/README.md).
-Node 26 runs the TypeScript program below as it is, without a build step.
+`impl/picr-libp2p-js` judges the connections of a js-libp2p node; see its
+[README](../impl/picr-libp2p-js/README.md). Node 26 runs the TypeScript program
+below as it is, without a build step.
+
+Put `protect(guard, …)` around all options of `createLibp2p`. It wraps every
+connection encrypter, which covers TCP, WebSocket and relayed connections. It
+also adds a connection gater, which covers QUIC, WebTransport and WebRTC. If it
+cannot do that, for example because the encrypters are replaced after it, the
+node does not start.
+
+- `protect` keeps the order of your `connectionEncrypters`, so put TLS first.
+  Without this option the node gets TLS and then Noise.
+- Your own gater stays in `connectionGater`. The guard judges first, and then
+  your gater is asked.
 
 Node.js cannot read the key exchange of a TLS connection that it accepts, so a
 node learns pins only from the peers that it dials: a node that only accepts
 connections gets no learned pins. Set a static pin only for a peer that you
 dial. Above 0 it refuses every TLS session that the peer opens to your node.
-
-The gater judges QUIC, WebTransport and WebRTC, which do not use the
-encrypters. js-libp2p takes one gater: pass your own as the second argument of
-`guardedGater`. If it stays your `connectionGater`, nothing judges those
-connections, not even a static pin.
 
 ```sh
 npm config set allow-remote=root --location=project
@@ -262,23 +268,22 @@ import { tcp } from "@libp2p/tcp";
 import { yamux } from "@libp2p/yamux";
 import { createLibp2p } from "libp2p";
 import { defaultPinPolicy } from "picr-js";
-import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
+import { Guard, protect } from "picr-libp2p-js";
 
 // The default policy refuses a peer that comes back weaker than its pin.
 // reportOnlyPolicy() only logs it, for a migration that measures first.
 const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 
-const node = await createLibp2p({
+// protect wraps every connection encrypter and adds a gater. Without
+// connectionEncrypters, as here, the node gets TLS and then Noise.
+const node = await createLibp2p(protect(guard, {
   addresses: {
     listen: ["/ip4/127.0.0.1/tcp/0"],
   },
   transports: [tcp()],
   streamMuxers: [yamux()],
-  connectionEncrypters: [guardedTls(guard), guardedNoise(guard)],
-  // Pass the application's own gater as the second argument.
-  connectionGater: guardedGater(guard),
-});
+}));
 
 console.log(
   "peer",
@@ -290,19 +295,19 @@ console.log("guard stats:", guard.stats());
 await node.stop();
 ```
 
-In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
+In a browser, set `connectionEncrypters: [noise()]`, because the TLS of
 js-libp2p does not run there. `checkedEncrypters`, the experimental
 negotiation check, needs the same choice: pass it `encrypters: [noise()]`.
 
-Helia builds libp2p from its own defaults, and they put Noise before TLS.
-Give the guard in the `libp2p` options of `createHelia`. Helia replaces each
-key that you set there, so set `connectionEncrypters`, with TLS first, and
-`connectionGater: guardedGater(guard)`. Do not add `config: 'merge'`: it puts
-your encrypters behind Helia's own `noise()` and `tls()`, which have no guard.
-Helia 7.2.2 was [tried this way](ADOPTION.md#tried-with-real-programs). To use
-none of Helia's defaults, take `createHeliaLight` from `helia/light` and
-`withLibp2pLight` from `@helia/libp2p/light`, which gives your options to libp2p
-as they are.
+Helia builds libp2p from its own defaults, and they put Noise before TLS. Use
+`createHelia({ libp2p: protect(guard) })`, with your own options for libp2p, if
+you have some, as the second argument of `protect`. Helia then takes TLS first
+and the gater from there, and keeps its other defaults. Do not add
+`config: 'merge'`: it puts Helia's list in front of yours, so the node dials with
+Noise and learns no pins. Helia 7.2.2 was [tried with a
+guard](ADOPTION.md#tried-with-real-programs). To use none of Helia's defaults,
+take `createHeliaLight` from `helia/light` and `withLibp2pLight` from
+`@helia/libp2p/light`, which gives your options to libp2p as they are.
 
 ## Python
 

@@ -133,13 +133,13 @@ npm install \
 +const policy = defaultPinPolicy();
 +const guard = new Guard(policy);
 
- const node = await createLibp2p({
+-const node = await createLibp2p({
++const node = await createLibp2p(protect(guard, {
    transports: [tcp()],
    streamMuxers: [yamux()],
 -  connectionEncrypters: [tls(), noise()],
-+  connectionEncrypters: [guardedTls(guard), guardedNoise(guard)],
-+  connectionGater: guardedGater(guard),
- });
+-});
++}));
 ```
 
 </details>

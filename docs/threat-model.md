@@ -138,9 +138,9 @@ connect there.
 | --- | --- | --- | --- | --- |
 | TLS over TCP, WebSocket or a relay | Suite known | Suite known | Suite known when dialed, unobservable when accepted | Suite known from Python 3.15 on, unobservable before |
 | Noise over the same | X25519, level 0 | X25519, level 0 | X25519, level 0 | X25519, level 0 |
-| QUIC | Suite known, with `Protect` or `NewGater` | Unobservable, with `quic_transport` | Unobservable, with `guardedGater` | Suite known |
-| WebTransport | Suite known, with `Protect` or `NewGater` | Not covered | Unobservable, with `guardedGater` | Suite known |
-| WebRTC | Unobservable, with `Protect` or `NewGater` | Unobservable, with `self_securing_transport` | Unobservable, with `guardedGater` | Unobservable |
+| QUIC | Suite known, with `Protect` or `NewGater` | Unobservable, with `quic_transport` | Unobservable, with `protect` or `guardedGater` | Suite known |
+| WebTransport | Suite known, with `Protect` or `NewGater` | Not covered | Unobservable, with `protect` or `guardedGater` | Suite known |
+| WebRTC | Unobservable, with `Protect` or `NewGater` | Unobservable, with `self_securing_transport` | Unobservable, with `protect` or `guardedGater` | Unobservable |
 
 Where the table names a function, the guard does not see the connection without
 it. No floor, pin or check then applies. The same holds for every other
@@ -152,8 +152,9 @@ QUIC.
   is refused, and so is anybody who claims over plaintext to be that peer. Go
   cannot see the group of TLS that is not wrapped, so that is unobservable. Nor
   can it see which protocol ran when it has dialed through a relay. If the guard
-  wraps no TLS, every such dial without a guard is unobservable. A Go host with
-  `Protect` has none of this, because `Protect` wraps every protocol.
+  wraps no TLS, every such dial without a guard is unobservable. A host with
+  `Protect`, or `protect` in JavaScript, has none of this, because every protocol
+  is wrapped there.
 - **Rust:** the guard does not see a security protocol that it does not wrap.
   `with_observe_unguarded_transports(false)` turns all checks off for the
   transports that secure themselves, such as QUIC.
