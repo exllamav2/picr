@@ -292,6 +292,9 @@ shorten the pauses.
   it.
 - Another program can still change the file between the last check and the
   rename. There is nothing but these two system calls between them.
+- The sync of the folder after the rename is best effort. If it fails, the save
+  counts as done, but a power failure in the next seconds can bring back the file
+  from before it.
 - A process that is killed while it saves can leave a temporary file with a
   name like `.pins.tmp-123` next to the pin file. Delete it when the node is
   stopped.
