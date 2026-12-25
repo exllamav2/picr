@@ -1,4 +1,4 @@
-// Command addpicr wraps a libp2p host with the PICR learned-floor guard.
+// Command addpicr wraps a libp2p host with a PICR guard.
 package main
 
 import (
@@ -22,9 +22,9 @@ func main() {
 		panic(err)
 	}
 
-	// The default refuses a live pinned peer that weakens. Set
-	// policy.OnWeakened to picr.ActionLog explicitly for a
-	// measurement-only migration.
+	// The default policy refuses a peer that comes back weaker than its
+	// pin. picr.ReportOnlyPolicy() only logs it, for a migration that
+	// measures first.
 	policy := picr.DefaultPinPolicy()
 	guard, err := picrlibp2p.NewGuard(policy)
 	if err != nil {

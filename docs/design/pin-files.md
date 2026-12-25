@@ -193,6 +193,8 @@ sessions for which that happened (`StoreFull`, `store_full`, `storeFull`).
 A guard writes to the usual log of its language: `log/slog`, `tracing`,
 `logging` and `console`. Go and JavaScript have an option for another
 target. Everything is a warning, except a failed save, which is an error.
+[When a session is refused](../add-picr-to-a-node.md#when-a-session-is-refused)
+says what a refusal means and what to do.
 
 | Line | Fields | When |
 | --- | --- | --- |

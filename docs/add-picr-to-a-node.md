@@ -1,21 +1,26 @@
 # Add PICR to a node you already have
 
-PICR watches the security sessions of a libp2p node and keeps a
-per-peer floor: after a strong session to a peer, a later session that
-weakens is refused. The four guard packages wrap the security layer of
-an existing node. They change nothing on the wire and need nothing
-from the peer.
+A guard wraps the security layer of a libp2p node. It changes nothing on the
+wire and needs nothing from the peer. It gives each security session a level:
+0 for a classical key exchange such as X25519, 3 for X25519MLKEM768. A session
+of level 1 or higher sets a pin for that peer, and by default a later session
+below the pin is refused.
 
-Each program below is complete: the Go, Rust and JavaScript ones bring
-up a guarded node that listens on loopback and exits, and the Python
-one wraps the host and reports — py-libp2p listens only inside its
-async runner. These are the same programs CI runs against this tree,
-and `tools/check_docs.sh` verifies the page shows them word for word.
-They keep their pins in memory, and a restart forgets them:
-[keep the pins over a restart](#keep-the-pins-over-a-restart) says how to
-save them.
-Only connections that pass through the guard are judged: a transport
-the program did not wrap is unguarded, not merely unmeasured.
+A first contact has no pin yet. Only a static pin that you set for the peer, a
+global floor for all peers or the experimental negotiation check can refuse it.
+A classical first contact sets no pin, so a man in the middle who is there from
+the start is not noticed.
+
+Each program below is complete, and CI runs it against this tree.
+`tools/check_docs.sh` checks that the page shows it word for word. The Go,
+Rust and JavaScript programs start a guarded node on loopback and exit. The
+Python program wraps the host and prints its counters, because py-libp2p
+listens only inside its async runner. The programs keep their pins in memory,
+so a restart forgets them. [Keep the pins over a
+restart](#keep-the-pins-over-a-restart) says how to save them.
+
+The guard judges only the connections that pass through it. A transport that
+the program did not wrap is not judged at all, not even against a static pin.
 
 No package is on crates.io, npm or PyPI. The lines below install a release
 straight from GitHub. To work with a checkout instead, see [Use a
@@ -35,7 +40,7 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
 ```go
-// Command addpicr wraps a libp2p host with the PICR learned-floor guard.
+// Command addpicr wraps a libp2p host with a PICR guard.
 package main
 
 import (
@@ -59,9 +64,9 @@ func main() {
 		panic(err)
 	}
 
-	// The default refuses a live pinned peer that weakens. Set
-	// policy.OnWeakened to picr.ActionLog explicitly for a
-	// measurement-only migration.
+	// The default policy refuses a peer that comes back weaker than its
+	// pin. picr.ReportOnlyPolicy() only logs it, for a migration that
+	// measures first.
 	policy := picr.DefaultPinPolicy()
 	guard, err := picrlibp2p.NewGuard(policy)
 	if err != nil {
@@ -119,7 +124,9 @@ use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
     let keypair = identity::Keypair::generate_ed25519();
-    // The default refuses a live pinned peer that weakens.
+    // The default policy refuses a peer that comes back weaker than its
+    // pin. PinPolicy::report_only() only logs it, for a migration that
+    // measures first.
     let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
     let tls_guard = guard.clone();
     let quic_guard = guard.clone();
@@ -178,7 +185,7 @@ async fn main() -> Result<(), String> {
 
 `impl/picr-libp2p-js` wraps `ConnectionEncrypter`s and adds a
 connection gater; see its [README](../impl/picr-libp2p-js/README.md).
-Node 26 runs the file directly.
+Node 26 runs the TypeScript program below as it is, without a build step.
 
 ```sh
 npm install \
@@ -198,20 +205,6 @@ you checked:
 npm install ./picr-js-0.2.0-alpha.tgz ./picr-libp2p-js-0.2.0-alpha.tgz
 ```
 
-In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
-js-libp2p does not run there. `checkedEncrypters` needs the same choice:
-pass it `encrypters: [noise()]`.
-
-Helia builds libp2p from its own defaults, and they put Noise before TLS.
-Give the guard in the `libp2p` options of `createHelia`. Helia replaces each
-key that you set there, so set `connectionEncrypters`, with TLS first, and
-`connectionGater: guardedGater(guard)`. Do not add `config: 'merge'`: it puts
-your encrypters behind Helia's own `noise()` and `tls()`, which have no guard.
-Helia 7.2.2 was [tried this way](ADOPTION.md#tried-with-real-programs). To use
-none of Helia's defaults, take `createHeliaLight` from `helia/light` and
-`withLibp2pLight` from `@helia/libp2p/light`, which gives your options to libp2p
-as they are.
-
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
 ```ts
 import { tcp } from "@libp2p/tcp";
@@ -220,8 +213,8 @@ import { createLibp2p } from "libp2p";
 import { defaultPinPolicy } from "picr-js";
 import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
 
-// The default refuses a live pinned peer that weakens. Set onWeakened
-// to Action.Log explicitly for a measurement-only migration.
+// The default policy refuses a peer that comes back weaker than its pin.
+// reportOnlyPolicy() only logs it, for a migration that measures first.
 const policy = defaultPinPolicy();
 const guard = new Guard(policy);
 
@@ -245,6 +238,20 @@ console.log(
 await node.stop();
 ```
 
+In a browser, use `guardedNoise` without `guardedTls`, because the TLS of
+js-libp2p does not run there. `checkedEncrypters`, the experimental
+negotiation check, needs the same choice: pass it `encrypters: [noise()]`.
+
+Helia builds libp2p from its own defaults, and they put Noise before TLS.
+Give the guard in the `libp2p` options of `createHelia`. Helia replaces each
+key that you set there, so set `connectionEncrypters`, with TLS first, and
+`connectionGater: guardedGater(guard)`. Do not add `config: 'merge'`: it puts
+your encrypters behind Helia's own `noise()` and `tls()`, which have no guard.
+Helia 7.2.2 was [tried this way](ADOPTION.md#tried-with-real-programs). To use
+none of Helia's defaults, take `createHeliaLight` from `helia/light` and
+`withLibp2pLight` from `@helia/libp2p/light`, which gives your options to libp2p
+as they are.
+
 ## Python
 
 `impl/picr-libp2p-py` wraps the py-libp2p `TransportUpgrader` and hooks
@@ -259,7 +266,7 @@ pip install \
 
 <!-- snippet: impl/picr-libp2p-py/examples/add_picr.py -->
 ```python
-"""Wrap a py-libp2p host with the PICR learned-floor guard."""
+"""Wrap a py-libp2p host with a PICR guard."""
 
 from libp2p import new_host
 from libp2p.crypto.ed25519 import create_new_key_pair
@@ -282,9 +289,9 @@ host = new_host(
         NOISE: NoiseTransport(key_pair, noise_privkey=noise_key),
     },
 )
-# The default refuses a live pinned peer that weakens. Pass
-# policy=picr.PinPolicy(on_weakened=picr.Action.Log) explicitly for a
-# measurement-only migration.
+# The default policy refuses a peer that comes back weaker than its pin.
+# Guard(policy=picr.PinPolicy.report_only()) only logs it, for a migration
+# that measures first.
 guard = Guard()
 wrapped = install(host.get_network(), guard)
 assert wrapped.guard is guard
@@ -399,32 +406,24 @@ checks and resets the pins of a stopped node.
 [Pin files](design/pin-files.md) has the rules, the status call and what the
 guard does when a save fails.
 
-## What the guard gives you
-
-Every completed security session is judged against what the peer did
-before: a peer that once ran a post-quantum group and now offers only
-classical Noise is refused, and static pins set through the API are
-enforced. A first contact is accepted unless a floor or a static pin
-refuses it; only a post-quantum contact is learned, so a classical
-first contact leaves nothing to compare later sessions against and a
-man in the middle present from the start is not noticed. The
-`beforeDial` query (`BeforeDial` in Go) tells the dialer the floor and
-whether a binding is expected, so the application
-can pick a transport that can meet it. The policy defaults to refusal;
-switch `on_weakened` (`OnWeakened`) to `Action.Log` only for a
-measurement-only migration.
-
 ## When a session is refused
 
-The connection closes before any application data, and the dial fails with a
-`RefusedError`. It has the peer, the security protocol and the findings, and its
-text is the same in all four languages:
+The connection closes before any application data. The guard writes one
+warning to the log of the program, and the dial fails with a `RefusedError`.
+In Go the two look like this:
 
 ```text
+WARN picr: refused session peer=12D3KooW… protocol=/noise reason="level 0 is below the learned pin 3" advice="if the peer changed on purpose, call Reset(peer)" left_out=0
 picr pin store refused session with 12D3KooW… negotiated as /noise: level 0 is below the learned pin 3 [SuiteWeakened]
 ```
 
-libp2p puts other errors around it, so a program has to look for it:
+The text of the error is the same in all four languages. The log line has the
+same message and fields in the log of each language, and names the reset call
+of that language. [What the guard logs](design/pin-files.md#what-the-guard-logs)
+lists every line, its fields and how often it is written.
+
+The `RefusedError` has the peer, the security protocol and the findings. libp2p
+puts other errors around it, so a program has to look for it:
 
 | Language | How to get it |
 | --- | --- |
@@ -435,27 +434,24 @@ libp2p puts other errors around it, so a program has to look for it:
 
 The statistics and the audit events of the guard have the refusal as well.
 
-The finding in the brackets names the rule, and what helps depends on it:
+The finding in the brackets of the error names the rule. The reason in the log
+line says the same in words: `below the learned pin` is `SuiteWeakened`, `below
+the static pin` is `BelowStaticPin`, `below the global floor` is
+`BelowGlobalFloor`, `has no binding` is `BindingLost`, and `the suite is
+unknown` is `SuiteUnknown`. What helps depends on the finding:
 
 | Finding | Meaning | What to do |
 | --- | --- | --- |
 | `BelowGlobalFloor` | The session's measured level is below the configured `globalMinPqLevel` floor. | Policy, not history. Lower the floor only if it was set too high. |
 | `BelowStaticPin` | The session is below a static pin you set for this peer. | Check that the peer still is who the pin assumed. Then set a lower level, or level 0 to take the pin back. |
-| `SuiteWeakened` | The peer proved a stronger suite before and now ran a weaker one. | The learned floor worked. If the peer's stack changed on purpose, call `reset(peer)` (`Reset` in Go) to forget the learned pin. |
+| `SuiteWeakened` | The peer proved a stronger suite before and now ran a weaker one. | The learned pin worked. If the peer's stack changed on purpose, call `reset(peer)` (`Reset` in Go) to forget the learned pin. |
 | `BindingLost` | An earlier session had verified PICR offers and this one has none. The peer switched its offer off, or another security protocol ran, which carries none. | Logged only, by default. Treat it like a weakening if it repeats. |
-| `SuiteUnknown` | The negotiated suite is not in this node's registry, for example a group that is too new for it. | Counted as level 0, so a learned pin, a floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
-| `SuiteUnknown` with `TransportUnobserved` | The transport can never tell which suite ran, for example WebRTC. | Counted as level 0 for a floor, a static pin and `onUnknownSuite = Refuse`. A learned pin neither refuses it nor changes. |
+| `SuiteUnknown` | The negotiated suite is not in this node's registry, for example a group that is too new for it. | Counted as level 0, so a learned pin, a global floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
+| `SuiteUnknown` with `TransportUnobserved` | The transport can never tell which suite ran, for example WebRTC. | Counted as level 0 for a global floor, a static pin and `onUnknownSuite = Refuse`. A learned pin neither refuses it nor changes. |
 
-If the peer changed on purpose, for example because its new stack has no
-post-quantum key exchange, `reset(peer)` forgets the learned pin, and the
-next session is judged as a first contact. Without a new post-quantum
-session, a pin expires after the default `maxAge` of 180 days. go-libp2p and
-py-libp2p wait before they dial a peer again after a failed dial; their
-READMEs say how to end the wait.
-
-The guard also writes one line to the log of the program, with the
-reason and what helps.
-[What the guard logs](design/pin-files.md#what-the-guard-logs) lists the
-lines. The pin of a stopped node can be reset in its
-[pin file](#keep-the-pins-over-a-restart) with `python -m picr.pin_file
-reset FILE PEER`.
+After `reset(peer)` the next session is judged as a first contact. Without a
+new post-quantum session, a pin expires after the default `maxAge` of 180
+days. After a failed dial, go-libp2p and py-libp2p wait before they dial the
+peer again, also after a reset. Their READMEs say how to end the wait. The pin
+of a stopped node can be reset in its [pin file](#keep-the-pins-over-a-restart)
+with `python -m picr.pin_file reset FILE PEER`.

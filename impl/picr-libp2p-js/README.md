@@ -116,9 +116,10 @@ await guard.close();
 
   For QUIC, WebTransport and WebRTC `node.dial` throws the `RefusedError`
   itself, with `peer`, `protocol` and `outcome`.
-- **The log.** The guard writes one warning to the console, or to the `logger` of its
-  options, an object with `warn(message, fields)` and `error(message, fields)`. The
-  fields are `peer`, `protocol`, `reason`, `advice` and `left_out`. A peer gets at
+- **The log.** The guard writes one warning, `picr: refused session`, to the console, or
+  to the `logger` of its options, an object with `warn(message, fields)` and
+  `error(message, fields)`. The fields are `peer`, `protocol`, `reason`, `advice` and
+  `left_out`. A peer gets at
   most one line in 10 minutes, and `left_out` counts the refusals without a line. If the
   policy only logs weaker sessions, they get the line `picr: weaker session accepted`
   instead.
