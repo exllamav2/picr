@@ -221,7 +221,8 @@ protection of production traffic.
 - **What a guard can see.** Some transports do not report their key exchange,
   for example WebRTC, QUIC in rust-libp2p, inbound TLS on Node.js, and TLS over
   TCP with a Python older than 3.15. Floors and static pins apply there, learned
-  pins do not. The [threat model](docs/threat-model.md) lists every transport.
+  pins do not, and the guard writes a warning. The [threat
+  model](docs/threat-model.md) lists every transport.
 - **Packages.** Every package has the same version, `0.3.0-alpha`, in Python
   written as `0.3.0a0`. Nothing is on crates.io, npm or PyPI, so install a guard
   together with its core, as above. On its own, pip or npm looks for the core

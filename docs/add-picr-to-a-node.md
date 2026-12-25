@@ -16,7 +16,8 @@ from them, and a learned pin does not hold there, while floors and static pins
 do. With Go that is WebRTC. With Rust it is QUIC and WebRTC. With JavaScript it
 is QUIC, WebTransport, WebRTC and every TLS connection that the node accepts.
 With Python it is WebRTC and, before Python 3.15 or OpenSSL 3.2, TLS over TCP,
-WebSocket or a relay. The [threat
+WebSocket or a relay. The guard writes `picr: cannot see the key exchange` when
+it accepts such a connection, once for each protocol. The [threat
 model](threat-model.md#what-the-current-guards-cover) has the table.
 
 Each program below is complete, and CI runs it against this tree.
@@ -309,8 +310,9 @@ the swarm for connections the upgrader never sees; see its
 Over TCP, WebSocket or a relay the guard learns from TLS only with Python 3.15
 or newer and OpenSSL 3.2 or newer. With an older Python only QUIC and
 WebTransport sessions teach it anything, so turn QUIC on, with
-`new_host(..., enable_quic=True)`. Call `install` before the host listens or
-dials: it does not judge connections that already exist.
+`new_host(..., enable_quic=True)`. Some dials to that listener [can time
+out](#tested-libp2p-versions), with and without PICR. Call `install` before the
+host listens or dials: it does not judge connections that already exist.
 
 ```sh
 pip install \
@@ -415,6 +417,11 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   sessions unobservable".
   py-libp2p 0.8.1 and 0.8.2 do not install on Python 3.14 or 3.15. On
   Python 3.13, 0.8.2 failed a test with real QUIC connections.
+- A QUIC listener of py-libp2p 0.8.3 runs no timer that sends a lost packet of its
+  handshake again. If a packet gets lost or overtakes another one, the dial can
+  time out, with and without PICR. Without PICR, 57 of 116 dials from rust-libp2p
+  did so on a simulated network with varying delays. Dials from go-libp2p almost
+  always connected.
 - py-libp2p 0.8.3 takes zeroconf from 0.149.16 up to, not including,
   0.151.0. The tests passed with 0.149.16 and 0.150.5. The guard does not
   use zeroconf itself.

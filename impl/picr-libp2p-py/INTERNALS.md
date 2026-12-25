@@ -182,6 +182,8 @@ What is missing:
   want.
 - **Public access to the group.** A public accessor for the `SSLObject` would replace the private attribute. QUIC and
   WebTransport need private methods of aioquic, and WebRTC reports no group.
+- **A timer for the QUIC handshake.** The listener does not call `handle_timer` of a connection whose handshake is
+  pending, so [some dials to it time out](../../docs/add-picr-to-a-node.md#tested-libp2p-versions).
 
 **PR 1310** wants to sign protocol lists inside Noise. At the revision above it compares protocol ids. It carries no
 PICR offers, does not check their floors, and does not cover a move from Noise to TLS. Its result is therefore no

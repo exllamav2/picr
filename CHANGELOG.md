@@ -2,19 +2,6 @@
 
 ## Unreleased
 
-### New
-
-- **A full pin store is in the log.** When a new peer gets no pin because the store
-  is full, the guards write `picr: pin store is full`, with the number of pins and
-  the advice to raise the capacity of the pin policy, at most once in an hour.
-  Before, only the counters showed it.
-- **A guard says when it cannot see the key exchange.** When it accepts a session
-  whose key exchange the transport cannot report, it writes
-  `picr: cannot see the key exchange`, once for each protocol. Such a session makes
-  no learned pin and is held against none. That is so for TLS with a Python older
-  than 3.15, for TLS connections that Node accepts, for QUIC in Rust and
-  JavaScript, and for WebRTC. Before, only the counters showed it.
-
 ## 0.3.0-alpha
 
 This release fixes a gap in the pin store and two in the guards, and keeps the
@@ -217,6 +204,15 @@ true, and in TypeScript `undefined`.
   minutes, and at most 100 peers get one in that time. A peer below its static pin
   always gets its line. With a policy that only logs, an accepted session below the
   pin gets a line too. The logger can be changed in Go and JavaScript.
+- **A full pin store is in the log.** When a new peer gets no pin because the store
+  is full, a guard writes `picr: pin store is full`, with the number of pins and
+  the advice to raise the capacity of the pin policy, at most once in an hour.
+- **So is a key exchange that the guard cannot see.** When a guard accepts a session
+  whose transport cannot report its key exchange, it writes
+  `picr: cannot see the key exchange`, once for each protocol. Such a session makes
+  no learned pin and is held against none. That is so for WebRTC, for QUIC in Rust
+  and JavaScript, for WebTransport in JavaScript, for TLS connections that Node
+  accepts, and for TLS over TCP with a Python older than 3.15.
 - **Counters.** Rust, JavaScript and Python have the statistics that Go had. They
   count sessions, findings, results of the negotiation check, and new peers that
   got no pin because the store was full.
