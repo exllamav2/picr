@@ -81,6 +81,12 @@ These are documented, so they are not vulnerabilities by themselves:
   fills the store with new identities, so that new peers get no pin;
 - traffic analysis, and breaks of the cryptographic algorithms;
 - audit events that were lost because the queue was full;
+- a change of the pins that is not saved yet when the program crashes, is killed
+  or ends in another way that loses it, as [when the guard
+  saves](docs/design/pin-files.md#when-the-guard-saves) and the [limits of pin
+  files](docs/design/pin-files.md#limits) say;
+- a save that a power failure undoes or damages, in the cases that those limits
+  name;
 - a refusal that an attacker causes by blocking the strong suites, and an honest
   peer that is refused because it has really become weaker.
 

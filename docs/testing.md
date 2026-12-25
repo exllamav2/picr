@@ -20,7 +20,7 @@ the code.
 | Between the languages | Nodes of all four stacks connect, send data both ways, pin each other and refuse a downgrade, with and without the negotiation check. Every guard starts with the pin file of every other guard. | [`tools/interop/run.sh`](../tools/interop/README.md) |
 | Under attack | A proxy removes TLS between real Go and Rust nodes. The result fits the policy in every case, and a classical peer causes no alarm. | [`tools/mitm/run.sh`](../tools/mitm/README.md) |
 | In a browser | The JavaScript guard works in Chrome. | [The browser check](../tools/interop/README.md#browser-check) |
-| Pin files | A killed process, a full disk, two guards on one file and a wrong clock lose no pin and leave no damaged file. | [Eight tests](design/pin-files.md#tests) in each guard |
+| Pin files | A kill during a save, a full disk, two guards that save one file in turn and a clock that was behind lose no saved pin and leave no damaged file. | [Eight tests](design/pin-files.md#tests) in each guard |
 | libp2p versions | Each guard passes its tests with older and newer versions of its libp2p packages. | `python3 tools/try_libp2p_version.py GUARD NAME=VERSION`, by hand, with the network; [the results](add-picr-to-a-node.md#tested-libp2p-versions) |
 | Oldest versions | Each package passes its tests with the oldest language version that the [README](../README.md#requirements) names. | CI runs Go 1.22 and 1.26, builds with Rust 1.88, and runs Python 3.11 without py-libp2p. By hand, on 25 December 2026: the tests with Rust 1.88, Node 26.0 and 26.5, and Python 3.11 with py-libp2p. |
 | Packages | A new project can install each package and use it. | `tools/release/consumers.sh all`. By hand, on 25 December 2026: the npm packages with pnpm 10 and 12, Yarn 1 and 4, and Bun 1.5. |
@@ -283,8 +283,8 @@ off after each call, which could leave 12,597 states, and 1,600 times at random.
 file always had every pin from the last finished save. Before `create` returns, it can
 be missing or damaged, and open refuses both. In a virtual machine the same held after
 10,813 power losses on ext4, 551 on xfs, 981 on F2FS and 14,050 on btrfs. Two more
-cut the superblock of btrfs, which then could not be mounted. On
-[FAT and exFAT](design/pin-files.md#limits) a finished save can be lost. No drive that
+cut the superblock of btrfs, which then could not be mounted. On Windows, and on
+[FAT and exFAT](design/pin-files.md#limits), a finished save can be lost. No drive that
 loses synced data was tried.
 
 **NFS.** On 25 December 2026 the tests of the pin files ran by hand on NFS 3 and 4.2

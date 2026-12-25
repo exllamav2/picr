@@ -264,8 +264,9 @@ protection of production traffic.
 | `picr-py`, `picr-libp2p-py` | Python 3.11. The TLS group is readable from Python 3.15 on, with OpenSSL 3.2 or newer. |
 | `tools/mitm` | Go 1.26.0, Rust 1.88, Python 3.11, a C compiler and loopback TCP |
 
-CI runs every test on Linux, and the tests of each package on macOS and Windows
-too.
+CI runs the tests on Linux, and the tests of each package on macOS and Windows
+too. [What is tested](docs/testing.md#what-is-tested) says which checks run only
+by hand.
 
 ## Verifying a release
 
