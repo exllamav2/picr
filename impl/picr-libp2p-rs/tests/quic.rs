@@ -4,7 +4,7 @@ use libp2p::futures::StreamExt;
 use libp2p::swarm::{DialError, SwarmEvent, dummy};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity};
 use picr_core::{Action, EventKind, Finding, PinPolicy};
-use picr_libp2p::{Guard, GuardStats, RefusedError, quic_transport};
+use picr_libp2p::{Guard, GuardStats, RefusedError, quic_transport, self_securing_transport};
 
 /// `GuardStats` is non-exhaustive, so tests set fields on a default value.
 fn guard_stats(set: impl FnOnce(&mut GuardStats)) -> GuardStats {
@@ -24,6 +24,21 @@ fn quic_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
             quic_transport(libp2p::quic::Config::new(keypair), guard)
         })
         .expect("quic transport")
+        .with_behaviour(|_| dummy::Behaviour)
+        .expect("dummy behaviour")
+        .build()
+}
+
+/// A host whose transport the program wraps itself, as it must for WebRTC. The `libp2p` crate has
+/// no WebRTC, so QUIC takes its place here, under the name of WebRTC.
+fn webrtc_named_swarm(keypair: identity::Keypair, guard: Guard) -> TestSwarm {
+    SwarmBuilder::with_existing_identity(keypair)
+        .with_tokio()
+        .with_other_transport(move |keypair| {
+            let quic = libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair));
+            self_securing_transport(quic, guard, "webrtc-direct")
+        })
+        .expect("wrapped transport")
         .with_behaviour(|_| dummy::Behaviour)
         .expect("dummy behaviour")
         .build()
@@ -115,12 +130,12 @@ async fn dial_error_before_registration(
     .expect("dial did not fail")
 }
 
-fn assert_refused(error: &DialError, peer: PeerId, reason: &str) {
+fn assert_refused(error: &DialError, peer: PeerId, protocol: &str, reason: &str) {
     let refused = RefusedError::find(error).unwrap_or_else(|| panic!("no refusal: {error:?}"));
-    assert_eq!((refused.peer, &*refused.protocol), (peer, "quic-v1"));
+    assert_eq!((refused.peer, &*refused.protocol), (peer, protocol));
     assert_eq!(
         refused.to_string(),
-        format!("picr pin store refused session with {peer} negotiated as quic-v1: {reason}")
+        format!("picr pin store refused session with {peer} negotiated as {protocol}: {reason}")
     );
 }
 
@@ -169,6 +184,7 @@ async fn default_static_pin_refuses_quic_before_registration() {
     assert_refused(
         &error,
         listener_peer,
+        "quic-v1",
         "level 0 is below the static pin 3 (the transport cannot report its key exchange) \
          [BelowStaticPin]",
     );
@@ -220,6 +236,7 @@ async fn default_global_floor_refuses_quic_before_registration() {
     assert_refused(
         &error,
         listener_peer,
+        "quic-v1",
         "level 0 is below the global floor 1 (the transport cannot report its key exchange) \
          [BelowGlobalFloor]",
     );
@@ -302,4 +319,48 @@ async fn opt_out_disables_rule_8_and_accepts_without_calling_the_pin_store() {
     );
     assert_eq!(listener_guard.stats(), GuardStats::default());
     assert_eq!(dialer_guard.stats(), GuardStats::default());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transport_that_the_program_wraps_is_judged_once_and_keeps_its_name() {
+    let listener_key = identity::Keypair::generate_ed25519();
+    let dialer_key = identity::Keypair::generate_ed25519();
+    let listener_peer = listener_key.public().to_peer_id();
+    let listener_guard = default_guard_with_policy(PinPolicy::default());
+    let dialer_guard = default_guard_with_policy(PinPolicy::default());
+
+    let mut listener = webrtc_named_swarm(listener_key, listener_guard.clone());
+    let mut dialer = webrtc_named_swarm(dialer_key, dialer_guard.clone());
+    connect(&mut listener, &mut dialer).await;
+
+    let expected = guard_stats(|stats| {
+        stats.accepted = 1;
+        stats.suite_unknown = 1;
+        stats.transport_unobserved = 1;
+    });
+    assert_eq!(listener_guard.stats(), expected);
+    assert_eq!(dialer_guard.stats(), expected);
+
+    dialer_guard
+        .set_static_pin(listener_peer, 3)
+        .expect("valid static pin");
+    let error = dial_error_before_registration(&mut listener, &mut dialer).await;
+
+    assert_refused(
+        &error,
+        listener_peer,
+        "webrtc-direct",
+        "level 0 is below the static pin 3 (the transport cannot report its key exchange) \
+         [BelowStaticPin]",
+    );
+    assert_eq!(
+        dialer_guard.stats(),
+        guard_stats(|stats| {
+            stats.accepted = 1;
+            stats.refused = 1;
+            stats.below_static_pin = 1;
+            stats.suite_unknown = 2;
+            stats.transport_unobserved = 2;
+        })
+    );
 }
