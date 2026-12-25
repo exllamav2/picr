@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### New
+
+- **Go guard: one option for the whole host.** `picrlibp2p.Protect(guard)`, as the
+  last option of `libp2p.New`, wraps every security protocol of the host and
+  installs the gater. If it cannot do that, the host does not start: when a later
+  option adds a protocol, when a constructor has a type that it does not know, or
+  when the host allows plaintext. Installing each part by hand still works, but
+  nothing tells you when you forget one. The guard now needs `go.uber.org/fx`
+  directly, in the version that go-libp2p already uses.
+
 ## 0.3.0-alpha
 
 This release fixes a gap in the pin store and two in the guards, and keeps the

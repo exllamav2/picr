@@ -22,15 +22,11 @@ import (
 
 func newQUICHost(t *testing.T, key crypto.PrivKey, guard *Guard, delegate connmgr.ConnectionGater) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, delegate)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/quic-v1"),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.ConnectionGater(gater),
+		guardedGater(t, guard, delegate),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	)
@@ -262,15 +258,11 @@ func TestRealQUICHybridPinMakesLaterClassicalQUICRefuse(t *testing.T) {
 
 func newWebTransportHost(t *testing.T, key crypto.PrivKey, guard *Guard, delegate connmgr.ConnectionGater) host.Host {
 	t.Helper()
-	gater, err := NewGater(guard, delegate)
-	if err != nil {
-		t.Fatalf("new gater: %v", err)
-	}
 	h, err := libp2p.New(
 		libp2p.Identity(key),
 		libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/quic-v1/webtransport"),
 		libp2p.Transport(libp2pwebtransport.New),
-		libp2p.ConnectionGater(gater),
+		guardedGater(t, guard, delegate),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
 	)

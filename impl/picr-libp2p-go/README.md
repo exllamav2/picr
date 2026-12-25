@@ -19,6 +19,41 @@ One guard judges all connections of the host:
 ```go
 guard, err := picrlibp2p.NewGuard(picr.DefaultPinPolicy())
 // …
+h, err := libp2p.New(
+	// … your other options …
+	picrlibp2p.Protect(guard), // the last option
+)
+```
+
+`Protect` wraps every security protocol of the host. It also installs a gater, which
+judges QUIC, WebTransport and WebRTC.
+
+[Add PICR to a node](../../docs/add-picr-to-a-node.md#go) has the complete
+program, which CI runs.
+
+- **It must be the last option**, also after `libp2p.FallbackDefaults` and
+  `libp2p.NoListenAddrs`. If an option after it adds a security protocol or a gater,
+  the host does not start.
+- **Put TLS first.** Only TLS can have a post-quantum key exchange today, and
+  `Protect` keeps your order. A host without a security option gets TLS and then
+  Noise, the defaults of go-libp2p.
+- **Your own gater still works.** Set it with `libp2p.ConnectionGater` before
+  `Protect`. The guard judges first, and then yours is asked. A gater inside
+  `libp2p.SwarmOpts(swarm.WithConnectionGater(…))` is replaced, and nothing says so.
+- **WebRTC stays a gap.** The guard [sees no key exchange](#what-the-guard-sees)
+  there, so a learned pin does not hold. go-libp2p uses WebRTC unless the host has
+  `libp2p.Transport` options without it.
+- **Plaintext is not possible.** It does not prove who the peer is, so anyone could
+  write the pin of another peer. Such a host does not start.
+- **A security protocol of your own** needs a constructor of the type
+  `picrlibp2p.SecurityConstructor`. If `Protect` does not know the type of a
+  constructor, the host does not start.
+
+### Each part by hand
+
+You can also do without `Protect`:
+
+```go
 gater, err := picrlibp2p.NewGater(guard, nil) // or your own gater instead of nil
 // …
 h, err := libp2p.New(
@@ -29,19 +64,16 @@ h, err := libp2p.New(
 )
 ```
 
-[Add PICR to a node](../../docs/add-picr-to-a-node.md#go) has the complete
-program, which CI runs.
+Your host needs all of them, and nothing tells you when you forget one:
 
-- **Wrap every security protocol, and put TLS first.** Only TLS can have a
-  post-quantum key exchange today. A session of a protocol that is not wrapped
-  counts as level 0 at the gater, so a pinned peer is refused there.
-- **QUIC, WebTransport and WebRTC need the gater.** They secure themselves and
-  never reach the wrapped protocols. Without the gater nothing judges them, not
-  even a static pin.
-- **go-libp2p takes one gater.** Pass your own as the second argument of
-  `NewGater`. The guard judges first, and then yours is asked.
-- **Never wrap a transport that does not authenticate the peer**, such as
-  plaintext. Anyone could then write the pin of another peer.
+- The `libp2p.Security` lines judge TCP, WebSocket and relayed connections. They take
+  the place of `libp2p.DefaultSecurity`. go-libp2p does not start with both.
+- The gater judges QUIC, WebTransport and WebRTC, which do not use those lines.
+  Without it nothing judges them, not even a static pin. go-libp2p tries QUIC first.
+- go-libp2p takes one gater. So pass your own to `NewGater`, and remove your
+  `libp2p.ConnectionGater` line.
+- A session of a protocol that is not wrapped counts as level 0 at the gater, so a
+  pinned peer is refused there. TLS that is not wrapped teaches the guard nothing.
 
 ## What the guard sees
 
@@ -157,14 +189,14 @@ the protocols it was willing to use through the secured channel. If the lists ca
 for another protocol than the one that ran, both close the connection before the
 muxer starts.
 
-`Security` replaces the two `libp2p.Security` options:
+`Security` replaces every `libp2p.Security` option:
 
 ```go
 h, err := libp2p.New(
 	// … your other options …
 	// TLS and then Noise, both wrapped by guard, with the check.
 	picrlibp2p.Security(guard),
-	libp2p.ConnectionGater(gater),
+	picrlibp2p.Protect(guard),
 )
 ```
 
@@ -180,8 +212,9 @@ h, err := libp2p.New(
   the check.
 - **Pins work as before.** A peer that drops TLS on purpose passes the check and is
   still refused below its pin.
-- **`Security` must be the only security option.** The check needs the complete
-  list, so the host does not start when another option adds a protocol.
+- **`Security` must be the only security option**, apart from `Protect` after it. The
+  check needs the complete list, so the host does not start when another option adds
+  a protocol.
   `WithSecurityProtocols` sets another list or order. The order of the dialer
   decides, so put TLS first:
 
