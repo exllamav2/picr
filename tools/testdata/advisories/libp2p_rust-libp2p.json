@@ -1,0 +1,130 @@
+[
+ {
+  "ghsa_id": "GHSA-vrx6-jcp8-vm7m",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-vrx6-jcp8-vm7m",
+  "severity": "high",
+  "summary": "Unbounded Backoff State Growth via PRUNE Control Messages in libp2p-gossipsub",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "libp2p-gossipsub"
+    },
+    "vulnerable_version_range": "< 0.50.0",
+    "patched_versions": "0.50.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-g3g5-x568-qvqx",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-g3g5-x568-qvqx",
+  "severity": "high",
+  "summary": "Gossipsub GRAFT topics unbounded growth",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "libp2p-gossipsub"
+    },
+    "vulnerable_version_range": "< 0.49.4",
+    "patched_versions": "0.49.5"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-5hq8-qhww-jm7q",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-5hq8-qhww-jm7q",
+  "severity": "high",
+  "summary": "Remote panic in libp2p-quic via certificate expiry race during QUIC handshake",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "libp2p-quic"
+    },
+    "vulnerable_version_range": "<=0.13.1",
+    "patched_versions": "0.13.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-xqmp-fxgv-xvq5",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-xqmp-fxgv-xvq5",
+  "severity": "high",
+  "summary": "Gossipsub PRUNE Backoff Heartbeat Instant Overflow",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "libp2p-gossipsub"
+    },
+    "vulnerable_version_range": "< v0.49.4",
+    "patched_versions": "v0.49.4"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-cqfx-gf56-8x59",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-cqfx-gf56-8x59",
+  "severity": "high",
+  "summary": "libp2p-rendezvous: Unlimited namespace registrations per peer enables OOM DoS on rendezvous servers",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "libp2p-rendezvous"
+    },
+    "vulnerable_version_range": "< 0.17.1",
+    "patched_versions": "0.17.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-v5hw-cv9c-rpg7",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-v5hw-cv9c-rpg7",
+  "severity": "high",
+  "summary": "Unbounded rendezvous DISCOVER cookies enable remote memory exhaustion",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "libp2p-rendezvous"
+    },
+    "vulnerable_version_range": "< 0.17.1",
+    "patched_versions": "0.17.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-gc42-3jg7-rxr2",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-gc42-3jg7-rxr2",
+  "severity": "high",
+  "summary": "Gossipsub PRUNE.backoff Duration Overflow",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "libp2p-gossipsub"
+    },
+    "vulnerable_version_range": "< 0.49.3",
+    "patched_versions": "0.49.3"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-jvgw-gccv-q5p8",
+  "html_url": "https://github.com/libp2p/rust-libp2p/security/advisories/GHSA-jvgw-gccv-q5p8",
+  "severity": "high",
+  "summary": "[Issue Resolved, Please Upgrade] libp2p DoS vulnerability from lack of resource management",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "libp2p"
+    },
+    "vulnerable_version_range": "<= 0.45.0",
+    "patched_versions": "0.45.1"
+   }
+  ]
+ }
+]

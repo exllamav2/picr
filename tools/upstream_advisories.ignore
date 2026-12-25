@@ -1,0 +1,6 @@
+# Judged notices that must stay quiet. One JSON object per line:
+# {"ghsa_id": "...", "date": "...", "reason": "...", "fixed_in": "<version>"}
+# counts only while every version of ours is at or above fixed_in.
+# {"ghsa_id": "...", "date": "...", "reason": "...", "not_used": true}
+# for a notice about a package we do not carry.
+{"ghsa_id": "GHSA-3w36-v2mx-qw5j", "date": "2026-12-25", "reason": "connection-scope limits bypass, fix landed in go-libp2p v0.54.0", "fixed_in": "0.54.0"}

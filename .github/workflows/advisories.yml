@@ -27,4 +27,4 @@ jobs:
       - name: Check upstream security advisories
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/check_upstream_advisories.py
+        run: python3 tools/check_upstream_advisories.py --strict

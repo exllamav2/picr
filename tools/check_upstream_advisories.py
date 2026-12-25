@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
-"""Check the security notices that our upstream projects publish themselves.
+"""Check published upstream security notices against our dependency versions.
 
-    python3 tools/check_upstream_advisories.py [--strict] [--root DIR]
+usage: check_upstream_advisories.py [--root REPO] [--strict]
+                                   [--ignore FILE] [--fetch DIR]
 
-OSV, govulncheck and the audit commands learn of such notices days late;
-the projects' own pages have them first. For every repository below this
-reads https://api.github.com/repos/<repo>/security-advisories?state=published
-(all pages; GITHUB_TOKEN is used when set) and compares each
-vulnerable_version_range with the lowest version we accept and with the
-locked version.
+Reads https://api.github.com/repos/<repo>/security-advisories?state=published
+for every repository whose packages this repository depends on, and judges
+each notice against every package name and version we pin. Results:
+"affected" (exit 1), "not affected", and "cannot tell" (printed, exit 0;
+with --strict exit 1). Fetch failures are errors (exit 2). A notice listed
+in the ignore file stays quiet: "fixed_in" only while every version of ours
+is at or above it, "not_used" always.
 
-A notice that matches a version of ours is AFFECTED and the run exits 1.
-A notice we cannot judge - an empty package name, an empty or strange
-range - is CANNOT TELL and exits 1 only with --strict. A page that
-cannot be read at all is an error (exit 2): silence must never pass.
-A notice listed in tools/upstream_advisories.ignore stays quiet.
-Standard library only.
+Exit codes: 0 all clear, 1 affected (or cannot-tell under --strict), 2 error.
+With --fetch DIR the API answers come from <DIR>/<owner>_<repo>.json.
 """
 
 import argparse
@@ -23,291 +21,383 @@ import json
 import os
 import re
 import sys
-import urllib.error
 import urllib.request
+from pathlib import Path
 
-ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+API = "https://api.github.com/repos/{repo}/security-advisories?state=published&per_page=100"
+ROOT = Path(__file__).resolve().parent.parent
+IGNORE = ROOT / "tools" / "upstream_advisories.ignore"
 
-# repository, ecosystem, advisory package name, requirement source,
-# lock source. The requirement gives the LOWEST version we accept; the
-# lock gives the version a build really picks today.
-def gomod(name):
-    return ("impl/picr-libp2p-go/go.mod",
-            re.escape(name) + r"\s+v([0-9]+\.[0-9]+\.[0-9]+)")
-
-
-UPSTREAMS = [
-    {"repo": "libp2p/go-libp2p", "eco": "go",
-     "package": "github.com/libp2p/go-libp2p",
-     "req": gomod("github.com/libp2p/go-libp2p")},
-    {"repo": "quic-go/quic-go", "eco": "go",
-     "package": "github.com/quic-go/quic-go",
-     "req": gomod("github.com/quic-go/quic-go")},
-    {"repo": "quic-go/webtransport-go", "eco": "go",
-     "package": "github.com/quic-go/webtransport-go",
-     "req": gomod("github.com/quic-go/webtransport-go")},
-    {"repo": "libp2p/rust-libp2p", "eco": "rust", "package": "libp2p",
-     "req": ("impl/picr-libp2p-rs/Cargo.toml",
-             r"libp2p\s*=\s*\{[^}]*version\s*=\s*\"([0-9.]+)"),
-     "lock": ("impl/picr-libp2p-rs/Cargo.lock", "libp2p")},
-    {"repo": "quinn-rs/quinn", "eco": "rust", "package": "quinn",
-     "lock": ("impl/picr-libp2p-rs/Cargo.lock", "quinn")},
-    {"repo": "rustls/rustls", "eco": "rust", "package": "rustls",
-     "lock": ("impl/picr-libp2p-rs/Cargo.lock", "rustls")},
-    {"repo": "libp2p/js-libp2p", "eco": "npm", "package": "libp2p",
-     "req": ("impl/picr-libp2p-js/package.json",
-             r"\"libp2p\":\s*\"[^0-9]*([0-9.]+)"),
-     "lock": ("impl/picr-libp2p-js/package-lock.json", "libp2p")},
-    {"repo": "libp2p/js-libp2p", "eco": "npm", "package": "@libp2p/tls",
-     "req": ("impl/picr-libp2p-js/package.json",
-             r"\"@libp2p/tls\":\s*\"[^0-9]*([0-9.]+)"),
-     "lock": ("impl/picr-libp2p-js/package-lock.json", "@libp2p/tls")},
-    {"repo": "libp2p/js-libp2p", "eco": "npm", "package": "@libp2p/noise",
-     "req": ("impl/picr-libp2p-js/package.json",
-             r"\"@libp2p/noise\":\s*\"[^0-9]*([0-9.]+)"),
-     "lock": ("impl/picr-libp2p-js/package-lock.json", "@libp2p/noise")},
-    {"repo": "libp2p/py-libp2p", "eco": "pip", "package": "libp2p",
-     "req": ("impl/picr-libp2p-py/pyproject.toml",
-             r"libp2p==([0-9.]+)")},
-    {"repo": "aiortc/aioquic", "eco": "pip", "package": "aioquic",
-     "req": ("impl/picr-libp2p-py/pyproject.toml",
-             r"aioquic>=([0-9.]+)")},
+# The nine repositories whose packages this repository depends on.
+REPOS = [
+    "libp2p/go-libp2p",
+    "quic-go/quic-go",
+    "quic-go/webtransport-go",
+    "libp2p/rust-libp2p",
+    "quinn-rs/quinn",
+    "rustls/rustls",
+    "libp2p/js-libp2p",
+    "libp2p/py-libp2p",
+    "aiortc/aioquic",
 ]
 
-API = "https://api.github.com/repos/{}/security-advisories?state=published&per_page=100"
-IGNORE = "tools/upstream_advisories.ignore"
+# Advisory package names that mean a package we do not carry: "not used".
+# Any other name we cannot find is "cannot tell", so a new name comes up once.
+KNOWN_UNUSED = {
+    "go-libp2p-pubsub",
+    "libp2p-gossipsub",
+    "libp2p-rendezvous",
+    "@libp2p/gossipsub",
+    "@libp2p/floodsub",
+    "@libp2p/kad-dht",
+    "@libp2p/webrtc",
+}
 
+# Other spellings an advisory uses for a name in our files.
+ALIASES = {
+    ("go", "go-libp2p"): "github.com/libp2p/go-libp2p",
+    ("go", "quic-go"): "github.com/quic-go/quic-go",
+    ("npm", "js-libp2p"): "libp2p",
+    ("pip", "aiortc/aioquic"): "aioquic",
+}
 
-# ------------------------------------------------------------ versions
+# Name-only spellings for notices that carry no ecosystem.
+FLAT_ALIASES = {"aiortc/aioquic": "aioquic"}
+
+ECOS = {"go", "rust", "npm", "pip"}
+VNUM = r"v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?"
 
 
 def parse_version(text):
-    """'v0.52.0-rc1' or '0.52' -> (0, 52, 0); None when it is not one."""
-    m = re.match(r"v?([0-9]+(?:\.[0-9]+){0,3})", text.strip())
-    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+    """'v0.52.0' or '0.52.0' or '0.20' -> tuple of ints. None if not plain."""
+    m = re.fullmatch(rf"{VNUM}", text.strip())
+    if not m or "-" in text.strip().lstrip("v"):
+        return None
+    return tuple(int(p) for p in text.strip().lstrip("v").split("."))
 
 
-def version_cmp(a, b):
-    n = max(len(a), len(b))
-    a, b = a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
-    return (a > b) - (a < b)
+def _padded(v, n):
+    return tuple(v) + (0,) * max(0, n - len(v))
 
 
-def in_range(range_text, version):
-    """'>= 0.42.0, <= 0.54.0' -> True/False; None when a term is not a
-    comparison that we can read."""
-    terms = [t.strip() for t in range_text.split(",") if t.strip()]
+def _cmp(op, bound, v):
+    """Compare version v against one comparator. '=' is prefix equality."""
+    if op in ("=", "=="):
+        return _padded(v, len(bound))[: len(bound)] == tuple(bound)
+    n = max(len(bound), len(v))
+    a, b = _padded(v, n), _padded(tuple(bound), n)
+    if op == "<":
+        return a < b
+    if op == "<=":
+        return a <= b
+    if op == ">":
+        return a > b
+    return a >= b
+
+
+_OP_RE = re.compile(r"\s*(=<|=>|≤|≥|<=|>=|==|<|>|=)\s*")
+
+
+def parse_range(text):
+    """Parse a vulnerable_version_range into a list of alternatives.
+
+    A lower bound followed directly by an upper bound is one interval;
+    every other term is its own alternative; a version is in the range
+    when one alternative holds. Returns None when any part is unparsable.
+    """
+    terms = []
+    for piece in re.split(r",|\band\b", text or ""):
+        piece = piece.strip()
+        if not piece:
+            continue
+        m = re.fullmatch(rf"({VNUM})\s*-\s*({VNUM})", piece)
+        if m:
+            terms += [
+                (">=", parse_version(m.group(1).split("-")[0])),
+                ("<=", parse_version(m.group(2).split("-")[0])),
+            ]
+            continue
+        pos = 0
+        while pos < len(piece):
+            om = _OP_RE.match(piece, pos)
+            if om:
+                op = {"=<": "<=", "≤": "<=", "≥": ">=", "=>": ">="}.get(om.group(1), om.group(1))
+                pos = om.end()
+            else:
+                op = "="
+            vm = re.match(VNUM, piece[pos:])
+            if not vm:
+                return None
+            terms.append((op, parse_version(vm.group(0).split("-")[0])))
+            pos += vm.end()
     if not terms:
         return None
-    ops = {"<": lambda d: d < 0, "<=": lambda d: d <= 0,
-           ">": lambda d: d > 0, ">=": lambda d: d >= 0,
-           "=": lambda d: d == 0, "==": lambda d: d == 0}
-    result = True
-    for term in terms:
-        m = re.fullmatch(r"(<=|>=|<|>|==|=)\s*(v?[0-9]+(?:\.[0-9]+){0,3})",
-                         term)
-        if not m:
-            return None
-        bound = parse_version(m.group(2))
-        if bound is None:
-            return None
-        result &= ops[m.group(1)](version_cmp(version, bound))
-    return result
-
-
-def our_versions(row, root):
-    """(floor, locked) tuples from the files named in the table."""
-    floor = locked = None
-    req = row.get("req")
-    if req:
-        path, pattern = req
-        with open(os.path.join(root, path), encoding="utf-8") as f:
-            m = re.search(pattern, f.read())
-        if m:
-            floor = parse_version(m.group(1))
-    lock = row.get("lock")
-    if lock:
-        path, name = lock
-        full = os.path.join(root, path)
-        if path.endswith("lock.json"):
-            with open(full, encoding="utf-8") as f:
-                data = json.load(f)
-            ent = (data.get("packages") or {}).get(f"node_modules/{name}")
-            if ent and ent.get("version"):
-                locked = parse_version(ent["version"])
+    alts, i = [], 0
+    while i < len(terms):
+        op = terms[i][0]
+        if op in (">", ">=") and i + 1 < len(terms) and terms[i + 1][0] in ("<", "<="):
+            alts.append([terms[i], terms[i + 1]])
+            i += 2
         else:
-            with open(full, encoding="utf-8") as f:
-                m = re.search(r'name\s*=\s*"' + re.escape(name) +
-                              r'"\s*\nversion\s*=\s*"([0-9.]+)"', f.read())
-            if m:
-                locked = parse_version(m.group(1))
-    if locked is None:
-        locked = floor
-    return floor, locked
+            alts.append([terms[i]])
+            i += 1
+    return alts
 
 
-# ------------------------------------------------------------- network
-
-
-def fetch_advisories(repo, fetcher=None):
-    """All pages of published advisories; raises FetchError on any
-    page that cannot be read."""
-    fetcher = fetcher or http_get
-    url = API.format(repo)
-    out = []
-    while url:
-        body, link = fetcher(url)
-        try:
-            page = json.loads(body)
-        except ValueError as e:
-            raise FetchError(f"{repo}: answer is not JSON: {e}")
-        if not isinstance(page, list):
-            raise FetchError(f"{repo}: unexpected answer: {page!r:.200}")
-        out += page
-        url = None
-        for part in link.split(","):
-            if 'rel="next"' in part:
-                url = part.split(";")[0].strip().strip("<>")
-    return out
+def parse_patched(text):
+    """patched_versions string -> list of version tuples ([] when unusable)."""
+    if not text or text.strip().lower() == "none":
+        return []
+    return [v for v in (parse_version(p) for p in re.split(r"[,\s]+", re.sub(r"[<>=≤≥]", " ", text))) if v]
 
 
 class FetchError(Exception):
     pass
 
 
-def http_get(url):
-    req = urllib.request.Request(
-        url, headers={"Accept": "application/vnd.github+json",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                      "User-Agent": "picr-upstream-advisories"})
+def _page(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "security-notice-check"})
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read().decode(), r.headers.get("Link", "")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read().decode(), r.headers
     except urllib.error.HTTPError as e:
         if e.code in (403, 429):
-            raise FetchError(
-                f"{url}: rate limit or refusal ({e.code}); set GITHUB_TOKEN")
-        raise FetchError(f"{url}: HTTP {e.code}")
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise FetchError(f"{url}: cannot be read: {e}")
+            raise FetchError(f"rate limit or forbidden: HTTP {e.code} for {url}") from e
+        raise FetchError(f"HTTP {e.code} for {url}") from e
+    except OSError as e:
+        raise FetchError(f"cannot reach api.github.com: {e}") from e
 
 
-# --------------------------------------------------------------- judge
+def fetch(repo, fetch_dir):
+    """All published notices for one repository; every page; errors raise."""
+    if fetch_dir:
+        p = Path(fetch_dir) / f"{repo.replace('/', '_')}.json"
+        try:
+            data = json.loads(p.read_text())
+        except (OSError, json.JSONDecodeError) as e:
+            raise FetchError(f"fixture {p}: {e}") from e
+        if not data:
+            raise FetchError(f"{repo}: empty advisory list")
+        return data
+    out, url = [], API.format(repo=repo)
+    while url:
+        body, hdrs = _page(url)
+        try:
+            page = json.loads(body)
+        except json.JSONDecodeError as e:
+            raise FetchError(f"invalid JSON from api.github.com for {repo}") from e
+        out.extend(page)
+        url = None
+        for part in (hdrs.get("Link") or "").split(","):
+            m = re.search(r'<([^>]+)>;\s*rel="next"', part)
+            if m:
+                url = m.group(1)
+    if not out:
+        raise FetchError(f"{repo}: empty advisory list")
+    return out
 
 
-def judge(row, advisories):
-    """(affected, cannot_tell) lists of (advisory, detail)."""
-    affected, cannot_tell = [], []
-    for adv in advisories:
-        vulns = adv.get("vulnerabilities") or []
-        if not vulns:
+def load_ours(root):
+    """Every package name we pin -> {eco: {name: set(version tuples)}}."""
+    ours = {e: {} for e in ECOS}
+
+    def add(eco, name, ver):
+        if ver is not None:
+            ours[eco].setdefault(name, set()).add(ver)
+
+    gm = root / "impl/picr-libp2p-go/go.mod"
+    if gm.exists():
+        for m in re.finditer(r"^\s*([\w./~+-]+)\s+v(\d+\.\d+\.\d+[^\s]*)", gm.read_text(), re.M):
+            add("go", m.group(1), parse_version(m.group(2)))
+    for lock in (root / "impl/Cargo.lock", root / "impl/picr-libp2p-rs/Cargo.lock"):
+        if lock.exists():
+            for m in re.finditer(r'name\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"', lock.read_text()):
+                add("rust", m.group(1), parse_version(m.group(2)))
+    for lock in (
+        root / "impl/picr-libp2p-js/package-lock.json",
+        root / "impl/picr-js/package-lock.json",
+        root / "tools/interop/browser/package-lock.json",
+    ):
+        if not lock.exists():
             continue
-        hit = False
-        for v in vulns:
-            if v.get("package", {}).get("name") != row["package"]:
+        try:
+            packages = json.loads(lock.read_text()).get("packages", {})
+        except json.JSONDecodeError:
+            continue
+        for key, meta in packages.items():
+            if "node_modules/" in key and isinstance(meta, dict):
+                add("npm", key.rsplit("node_modules/", 1)[1], parse_version(meta.get("version", "")))
+    pj = root / "impl/picr-libp2p-py/pyproject.toml"
+    if pj.exists():
+        for m in re.finditer(r'"([A-Za-z0-9_.-]+)\s*(==|>=|~=)\s*([0-9][0-9.]*)', pj.read_text()):
+            add("pip", m.group(1), parse_version(m.group(3)))
+    return ours
+
+
+def norm_name(ours, eco, raw):
+    """Normalise an advisory package name to a name in our files."""
+    n = re.sub(r"^https?://", "", raw.strip())
+    n = ALIASES.get((eco, n), n)
+    if eco == "go":
+        mods = [m for m in ours["go"] if n == m or n.startswith(m + "/")]
+        if mods:
+            n = max(mods, key=len)
+    return n
+
+
+def judge_version(range_text, patched, v):
+    """One of our versions vs one range: affected / cannot_tell / ok."""
+    alts = parse_range(range_text)
+    if alts is None:
+        return "cannot tell"
+    v4 = _padded(v, 4)
+    if any(all(_cmp(op, b, v) for op, b in alt) for alt in alts):
+        if patched and v4 >= max(_padded(p, 4) for p in patched):
+            return "ok"  # in range but at or above the largest patched version
+        return "affected"
+    if patched and v4 < min(_padded(p, 4) for p in patched):
+        return "cannot tell"  # outside range but below the smallest fix
+    return "ok"
+
+
+def judge_notice(ours, notice):
+    """Verdict for one notice: (mark, detail). Worst mark over all entries."""
+    vulns = notice.get("vulnerabilities") or []
+    if not vulns:
+        return "cannot tell", "no package data"
+    marks, details = [], []
+    for v in vulns:
+        pkg = v.get("package") or {}
+        eco, raw = (pkg.get("ecosystem") or "").strip(), (pkg.get("name") or "").strip()
+        rng = v.get("vulnerable_version_range") or ""
+        patched = parse_patched(v.get("patched_versions") or "")
+        if raw in KNOWN_UNUSED:
+            marks.append("not used")
+            details.append(f"{eco}:{raw}")
+            continue
+        if not raw or eco not in ECOS:
+            # No ecosystem we can place the name in: try the name in every
+            # one of ours (e.g. 'aiortc/aioquic' with an empty ecosystem).
+            n = re.sub(r"^https?://", "", raw.strip())
+            n = FLAT_ALIASES.get(n, n)
+            hits = [e for e in ECOS if n in ours[e]]
+            if raw and hits:
+                got = [
+                    (e, v2, judge_version(rng, patched, v2))
+                    for e in hits
+                    for v2 in sorted(ours[e][n])
+                ]
+                if any(g == "affected" for _, _, g in got):
+                    marks.append("affected")
+                    details.append(f"{n} {rng!r} hits " + ", ".join(
+                        f"{e}:{'.'.join(map(str, v2))}" for e, v2, g in got if g == "affected"))
+                elif any(g == "cannot tell" for _, _, g in got):
+                    marks.append("cannot tell")
+                    details.append(f"{n} {rng!r} (patched {v.get('patched_versions')!r})")
+                else:
+                    marks.append("ok")
+            else:
+                marks.append("cannot tell")
+                details.append(f"name {raw or '(empty)'!r} / eco {eco or '(empty)'!r}")
+            continue
+        name = norm_name(ours, eco, raw)
+        ours_vs = ours[eco].get(name)
+        if not ours_vs:
+            if name in KNOWN_UNUSED or raw in KNOWN_UNUSED:
+                marks.append("not used")
+                details.append(f"{eco}:{raw}")
+            else:
+                marks.append("cannot tell")
+                details.append(f"unknown name {eco}:{raw} range {rng!r}")
+            continue
+        got = [(v2, judge_version(rng, patched, v2)) for v2 in sorted(ours_vs)]
+        if any(g == "affected" for _, g in got):
+            hit = ", ".join(".".join(map(str, v2)) for v2, g in got if g == "affected")
+            marks.append("affected")
+            details.append(f"{eco}:{name} {rng!r} hits {hit}")
+        elif any(g == "cannot tell" for _, g in got):
+            marks.append("cannot tell")
+            details.append(f"{eco}:{name} {rng!r} (patched {v.get('patched_versions')!r})")
+        else:
+            marks.append("ok")
+    for mark in ("affected", "cannot tell", "not used", "ok"):
+        if mark in marks:
+            return mark, "; ".join(details)
+    return "ok", ""
+
+
+def ignored(ours, notice, rules):
+    """True when the notice's ghsa_id is judged in the ignore file.
+
+    fixed_in: quiet only while every version of ours for the named package
+    is at or above it (a downgrade makes the notice AFFECTED again).
+    not_used: quiet unconditionally.
+    """
+    entry = rules.get(notice.get("ghsa_id"))
+    if not entry:
+        return False
+    if entry.get("not_used"):
+        return True
+    fixed = parse_version(str(entry.get("fixed_in", "")))
+    if fixed is None:
+        return False
+    for v in notice.get("vulnerabilities") or []:
+        pkg = v.get("package") or {}
+        eco, raw = (pkg.get("ecosystem") or "").strip(), (pkg.get("name") or "").strip()
+        if not raw or eco not in ECOS:
+            continue
+        for ver in ours[eco].get(norm_name(ours, eco, raw), ()):
+            if _padded(ver, len(fixed))[: len(fixed)] < tuple(fixed):
+                return False
+    return True
+
+
+def load_ignore(path):
+    rules = {}
+    if not path or not Path(path).exists():
+        return rules
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            e = json.loads(line)
+            rules[e["ghsa_id"]] = e
+    return rules
+
+
+def check(root, strict, ignore_path, fetch_dir):
+    ours = load_ours(root)
+    rules = load_ignore(ignore_path)
+    flags = 0
+    for repo in REPOS:
+        try:
+            advisories = fetch(repo, fetch_dir)
+        except FetchError as e:
+            print(f"ERROR {repo}: {e}")
+            return 2
+        print(f"{repo}: {len(advisories)} notices")
+        for a in advisories:
+            mark, detail = judge_notice(ours, a)
+            if mark in ("ok", "not used") or ignored(ours, a, rules):
                 continue
-            hit = True
-            rng = v.get("vulnerable_version_range") or ""
-            marks, unclear = [], False
-            for label, ver in (("floor", row["floor"]),
-                               ("locked", row["locked"])):
-                if ver is None:
-                    continue
-                inside = in_range(rng, ver)
-                if inside is None:
-                    unclear = True
-                elif inside:
-                    marks.append(label)
-            if marks:
-                affected.append((adv, f"{rng} ({'+'.join(marks)} in range)"))
-            elif unclear:
-                cannot_tell.append((adv, rng))
-            break
-        if not hit and any(not v.get("package", {}).get("name")
-                           for v in vulns):
-            cannot_tell.append((adv, "no package name"))
-    return affected, cannot_tell
-
-
-def read_ignored(path):
-    ignored = {}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    ent = json.loads(line)
-                    ignored[ent["ghsa_id"]] = ent
-    return ignored
+            print(f"  {mark.upper():12} {a.get('ghsa_id')} [{a.get('severity','?')}] {a.get('html_url')}\n"
+                  f"               {detail}")
+            if mark == "affected" or (strict and mark == "cannot tell"):
+                flags += 1
+    return 1 if flags else 0
 
 
 def main():
-    ap = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--strict", action="store_true",
-                    help="also exit 1 on notices we cannot judge")
-    ap.add_argument("--root", default=ROOT,
-                    help="checkout to read the versions from")
-    ap.add_argument("--fetch", metavar="DIR",
-                    help="read page files from DIR instead of the network "
-                         "(tests)")
-    args = ap.parse_args()
-
-    ignored = read_ignored(os.path.join(args.root, IGNORE))
-    fetcher = None
-    if args.fetch:
-        def fetcher(url):
-            m = re.search(r"repos/([^/]+/[^/]+)/security-advisories", url)
-            page = "page2" if "page=2" in url else "page1"
-            name = os.path.join(args.fetch, m.group(1).replace("/", "_"),
-                                page + ".json")
-            try:
-                with open(name, encoding="utf-8") as f:
-                    body = f.read()
-            except OSError as e:
-                raise FetchError(f"{url}: {e}")
-            link = ""
-            if page == "page1" and os.path.exists(
-                    name.replace("page1", "page2")):
-                link = f'<{API.format(m.group(1))}&page=2>; rel="next"'
-            return body, link
-
-    worst = 0
-    cache = {}
-    for row in UPSTREAMS:
-        row["floor"], row["locked"] = our_versions(row, args.root)
-        if row["repo"] not in cache:
-            try:
-                cache[row["repo"]] = fetch_advisories(row["repo"], fetcher)
-            except FetchError as e:
-                print(f"ERROR {e}", flush=True)
-                cache[row["repo"]] = None
-                worst = 2
-        advisories = cache[row["repo"]]
-        if advisories is None:
-            continue
-        affected, cannot_tell = judge(row, advisories)
-        ours = ".".join(str(x) for x in (row["locked"] or row["floor"] or ()))
-        low = ".".join(str(x) for x in row["floor"]) if row["floor"] else "?"
-        print(f"{row['repo']} {row['package']}: ours {ours} "
-              f"(lowest accepted {low}), {len(advisories)} notices")
-        for adv, detail, kind in (
-                [(a, d, "AFFECTED") for a, d in affected] +
-                [(a, d, "cannot tell") for a, d in cannot_tell]):
-            if adv["ghsa_id"] in ignored:
-                mark = "ignored:" + ignored[adv["ghsa_id"]].get("reason", "?")
-            else:
-                mark = kind
-                if kind == "AFFECTED" or args.strict:
-                    worst = max(worst, 1)
-            print(f"  {mark:<22} {adv['ghsa_id']} {adv.get('severity', '?')} "
-                  f"{detail} {adv.get('html_url', '')}")
-    return worst
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", type=Path, default=ROOT)
+    ap.add_argument("--strict", action="store_true", help="exit 1 also on 'cannot tell'")
+    ap.add_argument("--ignore", type=Path, default=IGNORE)
+    ap.add_argument("--fetch", type=Path, metavar="DIR", help="read API answers from DIR")
+    a = ap.parse_args()
+    sys.exit(check(a.root, a.strict, a.ignore, a.fetch))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

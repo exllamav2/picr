@@ -1,175 +1,265 @@
-#!/usr/bin/env python3
-"""Unit tests for tools/check_upstream_advisories.py. No network: the
-answers under tools/testdata/advisories/ stand in for api.github.com."""
+"""Unit tests for tools/check_upstream_advisories.py. No network."""
 
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
 
-sys.path.insert(0, os.path.dirname(__file__))
-import check_upstream_advisories as adv  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_upstream_advisories as m  # noqa: E402
 
-DATA = os.path.join(os.path.dirname(__file__), "testdata", "advisories")
-GO_ROW = next(r for r in adv.UPSTREAMS if r["repo"] == "libp2p/go-libp2p")
-RUSTLS_ROW = next(r for r in adv.UPSTREAMS if r["repo"] == "rustls/rustls")
-
-
-def load(repo_dir, page):
-    path = os.path.join(DATA, repo_dir, page + ".json")
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+TD = Path(__file__).resolve().parent / "testdata" / "advisories"
 
 
-class VersionsTest(unittest.TestCase):
-    def test_parse_version(self):
-        self.assertEqual(adv.parse_version("v0.52.0-rc1"), (0, 52, 0))
-        self.assertEqual(adv.parse_version("1.9"), (1, 9))
-        self.assertIsNone(adv.parse_version("junk"))
-
-    def test_in_range(self):
-        v = (0, 52, 0)
-        self.assertTrue(adv.in_range(">= v0.23.0, <= v0.52.0", v))
-        self.assertTrue(adv.in_range(">= 0.42.0", v))
-        self.assertFalse(adv.in_range("<= 0.51.0", v))
-        self.assertFalse(adv.in_range("< 0.52.0", v))
-        self.assertIsNone(adv.in_range("", v))
-        self.assertIsNone(adv.in_range("0.23.44,0.23.45", v))
-        self.assertIsNone(adv.in_range("< 0.49.x", v))
-
-    def test_our_versions(self):
-        with tempfile.TemporaryDirectory() as d:
-            os.makedirs(os.path.join(d, "impl", "picr-libp2p-go"))
-            mod = os.path.join(d, "impl", "picr-libp2p-go", "go.mod")
-            with open(mod, "w") as f:
-                f.write("require (\n"
-                        "\tgithub.com/libp2p/go-libp2p v0.52.0\n"
-                        "\tgithub.com/quic-go/quic-go v0.64.1\n"
-                        "\tgithub.com/quic-go/webtransport-go v0.13.0 // indirect\n"
-                        ")\n")
-            floor, locked = adv.our_versions(GO_ROW, d)
-            self.assertEqual(floor, (0, 52, 0))
-            self.assertEqual(locked, floor)
+def ours(go=None, rust=None, npm=None, pip=None):
+    return {
+        "go": go or {},
+        "rust": rust or {},
+        "npm": npm or {},
+        "pip": pip or {},
+    }
 
 
-class JudgeTest(unittest.TestCase):
-    def test_real_go_libp2p_affected(self):
-        """go-libp2p v0.52.0 against today's notices is affected."""
-        row = dict(GO_ROW, floor=(0, 52, 0), locked=(0, 52, 0))
-        affected, cannot_tell = adv.judge(row, load("libp2p_go-libp2p", "page1"))
-        ids = {a["ghsa_id"] for a, _d in affected}
-        self.assertIn("GHSA-75jg-4r3c-pwmg", ids)
-        self.assertIn("GHSA-3w36-v2mx-qw5j", ids)   # open range >= 0.42.0
-        self.assertIn("GHSA-rwqr-wxww-rrx5", ids)   # <= 0.52.0 inclusive
-        self.assertNotIn("GHSA-c573-pwr3-hf7h", ids)  # <= 0.51.0, safe
-        self.assertNotIn("GHSA-vxmx-9p5g-jgg4", ids)
-        # The notice without a package name is a cannot-tell.
-        ct = {a["ghsa_id"] for a, _d in cannot_tell}
-        self.assertIn("GHSA-rfjw-28mx-5937", ct)
-
-    def test_unparsable_range_is_cannot_tell(self):
-        row = dict(RUSTLS_ROW, floor=(0, 23, 48), locked=(0, 23, 48))
-        affected, cannot_tell = adv.judge(row, load("rustls_rustls", "page1"))
-        self.assertEqual(affected, [])
-        ids = {a["ghsa_id"] for a, _d in cannot_tell}
-        self.assertIn("GHSA-vp88-798v-h67f", ids)  # "0.23.44,0.23.45"
-        # "< 0.23.46" does not cover our 0.23.48: quietly not affected.
-        self.assertNotIn("GHSA-h2v8-394m-p7vv", ids)
+def notice(vulns, ghsa="GHSA-xxxx-yyyy-zzzz"):
+    return {
+        "ghsa_id": ghsa,
+        "html_url": f"https://github.com/advisories/{ghsa}",
+        "severity": "high",
+        "vulnerabilities": vulns,
+    }
 
 
-class FetchTest(unittest.TestCase):
-    def test_second_page_is_read(self):
-        seen = adv.fetch_advisories("libp2p/go-libp2p", fetcher=self.fake)
-        self.assertGreaterEqual(len(seen), 7)  # 6 on page1 + >=1 on page2
-        self.assertIn("GHSA-c573-pwr3-hf7h", {a["ghsa_id"] for a in seen})
-
-    def fake(self, url):
-        page = "page2" if "page=2" in url else "page1"
-        path = os.path.join(DATA, "libp2p_go-libp2p", page + ".json")
-        with open(path, encoding="utf-8") as f:
-            body = f.read()
-        link = ""
-        if page == "page1":
-            link = '<https://x/next&page=2>; rel="next"'
-        return body, link
-
-    def test_bad_page_is_an_error(self):
-        with self.assertRaises(adv.FetchError):
-            adv.fetch_advisories("test/empty-package",
-                                 fetcher=lambda url: ("{not json", ""))
+def vuln(name, rng, eco="go", patched=""):
+    return {
+        "package": {"ecosystem": eco, "name": name},
+        "vulnerable_version_range": rng,
+        "patched_versions": patched,
+    }
 
 
-class MainTest(unittest.TestCase):
+V520 = (0, 52, 0)
+
+
+class TestRanges(unittest.TestCase):
+    """Every real spelling in the published data, inside + outside."""
+
+    def assert_in_out(self, rng, inside, outside, patched=""):
+        p = m.parse_patched(patched)
+        self.assertEqual(m.judge_version(rng, p, inside), "affected", rng)
+        self.assertEqual(m.judge_version(rng, p, outside), "ok", rng)
+
+    def test_real_spellings(self):
+        self.assert_in_out("<=v0.9.0", (0, 9, 0), (0, 9, 1))
+        self.assert_in_out("=< 0.56.0", (0, 56, 0), (0, 57, 0))
+        self.assert_in_out("≤ 16.2.4", (16, 2, 4), (16, 2, 5))
+        self.assert_in_out("v0.3.0 - v0.9.0", (0, 5, 0), (0, 9, 1))
+        self.assert_in_out("0.11.0 - 0.11.6", (0, 11, 3), (0, 11, 7))
+        self.assert_in_out("0.23.44,0.23.45", (0, 23, 45), (0, 23, 46))
+        self.assert_in_out("0.11.17", (0, 11, 17), (0, 11, 18))
+        self.assert_in_out("0.20", (0, 20, 7), (0, 21, 0))
+        self.assert_in_out("< 0.27.8, < 0.28.2, and < 0.29.1", (0, 28, 1), (0, 30, 0))
+        self.assert_in_out("v0.40.0, <= v0.39.3, <= v0.38.1", (0, 38, 0), (0, 40, 1))
+        self.assert_in_out("v0.37.0, v0.37.1, v0.37.2", (0, 37, 1), (0, 37, 3))
+        self.assert_in_out("< 0.5.16, >= 0.6.0 < 0.6.3", (0, 6, 1), (0, 6, 5))
+        self.assert_in_out("< 0.5.16, >= 0.6.0 < 0.6.3", (0, 5, 1), (0, 7, 0))
+        self.assert_in_out("< 0.23.46, > 0.24.0-dev.1", (0, 23, 40), (0, 23, 46))
+        self.assert_in_out("<1.8.0", (1, 7, 9), (1, 8, 0))
+        self.assert_in_out(">= 0.9.10, < 1.5.0", (0, 9, 20), (1, 5, 0))
+        self.assert_in_out(">= v0.23.0, <= v0.52.0", V520, (0, 53, 0))
+        self.assert_in_out(">v0.3.0", (0, 4, 0), (0, 3, 0))
+        self.assert_in_out("= v0.50.0", (0, 50, 0), (0, 50, 1))
+
+    def test_unparsable_is_cannot_tell(self):
+        for rng in ("<= 0fa84352fd71ee0a32c0348ef776f4398e336230", "", "> weasel", None):
+            self.assertEqual(m.judge_version(rng, [], V520), "cannot tell", repr(rng))
+
+    def test_patched_above(self):
+        # GHSA-465w-v9q3-7j98: in the range but >= largest patched = fixed.
+        self.assertEqual(m.judge_version("> 0.7.0", m.parse_patched(">= 0.11.18"), (0, 12, 0)), "ok")
+        self.assertEqual(m.judge_version("> 0.7.0", m.parse_patched(">= 0.11.18"), (0, 8, 0)), "affected")
+
+    def test_patched_below_cannot_tell(self):
+        # outside the range but below the smallest patched = cannot tell.
+        self.assertEqual(m.judge_version("< 0.49.4", m.parse_patched("0.49.5"), (0, 49, 4)), "cannot tell")
+        self.assertEqual(m.judge_version("< 0.49.4", m.parse_patched("0.49.5"), (0, 49, 5)), "ok")
+
+
+class TestNamesAndNotices(unittest.TestCase):
+    def test_every_entry_seen(self):
+        # 4 entries like GHSA-6g7w-8wpp-frhj: only the last one matches.
+        n = notice([
+            vuln("rustls", "= 0.20.0", eco="rust"),
+            vuln("rustls", "= 0.21.0", eco="rust"),
+            vuln("rustls", "= 0.22.0", eco="rust"),
+            vuln("rustls", "<= 0.23.4", eco="rust"),
+        ])
+        mark, _ = m.judge_notice(ours(rust={"rustls": {(0, 23, 0)}}), n)
+        self.assertEqual(mark, "affected")
+
+    def test_empty_vulnerabilities(self):
+        self.assertEqual(m.judge_notice(ours(), notice([]))[0], "cannot tell")
+        self.assertEqual(m.judge_notice(ours(), notice(None))[0], "cannot tell")
+
+    def test_empty_name_and_eco(self):
+        n = notice([vuln("", "< 1.0", eco=""), vuln("never-heard", "< 1.0", eco="composer")])
+        self.assertEqual(m.judge_notice(ours(npm={"libp2p": {(3, 0, 0)}}), n)[0], "cannot tell")
+
+    def test_named_package_with_empty_eco(self):
+        # 'aiortc/aioquic' without an ecosystem resolves to pip:aioquic.
+        o = ours(pip={"aioquic": {(1, 9, 3)}})
+        n = notice([vuln("aiortc/aioquic", "<= 1.9.3", eco="")])
+        self.assertEqual(m.judge_notice(o, n)[0], "affected")
+
+    def test_whitelisted_name_with_empty_eco(self):
+        n = notice([vuln("libp2p-gossipsub", "< 1.0", eco="")])
+        self.assertEqual(m.judge_notice(ours(), n)[0], "not used")
+
+    def test_unknown_name_cannot_tell_but_whitelist_quiet(self):
+        o = ours(go={"github.com/libp2p/go-libp2p": {V520}})
+        n = notice([vuln("libp2p-webrtc-star", "< 1.0")])
+        self.assertEqual(m.judge_notice(o, n)[0], "cannot tell")
+        for name in ("go-libp2p-pubsub", "@libp2p/gossipsub", "@libp2p/webrtc"):
+            nn = notice([vuln(name, "< 99.0")])
+            self.assertEqual(m.judge_notice(o, nn)[0], "not used", name)
+
+    def test_aliases_and_url_and_submodule(self):
+        o = ours(
+            go={
+                "github.com/libp2p/go-libp2p": {V520},
+                "github.com/quic-go/quic-go": {(0, 60, 0)},
+                "github.com/quic-go/webtransport-go": {(0, 10, 0)},
+            },
+            npm={"libp2p": {(3, 0, 0)}},
+            pip={"aioquic": {(1, 9, 3)}},
+        )
+        cases = [
+            (vuln("go-libp2p", "<= 0.52.0"), "affected"),
+            (vuln("quic-go", "<= 0.60.0"), "affected"),
+            (vuln("github.com/quic-go/quic-go/http3", "<= 0.60.0"), "affected"),
+            (vuln("https://github.com/quic-go/webtransport-go", "<= 0.10.0"), "affected"),
+            (vuln("js-libp2p", "<= 3.0.0", eco="npm"), "affected"),
+            (vuln("aiortc/aioquic", "<= 1.9.3", eco="pip"), "affected"),
+            (vuln("quic-go", "> 0.99.0"), "ok"),  # matched name, range above ours
+        ]
+        for v, want in cases:
+            self.assertEqual(m.judge_notice(o, notice([v]))[0], want, v["package"]["name"])
+
+    def test_ecosystems_stay_apart(self):
+        # 'libp2p' exists on npm and crates; a rust notice must not hit npm's.
+        o = ours(npm={"libp2p": {(1, 0, 0)}}, rust={"libp2p": {(0, 57, 1)}})
+        n = notice([vuln("libp2p", "<= 0.57.0", eco="rust")])
+        self.assertEqual(m.judge_notice(o, n)[0], "ok")
+        n = notice([vuln("libp2p", "<= 0.57.1", eco="rust")])
+        self.assertEqual(m.judge_notice(o, n)[0], "affected")
+
+    def test_all_versions_of_a_package(self):
+        o = ours(npm={"libp2p": {(3, 0, 0), (3, 1, 0)}})
+        n = notice([vuln("libp2p", "= 3.1.0", eco="npm")])
+        self.assertEqual(m.judge_notice(o, n)[0], "affected")
+
+    def test_real_quinn_proto(self):
+        # The 12 quinn-proto notices must hit our locked quinn-proto, not quinn.
+        data = json.loads((TD / "quinn-rs_quinn.json").read_text())
+        hits = []
+        for a in data:
+            mark, detail = m.judge_notice(
+                ours(rust={"quinn": {(0, 11, 12)}, "quinn-proto": {(0, 11, 12)}, "quinn-udp": {(0, 5, 16)}}),
+                a,
+            )
+            if mark == "affected":
+                hits.append((a["ghsa_id"], detail))
+        self.assertTrue(any("quinn-proto" in d for _, d in hits), hits)
+
+
+class TestIgnoreFile(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="adv-test-")
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, True))
-        go = os.path.join(self.tmp, "impl", "picr-libp2p-go")
-        os.makedirs(go)
-        with open(os.path.join(go, "go.mod"), "w") as f:
-            f.write("require github.com/libp2p/go-libp2p v0.52.0\n")
-        self.old = adv.UPSTREAMS
-        self.addCleanup(setattr, adv, "UPSTREAMS", self.old)
+        self.n = notice([vuln("github.com/libp2p/go-libp2p", ">= 0.42.0")], ghsa="GHSA-3w36")
 
-    def run_main(self, rows, *extra):
-        adv.UPSTREAMS = rows
-        argv = ["x", "--root", self.tmp, "--fetch", DATA, *extra]
-        old, sys.argv = sys.argv, argv
-        buf = io.StringIO()
-        try:
+    def test_fixed_in_rearmed_by_downgrade(self):
+        o = ours(go={"github.com/libp2p/go-libp2p": {V520}})
+        rules = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "date": "2026-12-25",
+                             "reason": "fixed upstream", "fixed_in": "0.54.0"}}
+        self.assertFalse(m.ignored(o, self.n, rules))  # 0.52.0 < 0.54.0: still loud
+        o2 = ours(go={"github.com/libp2p/go-libp2p": {(0, 55, 0)}})
+        self.assertTrue(m.ignored(o2, self.n, rules))
+
+    def test_not_used_quiet(self):
+        rules = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "date": "2026-12-25",
+                             "reason": "test only", "not_used": True}}
+        self.assertTrue(m.ignored(ours(), self.n, rules))
+
+
+class TestCheckEndToEnd(unittest.TestCase):
+    def test_fixture_repo_affected(self):
+        o = ours(go={"github.com/libp2p/go-libp2p": {V520}})
+        data = json.loads((TD / "libp2p_go-libp2p.json").read_text())
+        marks = {a["ghsa_id"]: m.judge_notice(o, a)[0] for a in data}
+        self.assertEqual(marks["GHSA-75jg-4r3c-pwmg"], "affected")  # <=v0.52.0
+        self.assertEqual(marks["GHSA-3w36-v2mx-qw5j"], "affected")  # >=0.42.0
+
+    def test_empty_list_is_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            for repo in m.REPOS:
+                (Path(td) / f"{repo.replace('/', '_')}.json").write_text("[]")
+            self.assertEqual(m.check(Path("/nonexistent"), False, None, Path(td)), 2)
+
+    def test_strict_and_lenient_exit(self):
+        with tempfile.TemporaryDirectory() as td:
+            for repo in m.REPOS:
+                (Path(td) / f"{repo.replace('/', '_')}.json").write_text(
+                    json.dumps([notice([vuln("brand-new-name", "< 1.0", eco="go")])])
+                )
+            buf = io.StringIO()
             with redirect_stdout(buf):
-                code = adv.main()
-        finally:
-            sys.argv = old
-        return code, buf.getvalue()
+                self.assertEqual(m.check(Path("/nonexistent"), False, None, Path(td)), 0)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(m.check(Path("/nonexistent"), True, None, Path(td)), 1)
+            self.assertIn("brand-new-name", buf.getvalue())
 
-    def test_affected_exits_1_and_second_page_flows(self):
-        code, text = self.run_main([GO_ROW])
-        self.assertEqual(code, 1)
-        self.assertIn("AFFECTED", text)
-        self.assertIn("GHSA-75jg-4r3c-pwmg", text)
-        # page2 has 4 more notices than page1's 6.
-        self.assertIn("10 notices", text)
+    def test_pagination_via_monkeypatched_page(self):
+        first = m.API.format(repo="x/y")
+        pages = {
+            first: ('[{"ghsa_id":"a","vulnerabilities":[]}]',
+                    {"Link": '<u2>; rel="next"'}),
+            "u2": ('[{"ghsa_id":"b","vulnerabilities":[]}]', {}),
+        }
+        with mock.patch.object(m, "_page", side_effect=lambda u: pages[u]):
+            got = m.fetch("x/y", None)
+        self.assertEqual([g["ghsa_id"] for g in got], ["a", "b"])
 
-    def test_not_affected_exits_0(self):
-        row = {"repo": "test/not-affected", "eco": "go",
-               "package": "github.com/libp2p/go-libp2p",
-               "req": GO_ROW["req"]}
-        code, text = self.run_main([row])
-        self.assertEqual(code, 0)
-        self.assertIn("notices", text)
-        self.assertNotIn("AFFECTED", text)
 
-    def test_empty_package_is_cannot_tell_and_strict(self):
-        row = {"repo": "test/empty-package", "eco": "go",
-               "package": "github.com/libp2p/go-libp2p",
-               "req": GO_ROW["req"]}
-        code, text = self.run_main([row])
-        self.assertEqual(code, 0)
-        self.assertIn("cannot tell", text)
-        self.assertIn("GHSA-rfjw-28mx-5937", text)
-        code, _t = self.run_main([row], "--strict")
-        self.assertEqual(code, 1)
+class TestPlantedFaults(unittest.TestCase):
+    """One load-bearing rule out at a time: a test must fail each time."""
 
-    def test_ignored_notice_stays_quiet(self):
-        os.makedirs(os.path.join(self.tmp, "tools"))
-        with open(os.path.join(self.tmp, adv.IGNORE), "w") as f:
-            f.write(json.dumps({"ghsa_id": "GHSA-75jg-4r3c-pwmg",
-                                "reason": "judged, mitigated by the floor",
-                                "date": "2026-12-25"}) + "\n")
-        code, text = self.run_main([GO_ROW])
-        self.assertIn("ignored:", text)
-        # Other notices of the same page still hit us, so still 1.
-        self.assertEqual(code, 1)
+    def setUp(self):
+        self.o = ours(go={"github.com/quic-go/quic-go": {(0, 60, 0)}})
 
-    def test_missing_page_is_error_not_pass(self):
-        row = {"repo": "test/no-such-repo", "eco": "go",
-               "package": "x", "req": GO_ROW["req"]}
-        code, text = self.run_main([row])
-        self.assertEqual(code, 2)
-        self.assertIn("ERROR", text)
+    def test_union_rule_removed_misses_second_alternative(self):
+        # '<0.5.16, >=0.6.0 <0.6.3': judging only the FIRST alternative
+        # must turn the 0.6.1 hit into a miss.
+        self.assertEqual(m.judge_version("< 0.5.16, >= 0.6.0 < 0.6.3", [], (0, 6, 1)), "affected")
+        alts = m.parse_range("< 0.5.16, >= 0.6.0 < 0.6.3")
+        first_only = all(m._cmp(op, b, (0, 6, 1)) for op, b in alts[0])
+        self.assertFalse(first_only)
+
+    def test_alias_table_removed_loses_match(self):
+        n = notice([vuln("quic-go", "<= 0.60.0")])
+        self.assertEqual(m.judge_notice(self.o, n)[0], "affected")
+        with mock.patch.object(m, "ALIASES", {}):
+            self.assertEqual(m.judge_notice(self.o, n)[0], "cannot tell")
+
+    def test_fixed_in_removed_hides_downgrade(self):
+        n = notice([vuln("github.com/libp2p/go-libp2p", ">= 0.42.0")], ghsa="GHSA-3w36")
+        o = ours(go={"github.com/libp2p/go-libp2p": {V520}})
+        rules = {"GHSA-3w36": {"fixed_in": "0.54.0", "date": "d", "reason": "r"}}
+        self.assertFalse(m.ignored(o, n, rules))
+        broken = rules | {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "not_used": True}}
+        self.assertTrue(m.ignored(o, n, broken))
 
 
 if __name__ == "__main__":
