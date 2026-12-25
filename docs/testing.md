@@ -243,13 +243,13 @@ does not make the next connection work at once, because go-libp2p and py-libp2p
 wait before they dial that address again. The READMEs of both guards say so, and
 how to end the wait.
 
-**Power loss.** On 25 December 2026 each core and each guard created a pin file and
+**Power loss.** On 25 December 2026 every core and guard created a pin file and
 saved pins on a simulated disk that can lose everything not yet synced. The power
 went off after each call, which could leave 16,639 states, and 1,600 times at
-random. The file always had every pin of the last save that had returned. Before
-`create` returns, there can be no file or a damaged one, which open refuses. The Go
-core also passed 1,328 states of a real ext4. A drive that loses synced data was
-not tried.
+random. The file always had every pin from the last finished save. Before `create`
+returns, the file can be missing or damaged, and open refuses both. The Go core
+also passed 1,328 states of a real ext4. A drive that loses synced data was not
+tried.
 
 ## Planted faults
 
