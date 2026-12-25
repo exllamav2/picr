@@ -23,7 +23,7 @@ node](add-picr-to-a-node.md) has the code for one node.
 |---|---|---|
 | go-libp2p | [`impl/picr-libp2p-go`](../impl/picr-libp2p-go/README.md) | `Protect` covers every connection, and the gater of the application is still asked. WebRTC does not report its key exchange, so learned pins do not apply there. |
 | rust-libp2p | [`impl/picr-libp2p-rs`](../impl/picr-libp2p-rs/README.md) | QUIC needs `quic_transport`, and WebRTC needs `self_securing_transport`. Neither reports its key exchange, so learned pins do not apply there. |
-| js-libp2p | [`impl/picr-libp2p-js`](../impl/picr-libp2p-js/README.md) | QUIC, WebTransport and WebRTC need `guardedGater`. On Node.js only the dialer can read the group of a TLS session. |
+| js-libp2p | [`impl/picr-libp2p-js`](../impl/picr-libp2p-js/README.md) | `protect` covers every connection, and the gater of the application is still asked. QUIC, WebTransport and WebRTC do not report their key exchange, so learned pins do not apply there. On Node.js only the dialer can read the group of a TLS session. |
 | py-libp2p | [`impl/picr-libp2p-py`](../impl/picr-libp2p-py/README.md) | `install` covers every connection. Set a security list with TLS first, because the default starts with Noise. TLS reports its group from Python 3.15 on, with OpenSSL 3.2 or newer. |
 | Something else | A core: [Rust](../impl/picr-core/README.md), [Go](../impl/picr-go/README.md), [TypeScript](../impl/picr-js/README.md) or [Python](../impl/picr-py/README.md) | See [Other transports](#cometbft-and-other-transports) below. |
 
@@ -72,10 +72,12 @@ first contact, and two nodes without PICR got a working session over classical
 Noise. Without PICR, the programs worked as before.
 
 The guards now ask for newer libp2p packages, so we tried two of the programs again
-on 25 December 2026. Helia 7.2.2 with js-libp2p 3.6.2 passed all its cases. Kubo
-v0.43.2, built with go-libp2p v0.55.0 and with the guard as a plugin, moved a file
-between two nodes with PICR, and a node with a pin refused the session after an
-attacker had removed TLS, before and after a restart.
+on 25 December 2026. Helia 7.2.2 with js-libp2p 3.6.2 passed all its cases. With
+`libp2p: protect(guard)` it also learned a pin from an unchanged Helia, fetched a
+block, and refused the same peer when that one had only Noise. Kubo v0.43.2, built
+with go-libp2p v0.55.0 and with the guard as a plugin, moved a file between two
+nodes with PICR, and a node with a pin refused the session after an attacker had
+removed TLS, before and after a restart.
 
 What the runs showed:
 
@@ -227,7 +229,7 @@ and every session whose suite the transport cannot report:
 |---|---|
 | go-libp2p | WebRTC. With `NewGater` in place of `Protect`, also TLS that is not wrapped |
 | rust-libp2p | QUIC, and WebRTC behind `self_securing_transport` |
-| js-libp2p | Inbound TLS on Node.js. With `guardedGater` also QUIC, WebTransport and WebRTC |
+| js-libp2p | Inbound TLS on Node.js, QUIC, WebTransport and WebRTC |
 | py-libp2p | TLS before Python 3.15, and WebRTC. QUIC and WebTransport too if the guard cannot read the group from aioquic |
 
 A connection that the guard never sees, such as WebRTC without the gater,

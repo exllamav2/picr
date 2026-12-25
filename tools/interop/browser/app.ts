@@ -9,16 +9,16 @@ import { webTransport } from "@libp2p/webtransport";
 import { yamux } from "@libp2p/yamux";
 import { multiaddr } from "@multiformats/multiaddr";
 import { defaultPinPolicy } from "picr-js";
-import { Guard, checkedEncrypters, guardedGater } from "picr-libp2p-js";
+import { Guard, checkedEncrypters, protect } from "picr-libp2p-js";
 
 /** Dial `address` once and report what the guard of this node saw. */
 async function dial(guard: Guard, address: string, options: Libp2pOptions) {
-  const node = await createLibp2p({
+  const node = await createLibp2p(protect(guard, {
     ...options,
     streamMuxers: [yamux()],
     // The default gater of a browser refuses loopback and ws addresses.
-    connectionGater: guardedGater(guard, { denyDialMultiaddr: () => false }),
-  });
+    connectionGater: { denyDialMultiaddr: () => false },
+  }));
   let error = "";
   try {
     await node.dial(multiaddr(address));
@@ -35,7 +35,7 @@ Object.assign(globalThis, {
     const guard = new Guard(defaultPinPolicy());
     return dial(guard, address, {
       transports: [webSockets()],
-      // The TLS of js-libp2p does not run in a browser, so name Noise here.
+      // The TLS of js-libp2p does not run in a browser, so name Noise here and below.
       connectionEncrypters: checkedEncrypters(guard, { encrypters: [noise()], requireNegotiationCheck: true }),
     });
   },
@@ -44,6 +44,6 @@ Object.assign(globalThis, {
     if (staticPin > 0) {
       guard.setStaticPin(peerIdFromString(address.split("/p2p/")[1]), staticPin);
     }
-    return dial(guard, address, { transports: [webTransport()] });
+    return dial(guard, address, { transports: [webTransport()], connectionEncrypters: [noise()] });
   },
 });

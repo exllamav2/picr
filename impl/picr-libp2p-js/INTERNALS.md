@@ -43,6 +43,18 @@ writes nothing ([section 7.6](../../spec/draft-v0.2.md#76-host-obligations)).
 A transport of your own that secures itself needs one of these names in its addresses.
 Otherwise a pinned peer is refused there.
 
+**`protect`** puts both into the options of a node and checks that they arrive there. It
+changes no state of js-libp2p and uses three of its habits (`dist/src/libp2p.js:70`,
+`dist/src/libp2p.js:97` and `dist/src/components.js:19`):
+
+- The factory of an encrypter gets the components of the node, and the gater is one of
+  them. So each wrapped factory looks there for a gater of the same guard.
+- js-libp2p calls `start()` of an encrypter, before the node listens. There the
+  encrypter looks for others in `upgrader.getConnectionEncrypters()`.
+- It calls `start()` of the gater too. The gater then knows whether any of the wrapped
+  factories ran. It cannot tell nodes apart: when two nodes are made from one result,
+  and only the second one replaces the list of encrypters, that node starts.
+
 ## What the caller sees of a refusal
 
 libp2p 3.6.2 catches errors of a connection encrypter and puts their text into an
@@ -162,6 +174,7 @@ does not exit after its last test, for example because a server is still open.
 | the learned floor still refuses a peer that has no TLS any more | A real peer that stops offering TLS passes the check and is refused by its pin | Nothing |
 | broken peers are refused and disconnected; a stalled exchange ends with the upgrade timeout and is not a refusal; a lost connection is not a refusal | A real Noise handshake between two nodes, then a peer that sends invalid data, stops or hangs up | Nothing |
 | an encrypter that selects the muxer itself is refused; a failed exchange aborts the connection; a node with an unusable configuration does not start | Node configuration, and an encrypter that breaks the rules | In-memory connection for the failed exchange |
+| `test/protect.test.ts` | Real nodes whose options went through `protect`, with every kind of encrypter and gater that it takes. A stronger session makes the pin, and the same peer is refused with Noise only. Each session is judged once. A node with plaintext, a second guard, or other encrypters or another gater after `protect` does not start | The transport that secures itself, like in the gater tests |
 | `test/gater.test.ts` | Two real js-libp2p nodes over loopback TCP. Floors, static pins and unknown-suite refusal on both sides, one judgement per connection, and the gater of the application | The transport. It skips the encrypters like a native one, and its connection is not encrypted |
 | `test/unwrapped.test.ts` | Real nodes that wrap TLS and forget Noise. A pinned peer that comes back over Noise is refused on both sides, and its pin does not change. Every pin and policy that can refuse a session without a guard. Sessions that share a peer ID object are each counted once | The plaintext encrypter, which takes the peer at its word like the real one, and an encrypter that hands out one peer ID object |
 | `test/relay.test.ts` | Two nodes that reach each other only through a circuit relay, a stock js-libp2p node with Noise. The guard judges the session with the relay and the one with the peer separately, and refuses the peer when it comes back through the relay with Noise only. Also two nodes over WebSocket | Nothing |

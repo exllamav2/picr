@@ -21,9 +21,38 @@ One guard judges all connections of the node:
 
 ```ts
 import { defaultPinPolicy } from "picr-js";
-import { Guard, guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
+import { Guard, protect } from "picr-libp2p-js";
 
 const guard = new Guard(defaultPinPolicy());
+
+const node = await createLibp2p(protect(guard, {
+  // … your options …
+}));
+```
+
+`protect` wraps every connection encrypter of the options. It also adds a gater, which
+judges QUIC, WebTransport and WebRTC.
+
+[Add PICR to a node](../../docs/add-picr-to-a-node.md#javascript) has the complete
+program, which CI runs.
+
+- **Put TLS first.** Only TLS can have a post-quantum key exchange today, and
+  `protect` keeps the order of your `connectionEncrypters`. Without them the node gets
+  TLS and then Noise. In a browser set them to `[noise()]`, because the TLS of
+  js-libp2p does not run there.
+- **Your own gater still works.** Leave it in `connectionGater`. The guard judges
+  first, and then yours is asked.
+- **Give `protect` all options.** If the encrypters or the gater are replaced after
+  it, the node does not start.
+- **Plaintext is not possible.** It does not prove who the peer is, so anyone could
+  write the pin of another peer. Such a node does not start.
+
+### Each part by hand
+
+You can also do without `protect`:
+
+```ts
+import { guardedGater, guardedNoise, guardedTls } from "picr-libp2p-js";
 
 const node = await createLibp2p({
   // … your other options …
@@ -32,20 +61,17 @@ const node = await createLibp2p({
 });
 ```
 
-[Add PICR to a node](../../docs/add-picr-to-a-node.md#javascript) has the complete
-program, which CI runs.
+Your node needs all of them, and nothing tells you when you forget one:
 
-- **Wrap every encrypter, and put TLS first.** Only TLS can have a post-quantum key
-  exchange today. A session of an encrypter that is not wrapped counts as level 0 at
-  the gater, so a pinned peer is refused there.
-- **QUIC, WebTransport and WebRTC need the gater.** They secure themselves and use
-  no encrypter. Without the gater nothing judges them, not even a static pin.
-- **js-libp2p takes one gater.** Pass your own as the second argument of
-  `guardedGater`. The guard judges first, and then yours is asked. Do not replace
+- The encrypters judge TCP, WebSocket and relayed connections. A session of one that
+  is not wrapped counts as level 0 at the gater, so a pinned peer is refused there.
+  It teaches the guard nothing.
+- The gater judges QUIC, WebTransport and WebRTC, which use no encrypter. Without it
+  nothing judges them, not even a static pin.
+- js-libp2p takes one gater. So pass your own to `guardedGater`. Do not replace
   `denyInboundEncryptedConnection` or `denyOutboundEncryptedConnection` of the
   result, because the guard judges in these two.
-- **Never wrap an encrypter that does not authenticate the peer**, such as plaintext.
-  Anyone could then write the pin of another peer.
+- Never wrap an encrypter that does not authenticate the peer, such as plaintext.
 
 ## What the guard sees
 
@@ -166,17 +192,16 @@ that both run it. After the security handshake, each peer sends the protocols it
 willing to use through the secured channel. If the lists call for another protocol
 than the one that ran, both close the connection before the muxer starts.
 
-`checkedEncrypters` replaces the two wrapped encrypters:
+`checkedEncrypters` makes the encrypters with the check:
 
 ```ts
-import { Guard, checkedEncrypters, guardedGater } from "picr-libp2p-js";
+import { Guard, checkedEncrypters, protect } from "picr-libp2p-js";
 
-const node = await createLibp2p({
+const node = await createLibp2p(protect(guard, {
   // … your other options …
   // TLS and then Noise, both wrapped by guard, with the check.
   connectionEncrypters: checkedEncrypters(guard),
-  connectionGater: guardedGater(guard),
-});
+}));
 ```
 
 - **A refusal is a `NegotiationError`.** Its text names the protocol that both peers

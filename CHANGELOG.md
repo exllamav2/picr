@@ -48,9 +48,10 @@ because its js-libp2p does not read the certificates of py-libp2p.
   JavaScript, holds such a session against every pin of the peer that it claims,
   as level 0. A session of plaintext, or of a protocol that the gater cannot
   name, changes no pin, and its log line says to wrap every protocol. Without the
-  gater, nothing sees such a session. The new `Protect(guard)` in Go does all of
-  this in one line. `Security(guard)` in Go and `checkedEncrypters(guard)` in
-  JavaScript wrap every protocol, and a host with another one does not start.
+  gater, nothing sees such a session. The new `Protect(guard)` in Go and
+  `protect(guard, options)` in JavaScript do all of this in one line.
+  `Security(guard)` in Go and `checkedEncrypters(guard)` in JavaScript wrap every
+  protocol, and a host with another one does not start.
   - Go knows Noise by its name, so such a session counts as classical Noise. TLS
     that is not wrapped stays unobservable, because its group does not show. One
     path is left: a host whose guard wraps no TLS does not hold a dial through a
@@ -203,6 +204,12 @@ true, and in TypeScript `undefined`.
   when the host allows plaintext. Installing each part by hand still works, but
   nothing tells you when you forget one. The guard now needs `go.uber.org/fx`
   directly, in the version that go-libp2p already uses.
+- **JavaScript guard: one function for the whole node.** `protect(guard, options)`
+  returns the options of `createLibp2p` with every connection encrypter wrapped and
+  with the gater, also around your own. Without `connectionEncrypters` the node gets
+  TLS and then Noise. The node does not start when it has plaintext, when a part of
+  it belongs to another guard, or when the encrypters or the gater were replaced
+  after `protect`. Installing each part by hand still works.
 - **Negotiation check (experimental, off by default).** An attacker can remove TLS
   from the plaintext choice between TLS and Noise. The pin store notices that only
   when it knows the peer. Two peers that both run the check send each other their
