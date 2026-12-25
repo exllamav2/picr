@@ -138,12 +138,13 @@ own level. So the text of the refusal is in the printed error of a dial once and
 - A mapper answers with a `ProtocolSuite`. `ProtocolSuite::Unobservable` is for a transport that
   can never tell. To use it for a transport that can tell turns off its learned pins.
 - rust-libp2p gives rustls the same server name for every peer, so rustls remembers one key
-  exchange group for all of them. After a TLS dial to a peer that only has X25519, the next dial
-  offers only an X25519 key share, whoever the peer is. Before rustls 0.23.46, one forged answer
-  was enough for that ([RUSTSEC-2026-0349](https://rustsec.org/advisories/RUSTSEC-2026-0349.html)).
+  exchange group for all of them. After a TLS dial to a peer without a post-quantum group, the next
+  dial offers a key share only for the classical group of that session, such as X25519 or P-384,
+  whoever the peer is. Before rustls 0.23.46, one forged answer was enough for that
+  ([RUSTSEC-2026-0349](https://rustsec.org/advisories/RUSTSEC-2026-0349.html)).
   A listener with Go 1.26, OpenSSL 3.5 or 4.1, or rustls then asks for X25519MLKEM768, and the
   session has level 3. That was tried by hand on 25 December 2026 with a listener in each language.
-  To the guard, a listener that took the X25519 share would look like a downgrade.
+  To the guard, a listener that took the classical share would look like a downgrade.
 - [`guard_mapping.json`](../../tests/vectors/guard_mapping.json) is the shared list. The unit tests
   compare it with the production mapping in both directions.
 
@@ -231,7 +232,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 
 | Test | What is real | What is simulated |
 |---|---|---|
-| `guard::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
+| `guard::tests::*` | Protocol mapping, a suite table of the program, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `marks::tests::*` | How a connection finds its own mark, step by step, and in 4,000 random orders of 40 events with up to eight sessions of one peer. A judged connection is never refused, and an unjudged one is always found | Polls and tasks are simulated; no network I/O |
 | `behaviour::tests::*` | The transport that an address names, also in crafted addresses and behind a `/dnsaddr` name, and one log line for each transport that nobody wraps | No network I/O and no DNS |
