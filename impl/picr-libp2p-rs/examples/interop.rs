@@ -1059,9 +1059,11 @@ fn print_json_line(line: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(unix)]
     fn test_dir(name: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = env::temp_dir().join(format!(
             "picr-interop-{name}-{}-{}",
@@ -1096,12 +1098,24 @@ mod tests {
             noise_swarm(dialer_key, dialer_guard, dialer_protocols.clone()).expect("dialer swarm");
         let listener_result_future =
             listener_outcome(&mut listener, Duration::from_secs(10), &listener_protocols);
+        let args = Args {
+            role: "dialer".to_owned(),
+            mode: "noise".to_owned(),
+            key_file: None,
+            pins_file: None,
+            dial: Some(dial),
+            registered_file: None,
+            on_weakened: "refuse".to_owned(),
+            static_pin_level: 0,
+            negotiation_check: false,
+            ping: false,
+            timeout_secs: 10,
+        };
         let dialer_result_future = dial_outcome(
             &mut dialer,
             Duration::from_secs(10),
-            &dial,
+            &args,
             &dialer_protocols,
-            None,
         );
         let (listener_result, dialer_result) =
             tokio::join!(listener_result_future, dialer_result_future);
@@ -1160,6 +1174,7 @@ mod tests {
             security: None,
             recorded_suite: None,
             connected: true,
+            pinged: None,
             refused: false,
             error: None,
         };
