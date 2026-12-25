@@ -1,8 +1,8 @@
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, SwarmBuilder, identity, tcp, yamux};
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Behaviour, Guard, quic_transport};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
@@ -11,17 +11,13 @@ async fn main() -> Result<(), String> {
     // pin. PinPolicy::report_only() only logs it, for a migration that
     // measures first.
     let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-    let tls_guard = guard.clone();
     let quic_guard = guard.clone();
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            (
-                move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
-                move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
-            ),
+            guard.tls_and_noise(),
             yamux::Config::default,
         )
         .map_err(|error| format!("security config: {error}"))?
@@ -29,8 +25,10 @@ async fn main() -> Result<(), String> {
             quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
         })
         .map_err(|error| format!("quic transport: {error}"))?
-        .with_behaviour(|_| dummy::Behaviour)
-        .expect("dummy behaviour")
+        // The behaviour judges what the lines above do not wrap. A node with
+        // behaviours of its own makes it the first field of its behaviour.
+        .with_behaviour(|_| Behaviour::new(guard))
+        .expect("picr behaviour")
         .build();
 
     swarm

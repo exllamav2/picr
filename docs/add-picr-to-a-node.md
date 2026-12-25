@@ -28,8 +28,10 @@ listens only inside its async runner. The programs keep their pins in memory,
 so a restart forgets them. [Keep the pins over a
 restart](#keep-the-pins-over-a-restart) says how to save them.
 
-The guard judges only the connections that pass through it. A transport that
-the program did not wrap is not judged at all, not even against a static pin.
+The guard judges only the connections that pass through it. Each program below
+covers its whole node. A part of your own node that no guard covers is not
+judged at all, not even against a static pin. In Rust the `Behaviour` covers
+what the wrappers do not.
 
 Put TLS first in your list of security protocols, as the programs do. The
 dialer's order decides, and a dialer that offers Noise first gets Noise, which
@@ -122,16 +124,32 @@ func main() {
 
 ## Rust
 
-`impl/picr-libp2p-rs` turns `tls_config` and `noise_config` into
-guarded security upgrades for `SwarmBuilder`; see its
-[README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
-`quic_transport` wrapper, shown below: a `with_quic()` node without it
-is unguarded. Many programs set up Noise only. The guard learns nothing from
-Noise, so add TLS, and replace `noise::Config::new` with `noise_config`, as the
-program below does. A `noise::Config::new` that stays next to a guarded TLS is
-never judged: an attacker in the middle can move the session to Noise, no pin
-stops it and nothing is logged. `with_websocket` and `with_relay_client` take
-security upgrades of their own, so guard those too.
+`impl/picr-libp2p-rs` guards a node that `SwarmBuilder` builds; see its
+[README](../impl/picr-libp2p-rs/README.md). One `Guard` goes to two places:
+
+- `guard.tls_and_noise()` takes the place of `noise::Config::new` or
+  `(tls::Config::new, noise::Config::new)`. It offers TLS first and then Noise.
+  Pass it to `with_tcp`, and also to `with_websocket` and `with_relay_client` if
+  your node calls them.
+- `picr_libp2p::Behaviour` judges the connections that no wrapped part has
+  judged, for example one over a security protocol that you did not wrap. Make
+  it the first field of your behaviour.
+
+QUIC has its own wrapper, `quic_transport`, shown below. Without it the
+`Behaviour` still judges QUIC, but only after the dial has chosen the
+connection, so libp2p does not try another address of the peer.
+
+Noise is classical: a node that sets up Noise only learns no pin over TCP.
+Without the `Behaviour`, a `noise::Config::new` next to a guarded TLS is never
+judged. An attacker in the middle can then move the session to Noise, no pin
+stops it and nothing is logged. If several swarms share one guard, give each of
+them the `Behaviour`.
+
+The `Behaviour` cannot do all that a wrapper does. If two sessions with one peer
+are finished at the same moment, it can let the one that no guard judged run
+until the other one has its connection, and then it closes it. [Its
+documentation](../impl/picr-libp2p-rs/src/behaviour.rs) says what else it cannot
+do. So wrap all you can.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
@@ -148,10 +166,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 <!-- snippet: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```rust
 use libp2p::futures::StreamExt;
-use libp2p::swarm::{SwarmEvent, dummy};
+use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, SwarmBuilder, identity, tcp, yamux};
 use picr_libp2p::picr_core::PinPolicy;
-use picr_libp2p::{Guard, noise_config, quic_transport, tls_config};
+use picr_libp2p::{Behaviour, Guard, quic_transport};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), String> {
@@ -160,17 +178,13 @@ async fn main() -> Result<(), String> {
     // pin. PinPolicy::report_only() only logs it, for a migration that
     // measures first.
     let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-    let tls_guard = guard.clone();
     let quic_guard = guard.clone();
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             tcp::Config::default(),
-            (
-                move |keypair: &identity::Keypair| tls_config(keypair, tls_guard.clone()),
-                move |keypair: &identity::Keypair| noise_config(keypair, guard.clone()),
-            ),
+            guard.tls_and_noise(),
             yamux::Config::default,
         )
         .map_err(|error| format!("security config: {error}"))?
@@ -178,8 +192,10 @@ async fn main() -> Result<(), String> {
             quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
         })
         .map_err(|error| format!("quic transport: {error}"))?
-        .with_behaviour(|_| dummy::Behaviour)
-        .expect("dummy behaviour")
+        // The behaviour judges what the lines above do not wrap. A node with
+        // behaviours of its own makes it the first field of its behaviour.
+        .with_behaviour(|_| Behaviour::new(guard))
+        .expect("picr behaviour")
         .build();
 
     swarm
@@ -490,7 +506,8 @@ guard does when a save fails.
 
 ## When a session is refused
 
-The connection closes before any application data. The guard writes one
+The connection closes before any application data; the [Rust](#rust)
+`Behaviour` has one exception. The guard writes one
 warning to the log of the program, and the dial fails with a `RefusedError`.
 In Go the two look like this:
 
@@ -519,7 +536,7 @@ puts other errors around it, so a program has to look for it:
 | Language | How to get it |
 | --- | --- |
 | [Go](../impl/picr-libp2p-go/README.md#refused-connections) | `errors.As(err, &refused)` with `var refused *picrlibp2p.RefusedError`. Over QUIC, WebTransport and WebRTC the dial fails with `swarm.ErrGaterDisallowedConnection` instead. |
-| [Rust](../impl/picr-libp2p-rs/README.md#refused-connections) | `RefusedError::find(&error)` with the error of `SwarmEvent::OutgoingConnectionError` or `IncomingConnectionError` |
+| [Rust](../impl/picr-libp2p-rs/README.md#refused-connections) | `RefusedError::find(&error)` with the error of `SwarmEvent::OutgoingConnectionError` or `IncomingConnectionError`. When the `Behaviour` closes a connection that it had let in, its event is the `RefusedError`. |
 | [JavaScript](../impl/picr-libp2p-js/README.md#refused-connections) | js-libp2p keeps only the text, so check `error.message.startsWith("picr pin store refused session")`. Over QUIC, WebTransport and WebRTC `node.dial` throws the `RefusedError` itself. |
 | [Python](../impl/picr-libp2p-py/README.md#refused-connections) | `RefusedError.find(error)` with the `SwarmDialAllFailedError`. Import `RefusedError` from `picr_libp2p`. |
 
