@@ -266,7 +266,7 @@ EOF
         cd "$dir"
         if [ "$1" = tarballs ]; then
             npm install --ignore-scripts --no-audit --no-fund \
-                "$2" "$3" libp2p @libp2p/tcp @libp2p/yamux
+                "$2" "$3" libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
         else
             npm install --ignore-scripts --no-audit --no-fund --prefer-offline
         fi

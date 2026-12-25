@@ -71,6 +71,12 @@ a pin refused the session, two nodes with the negotiation check refused on
 first contact, and two nodes without PICR got a working session over classical
 Noise. Without PICR, the programs worked as before.
 
+The guards now ask for newer libp2p packages, so we tried two of the programs again
+on 25 December 2026. Helia 7.2.2 with js-libp2p 3.6.2 passed all its cases. Kubo
+v0.43.2, built with go-libp2p v0.55.0 and with the guard as a plugin, moved a file
+between two nodes with PICR, and a node with a pin refused the session after an
+attacker had removed TLS, before and after a restart.
+
 What the runs showed:
 
 - **A dialer without PICR does not learn why it was refused.** Only the side

@@ -204,7 +204,7 @@ dial. Above 0 it refuses every TLS session that the peer opens to your node.
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz \
-  libp2p @libp2p/tcp @libp2p/yamux
+  libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
 ```
 
 The program imports the last three itself; leave them out if your project has
@@ -217,7 +217,7 @@ you checked:
 
 ```sh
 npm install ./picr-js-0.3.0-alpha.tgz ./picr-libp2p-js-0.3.0-alpha.tgz \
-  libp2p @libp2p/tcp @libp2p/yamux
+  libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
 ```
 
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
