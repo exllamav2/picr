@@ -293,7 +293,7 @@ shorten the pauses.
   clock is corrected. Start the node after the time service.
 - When the clock jumps ahead by more than `max_age`, a peer that connects at
   that time loses its pin. The other pins count again after a restart with the
-  right time.
+  right time, unless the store was full: then the first new pin removes them all.
 - A pin that is dated in the future lasts longer than `max_age`. Reset removes
   it.
 - Another program can still change the file between the last check and the

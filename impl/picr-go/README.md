@@ -128,8 +128,9 @@ func main() {
 - For libp2p peers use `id.String()` as the key. The raw bytes of a `peer.ID` may
   not be valid UTF-8.
 - `LoadPinStoreWithReport` also counts the pins that are dated ahead of the clock.
-- `LoadPins` and `SavePins` do the same with plain records. They refuse to
-  overwrite a file that another program has changed (`ErrPinSnapshotChanged`).
+- `LoadPins` and `SavePins` do the same with plain records. With the stamp of the
+  last load or save, `SavePins` refuses to overwrite a file that another program has
+  changed (`ErrPinSnapshotChanged`).
 
 The [integration guide](../../docs/integration-guide.md#5-keep-the-pins-over-a-restart)
 has the rules, all the errors and what to do about them.
