@@ -415,6 +415,45 @@ func TestTheGuardIsUnlockedWhileItLogs(t *testing.T) {
 	}
 }
 
+func TestAFullStoreIsLogged(t *testing.T) {
+	log := new(testLog)
+	policy := picr.DefaultPinPolicy()
+	policy.Capacity = 1
+	guard := newTestGuard(t, policy, WithLogger(log.logger()))
+	observeForTest(guard, "first", hybridNoiseProtocol)
+	if lines := log.find(""); len(lines) != 0 {
+		t.Fatalf("got the lines %v before a peer was turned away, want none", lines)
+	}
+	observeForTest(guard, "second", hybridNoiseProtocol)
+	observeForTest(guard, "third", hybridNoiseProtocol)
+	lines := log.find("")
+	if len(lines) != 1 {
+		t.Fatalf("got the lines %v, want one for two peers", lines)
+	}
+	delete(lines[0], "time")
+	want := map[string]any{
+		"level": "WARN", "msg": "picr: pin store is full", "pins": 1.0,
+		"advice": "new peers get no pin: raise the capacity of the pin policy",
+	}
+	if !maps.Equal(lines[0], want) {
+		t.Errorf("got the line %v, want %v", lines[0], want)
+	}
+
+	guard.mu.Lock()
+	written := guard.lastStoreFull
+	early := guard.storeFullDue(written.Add(time.Hour - time.Nanosecond))
+	due := guard.storeFullDue(written.Add(time.Hour))
+	guard.lastStoreFull = written.Add(-time.Hour)
+	guard.mu.Unlock()
+	if early || !due {
+		t.Errorf("due before an hour: %t, after an hour: %t, want false and true", early, due)
+	}
+	observeForTest(guard, "fourth", hybridNoiseProtocol)
+	if lines := log.find("picr: pin store is full"); len(lines) != 2 {
+		t.Errorf("got %d lines an hour later, want 2", len(lines))
+	}
+}
+
 func TestLoggerOption(t *testing.T) {
 	if _, err := NewGuard(picr.DefaultPinPolicy(), WithLogger(nil)); err == nil {
 		t.Fatal("a nil logger was accepted")

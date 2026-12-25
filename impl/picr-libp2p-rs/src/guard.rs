@@ -99,6 +99,11 @@ type Clock = dyn Fn() -> Time + Send + Sync;
 
 const LOG_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const LOG_PEERS: usize = 100;
+// The line about a full pin store comes at most once in this time.
+const STORE_FULL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+// The texts are the same in the guards of all four languages.
+const STORE_FULL: &str = "picr: pin store is full";
+const ADVICE_STORE_FULL: &str = "new peers get no pin: raise the capacity of the pin policy";
 
 // Limits the lines of one kind: about refusals, or about weaker sessions that
 // were accepted. It belongs to the shared guard lock.
@@ -152,9 +157,24 @@ struct Shared {
     // never use up the line of a refusal.
     refusals: LineLimit,
     weaker: LineLimit,
+    // Time of the last line that said the pin store is full.
+    last_store_full: Option<Instant>,
 }
 
 impl Shared {
+    // Report whether the line about a full pin store is due, and if so note it
+    // as written.
+    fn store_full_due(&mut self, now: Instant) -> bool {
+        if self
+            .last_store_full
+            .is_some_and(|last| now.duration_since(last) < STORE_FULL_INTERVAL)
+        {
+            return false;
+        }
+        self.last_store_full = Some(now);
+        true
+    }
+
     /// Queue one audit event. When the queue is full the oldest event is
     /// discarded and counted in `dropped_events`. A capacity of zero keeps
     /// nothing, so every event is counted as dropped.
@@ -315,6 +335,7 @@ impl Guard {
                 pin_file: None,
                 refusals: LineLimit::new(),
                 weaker: LineLimit::new(),
+                last_store_full: None,
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
@@ -591,6 +612,18 @@ impl Guard {
         shared.stats.record(&outcome);
         for event in &outcome.events {
             shared.queue(event.clone());
+        }
+        // Without this line a full store shows only in the counters.
+        let pins_of_a_full_store = (outcome
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, picr_core::EventKind::StoreFull))
+            && shared.store_full_due(Instant::now()))
+        .then(|| shared.store.len());
+        // A slow tracing subscriber must not hold up other handshakes.
+        drop(shared);
+        if let Some(pins) = pins_of_a_full_store {
+            tracing::warn!(pins, advice = ADVICE_STORE_FULL, "{}", STORE_FULL);
         }
         outcome
     }
@@ -957,6 +990,36 @@ mod tests {
         }
         assert_eq!(many_peers.allow(peer, false, at(599)), (0, false));
         assert_eq!(many_peers.allow(peer, false, at(600)), (1, true));
+    }
+
+    #[test]
+    fn a_full_store_is_logged_once_in_an_hour() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = guard(PinPolicy {
+            capacity: 1,
+            ..PinPolicy::default()
+        });
+
+        guard.observe(&PeerId::random(), HYBRID_NOISE, &NoEvidence);
+        assert!(lines.lock().unwrap().is_empty());
+        guard.observe(&PeerId::random(), HYBRID_NOISE, &NoEvidence);
+        guard.observe(&PeerId::random(), HYBRID_NOISE, &NoEvidence);
+
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for part in [
+            "WARN",
+            "picr: pin store is full",
+            "pins=1 ",
+            "new peers get no pin: raise the capacity of the pin policy",
+        ] {
+            assert!(lines[0].contains(part), "{part} missing in {}", lines[0]);
+        }
+        let mut shared = lock(&guard.shared);
+        let written = shared.last_store_full.expect("a line was written");
+        assert!(!shared.store_full_due(written + Duration::from_secs(3599)));
+        assert!(shared.store_full_due(written + Duration::from_secs(3600)));
     }
 
     #[test]

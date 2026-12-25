@@ -119,7 +119,9 @@ worked. [Pin files](../../docs/design/pin-files.md) has the rules and limits.
   ```
 
   If the policy only logs weaker sessions, they get the line
-  `picr: weaker session accepted` instead.
+  `picr: weaker session accepted` instead. When the pin store is full and a new peer
+  gets no pin, the guard writes `picr: pin store is full`, at most once in an hour.
+  Raise the `Capacity` of the pin policy then.
 - **The counters.** `guard.Stats()` counts accepted and refused sessions, every kind
   of finding and more. It never loses anything.
 - **The audit events.** Read `guard.Events()` or call `guard.DrainEvents()`, but not

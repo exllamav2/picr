@@ -546,6 +546,26 @@ class RefusalLineTest(unittest.TestCase):
         self.assertEqual(out.verdict, picr.Verdict.Refuse)
         self.assertEqual(guard.stats().refused, 1)
 
+    def test_a_full_store_is_logged_once_in_an_hour(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(capacity=1))
+        guard._store_full.clock = lambda: self.seconds
+        line = (
+            'picr: pin store is full pins=1 advice="new peers get no pin: '
+            'raise the capacity of the pin policy"'
+        )
+
+        def connect(*names) -> list:
+            return self.lines(
+                lambda: [self.observe(guard, pid(n), HYBRID) for n in names]
+            )
+
+        self.assertEqual(connect("first"), [])
+        self.assertEqual(connect("second"), [line])
+        self.seconds = 3599
+        self.assertEqual(connect("third"), [])
+        self.seconds = 3600
+        self.assertEqual(connect("fourth"), [line])
+
     def test_one_line_per_peer_in_ten_minutes(self) -> None:
         self.assertEqual(PERIOD_SECONDS, 600)
         guard = self.make_guard()
