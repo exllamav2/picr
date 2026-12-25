@@ -14,6 +14,7 @@ use libp2p::futures::future::BoxFuture;
 use libp2p::futures::{AsyncRead, AsyncWrite, FutureExt, StreamExt};
 use libp2p::multiaddr::Protocol;
 use libp2p::swarm::SwarmEvent;
+use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, identity, noise, ping, tcp, tls, yamux};
 use picr_libp2p::picr_core::{Action, AuditEvent, EventKind, Finding, PinPolicy};
 use picr_libp2p::{
@@ -779,8 +780,14 @@ async fn dial_outcome(
         .map_err(|error| format!("parse dial multiaddr: {error}"))?;
     let target = peer_from_addr(&address)
         .ok_or_else(|| "dial multiaddr does not end in a /p2p peer id".to_owned())?;
+    // This program listens in both roles. By default libp2p would dial from the port of
+    // that listener, which the system refuses now and then when many connections end.
+    let dial = DialOpts::unknown_peer_id()
+        .address(address)
+        .allocate_new_port()
+        .build();
     swarm
-        .dial(address)
+        .dial(dial)
         .map_err(|error| format!("dial listener: {error}"))?;
 
     tokio::time::timeout(timeout, async {
