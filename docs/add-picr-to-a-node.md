@@ -237,7 +237,8 @@ node does not start.
 
 - Put `protect` around all options. If both the encrypters and the gater are
   replaced after it, nothing of the guard is left in the node, and it starts without
-  protection.
+  protection. Its [README](../impl/picr-libp2p-js/README.md) says what an empty list
+  of encrypters changes.
 - `protect` keeps the order of your `connectionEncrypters`, so put TLS first.
   Without this option the node gets TLS and then Noise.
 - Your own gater stays in `connectionGater`. The guard judges first, and then

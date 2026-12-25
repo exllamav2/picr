@@ -223,7 +223,8 @@ true, and in TypeScript `undefined`.
   with the gater, also around your own. Without `connectionEncrypters` the node gets
   TLS and then Noise. The node does not start when it has plaintext, when a part of
   it belongs to another guard, or when the encrypters or the gater, but not both,
-  were replaced after `protect`. Installing each part by hand still works.
+  were replaced after `protect`. Its README says what an empty list of encrypters
+  changes. Installing each part by hand still works.
 - **Negotiation check (experimental, off by default).** An attacker can remove TLS
   from the plaintext choice between TLS and Noise. The pin store notices that only
   when it knows the peer. Two peers that both run the check send each other their
