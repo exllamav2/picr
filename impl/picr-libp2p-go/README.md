@@ -118,8 +118,8 @@ worked. [Pin files](../../docs/design/pin-files.md) has the rules and limits.
   WARN picr: refused session peer=12D3KooW… protocol=/noise reason="level 0 is below the learned pin 3" advice="if the peer changed on purpose, call Reset(peer)" left_out=0
   ```
 
-  If the policy only logs weaker sessions, they get the line `picr: weaker session
-  accepted` instead.
+  If the policy only logs weaker sessions, they get the line
+  `picr: weaker session accepted` instead.
 - **The counters.** `guard.Stats()` counts accepted and refused sessions, every kind
   of finding and more. It never loses anything.
 - **The audit events.** Read `guard.Events()` or call `guard.DrainEvents()`, but not
