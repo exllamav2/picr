@@ -145,6 +145,11 @@ judged. An attacker in the middle can then move the session to Noise, no pin
 stops it and nothing is logged. If several swarms share one guard, give each of
 them the `Behaviour`.
 
+The `Behaviour` does not work with `libp2p-mplex`, or with any other
+multiplexer that polls the connection with a waker of its own: it would refuse
+every peer that has a pin. Use Yamux, or leave the `Behaviour` out and wrap
+every protocol.
+
 The `Behaviour` cannot do all that a wrapper does. If two sessions with one peer
 are finished at the same moment, it can let the one that no guard judged run
 until the other one has its connection, and then it closes it. [Its
