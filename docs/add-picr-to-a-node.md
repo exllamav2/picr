@@ -222,6 +222,11 @@ node learns pins only from the peers that it dials: a node that only accepts
 connections gets no learned pins. Set a static pin only for a peer that you
 dial. Above 0 it refuses every TLS session that the peer opens to your node.
 
+The gater judges QUIC, WebTransport and WebRTC, which do not use the
+encrypters. js-libp2p takes one gater: pass your own as the second argument of
+`guardedGater`. If it stays your `connectionGater`, nothing judges those
+connections, not even a static pin.
+
 ```sh
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
