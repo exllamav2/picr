@@ -43,20 +43,25 @@ works with.
 
 ## Go
 
-`impl/picr-libp2p-go` wraps `go-libp2p` secure transports and adds a
-connection gater; see its [README](../impl/picr-libp2p-go/README.md)
-for every knob.
+`impl/picr-libp2p-go` judges the connections of a `go-libp2p` host; see its
+[README](../impl/picr-libp2p-go/README.md) for every knob.
 
-Your node needs both parts. The two `libp2p.Security` lines judge TCP,
-WebSocket and relayed connections. The gater judges QUIC, WebTransport and
-WebRTC, which do not use those lines. Without the gater nothing judges them,
-not even a static pin, and nothing says so. go-libp2p tries QUIC before TCP.
-Without the two lines, TLS over TCP teaches the guard nothing.
+Add `picrlibp2p.Protect(guard)` as the last option of `libp2p.New`, and leave
+your other options as they are. It wraps every security protocol of the host,
+which covers TCP, WebSocket and relayed connections. It also adds a connection
+gater, which covers QUIC, WebTransport and WebRTC. If it cannot do that, for
+example because a later option adds a protocol, the host does not start.
 
-If your node has a connection gater of its own, remove your
-`libp2p.ConnectionGater` line and pass that gater to `NewGater` as the second
-argument, because go-libp2p takes only one. The two lines take the place of
-`libp2p.DefaultSecurity`: go-libp2p does not start with both.
+- `Protect` keeps the order of your `libp2p.Security` options, so put TLS
+  first. A host without them gets TLS and then Noise, as always in go-libp2p.
+- Your own gater stays in `libp2p.ConnectionGater`. The guard judges first,
+  and then your gater is asked.
+- go-libp2p also uses WebRTC, unless you name the transports as the program
+  does. A learned pin does not hold there.
+
+You can also install [each part by
+hand](../impl/picr-libp2p-go/README.md#each-part-by-hand). Your node needs
+every part, and nothing tells you when one is missing.
 
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
@@ -64,7 +69,7 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
 ```go
-// Command addpicr wraps a libp2p host with a PICR guard.
+// Command addpicr protects a libp2p host with a PICR guard.
 package main
 
 import (
@@ -75,9 +80,6 @@ import (
 	picrlibp2p "github.com/exllamav2/picr/impl/picr-libp2p-go"
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
-	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 )
@@ -96,11 +98,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	// Pass the application's own gater as the second argument.
-	gater, err := picrlibp2p.NewGater(guard, nil)
-	if err != nil {
-		panic(err)
-	}
 
 	h, err := libp2p.New(
 		libp2p.Identity(key),
@@ -110,10 +107,9 @@ func main() {
 		),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
-		libp2p.Security(libp2ptls.ID, picrlibp2p.TLSConstructor(guard)),
-		libp2p.Security(noise.ID, picrlibp2p.NoiseConstructor(guard)),
-		libp2p.ConnectionGater(gater),
+		// The last option. The guard then judges every connection, over TCP
+		// with TLS or Noise, which are the defaults of go-libp2p, and over QUIC.
+		picrlibp2p.Protect(guard),
 	)
 	if err != nil {
 		panic(err)
