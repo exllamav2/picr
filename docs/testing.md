@@ -252,6 +252,31 @@ does not make the next connection work at once, because go-libp2p and py-libp2p
 wait before they dial that address again. The READMEs of both guards say so, and
 how to end the wait.
 
+**One call for each node.** On 25 December 2026 eight nodes ran for 75 minutes, in
+two runs, with the calls that set up a whole node: `Protect` in Go, `protect` in
+JavaScript, `install` in Python, and `tls_and_noise` with the `Behaviour` in Rust. One
+Rust node had a Noise without a guard on purpose. The network was a simulated one again,
+first with a delay of 20 ± 10 ms and 1 % of lost packets, then with 40 ± 20 ms and 2 %.
+Nodes were killed 217 times. Two more programs had the keys of all nodes. One of them
+offered only Noise, and the other one only TLS without a post-quantum group.
+
+- 6,809 times they tried to pass for a node with a known pin, over a connection that
+  shows its key exchange. No try got through. Over the others, which are TLS that a
+  JavaScript node accepts and QUIC at a Rust node, they got in, as the [threat
+  model](threat-model.md#what-the-current-guards-cover) says.
+- 6,294 times one honest node dialed another. No guard refused such a dial. 357
+  failed: 306 because py-libp2p does not dial a peer again for a while after a dial that
+  failed, 36 because the other node was killed just then, 9 because of a [bug in rustls
+  0.23.48](https://github.com/rustls/rustls/issues/3520), which only the first run had,
+  5 because rust-libp2p answers only one ping stream of a connection at a time, and 1
+  because go-libp2p gives a dial to a local address 5 seconds, which lost packets can use
+  up. Two programs without PICR had the same failure in 1 of 10,000 dials there.
+- 2,133 times a program with the stolen key and the real node came to the same node at
+  nearly the same moment. No guard refused the real node, and 105 of its dials failed
+  for the reasons above. At the Rust node with the unguarded Noise, 21 connections with
+  a stolen key were let in at first. The `Behaviour` closed each of them before the program
+  with the stolen key got an answer to its ping.
+
 **Power loss.** On 25 December 2026 every core and guard created a pin file and
 saved pins on a simulated disk that can lose all that is not synced. The power went
 off after each call, which could leave 12,597 states, and 1,600 times at random. The
@@ -286,10 +311,12 @@ which also makes a function return a default value. For the other languages it w
 script of our own, which is not in this repository. A fault that makes a test hang
 counts as noticed. TypeScript ran without a check of its types.
 
-The numbers are of 25 December 2026, 01:17 UTC. Code that is newer is not in them:
-`Protect` in Go, `protect` in JavaScript, `tls_and_noise` and the `Behaviour` in Rust,
-and the newest log lines. For the `Behaviour`, 39 faults were planted by hand. The tests
-did not notice 7 of them. Three were gaps that have a test now, and 4 change nothing.
+The numbers are of 25 December 2026, 01:17 UTC, and those of the Rust guard of 06:20 UTC.
+For the guards in Go, JavaScript and Python the second table has the code that is newer. In
+the Rust guard, cargo-mutants finds nothing to change in `src/transport.rs`, so 3 faults
+were planted there by hand, and the tests notice all of them. For the `Behaviour`, 39 faults
+were also planted by hand. The tests did not notice 7 of them. Three were gaps that have a
+test now, and 4 change nothing.
 
 | Package | Changes | Do not compile | Noticed by a test | Left |
 |---|---|---|---|---|
@@ -297,10 +324,20 @@ did not notice 7 of them. Three were gaps that have a test now, and 4 change not
 | `picr-go` | 869 | 26 | 760 | 83 |
 | `picr-js` | 1,009 | – | 939 | 70 |
 | `picr-py` | 1,109 | 1 | 1,052 | 56 |
-| `picr-libp2p-rs` | 476 | 135 | 332 | 9 |
+| `picr-libp2p-rs` | 602 | 194 | 401 | 7 |
 | `picr-libp2p-go` | 1,244 | 51 | 1,132 | 61 |
 | `picr-libp2p-js` | 825 | – | 799 | 26 |
 | `picr-libp2p-py` | 1,365 | 2 | 1,280 | 83 |
+
+The newer code of these three guards is `Protect` in Go, `protect` in JavaScript, the
+latest log lines, and changed lines in the older files. Here the types of TypeScript were
+checked too:
+
+| Package | Changes | Do not compile | Noticed by a test | Left |
+|---|---|---|---|---|
+| `picr-libp2p-go` | 208 | 66 | 135 | 7 |
+| `picr-libp2p-js` | 236 | 78 | 157 | 1 |
+| `picr-libp2p-py` | 130 | 0 | 129 | 1 |
 
 We have looked at each change that is left. None of them changes a verdict or a pin.
 They are of these kinds:
@@ -324,6 +361,9 @@ CI does not repeat these runs. What such faults have shown here:
   and a `PinStore::policy` that returned the default went unnoticed at first.
 - A fault that only costs time needs a test too: a full store that forgets its next
   expiry time looks at every record for each new peer. Each core has a test for that.
+- The times of a save need tests too. In Rust a worker that saved at once, one that tried
+  a failed save again without a pause, and one that never slept again after another
+  program had changed the file went unnoticed at first.
 - Faults planted by hand found gaps in the tests of the negotiation check. A Go
   version that lost the binding evidence of an absent peer, and one that left its
   own deadline on the connection, passed every test at first.
