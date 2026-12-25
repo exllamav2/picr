@@ -42,6 +42,17 @@ works with.
 connection gater; see its [README](../impl/picr-libp2p-go/README.md)
 for every knob.
 
+Your node needs both parts. The two `libp2p.Security` lines judge TCP,
+WebSocket and relayed connections. The gater judges QUIC, WebTransport and
+WebRTC, which do not use those lines. Without the gater nothing judges them,
+not even a static pin, and nothing says so. go-libp2p tries QUIC before TCP.
+Without the two lines, TLS over TCP teaches the guard nothing.
+
+If your node has a connection gater of its own, remove your
+`libp2p.ConnectionGater` line and pass that gater to `NewGater` as the second
+argument, because go-libp2p takes only one. The two lines take the place of
+`libp2p.DefaultSecurity`: go-libp2p does not start with both.
+
 ```sh
 go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 ```
@@ -115,10 +126,21 @@ guarded security upgrades for `SwarmBuilder`; see its
 [README](../impl/picr-libp2p-rs/README.md). QUIC needs its own
 `quic_transport` wrapper, shown below: a `with_quic()` node without it
 is unguarded. Many programs set up Noise only. The guard learns nothing from
-Noise, so add TLS, as the program below does.
+Noise, so add TLS, and replace `noise::Config::new` with `noise_config`, as the
+program below does. A `noise::Config::new` that stays next to a guarded TLS is
+never judged: an attacker in the middle can move the session to Noise, no pin
+stops it and nothing is logged.
 
 ```toml
 picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
+```
+
+The program below needs these two as well. A node that you have has them
+already:
+
+```toml
+libp2p = { version = "0.57.1", features = ["tokio", "tcp", "noise", "tls", "yamux", "quic"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 <!-- snippet: impl/picr-libp2p-rs/examples/add_picr.rs -->
@@ -455,6 +477,11 @@ The text of the error is the same in all four languages. The log line has the
 same message and fields in the log of each language, and names the reset call
 of that language. [What the guard logs](design/pin-files.md#what-the-guard-logs)
 lists every line, its fields and how often it is written.
+
+The Rust guard logs through `tracing`. A program without a subscriber prints
+none of these lines, not even for a refusal. Add one, for example
+`tracing_subscriber::fmt::init()`. With its `env-filter` feature, set
+`RUST_LOG=warn` as well.
 
 Only the side that refuses has the reason. The other side sees a closed
 connection. When a listener refuses, the dial on the other side can even
