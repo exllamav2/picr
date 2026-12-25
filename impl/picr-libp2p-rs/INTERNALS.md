@@ -232,7 +232,7 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 
 | Test | What is real | What is simulated |
 |---|---|---|
-| `guard::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
+| `guard::tests::*` | Protocol mapping, a suite table of the program, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `marks::tests::*` | How a connection finds its own mark, step by step, and in 4,000 random orders of 40 events with up to eight sessions of one peer. A judged connection is never refused, and an unjudged one is always found | Polls and tasks are simulated; no network I/O |
 | `behaviour::tests::*` | The transport that an address names, also in crafted addresses and behind a `/dnsaddr` name, and one log line for each transport that nobody wraps | No network I/O and no DNS |

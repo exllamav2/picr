@@ -7,7 +7,7 @@ import type { TestContext } from "node:test";
 
 import type { PeerId, SecuredConnection } from "@libp2p/interface";
 import type { MessageStream } from "@libp2p/interface";
-import { Action, Verdict, defaultPinPolicy, reportOnlyPolicy } from "picr-js";
+import { Action, GROUP, Verdict, defaultPinPolicy, reportOnlyPolicy, standardRegistry } from "picr-js";
 import type { AuditEvent, Pin, PinPolicy } from "picr-js";
 
 import { Guard, NegotiationError, RefusedError, wrapConnectionEncrypter } from "../src/index.ts";
@@ -253,6 +253,27 @@ test("an unknown suite is no reason to reset", () => {
     "level 0 is below the static pin 3 (the suite is unknown)",
     "a reset does not help against a static pin",
   ]);
+});
+
+test("a suite that the host withdraws is refused on first contact", () => {
+  // docs/ADOPTION.md, "Withdrawing a suite".
+  const lines: Line[] = [];
+  const guard = new Guard(
+    { ...defaultPinPolicy(), onUnknownSuite: Action.Refuse },
+    {
+      registry: standardRegistry().without([GROUP.X25519_MLKEM768]),
+      clock: () => 1_000n,
+      logger: collect(lines),
+    },
+  );
+  assert.equal(observe(guard, HYBRID, "peer").verdict, Verdict.Refuse);
+  assert.deepEqual(lines.map(says), [
+    ["the suite is unknown", "a reset does not help: the policy refuses unknown suites"],
+  ]);
+  assert.equal(guard.pin(pid("peer")), null);
+
+  // X25519 is still known.
+  assert.equal(observe(guard, NOISE, "peer").verdict, Verdict.Accept);
 });
 
 test("a transport that secures itself has its name as protocol", () => {
