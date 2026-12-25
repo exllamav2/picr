@@ -11,6 +11,14 @@ global floor for all peers or the experimental negotiation check can refuse it.
 A classical first contact sets no pin, so a man in the middle who is there from
 the start is not noticed.
 
+Some connections do not say which key exchange ran. The guard learns nothing
+from them, and a learned pin does not hold there, while floors and static pins
+do. With Go that is WebRTC. With Rust it is QUIC and WebRTC. With JavaScript it
+is QUIC, WebTransport, WebRTC and every TLS connection that the node accepts.
+With Python it is WebRTC and, before Python 3.15 or OpenSSL 3.2, TLS over TCP,
+WebSocket or a relay. The [threat
+model](threat-model.md#what-the-current-guards-cover) has the table.
+
 Each program below is complete, and CI runs it against this tree.
 `tools/check_docs.sh` checks that the page shows it word for word. The Go,
 Rust and JavaScript programs start a guarded node on loopback and exit. The
@@ -187,14 +195,20 @@ async fn main() -> Result<(), String> {
 connection gater; see its [README](../impl/picr-libp2p-js/README.md).
 Node 26 runs the TypeScript program below as it is, without a build step.
 
+Node.js cannot read the key exchange of a TLS connection that it accepts, so a
+node learns pins only from the peers that it dials: a node that only accepts
+connections gets no learned pins. Set a static pin only for a peer that you
+dial. Above 0 it refuses every TLS session that the peer opens to your node.
+
 ```sh
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
-  https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz
+  https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz \
+  libp2p @libp2p/tcp @libp2p/yamux
 ```
 
-The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
-itself, so your project needs them as its own dependencies.
+The program imports the last three itself; leave them out if your project has
+them already. It is an ES module, so `package.json` needs `"type": "module"`.
 
 To check the two files first, download them with their `.sha256` and
 `.sigstore.json` files, check them as [Verifying a
@@ -202,7 +216,8 @@ release](../README.md#verifying-a-release) says, and install the files that
 you checked:
 
 ```sh
-npm install ./picr-js-0.3.0-alpha.tgz ./picr-libp2p-js-0.3.0-alpha.tgz
+npm install ./picr-js-0.3.0-alpha.tgz ./picr-libp2p-js-0.3.0-alpha.tgz \
+  libp2p @libp2p/tcp @libp2p/yamux
 ```
 
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
@@ -235,6 +250,7 @@ console.log(
   "listening on",
   node.getMultiaddrs().map((address) => address.toString()),
 );
+console.log("guard stats:", guard.stats());
 await node.stop();
 ```
 
@@ -256,13 +272,22 @@ as they are.
 
 `impl/picr-libp2p-py` wraps the py-libp2p `TransportUpgrader` and hooks
 the swarm for connections the upgrader never sees; see its
-[README](../impl/picr-libp2p-py/README.md).
+[README](../impl/picr-libp2p-py/README.md). It needs Python 3.11 or newer.
+
+Over TCP, WebSocket or a relay the guard learns from TLS only with Python 3.15
+or newer and OpenSSL 3.2 or newer. With an older Python only QUIC and
+WebTransport sessions teach it anything, so turn QUIC on, with
+`new_host(..., enable_quic=True)`. Call `install` before the host listens or
+dials: it does not judge connections that already exist.
 
 ```sh
 pip install \
   "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr-libp2p[libp2p] @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
+
+The `[libp2p]` extra adds py-libp2p 0.8.3 and a tested aioquic. Leave it out if
+your program has its own versions of them.
 
 <!-- snippet: impl/picr-libp2p-py/examples/add_picr.py -->
 ```python
@@ -318,7 +343,7 @@ folders instead:
   `npm ci --ignore-scripts` in `<checkout>/impl/picr-libp2p-js`. npm links a
   `file:` package but does not install what it depends on.
 - **Python:** `pip install <checkout>/impl/picr-py
-  <checkout>/impl/picr-libp2p-py`.
+  "<checkout>/impl/picr-libp2p-py[libp2p]"`, with `[libp2p]` as above.
 
 ## Tested libp2p versions
 
@@ -397,7 +422,8 @@ file. That takes three calls:
   alone. A save replaces the file, and that fails for a mounted one.
 - Open takes the place of the constructor (`NewGuard`, `Guard::new`,
   `new Guard`, `Guard()`). The rest of the program stays as it is. In
-  JavaScript both functions come from `picr-libp2p-js/persist`.
+  JavaScript both functions come from `picr-libp2p-js/persist`. In Python,
+  `create_pin_file` and `Guard` come from `picr_libp2p`.
 - If your node has kept its pins in storage of its own until now, move them once:
   open the guard, call `RestorePin` (`restore_pin`, `restorePin`) for each one,
   and flush.
@@ -442,7 +468,7 @@ puts other errors around it, so a program has to look for it:
 | [Go](../impl/picr-libp2p-go/README.md#refused-connections) | `errors.As(err, &refused)` with `var refused *picrlibp2p.RefusedError`. Over QUIC, WebTransport and WebRTC the dial fails with `swarm.ErrGaterDisallowedConnection` instead. |
 | [Rust](../impl/picr-libp2p-rs/README.md#refused-connections) | `RefusedError::find(&error)` with the error of `SwarmEvent::OutgoingConnectionError` or `IncomingConnectionError` |
 | [JavaScript](../impl/picr-libp2p-js/README.md#refused-connections) | js-libp2p keeps only the text, so check `error.message.startsWith("picr pin store refused session")`. Over QUIC, WebTransport and WebRTC `node.dial` throws the `RefusedError` itself. |
-| [Python](../impl/picr-libp2p-py/README.md#refused-connections) | `RefusedError.find(error)` with the `SwarmDialAllFailedError` |
+| [Python](../impl/picr-libp2p-py/README.md#refused-connections) | `RefusedError.find(error)` with the `SwarmDialAllFailedError`. Import `RefusedError` from `picr_libp2p`. |
 
 The statistics and the audit events of the guard have the refusal as well.
 
