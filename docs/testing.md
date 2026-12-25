@@ -254,17 +254,47 @@ tried.
 ## Planted faults
 
 A planted fault shows whether a test would notice: change one thing in the code, run
-the tests, and put it back. What such runs have shown here:
+the tests, and put it back. On 24 and 25 December 2026 programs did this for every
+small change of these kinds, one after the other: a comparison or another operator
+swapped, a condition that always or never holds, a number plus one, a `true` for a
+`false`, and a statement left out. For Rust the program was cargo-mutants 27.1.0,
+which also makes a function return a default value. For the other languages it was a
+script of our own, which is not in this repository. A fault that makes a test hang
+counts as noticed. TypeScript ran without a check of its types.
+
+| Package | Changes | Do not compile | Noticed by a test | Left |
+|---|---|---|---|---|
+| `picr-core` | 405 | 67 | 321 | 17 |
+| `picr-go` | 869 | 26 | 760 | 83 |
+| `picr-js` | 1,009 | – | 939 | 70 |
+| `picr-py` | 1,109 | 1 | 1,052 | 56 |
+| `picr-libp2p-rs` | 476 | 135 | 332 | 9 |
+| `picr-libp2p-go` | 1,244 | 51 | 1,132 | 61 |
+| `picr-libp2p-js` | 825 | – | 799 | 26 |
+| `picr-libp2p-py` | 1,365 | 2 | 1,280 | 83 |
+
+We have looked at each change that is left. None of them changes a verdict or a pin.
+They are of these kinds:
+
+- a check that another one repeats, for example the length of a key before the read
+  that checks it again;
+- an edge where both sides give the same result, such as `<=` for `<` where a minimum
+  is computed. Do not bend a test to catch these;
+- the size of a buffer, the name of a temporary file, or work that is done once more;
+- the handling of a system call that a test cannot make fail, such as the close of a
+  file on a broken disk. Here only reading the code helps. The tests on a full disk
+  need a mount of their own and did not run here;
+- the waiting for another program on Windows, because these runs were on Linux.
+
+CI does not repeat these runs. What such faults have shown here:
 
 - The shared vectors are good at finding faults in the rules: swapped actions, a
   level that goes the wrong way, a wrong edge of the expiry, a wrong minimum, a wrong
   `from` in an event.
 - The texts of errors and simple getters need tests of their own. Empty error texts
   and a `PinStore::policy` that returned the default went unnoticed at first.
-- Some faults change nothing that a caller can see, for example `<=` instead of `<`
-  where a minimum is computed. Do not bend a test to catch them. A fault that only
-  costs time is different: a full store that forgets its next expiry time looks at
-  every record for each new peer. Each core has a test for that.
+- A fault that only costs time needs a test too: a full store that forgets its next
+  expiry time looks at every record for each new peer. Each core has a test for that.
 - Faults planted by hand found gaps in the tests of the negotiation check. A Go
   version that lost the binding evidence of an absent peer, and one that left its
   own deadline on the connection, passed every test at first.
