@@ -83,7 +83,7 @@ await createPinFile("picr.pins");
 // At every start, before createLibp2p, in place of new Guard(policy):
 const guard = await openGuard("picr.pins", policy);
 
-// At the end:
+// At the end, also on SIGINT and SIGTERM:
 await node.stop();
 await guard.close();
 ```
@@ -91,9 +91,11 @@ await guard.close();
 - `openGuard` fails when the file is missing or damaged. Do not go on with a new
   `Guard` then.
 - A new pin is saved after one second, and up to ten seconds later when saving is
-  slow, for example on a busy disk. After a crash or `process.exit()` the changes
-  that were not saved yet are missing. If the process just ends without `close`, a
-  save that is due still happens.
+  slow, for example on a busy disk. If Node ends because nothing is left to do, a
+  save that is due still happens. Ctrl-C, SIGTERM, `process.exit()` and an
+  uncaught error end it at once, and the changes that were not saved yet are
+  missing. So a service handles `SIGINT` and `SIGTERM` and runs the two calls
+  above.
 - `pinFileStatus()` says how many pins there are and whether the last save worked.
 - In a browser there is no file. Use `exportPins` and `restorePin` with storage of
   your own.
