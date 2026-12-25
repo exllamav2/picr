@@ -1,12 +1,21 @@
 # Adopting PICR
 
-How to bring PICR to a network of nodes without locking out honest peers. This
-page is for operators of a libp2p network and of systems with persistent peers,
-such as CometBFT. [PICR in five minutes](explainer.md) has the idea, and [Add
-PICR to a node](add-picr-to-a-node.md) has the code for one node.
+How to bring PICR to a libp2p network, or to a system with persistent peers
+such as CometBFT, without locking out honest peers. A guard wraps the security
+layer of a node. A post-quantum session sets a pin for its peer, and the guard
+can refuse a later session that is weaker than the pin.
+
+Today: give each node one guard, let it wrap every security protocol with TLS
+first, and keep its pins in a pin file. Let the guard only log weaker sessions
+at first, and let it refuse them once the log shows no honest peer that became
+weaker. PICR does not protect a first contact unless you set a static pin for
+the peer, a global floor for all peers or the negotiation check. It cannot keep
+a connection alive either: an attacker can still block one.
 
 PICR is research software, and no outside expert has reviewed it. Read the
-[threat model](threat-model.md) before you let it refuse connections.
+[threat model](threat-model.md) before you let it refuse connections. [PICR in
+five minutes](explainer.md) has the idea, and [Add PICR to a
+node](add-picr-to-a-node.md) has the code for one node.
 
 ## Pick the integration path
 
@@ -26,7 +35,7 @@ Five rules hold for every node:
 - **One guard for the whole node.** If TLS and Noise had a guard each, a peer
   with a pin from TLS could come back over Noise as a first contact.
 - **No transport beside the guard.** A transport that the guard does not see is
-  unprotected. Not even a floor or a static pin applies there.
+  unprotected. Not even a global floor or a static pin applies there.
 - **The guard wraps every security protocol, and each one proves who the peer
   is.** Leave plaintext out of the list, also where the libp2p stack has it by
   default, as py-libp2p does. Over plaintext anybody can claim to be any peer.
@@ -96,12 +105,12 @@ What the runs showed:
 2. **Only log first.** Start with the policy that logs weaker sessions instead
    of refusing them: `ReportOnlyPolicy()` in Go, `PinPolicy::report_only()` in
    Rust, `reportOnlyPolicy()` in TypeScript and `PinPolicy.report_only()` in
-   Python. Floors and static pins still refuse. For a session that is weaker
-   than its pin the guard writes the warning `picr: weaker session accepted`,
-   with the peer and the reason, at most once per peer in 10 minutes. The
-   counters show how many sessions were weaker than their pin, how many ran a
-   suite that the registry does not know, and how many could not report their
-   suite.
+   Python. The global floor and static pins still refuse. For a session that
+   is weaker than its pin the guard writes the warning
+   `picr: weaker session accepted`, with the peer and the reason, at most once
+   per peer in 10 minutes. The counters show how many sessions were weaker than
+   their pin, how many ran a suite that the registry does not know, and how
+   many could not report their suite.
 3. **Keep the pins, and practise a reset.** Open the guard from a pin file that
    only the node can write, because the guard trusts it. On a stopped node,
    `python -m picr.pin_file reset FILE PEER` removes one pin. On a running one,

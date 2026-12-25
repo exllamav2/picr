@@ -437,10 +437,10 @@ puts other errors around it, so a program has to look for it:
 The statistics and the audit events of the guard have the refusal as well.
 
 The finding in the brackets of the error names the rule. The reason in the log
-line says the same in words: `below the learned pin` is `SuiteWeakened`, `below
-the static pin` is `BelowStaticPin`, `below the global floor` is
-`BelowGlobalFloor`, `has no binding` is `BindingLost`, and `the suite is
-unknown` is `SuiteUnknown`. What helps depends on the finding:
+line says the same in words: `below the learned pin` is `SuiteWeakened`,
+`below the static pin` is `BelowStaticPin`, `below the global floor` is
+`BelowGlobalFloor`, `has no binding` is `BindingLost`, and
+`the suite is unknown` is `SuiteUnknown`. What helps depends on the finding:
 
 | Finding | Meaning | What to do |
 | --- | --- | --- |
@@ -451,9 +451,10 @@ unknown` is `SuiteUnknown`. What helps depends on the finding:
 | `SuiteUnknown` | The negotiated suite is not in this node's registry, for example a group that is too new for it. | Counted as level 0, so a learned pin, a global floor, a static pin or `onUnknownSuite = Refuse` all refuse it. The common cause is a strong new group the registry lacks: add the suite to the registry rather than reset, which would give up the pin. |
 | `SuiteUnknown` with `TransportUnobserved` | The transport can never tell which suite ran, for example WebRTC. | Counted as level 0 for a global floor, a static pin and `onUnknownSuite = Refuse`. A learned pin neither refuses it nor changes. |
 
-After `reset(peer)` the next session is judged as a first contact. Without a
-new post-quantum session, a pin expires after the default `maxAge` of 180
-days. After a failed dial, go-libp2p and py-libp2p wait before they dial the
-peer again, also after a reset. Their READMEs say how to end the wait. The pin
-of a stopped node can be reset in its [pin file](#keep-the-pins-over-a-restart)
-with `python -m picr.pin_file reset FILE PEER`.
+After `reset(peer)` the next session is judged as a first contact. A pin
+expires 180 days, the default `maxAge`, after the last session that reached
+its level. After a failed dial, go-libp2p and py-libp2p wait before they dial
+the peer again, also after a reset. Their READMEs say how to end the wait. The
+pin of a stopped node can be reset in its
+[pin file](#keep-the-pins-over-a-restart) with
+`python -m picr.pin_file reset FILE PEER`.

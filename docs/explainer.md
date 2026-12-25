@@ -127,7 +127,7 @@ negotiation check cover different cases:
 | What happens | Pins | Negotiation check on both peers |
 |---|---|---|
 | An attacker removes TLS after an earlier post-quantum session | Refused | Refused |
-| An attacker removes TLS on first contact | Accepted, unless a static pin or a floor says no | Refused |
+| An attacker removes TLS on first contact | Accepted, unless a static pin or a global floor says no | Refused |
 | A peer goes back to classical suites by itself | Refused until its pin is reset | Accepted |
 | The peers use QUIC, WebTransport or WebRTC | Work where the transport reports its suite | Does not run, because these transports have no plaintext choice |
 

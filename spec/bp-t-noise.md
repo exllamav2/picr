@@ -13,8 +13,7 @@ The only end-to-end transport implementation is Go:
 `impl/picr-libp2p-rs` has an experimental byte codec and role-aware
 verifier for the same carrier, checked against shared conformance
 vectors, but rust-libp2p exposes no hook that can place or verify those
-bytes at the required point in XX. No other end-to-end stack implements
-this profile, and transport carriage remains Go-only.
+bytes at the required point in XX.
 
 Scope: the Noise XX pattern, as used by the `/noise` transport
 (id 0x001d, draft-v0.2 §3). It does not cover TLS, QUIC, WebTransport

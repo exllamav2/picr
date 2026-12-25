@@ -1,6 +1,7 @@
 # PICR specification draft v0 (SUPERSEDED by draft-v0.1.md)
 
-**Status: skeleton. Design decisions marked `[OPEN]` are unresolved.**
+**Status: skeleton. Design decisions marked `[OPEN]` are unresolved. The
+current draft is [draft v0.2](draft-v0.2.md).**
 
 This document sketches the PICR protocol family. It is intentionally
 incomplete: the goal of v0 is to expose the design space and invite
@@ -12,13 +13,13 @@ adversarial review before any implementation exists.
 
 A protocol that negotiates cryptographic suites must guarantee that an
 active network adversary cannot cause two honest peers to operate under
-a weaker suite than both would have negotiated absent the adversary , 
+a weaker suite than both would have negotiated absent the adversary,
 *including across protocol version migrations* (classical → hybrid →
 post-quantum).
 
-Formally, following Kohlweiss, Kohbrok and Schäge (IEEE S&P 2016): if both
-peers prefer suite S over suite S′, the adversary must not be able to
-make them agree on S′.
+Formally, following Bhargavan, Brzuska, Fournet, Green, Kohlweiss and
+Zanella-Béguelin (IEEE S&P 2016): if both peers prefer suite S over suite
+S′, the adversary must not be able to make them agree on S′.
 
 TLS 1.3 achieves this *inside TLS* via transcript binding + the
 `DOWNGRD` sentinel. MLS achieves it *for groups* via capability
