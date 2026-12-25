@@ -230,14 +230,21 @@ encrypters. js-libp2p takes one gater: pass your own as the second argument of
 connections, not even a static pin.
 
 ```sh
+npm config set allow-remote=root --location=project
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz \
   libp2p@3 @libp2p/tcp@11 @libp2p/yamux@8
 ```
 
-The program imports the last three itself; leave them out if your project has
-them already. It is an ES module, so `package.json` needs `"type": "module"`.
+The first line is for npm 12, which refuses a package from a web address with
+`EALLOWREMOTE`. It allows the addresses that your own `package.json` names. It
+writes that into the `.npmrc` of the project. Commit this file, because `npm ci`
+needs it too.
+
+The program imports the last three packages itself; leave them out if your
+project has them already. It is an ES module, so `package.json` needs
+`"type": "module"`.
 
 To check the two files first, download them with their `.sha256` and
 `.sigstore.json` files, check them as [Verifying a

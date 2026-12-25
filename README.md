@@ -122,6 +122,7 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" 
 <summary><b>js-libp2p</b></summary>
 
 ```sh
+npm config set allow-remote=root --location=project # npm 12 refuses web addresses without it
 npm install \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
   https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz
