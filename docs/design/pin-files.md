@@ -119,7 +119,8 @@ store could have (`level_above_maximum`, `no_evidence`).
   write, sync and rename run without it, so handshakes do not wait for the
   disk.
 - A second lock lets only one save run at a time. It is always taken first.
-- JavaScript has no locks. There the write must be asynchronous.
+- JavaScript has no locks. There the write must be asynchronous. The copy is not:
+  with 100,000 pins nothing else runs for about half of the save.
 
 In Go, on btrfs on an encrypted SSD where one sync takes 2 ms (medians of 15
 saves, Go 1.27.4, 24 December 2026):
