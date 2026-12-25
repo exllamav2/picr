@@ -227,9 +227,9 @@ and every session whose suite the transport cannot report:
 
 | Stack | Refused in step 2, whatever suite ran |
 |---|---|
-| go-libp2p | WebRTC. With `NewGater` in place of `Protect`, also TLS that is not wrapped |
+| go-libp2p | WebRTC. With `NewGater` in place of `Protect`, also every security protocol that is not wrapped, except Noise. Noise that the host dials through a relay is refused too |
 | rust-libp2p | QUIC and WebRTC. With the `Behaviour`, also every security protocol that is not wrapped |
-| js-libp2p | Inbound TLS on Node.js, QUIC, WebTransport and WebRTC |
+| js-libp2p | Inbound TLS on Node.js, QUIC, WebTransport and WebRTC. With `guardedGater` in place of `protect`, also every encrypter that is not wrapped |
 | py-libp2p | TLS before Python 3.15, and WebRTC. QUIC and WebTransport too if the guard cannot read the group from aioquic |
 
 A connection that the guard never sees, such as WebRTC without the gater,
