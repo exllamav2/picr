@@ -253,10 +253,12 @@ for (const [session, expected] of [
 
 ### When a peer is locked out
 
-With `on_weakened = Refuse`, once a peer has a
-live pin, a later session below the pinned level is refused and the
+For a node with a libp2p guard, [When a session is
+refused](add-picr-to-a-node.md#when-a-session-is-refused) says what a refusal
+looks like and what to do. With `on_weakened = Refuse`, once a peer has a pin
+that has not expired, a later session below the pinned level is refused and the
 host closes the connection, also when its offers were bound and verified.
-Global and static floors refuse it too. A refused session changes
+The global floor and static pins refuse it too. A refused session changes
 nothing, so it does not refresh the pin. An honest peer whose transport
 moved to a weaker group therefore stays refused until its pin expires after
 `max_age` (180 days by default) or an operator resets it.
@@ -311,9 +313,9 @@ peer, time, suite, or evidence detail needed for incident response.
   registries know every suite in the intersection, and a host that
   breaks the rule aborts honest handshakes. Ship registry updates no
   later than the transport support they describe.
-- `min_pq_level` is your floor. 0 means the offer itself never refuses
-  a suite. For prevention on the dialer side, set it from
-  `pins.required_pq_level(&peer, now)` before dialing (spec §7.4);
+- `min_pq_level` is the lowest level that your offer accepts. 0 means the
+  offer itself never refuses a suite. For prevention on the dialer side, set
+  it from `pins.required_pq_level(&peer, now)` before dialing (spec §7.4);
   `expected` then cannot settle below that requirement. This works
   only when the offers are bound and checked. A host permitting an
   absent offer still needs the store check.
@@ -362,7 +364,7 @@ Every session fact is a host security assertion, not a transport claim
   measured as level 0/unknown evidence. If the runtime or transport
   class cannot report what ran for this session, mark the session
   unobservable (`Session::unobservable` in Rust, `Session.unobservable`
-  in TypeScript and Python, `SessionUnobservable` in Go). Global floors,
+  in TypeScript and Python, `SessionUnobservable` in Go). The global floor,
   static pins, and unknown-suite policy still apply, but the learned record
   is neither read nor written. Do not use unobservable for a measured
   unknown or unmapped suite, and do not report `None` as a substitute for
@@ -396,7 +398,7 @@ Common mistakes, each a real failure mode:
   the store poisoning T10 rules out.
 - **Reporting the offered suite instead of the negotiated one.**
   Evidence is what ran, not what was offered. Reporting the offer
-  inflates the watermark on a session that never ran the stronger
+  raises the pin on a session that never ran the stronger
   suite, and hides the downgrade the pin exists to catch.
 - **Using a wall clock that can jump.** Backwards time is treated as
   no time passing, so pins stop refreshing. A forward jump expires
@@ -435,7 +437,7 @@ the other ports follow the same order.
 | Check | Reported suite or no suite | Unobservable |
 | --- | --- | --- |
 | `SuiteUnknown`, governed by `on_unknown_suite` (default `Log`) | Only if unknown or absent | Yes |
-| `BelowGlobalFloor` (level below the floor) | Yes | Yes |
+| `BelowGlobalFloor` (level below the global floor) | Yes | Yes |
 | `BelowStaticPin` | Yes | Yes |
 | `SuiteWeakened`, `BindingLost`, post-expiry findings | Yes | No |
 | Learned pin read, refresh, expiry, or creation | Yes | No |
@@ -475,7 +477,7 @@ session which group ran, but not the server.
 `BelowStaticPin` always refuse. The exact decision and rationale are in
 [the enforcement decision](design/learned-pin-default-enforcement.md).
 
-- `on_weakened`: `Refuse` by default, enforcing the learned watermark.
+- `on_weakened`: `Refuse` by default, enforcing the learned pin.
   This also refuses a peer that honestly rolled back or whose transports
   differ before offer binding is available. Set it explicitly to `Log`
   for measurement-first migration, and pair enforcement with `reset` as
@@ -501,9 +503,9 @@ session which group ran, but not the server.
 - `max_age` and `capacity`: pins expire lazily after `max_age`
   unrefreshed; a longer value protects longer and also keeps lockout
   risk longer. Identities are cheap, so an attacker can fill the
-  store: capacity bounds memory, live pins are never evicted, and a
-  full store just stops pinning new peers (`StoreFull`, spec §7.2
-  rule 6).
+  store: capacity bounds memory, pins that have not expired are never
+  evicted, and a full store just stops pinning new peers (`StoreFull`,
+  spec §7.2 rule 6).
 - Persistence: the libp2p guards can keep their pins in a
   [pin file](design/pin-files.md). For other storage, `pins.iter()` yields
   every `(&peer, &Pin)` record and `pins.restore(peer, pin)` loads them
@@ -521,8 +523,10 @@ session which group ran, but not the server.
 
 ## 5. Keep the pins over a restart
 
-The four libp2p guards keep their pins in a [pin file](design/pin-files.md) by
-themselves. This section is for a host that calls a core directly.
+A libp2p guard that is opened from a [pin file](design/pin-files.md) saves its
+pins by itself. [Keep the pins over a
+restart](add-picr-to-a-node.md#keep-the-pins-over-a-restart) shows the calls.
+This section is for a host that calls a core directly.
 
 All four cores write the same format, [PICRPINS
 v1](../tests/vectors/README.md#pin_snapshotjson), for stores whose keys are

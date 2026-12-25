@@ -29,7 +29,8 @@ machine-readable conformance cases are in
 - The state machine for the migration became part of the protocol, with one
   record for each peer. The state CLASSICAL was removed, because a weak session
   says nothing about what a peer can do.
-- The check also enforces the floor of both peers and needs sorted offers.
+- The check also enforces the lowest level that each offer accepts, and it
+  needs sorted offers.
 - The threat model added withheld messages and attacks on the control flow, and
   names Terrapin and KNOB as examples.
-- The conformance cases grew from 6 to 21.
+- The conformance cases grew from 6 to 22.

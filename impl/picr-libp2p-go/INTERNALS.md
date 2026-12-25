@@ -130,11 +130,11 @@ earlier hook such as `InterceptSecured`, the connection never reaches
 has to write its own composition, and then a refusal by the application can hide a
 session from PICR.
 
-## Bytes before the refusal (OQ-G3)
+## Bytes before the refusal
 
 Can a remote peer open a stream and deliver application bytes before
-`InterceptUpgraded` returns false? At the QUIC layer yes, through the normal streams of
-libp2p no.
+`InterceptUpgraded` returns false? Research note 014 left this open as OQ-G3. At the
+QUIC layer yes, through the normal streams of libp2p no.
 
 `p2p/net/swarm/swarm.go:392-399` calls `InterceptUpgraded` before the connection is in
 the swarm. Lines `419-448` add it and start to accept streams only after the gater has
