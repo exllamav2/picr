@@ -27,6 +27,7 @@ import {
   REFUSED_NEGOTIATION,
   SessionLog,
   StoreFullLog,
+  UnseenLog,
   WEAKER_SESSION,
   describeRefusal,
   describeWeaker,
@@ -138,7 +139,9 @@ export interface GuardOptions {
    * Gets a warning for each refused session and negotiation check, at most one
    * per peer in 10 minutes, and the log lines about the pin file. If the policy
    * only logs weaker sessions, each accepted one below the learned pin gets a
-   * warning too, with the same limit. The default writes one line to the console.
+   * warning too, with the same limit. So do a full pin store, at most once in an
+   * hour, and a key exchange that the guard cannot see, once for each protocol.
+   * The default writes one line to the console.
    */
   logger?: GuardLogger;
 }
@@ -257,6 +260,7 @@ export class Guard {
   readonly #refusals: SessionLog;
   readonly #weaker: SessionLog;
   readonly #storeFull: StoreFullLog;
+  readonly #unseen: UnseenLog;
   #droppedEvents = 0;
 
   static {
@@ -309,6 +313,7 @@ export class Guard {
     this.#refusals = new SessionLog(logger ?? consoleLogger);
     this.#weaker = new SessionLog(logger ?? consoleLogger);
     this.#storeFull = new StoreFullLog(logger ?? consoleLogger);
+    this.#unseen = new UnseenLog(logger ?? consoleLogger);
   }
 
   /** `requiredPqLevel` and `bindingExpected` of this peer at the same moment. */
@@ -468,7 +473,7 @@ export class Guard {
    * authenticated `peer`. The global floor, the static pin of the peer and
    * `onUnknownSuite` apply. The learned pin is neither read nor written (spec
    * section 7.2 rule 8). `guardedGater` calls this. `transport` is its name in
-   * the log line of a refusal.
+   * the log.
    */
   observeUnobservableConnection(peer: PeerKey, transport = "native"): Outcome {
     return this.#observe(peer, transport, UNOBSERVABLE);
@@ -529,6 +534,10 @@ export class Guard {
       const { reason, advice } = describeRefusal(outcome);
       this.#refusals.write(key, protocol, reason, advice);
       return;
+    }
+    // Such a session makes no learned pin and is held against none.
+    if (outcome.events.some(({ kind }) => kind.kind === "TransportUnobserved")) {
+      this.#unseen.write(protocol);
     }
     const reason = describeWeaker(outcome);
     if (reason !== null) {

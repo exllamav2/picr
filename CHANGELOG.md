@@ -8,6 +8,12 @@
   is full, the guards write `picr: pin store is full`, with the number of pins and
   the advice to raise the capacity of the pin policy, at most once in an hour.
   Before, only the counters showed it.
+- **A guard says when it cannot see the key exchange.** When it accepts a session
+  whose key exchange the transport cannot report, it writes
+  `picr: cannot see the key exchange`, once for each protocol. Such a session makes
+  no learned pin and is held against none. That is so for TLS with a Python older
+  than 3.15, for TLS connections that Node accepts, for QUIC in Rust and
+  JavaScript, and for WebRTC. Before, only the counters showed it.
 
 ## 0.3.0-alpha
 

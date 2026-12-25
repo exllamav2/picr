@@ -89,8 +89,12 @@ test("plain Noise connects but cannot create a pin", async (t) => {
 test("TLS dialer observes X25519MLKEM768 and TLS listener reports unknown on Node 26", async (t) => {
   const listenerKey = await generateKeyPair("Ed25519");
   const dialerKey = await generateKeyPair("Ed25519");
-  const listenerGuard = new Guard(defaultPinPolicy());
-  const dialerGuard = new Guard(defaultPinPolicy());
+  const lines: string[] = [];
+  const guard = (name: string) => new Guard(defaultPinPolicy(), {
+    logger: { warn: (message, { protocol }) => lines.push(`${name}: ${message} ${protocol}`), error: assert.fail },
+  });
+  const listenerGuard = guard("listener");
+  const dialerGuard = guard("dialer");
   const listener = await makeNode(t, listenerKey, listenerGuard, "tls");
   const dialer = await makeNode(t, dialerKey, dialerGuard, "tls");
 
@@ -126,6 +130,7 @@ test("TLS dialer observes X25519MLKEM768 and TLS listener reports unknown on Nod
   );
   assert.equal(unobserved.event.suite, null);
   assert.equal(listenerGuard.pin(dialer.peerId), null);
+  assert.deepEqual(lines, [`listener: picr: cannot see the key exchange ${TLS_PROTOCOL}`]);
 });
 
 test("a later Noise-only connection to the same peer is refused with SuiteWeakened", async (t) => {

@@ -15,7 +15,7 @@ For maintainers of `picr-libp2p-py`. The [README](README.md) is for users. The g
 | `picr_libp2p/tls_group.py` | Reads the group of a TLS connection from Python's `ssl` module |
 | `picr_libp2p/negotiation.py` | The experimental negotiation check. It needs only `read()` and `write()` of a secure connection. |
 | `picr_libp2p/pinfile.py` | The pin file behind `Guard.open()` |
-| `picr_libp2p/refusal.py` | The log lines of a refusal and of an accepted weaker session |
+| `picr_libp2p/refusal.py` | The warnings about a refusal, an accepted weaker session, a full pin store and a key exchange that the guard cannot see |
 | `tests/interop.py` | Helper program for [`tools/interop`](../../tools/interop/README.md) |
 | `tests/bench.py` | Benchmark of the [pin file](../../docs/design/pin-files.md#locks) |
 
@@ -52,7 +52,8 @@ sides.
 
 A name that the guard does not know, or no group at all, is an unknown suite, level 0. A Python that
 cannot report the group makes the session unobservable. The guard finds the `SSLObject` through one
-private attribute of py-libp2p 0.8.3. If a later version moves it, TLS sessions are unobservable again.
+private attribute of py-libp2p 0.8.3. If a later version moves it, TLS sessions are unobservable again,
+and the log says `picr: cannot see the key exchange`.
 
 ## QUIC and WebTransport
 

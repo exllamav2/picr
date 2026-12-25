@@ -62,6 +62,7 @@ from .refusal import (
     WEAKER_SESSION,
     SessionLog,
     StoreFullLog,
+    UnseenLog,
     describe_refusal,
     describe_weaker,
     negotiation_advice,
@@ -199,7 +200,8 @@ class Guard:
     at most one per peer in 10 minutes. So does an accepted session below
     the learned pin, when the policy only logs weaker sessions. A full pin
     store that gives a new peer no pin writes one too, at most once in an
-    hour.
+    hour. So does an accepted session whose key exchange the guard cannot
+    see, once for each protocol.
 
     open() makes a guard that keeps its learned pins in a file, so that
     they survive a restart. A guard made with the constructor keeps them in
@@ -252,6 +254,7 @@ class Guard:
         self._refusals = SessionLog()
         self._weaker = SessionLog()
         self._store_full = StoreFullLog()
+        self._unseen = UnseenLog()
         # Set by open().
         self._file: Optional[PinFile] = None
 
@@ -615,7 +618,7 @@ class Guard:
         and on_unknown_suite apply to it, while the learned record is
         neither read nor written. A transport that reports a suite for some
         sessions belongs to after_handshake(). transport is its name in the
-        log line of a refusal.
+        log.
 
         The caller must process the events and close the connection on
         Verdict.Refuse.
@@ -684,7 +687,8 @@ class Guard:
         host_reason: Optional[str] = None,
     ) -> None:
         """Write the line for a session that this observation newly refused,
-        or that it accepted below the learned pin.
+        or that it accepted below the learned pin or without seeing its key
+        exchange.
 
         Call it without the lock, so that a slow log holds up no handshake.
         """
@@ -696,6 +700,12 @@ class Guard:
                 pins = len(self.store)
             self._store_full.write(pins)
         if outcome.verdict is not picr.Verdict.Refuse:
+            # Such a session makes no learned pin and is held against none.
+            if any(
+                isinstance(event.kind, picr.TransportUnobserved)
+                for event in outcome.events
+            ):
+                self._unseen.write(protocol_name(protocol_id))
             weaker = describe_weaker(outcome)
             if weaker is not None:
                 self._weaker.write(

@@ -126,7 +126,9 @@ await guard.close();
   policy only logs weaker sessions, they get the line `picr: weaker session accepted`
   instead. When the pin store is full and a new peer gets no pin, the guard writes
   `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
-  policy then.
+  policy then. When the guard accepts a session whose key exchange it
+  [cannot see](#what-the-guard-sees), such as any incoming TLS connection on Node, it
+  writes `picr: cannot see the key exchange`, once for each protocol.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** `guard.drainEvents()` returns them and empties the queue. The

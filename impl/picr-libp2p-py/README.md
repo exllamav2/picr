@@ -153,7 +153,9 @@ async def serve(host, listen_addrs):
   If the policy only logs weaker sessions, they get the line `picr: weaker session accepted`
   instead. When the pin store is full and a new peer gets no pin, the guard writes
   `picr: pin store is full`, at most once in an hour. Raise the `capacity` of the pin
-  policy then.
+  policy then. When the guard accepts a session whose key exchange it
+  [cannot see](#what-the-guard-sees), such as TLS with a Python older than 3.15, it writes
+  `picr: cannot see the key exchange`, once for each protocol.
 - **The counters.** `guard.stats()` counts accepted and refused sessions, every kind of
   finding and more. It never loses anything.
 - **The audit events.** There is no queue. The result of `after_handshake` and of `reset` has

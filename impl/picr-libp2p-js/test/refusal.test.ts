@@ -143,7 +143,6 @@ test("other accepted sessions write nothing", () => {
     ["first contact", null, NOISE, {}],
     ["lost binding", bound, HYBRID, { bindingLost: 1 }],
     ["unknown suite", null, "/future/1.0.0", { suiteUnknown: 1 }],
-    ["transport that cannot report", bound, "unobservable", { suiteUnknown: 1, transportUnobserved: 1 }],
     ["expired pin", { ...bound, lastRefreshed: 990n }, NOISE, { postExpiryBelowPrior: 1, postExpiryBindingLost: 1 }],
   ];
   for (const [name, pin, protocol, counters] of cases) {
@@ -152,10 +151,7 @@ test("other accepted sessions write nothing", () => {
     if (pin !== null) {
       assert.ok(guard.restorePin(pid("peer"), pin), name);
     }
-    const { verdict } = protocol === "unobservable"
-      ? guard.observeUnobservableConnection(pid("peer"))
-      : observe(guard, protocol, "peer");
-    assert.equal(verdict, Verdict.Accept, name);
+    assert.equal(observe(guard, protocol, "peer").verdict, Verdict.Accept, name);
     // The counters show that the session had the finding.
     assert.deepEqual(guard.stats(), { ...before, accepted: 1, ...counters }, name);
     assert.deepEqual(lines, [], name);
@@ -375,6 +371,50 @@ test("a full store is logged once in an hour", (t) => {
   assert.deepEqual(lines, [line, line]);
 });
 
+/** The line about a key exchange that the guard cannot see. */
+function unseen(protocol: string) {
+  return {
+    message: "picr: cannot see the key exchange",
+    protocol,
+    advice: "no learned pin is made or checked for such sessions, see 'What the guard sees' in the README",
+  };
+}
+
+test("an unseen key exchange is logged", () => {
+  const { guard, lines } = makeGuard(reportOnlyPolicy());
+  const before = guard.stats();
+  guard.restorePin(pid("pinned"), { level: 3, binding: true, lastRefreshed: 1_000n });
+  guard.setStaticPin(pid("named"), 1);
+
+  // A refused session has a line of its own, and does not use up this one.
+  assert.equal(guard.observeUnobservableConnection(pid("named"), "webrtc").verdict, Verdict.Refuse);
+  assert.deepEqual(lines.map(({ message }) => message), ["picr: refused session"]);
+  lines.length = 0;
+
+  assert.equal(guard.observeUnobservableConnection(pid("pinned"), "webrtc").verdict, Verdict.Accept);
+  assert.deepEqual(lines, [unseen("webrtc")]);
+  assert.deepEqual(guard.stats(), {
+    ...before, accepted: 1, refused: 1, belowStaticPin: 1, suiteUnknown: 2, transportUnobserved: 2,
+  });
+});
+
+// The line is about the installation and not about a peer. The host chooses the
+// names of the protocols, so their number has a limit.
+test("an unseen key exchange is logged once for each protocol", () => {
+  const { guard, lines } = makeGuard();
+  const expected: ReturnType<typeof unseen>[] = [];
+  for (let i = 0; i < 20; i += 1) {
+    const name = `/private/${i}`;
+    if (i < 16) {
+      expected.push(unseen(name));
+    }
+    for (const peer of ["first", "second"]) {
+      assert.equal(guard.observeUnobservableConnection(pid(peer), name).verdict, Verdict.Accept);
+    }
+    assert.deepEqual(lines, expected);
+  }
+});
+
 test("the default logger writes one line to the console", (t) => {
   const warn = t.mock.method(console, "warn", () => {});
   const guard = new Guard(defaultPinPolicy());
@@ -417,6 +457,7 @@ test("a failing logger changes neither the verdict nor the close", async () => {
   await assert.rejects(encrypter.secureInbound(connection), RefusedError);
   assert.equal(aborts.length, 1);
   assert.equal(guard.stats().refused, 1);
+  assert.equal(guard.observeUnobservableConnection(pid("other")).verdict, Verdict.Accept);
 });
 
 test("a logger must have both functions", () => {

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -101,9 +101,15 @@ const LOG_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const LOG_PEERS: usize = 100;
 // The line about a full pin store comes at most once in this time.
 const STORE_FULL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+// Only so many security protocols get the line about a key exchange that the
+// guard cannot see. The host chooses their names.
+const UNSEEN_PROTOCOLS: usize = 16;
 // The texts are the same in the guards of all four languages.
 const STORE_FULL: &str = "picr: pin store is full";
 const ADVICE_STORE_FULL: &str = "new peers get no pin: raise the capacity of the pin policy";
+const UNSEEN: &str = "picr: cannot see the key exchange";
+const ADVICE_UNSEEN: &str =
+    "no learned pin is made or checked for such sessions, see 'What the guard sees' in the README";
 
 // Limits the lines of one kind: about refusals, or about weaker sessions that
 // were accepted. It belongs to the shared guard lock.
@@ -159,6 +165,9 @@ struct Shared {
     weaker: LineLimit,
     // Time of the last line that said the pin store is full.
     last_store_full: Option<Instant>,
+    // Security protocols that have had the line about a key exchange that the
+    // guard cannot see.
+    unseen: HashSet<String>,
 }
 
 impl Shared {
@@ -173,6 +182,12 @@ impl Shared {
         }
         self.last_store_full = Some(now);
         true
+    }
+
+    // Report whether this security protocol gets the line about a key exchange
+    // that the guard cannot see, and if so note it as written.
+    fn unseen_due(&mut self, protocol: &str) -> bool {
+        self.unseen.len() < UNSEEN_PROTOCOLS && self.unseen.insert(protocol.to_owned())
     }
 
     /// Queue one audit event. When the queue is full the oldest event is
@@ -336,6 +351,7 @@ impl Guard {
                 refusals: LineLimit::new(),
                 weaker: LineLimit::new(),
                 last_store_full: None,
+                unseen: HashSet::new(),
             })),
             registry: Arc::new(SuiteRegistry::standard()),
             protocol_mapper: Arc::new(default_protocol_suite),
@@ -560,6 +576,9 @@ impl Guard {
     /// as level 0 for floors and reports `SuiteUnknown` plus a
     /// `TransportUnobserved` marker, but it never reads or writes the
     /// peer's learned record for it.
+    ///
+    /// This writes nothing to the log, not even for a refusal. The wrapped
+    /// transports of this crate do that.
     pub fn observe_unobservable(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
         let sampled = self.now();
         let authenticated = AuthenticatedPeer::authenticate_with(peer, |_| true)
@@ -629,7 +648,8 @@ impl Guard {
     }
 
     /// Write the log line of a refused session and return the error for it. An
-    /// accepted session gets a line if it is below the learned pin.
+    /// accepted session gets a line if it is below the learned pin, or if the
+    /// guard cannot see its key exchange.
     // The error is large, and a connection returns it once.
     #[allow(clippy::result_large_err)]
     pub(crate) fn check_verdict(
@@ -639,6 +659,7 @@ impl Guard {
         outcome: picr_core::Outcome<PeerId>,
     ) -> Result<(), RefusedError> {
         if outcome.verdict == Verdict::Accept {
+            self.log_unseen_exchange(&protocol, &outcome);
             self.log_weaker_session(peer, &protocol, &outcome);
             return Ok(());
         }
@@ -673,6 +694,22 @@ impl Guard {
             &error.reason(),
             advice,
         );
+    }
+
+    // Such a session makes no learned pin and is held against none. That is the
+    // same for all sessions of the protocol, so one line is enough.
+    fn log_unseen_exchange(&self, protocol: &str, outcome: &picr_core::Outcome<PeerId>) {
+        let unseen = outcome
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, picr_core::EventKind::TransportUnobserved));
+        if !unseen {
+            return;
+        }
+        let due = lock(&self.shared).unseen_due(protocol);
+        if due {
+            tracing::warn!(protocol, advice = ADVICE_UNSEEN, "{}", UNSEEN);
+        }
     }
 
     fn log_weaker_session(
@@ -897,6 +934,8 @@ pub(crate) mod testlog {
     pub(crate) struct CaptureSubscriber {
         lines: Arc<Mutex<Vec<String>>>,
         next_span: AtomicU64,
+        /// Runs while a line is written.
+        pub(crate) at_line: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     pub(crate) fn capture() -> (CaptureSubscriber, Arc<Mutex<Vec<String>>>) {
@@ -915,6 +954,7 @@ pub(crate) mod testlog {
             CaptureSubscriber {
                 lines: lines.clone(),
                 next_span: AtomicU64::new(1),
+                at_line: None,
             },
             lines,
         )
@@ -934,6 +974,9 @@ pub(crate) mod testlog {
         fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
 
         fn event(&self, event: &Event<'_>) {
+            if let Some(at_line) = &self.at_line {
+                at_line();
+            }
             let mut fields = FieldText::default();
             event.record(&mut fields);
             let line = format!("{} {}", event.metadata().level(), fields.text);
@@ -1057,8 +1100,6 @@ mod tests {
 
     #[test]
     fn shared_guard_mapping_matches_default_protocols() {
-        use std::collections::HashSet;
-
         let json: serde_json::Value =
             serde_json::from_str(include_str!("../../../tests/vectors/guard_mapping.json"))
                 .expect("guard mapping vector is valid JSON");
@@ -2415,6 +2456,15 @@ mod tests {
         verdict
     }
 
+    /// The same for a transport that cannot report its key exchange.
+    fn judge_unseen(guard: &Guard, peer: PeerId, protocol: &str) -> Verdict {
+        let outcome = guard.observe_unobservable(&peer);
+        let verdict = outcome.verdict;
+        let checked = guard.check_verdict(peer, protocol.to_owned(), outcome);
+        assert_eq!(checked.is_ok(), verdict == Verdict::Accept);
+        verdict
+    }
+
     fn pin(level: u8, binding: bool, last_refreshed: Time) -> Pin {
         Pin {
             level,
@@ -2477,15 +2527,6 @@ mod tests {
                     ..GuardStats::default()
                 },
             ),
-            (
-                "unobservable",
-                Some(T0),
-                GuardStats {
-                    suite_unknown: 1,
-                    transport_unobserved: 1,
-                    ..GuardStats::default()
-                },
-            ),
             // The pin has expired.
             (
                 NOISE,
@@ -2505,16 +2546,7 @@ mod tests {
                 assert!(guard.restore_pin(peer, pin(3, true, last_refreshed)));
             }
 
-            if protocol == "unobservable" {
-                let outcome = guard.observe_unobservable(&peer);
-                assert!(
-                    guard
-                        .check_verdict(peer, "native".to_owned(), outcome)
-                        .is_ok()
-                );
-            } else {
-                assert_eq!(judge(&guard, peer, protocol), Verdict::Accept);
-            }
+            assert_eq!(judge(&guard, peer, protocol), Verdict::Accept);
             // The counters show that the session had the finding.
             assert_eq!(
                 guard.stats(),
@@ -2524,6 +2556,99 @@ mod tests {
                 }
             );
             assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
+        }
+    }
+
+    fn unseen_line(protocol: &str) -> String {
+        format!(
+            "WARN message=picr: cannot see the key exchange protocol={protocol:?} \
+             advice=\"no learned pin is made or checked for such sessions, \
+             see 'What the guard sees' in the README\""
+        )
+    }
+
+    #[test]
+    fn an_unseen_key_exchange_is_logged() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = guard(PinPolicy::report_only());
+        let (pinned, named) = (PeerId::random(), PeerId::random());
+        assert!(guard.restore_pin(pinned, pin(3, true, T0)));
+        guard.set_static_pin(named, 1).unwrap();
+
+        // A refused session has a line of its own, and does not use up this
+        // one.
+        assert_eq!(judge_unseen(&guard, named, "quic-v1"), Verdict::Refuse);
+        let refused = std::mem::take(&mut *lines.lock().unwrap());
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].contains("picr: refused session"), "{refused:?}");
+
+        assert_eq!(judge_unseen(&guard, pinned, "quic-v1"), Verdict::Accept);
+        assert_eq!(*lines.lock().unwrap(), [unseen_line("quic-v1")]);
+        assert_eq!(
+            guard.stats(),
+            GuardStats {
+                accepted: 1,
+                refused: 1,
+                below_static_pin: 1,
+                suite_unknown: 2,
+                transport_unobserved: 2,
+                ..GuardStats::default()
+            }
+        );
+    }
+
+    // The line is about the installation and not about a peer. The host chooses
+    // the names of the protocols, so their number has a limit.
+    #[test]
+    fn an_unseen_key_exchange_is_logged_once_for_each_protocol() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = guard(PinPolicy::default());
+        let mut expected = Vec::new();
+        for i in 0..20 {
+            let name = format!("/private/{i}");
+            if i < 16 {
+                expected.push(unseen_line(&name));
+            }
+            for _ in 0..2 {
+                let verdict = judge_unseen(&guard, PeerId::random(), &name);
+                assert_eq!(verdict, Verdict::Accept);
+            }
+            assert_eq!(*lines.lock().unwrap(), expected);
+        }
+    }
+
+    // A slow subscriber must not hold up other handshakes.
+    #[test]
+    fn the_guard_is_unlocked_while_it_logs() {
+        let guard = guard(PinPolicy {
+            capacity: 1,
+            ..PinPolicy::report_only()
+        });
+        let (mut subscriber, lines) = capture();
+        let shared = guard.shared.clone();
+        subscriber.at_line = Some(Box::new(move || {
+            assert!(shared.try_lock().is_ok(), "the guard holds its lock");
+        }));
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let peer = PeerId::random();
+        assert!(guard.restore_pin(peer, pin(3, false, T0)));
+        judge(&guard, PeerId::random(), HYBRID_NOISE);
+        judge_unseen(&guard, peer, "quic-v1");
+        judge(&guard, peer, NOISE);
+        guard.set_static_pin(peer, 3).unwrap();
+        judge(&guard, peer, NOISE);
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        for (line, message) in lines.iter().zip([
+            STORE_FULL,
+            UNSEEN,
+            "picr: weaker session accepted",
+            "picr: refused session",
+        ]) {
+            assert!(line.contains(message), "{message} missing in {line}");
         }
     }
 
