@@ -140,7 +140,7 @@ connect there.
 
 | Connection | Go | Rust | JavaScript on Node 26 | Python |
 | --- | --- | --- | --- | --- |
-| TLS over TCP, WebSocket or a relay | Suite known | Suite known | Suite known when dialed, unobservable when accepted | Suite known from Python 3.15 on, unobservable before |
+| TLS over TCP, WebSocket or a relay | Suite known | Suite known | Suite known when dialed, unobservable when accepted | Suite known from Python 3.15 with OpenSSL 3.2 on, unobservable before |
 | Noise over the same | X25519, level 0 | X25519, level 0 | X25519, level 0 | X25519, level 0 |
 | QUIC | Suite known, with `Protect` or `NewGater` | Unobservable, with `quic_transport` or `Behaviour` | Unobservable, with `protect` or `guardedGater` | Suite known |
 | WebTransport | Suite known, with `Protect` or `NewGater` | Not in rust-libp2p outside a browser | Unobservable, with `protect` or `guardedGater` | Suite known |
@@ -152,24 +152,30 @@ transport that a host adds beside the guard: to protect TCP does not protect
 QUIC.
 
 - **Go, JavaScript and Rust:** a security protocol that the host has forgotten to
-  wrap still reaches the gater, or in Rust the `Behaviour`. Its sessions count as
+  wrap still reaches the gater, or in Rust the `Behaviour`, if the host has
+  installed it. Its sessions count as
   level 0 there. So a pinned peer is refused, and so is anybody who claims over
   plaintext to be that peer.
 - **Go:** the guard cannot see the group of TLS that is not wrapped, so that is
   unobservable. Nor can it see which protocol ran when it has dialed through a
   relay. If the guard wraps no TLS, every such dial without a guard is
   unobservable. A host with `Protect` has none of this, because every protocol is
-  wrapped there. The same holds for `protect` in JavaScript.
+  wrapped there. The same holds for `protect` in JavaScript, as long as its options
+  are not replaced afterwards: it cannot notice when both the encrypters and the
+  gater are.
 - **Rust:** the `Behaviour` can be a moment late. If two sessions with one peer are
   finished at the same moment, one wrapped and one not, both get in. The guard
   judges the second one as soon as the first one runs, and protocol handlers can
   run until then. If swarms share a guard, the first one can belong to a swarm
   that the program does not poll, and then the second one stays. The `Behaviour`
-  does not work with the multiplexer mplex, where it would refuse every peer that
-  has a pin. `with_observe_unguarded_transports(false)` turns all checks off for
+  does not work with the multiplexer mplex, or with another one that polls the
+  connection with a waker of its own: it would refuse every peer that has a pin.
+  An upgrade of the host's own that waits for something else than its stream, such
+  as a timer, delays the `Behaviour` too. `with_observe_unguarded_transports(false)` turns all checks off for
   the transports that secure themselves, such as QUIC.
 - **JavaScript:** a global floor above 0 or `onUnknownSuite: Action.Refuse`
-  refuses every accepted TLS connection on Node 26, also an honest one.
+  refuses every accepted TLS connection on Node 26, also an honest one. A static
+  pin above 0 refuses every such connection from that peer.
 - **Python:** the guard reads the suite of QUIC and WebTransport from private
   parts of aioquic. Where that fails, the session is unobservable. With
   `require_group_capture=True` it counts as level 0 instead, or is refused when
@@ -221,7 +227,12 @@ that needs a lasting record has to store the events itself.
 - **The stored pins.** Whoever can write them can lower or forge them, in a
   [pin file](design/pin-files.md) or through `restore`. The checksum of the file
   only finds damage, and an older copy of the file is valid too.
-- **The clock.** One that jumps ahead expires pins early. A pin with a time far in
+- **The last second before a crash.** A guard saves a new pin about a second
+  after the session, after a slow save up to ten seconds later. A process that is
+  killed before then, or a Go or Rust program that ends without close, loses the
+  pin, and the next session with that peer is a first contact again.
+- **The clock.** One that jumps ahead expires pins early, and if the store is
+  full, the next new peer removes them for good. A pin with a time far in
   the future lives too long. While a clock goes back, no time passes for the
   store. After a restart with a clock that is behind, the stored pins stay as
   they are, but a pin that is learned then can expire as soon as the clock is
