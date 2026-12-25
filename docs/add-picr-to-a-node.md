@@ -399,7 +399,9 @@ file. That takes three calls:
   that goes on with an empty guard, or that creates the file at every start,
   gives up its protection when somebody deletes the file.
 - The guard saves a new pin after a second, or up to ten seconds later when
-  saving is slow, and writes in the background. Close saves what is left.
+  saving is slow, and writes in the background. Close saves what is left. A
+  service that is stopped with a signal, such as SIGTERM, has to handle it and
+  call close.
 
 The file is the same in all four languages. `python -m picr.pin_file` lists,
 checks and resets the pins of a stopped node.

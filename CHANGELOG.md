@@ -169,12 +169,13 @@ true, and in TypeScript `undefined`.
 - **Pin files.** All four guards can keep their pins over a restart: `OpenGuard`
   in Go, `Guard::open` in Rust, `openGuard` from `picr-libp2p-js/persist`, and
   `Guard.open` in Python. The guard saves every change by itself, and handshakes do
-  not wait for that. A missing or damaged file is an error, and a file that
-  something else has changed is never overwritten. Every language can read the
-  files of the others. Static pins are not in the file, so a program sets them at
-  every start. `python -m picr.pin_file` creates, shows and checks a file, and
-  resets a peer while the node is stopped. Run as root, `create` warns that the
-  guard of a node of another user cannot open the file.
+  not wait for that. A missing or damaged file is an error. Before each save the
+  guard checks whether something else has changed the file, and then does not
+  overwrite it. Every language can read the files of the others. Static pins are
+  not in the file, so a program sets them at every start. `python -m
+  picr.pin_file` creates, shows and checks a file, and resets a peer while the
+  node is stopped. Run as root, `create` warns that the guard of a node of another
+  user cannot open the file.
   [Pin files](docs/design/pin-files.md) has the rules, and what is different on
   Windows.
 - **Pins on disk without a guard.** Each core can create, load and save such a
