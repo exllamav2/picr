@@ -159,9 +159,11 @@ QUIC.
 - **Rust:** the `Behaviour` can be a moment late. If two sessions with one peer are
   finished at the same moment, one wrapped and one not, both get in. The guard
   closes the second one as soon as the first one runs, and protocol handlers can
-  run until then. It does not work with the multiplexer mplex, where it would
-  refuse every peer that has a pin. `with_observe_unguarded_transports(false)` turns all checks off
-  for the transports that secure themselves, such as QUIC.
+  run until then. If swarms share a guard, the first one can belong to a swarm
+  that the program does not poll, and then the second one stays. The `Behaviour`
+  does not work with the multiplexer mplex, where it would refuse every peer that
+  has a pin. `with_observe_unguarded_transports(false)` turns all checks off for
+  the transports that secure themselves, such as QUIC.
 - **JavaScript:** a global floor above 0 or `onUnknownSuite: Action.Refuse`
   refuses every accepted TLS connection on Node 26, also an honest one.
 - **Python:** the guard reads the suite of QUIC and WebTransport from private

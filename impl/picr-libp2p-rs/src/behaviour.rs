@@ -89,12 +89,16 @@ use crate::{Guard, RefusedError};
 ///   one, and its event is the refusal. Protocol handlers can run until then. A
 ///   session that somebody holds open before it is finished does not have this
 ///   effect.
+/// - **A swarm that stands still.** Swarms that share a guard share what it knows
+///   about sessions. If one of them has a finished session and the program does not
+///   poll that swarm, an unjudged connection with the same peer can stay open in
+///   another one for all that time. So poll every swarm.
 /// - **Another address.** A refusal here comes after the dial has chosen this
 ///   connection, so libp2p does not try the other addresses of the peer. A wrapped
 ///   upgrade refuses earlier.
-/// - **`/dnsaddr` addresses.** They do not say which transport was used. So a QUIC
-///   connection to such an address counts as one that is not wrapped, unless it
-///   comes from [`quic_transport`](crate::quic_transport).
+/// - **`/dnsaddr` addresses.** They do not say which transport was used, whatever
+///   follows the name. So a QUIC connection to such an address counts as one that is
+///   not wrapped, unless it comes from [`quic_transport`](crate::quic_transport).
 ///
 /// So wrap all you can, and let this find the rest.
 pub struct Behaviour {
@@ -115,13 +119,14 @@ impl Transport {
     /// Other peers can choose the address, and some transports ignore parts of it:
     /// TCP all that comes before the last IP address, a relay all that comes after
     /// `/p2p-circuit`. So only the last protocol counts, and a relayed connection
-    /// never secures itself.
+    /// never secures itself. Neither does one to a `/dnsaddr` name: it can lead to
+    /// any transport, whatever the address says after the name.
     fn of(address: &Multiaddr) -> Self {
         let mut last = None;
         for protocol in address {
             match protocol {
                 Protocol::P2p(_) | Protocol::Certhash(_) => {}
-                Protocol::P2pCircuit => {
+                Protocol::P2pCircuit | Protocol::Dnsaddr(_) => {
                     last = Some(protocol);
                     break;
                 }
@@ -395,7 +400,10 @@ mod tests {
                 "p2p-circuit",
                 false,
             ),
+            // The name can stand for any transport.
             ("/dnsaddr/example.com/p2p/PEER", "dnsaddr", false),
+            ("/dnsaddr/example.com/quic-v1/p2p/PEER", "dnsaddr", false),
+            ("/dnsaddr/example.com/udp/1/quic-v1", "dnsaddr", false),
             ("/memory/1", "memory", false),
             ("/p2p/PEER", "unknown", false),
             ("", "unknown", false),
@@ -410,5 +418,13 @@ mod tests {
             };
             assert_eq!(Transport::of(&address), expected, "{address}");
         }
+    }
+
+    /// `/dnsaddr/example.com/quic-v1` stands for the addresses of this name that end
+    /// in `/quic-v1`. libp2p compares only bytes, and TCP port 52483 is the same two.
+    #[test]
+    fn a_name_with_quic_after_it_can_lead_to_tcp() {
+        let tcp: Multiaddr = "/ip4/1.2.3.4/tcp/52483".parse().expect("an address");
+        assert!(tcp.ends_with(&Protocol::QuicV1.into()));
     }
 }
