@@ -46,7 +46,9 @@ let swarm = SwarmBuilder::with_existing_identity(keypair)
 which CI runs.
 
 - **Wrap every security protocol, and put TLS first.** Only TLS can have a
-  post-quantum key exchange today.
+  post-quantum key exchange today. A protocol that is not wrapped is never judged: with a
+  `noise::Config::new` next to a guarded TLS, an attacker in the middle can move the
+  session to Noise, and no pin stops it.
 - **QUIC and WebRTC secure themselves.** `quic_transport` guards QUIC, and
   `self_securing_transport` any other transport of this kind, such as WebRTC with the
   protocol id `webrtc-direct`. With `with_quic()` in the builder nothing judges QUIC,
