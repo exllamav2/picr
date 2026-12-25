@@ -63,7 +63,9 @@ program, which CI runs.
 - **When the guard learns nothing, the session is unobservable.** The global floor,
   static pins and `onUnknownSuite` still apply, but a learned pin does not. So a node
   that only accepts connections learns no pins from TLS, and a pinned peer can still
-  connect over WebRTC. Set a static pin for a peer that must never be weaker.
+  connect over WebRTC. Set a static pin for a peer that must never be weaker, but
+  only for a peer that you dial: a static pin above 0 refuses every TLS session that
+  this peer opens to the node.
 - **`onUnknownSuite: Action.Refuse` refuses every accepted TLS connection** on Node
   26, and so does a global floor above 0.
 

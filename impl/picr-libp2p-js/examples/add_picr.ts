@@ -26,4 +26,5 @@ console.log(
   "listening on",
   node.getMultiaddrs().map((address) => address.toString()),
 );
+console.log("guard stats:", guard.stats());
 await node.stop();
