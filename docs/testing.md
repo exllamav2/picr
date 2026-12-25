@@ -26,7 +26,7 @@ the code.
 | Packages | A new project can install each package and use it. | `tools/release/consumers.sh all` |
 | Documents | The links work, and the programs in the guides run. | `tools/check_docs.sh --examples` |
 | Real programs | Four existing programs work with a guard, together with nodes that have none. | By hand; [what it took](ADOPTION.md#tried-with-real-programs) |
-| Long runs | Thousands of hostile peers, restarts and killed processes leave no leak and no wrong pin. | By hand; [the results](#long-runs) |
+| Long runs | Thousands of hostile peers, restarts, killed processes and power losses leave no leak and no wrong pin. | By hand; [the results](#long-runs) |
 
 CI runs all of this on every pull request, except what the table marks as *by
 hand*. For a change to one package, its own tests are enough to start with; the
@@ -74,8 +74,9 @@ of audit events, their fields, what is deleted and what is saved all count.
   on 24 December 2026.
 - **Fuzzing is short.** Each target runs for 30 seconds on a pull request, and
   for ten minutes once a week.
-- **The disk is healthy.** The tests kill the process and fill the disk. They do
-  not cut the power, and they do not use a network file system.
+- **The disk is healthy.** The tests kill the process and fill the disk. A power
+  loss was tried [by hand](#long-runs), on a simulated disk that keeps what it has
+  confirmed. No test uses a network file system.
 - **Linux comes first.** On macOS and Windows, CI runs only the tests of each
   package.
 - **Time is not measured.** No test looks for something that an attacker could
@@ -241,6 +242,14 @@ now](design/pin-files.md#when-the-guard-saves). And after a refusal, `reset` alo
 does not make the next connection work at once, because go-libp2p and py-libp2p
 wait before they dial that address again. The READMEs of both guards say so, and
 how to end the wait.
+
+**Power loss.** On 25 December 2026 each core and each guard created a pin file and
+saved pins on a simulated disk that can lose everything not yet synced. The power
+went off after each call, which could leave 16,639 states, and 1,600 times at
+random. The file always had every pin of the last save that had returned. Before
+`create` returns, there can be no file or a damaged one, which open refuses. The Go
+core also passed 1,328 states of a real ext4. A drive that loses synced data was
+not tried.
 
 ## Planted faults
 
