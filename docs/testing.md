@@ -244,12 +244,14 @@ wait before they dial that address again. The READMEs of both guards say so, and
 how to end the wait.
 
 **Power loss.** On 25 December 2026 every core and guard created a pin file and
-saved pins on a simulated disk that can lose everything not yet synced. The power
-went off after each call, which could leave 12,597 states, and 1,600 times at
-random. The file always had every pin from the last finished save. Before `create`
-returns, the file can be missing or damaged, and open refuses both. The Go core
-also passed 1,328 power losses on a real ext4. No drive that loses synced data was
-tried.
+saved pins on a simulated disk that can lose all that is not synced. The power went
+off after each call, which could leave 12,597 states, and 1,600 times at random. The
+file always had every pin from the last finished save. Before `create` returns, it can
+be missing or damaged, and open refuses both. In a virtual machine the same held after
+10,813 power losses on ext4, 551 on xfs, 981 on F2FS and 14,050 on btrfs. Two more
+cut the superblock of btrfs, which then could not be mounted. On
+[FAT and exFAT](design/pin-files.md#limits) a finished save can be lost. No drive that
+loses synced data was tried.
 
 ## Planted faults
 

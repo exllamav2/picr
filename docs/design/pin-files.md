@@ -296,6 +296,10 @@ shorten the pauses.
 - The sync of the folder after the rename is best effort. If it fails, the save
   counts as done, but a power failure in the next seconds can bring back the file
   from before it.
+- FAT and exFAT, the usual formats of USB sticks, have no journal, so keep the file
+  on another file system. On FAT a power failure can leave a damaged file, even
+  after the save has returned. On exFAT, one during a save can remove the file. ext4,
+  xfs, btrfs and F2FS lost nothing in [our tests](../testing.md#long-runs).
 - A process that is killed while it saves can leave a temporary file with a
   name like `.pins.tmp-123` next to the pin file. Delete it when the node is
   stopped.
