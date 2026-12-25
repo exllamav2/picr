@@ -64,7 +64,10 @@ store could have (`level_above_maximum`, `no_evidence`).
   something that is not a peer ID, because the next start would then fail.
 - Static pins, counters and audit events are not in the file.
 - Open follows links once and then uses the real absolute path. A save
-  therefore replaces the file and not a link to it.
+  therefore replaces the file and not a link to it. On Windows, the Go guard
+  cannot follow the links of a path that goes through a junction or a mounted
+  folder. It then uses the path as given, and it opens only if the file itself
+  is no link.
 - A save writes a new file beside the old one and renames it, so the guard must
   be able to write in the folder. A file that is itself mounted cannot be
   replaced: with `docker run -v ./pins:/app/pins`, or a `subPath` of Kubernetes
@@ -327,6 +330,8 @@ shorten the pauses.
 - The file shows which peers the node had sessions with, and when.
 - File modes are promised on Unix only. On Windows the file has the rights of
   its folder, also after each save. So protect the folder, not the file.
+- Windows does not replace a file that has the read-only attribute. While the pin
+  file has it, every save fails. On Unix a save replaces such a file.
 - Windows does not rename or replace a file that another program has open, unless
   that program allows it. A virus scanner may open every new file for a moment,
   so a save tries again there for about a second, unless the pin file changes in

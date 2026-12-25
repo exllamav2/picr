@@ -321,6 +321,10 @@ true, and in TypeScript `undefined`.
 - **Rust guard:** a checkout builds with Rust 1.88, the oldest version that the
   package allows. A package in the lock file, which only the tests and the example
   use, needed 1.89.
+- **Python core:** a save into a folder that takes no new files ends on Windows
+  too. With Python 3.11 and 3.12, and with 3.13 before 3.13.13 and 3.14 before
+  3.14.4, it tried one name after the other for its temporary file there, about two
+  billion of them, and did not return. Now it fails like any other save.
 
 ### Tests, tools and documentation
 

@@ -126,6 +126,14 @@ func realPath(path string) (string, error) {
 		return "", err
 	}
 	real, err := filepath.EvalSymlinks(path)
+	// Since Go 1.23, EvalSymlinks fails on Windows for every file below a junction or
+	// a mounted folder. Windows follows those by itself, so the path serves as it is,
+	// unless the file itself is a link.
+	if err != nil && runtime.GOOS == "windows" {
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+			return path, nil
+		}
+	}
 	// "not a directory" and "too many links" come without the path.
 	var named *fs.PathError
 	if err != nil && !errors.As(err, &named) {
