@@ -76,7 +76,7 @@ go 1.26.0
 require (
 	github.com/exllamav2/picr/impl/picr-go v0.0.0
 	github.com/exllamav2/picr/impl/picr-libp2p-go v0.0.0
-	github.com/libp2p/go-libp2p v0.52.0
+	github.com/libp2p/go-libp2p v0.55.0
 )
 
 replace github.com/exllamav2/picr/impl/picr-go => $SRC/impl/picr-go
@@ -228,9 +228,9 @@ js_project() {
   "private": true,
   "type": "module",
   "dependencies": {
-    "libp2p": "3.5.6",
-    "@libp2p/tcp": "11.0.36",
-    "@libp2p/yamux": "8.0.14",
+    "libp2p": "3.6.2",
+    "@libp2p/tcp": "11.0.37",
+    "@libp2p/yamux": "8.0.16",
     "picr-js": "file:$2",
     "picr-libp2p-js": "file:$3"
   }

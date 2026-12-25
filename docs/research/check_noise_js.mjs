@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const modules = resolve(process.argv[2] ?? resolve(root, 'impl/picr-libp2p-js/node_modules'))
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
-for (const [name, version] of [['@libp2p/noise', '17.0.13'], ['libp2p', '3.5.6']]) {
+for (const [name, version] of [['@libp2p/noise', '17.0.16'], ['libp2p', '3.6.2']]) {
   assert.equal(json(resolve(modules, name, 'package.json')).version, version)
 }
 const load = path => import(pathToFileURL(resolve(modules, path)).href)

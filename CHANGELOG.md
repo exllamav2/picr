@@ -227,7 +227,9 @@ true, and in TypeScript `undefined`.
   two hosts with that list never use TLS over TCP. The example puts TLS first.
 - **Newer libp2p releases.** The Rust guard accepts libp2p 0.57.1 and every later
   0.57 release, and the JavaScript guard later releases of its `@libp2p` packages
-  with the same major version. Before, both asked for one exact version. [The
+  with the same major version. Before, both asked for one exact version. The Go
+  guard needs go-libp2p v0.55.0 or newer, because older versions have [published
+  security holes](https://github.com/libp2p/go-libp2p/security/advisories). [The
   guide](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the versions that
   the tests ran with in each language.
 - **Withdrawing a suite.** `without` (`Without` in Go) gives a registry that no

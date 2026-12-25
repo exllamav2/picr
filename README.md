@@ -212,8 +212,8 @@ protection of production traffic.
 - **Cores.** Rust is the reference. Go, TypeScript and Python run the same
   test vectors and replay random traces of the Rust core. A bounded model
   check covers the Rust pin store.
-- **Guards.** Prototypes for go-libp2p 0.52.0, rust-libp2p 0.57.1, js-libp2p
-  3.5.6 and py-libp2p 0.8.3. They are tested with real connections on loopback
+- **Guards.** Prototypes for go-libp2p 0.55.0, rust-libp2p 0.57.1, js-libp2p
+  3.6.2 and py-libp2p 0.8.3. They are tested with real connections on loopback
   and against each other. [Tested libp2p
   versions](docs/add-picr-to-a-node.md#tested-libp2p-versions) lists the other
   versions that the tests passed with. Kubo, Helia and two example programs of

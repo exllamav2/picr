@@ -7,9 +7,9 @@ real. Everything runs on one computer, over loopback.
 
 | Guard | Tested with |
 |---|---|
-| `impl/picr-libp2p-go` | go-libp2p v0.52.0 |
+| `impl/picr-libp2p-go` | go-libp2p v0.55.0 |
 | `impl/picr-libp2p-rs` | rust-libp2p 0.57.1 |
-| `impl/picr-libp2p-js` | js-libp2p 3.5.6 on Node 26 |
+| `impl/picr-libp2p-js` | js-libp2p 3.6.2 on Node 26 |
 | `impl/picr-libp2p-py` | py-libp2p 0.8.3 |
 
 ## Run it
@@ -111,13 +111,11 @@ an accepted connection has to get its ping back, because after a verified check
 the muxer negotiation continues where the check ended. For a refusal the script
 also compares the reason, which has the same text in every implementation.
 
-js-libp2p 3.5.6 rejects the TLS certificates of py-libp2p 0.8.3, with and
-without PICR. It reads only the first extension of a certificate, and
-py-libp2p puts the extension with the peer's key after two others. A [fix is
-merged](https://github.com/libp2p/js-libp2p/pull/3805), but 3.5.6 does not have
-it. So JavaScript and Python are combined only in the cases that end with Noise.
-That leaves 78 connections, or 42 without Python. With the fix put in by hand,
-the cases with TLS passed as well on 24 December 2026.
+Four languages in every combination make 84 connections, or 42 without Python.
+JavaScript and Python need `@libp2p/tls` 3.1.20 for the cases with TLS. Older
+versions reject the certificates of py-libp2p, with and without PICR: they read only
+the first extension, and py-libp2p puts the one with the peer's key after two others
+([js-libp2p #3805](https://github.com/libp2p/js-libp2p/pull/3805)).
 
 ### Cost
 

@@ -281,6 +281,10 @@ bytes, four carrier cases and a muxer control. They feed synthetic
 encrypter results into the real upgrade step and intercept connection
 creation in each direction. The marker getter is never read. This
 isolates the common upgrade boundary. It is not a live handshake test.
+They ran again on 25 December 2026 with `@libp2p/noise` 17.0.16 and
+libp2p 3.6.2, with the same result: the source of the Noise package and
+the upgrader have not changed between these versions. The script asks for
+the two newer versions.
 
 Before claiming an integrated second stack, require real paired tests
 in both directions with a valid peer and a stock peer, malformed and

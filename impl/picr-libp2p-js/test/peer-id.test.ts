@@ -41,7 +41,7 @@ test("every form of a peer ID has one base58 text", () => {
 
 test("js-libp2p writes the same base58 text", () => {
   for (const { keyType, publicKey, peerId } of vectors.peers) {
-    // @libp2p/crypto 5.2.1 cannot read the ECDSA public key of go-libp2p.
+    // @libp2p/crypto 5.2.2 cannot read the ECDSA public key of go-libp2p.
     if (keyType === "ECDSA") {
       continue;
     }
