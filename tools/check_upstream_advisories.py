@@ -333,7 +333,10 @@ def ignored(ours, notice, rules):
     """True when the notice's ghsa_id is judged in the ignore file.
 
     fixed_in: quiet only while every version of ours for the named package
-    is at or above it (a downgrade makes the notice AFFECTED again).
+    is at or above it (a downgrade makes the notice AFFECTED again). The
+    package comes from the notice's own entries, or from optional "name"
+    and "eco" fields when the notice names nothing. If no version of ours
+    can be compared, the entry does not count and the notice stays loud.
     not_used: quiet unconditionally.
     """
     entry = rules.get(notice.get("ghsa_id"))
@@ -344,15 +347,23 @@ def ignored(ours, notice, rules):
     fixed = parse_version(str(entry.get("fixed_in", "")))
     if fixed is None:
         return False
-    for v in notice.get("vulnerabilities") or []:
-        pkg = v.get("package") or {}
-        eco, raw = (pkg.get("ecosystem") or "").strip(), (pkg.get("name") or "").strip()
-        if not raw or eco not in ECOS:
-            continue
-        for ver in ours[eco].get(norm_name(ours, eco, raw), ()):
+    pairs = []
+    if entry.get("name"):
+        ecos = [entry["eco"]] if entry.get("eco") in ECOS else sorted(ECOS)
+        pairs = [(e, entry["name"]) for e in ecos]
+    else:
+        for v in notice.get("vulnerabilities") or []:
+            pkg = v.get("package") or {}
+            eco, raw = (pkg.get("ecosystem") or "").strip(), (pkg.get("name") or "").strip()
+            if raw and eco in ECOS:
+                pairs.append((eco, norm_name(ours, eco, raw)))
+    checked = False
+    for eco, name in pairs:
+        for ver in ours[eco].get(name, ()):
+            checked = True
             if _padded(ver, len(fixed))[: len(fixed)] < tuple(fixed):
                 return False
-    return True
+    return checked
 
 
 def load_ignore(path):

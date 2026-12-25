@@ -192,6 +192,25 @@ class TestIgnoreFile(unittest.TestCase):
                              "reason": "test only", "not_used": True}}
         self.assertTrue(m.ignored(ours(), self.n, rules))
 
+    def test_fixed_in_with_name_when_notice_names_nothing(self):
+        # GHSA-rfjw style: range '<= 0.54.0' but package name/eco empty.
+        n = notice([vuln("", "<= 0.54.0", eco="")], ghsa="GHSA-rfjw")
+        rules = {"GHSA-rfjw": {"ghsa_id": "GHSA-rfjw", "fixed_in": "0.55.0",
+                               "name": "github.com/libp2p/go-libp2p", "eco": "go"}}
+        o55 = ours(go={"github.com/libp2p/go-libp2p": {(0, 55, 0)}})
+        self.assertTrue(m.ignored(o55, n, rules))
+        o52 = ours(go={"github.com/libp2p/go-libp2p": {V520}})
+        self.assertFalse(m.ignored(o52, n, rules))
+
+    def test_uncomparable_fixed_in_stays_loud(self):
+        rules = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "fixed_in": "1.0.0",
+                               "name": "we-do-not-carry-this", "eco": "go"}}
+        self.assertFalse(m.ignored(ours(), self.n, rules))
+        # and without a name field, when the notice has no matchable entry
+        n = notice([vuln("", "< 1.0", eco="")], ghsa="GHSA-3w36")
+        rules2 = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "fixed_in": "1.0.0"}}
+        self.assertFalse(m.ignored(ours(), n, rules2))
+
 
 class TestCheckEndToEnd(unittest.TestCase):
     def test_fixture_repo_affected(self):
