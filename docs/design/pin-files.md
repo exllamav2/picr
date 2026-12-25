@@ -207,6 +207,7 @@ says what a refusal means and what to do.
 | `picr: weaker session accepted` | The same | The policy only logs weaker sessions (`on_weakened = Log`), and this one is below the learned pin. The same limits |
 | `picr: pin store is full` | `pins`, `advice` | A new peer gets no pin because the store is full. At most once in an hour. `pins` is the number that the store holds. Raise the capacity of the pin policy |
 | `picr: cannot see the key exchange` | `protocol`, `advice` | The guard accepts a session whose transport cannot report its key exchange. Such a session makes no learned pin and is held against none. Once for each protocol in the life of the guard, and for at most 16 protocols |
+| `picr: no guard wraps the security protocol of a connection` | `transport`, `advice` | Only in Rust: the `Behaviour` accepts a connection over a security protocol that is not wrapped. It changes no pin. Once for each transport |
 | `picr: stored pins are ahead of the clock` | `path`, `pins` | Open |
 | `picr: saving the pins failed` | `path`, `error` | First failure of a series, and always when something else changed the file |
 | `picr: saving the pins works again` | `path` | First save after a failure |
