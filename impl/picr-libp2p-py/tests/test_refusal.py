@@ -569,6 +569,22 @@ class RefusalLineTest(unittest.TestCase):
         self.seconds = 3600
         self.assertEqual(connect("fourth"), [line])
 
+    def test_the_hour_of_a_full_store_starts_at_the_last_line(self) -> None:
+        guard = self.make_guard(policy=picr.PinPolicy(capacity=1))
+        guard._store_full.clock = lambda: self.seconds
+        # A monotonic clock does not start at 0.
+        self.seconds = 5000.0
+
+        def connect(name: str) -> int:
+            return len(self.lines(lambda: self.observe(guard, pid(name), HYBRID)))
+
+        self.assertEqual(connect("first"), 0)
+        self.assertEqual(connect("second"), 1)
+        self.seconds += 3599
+        self.assertEqual(connect("third"), 0)
+        self.seconds += 1
+        self.assertEqual(connect("fourth"), 1)
+
     @staticmethod
     def unseen(protocol: str) -> str:
         """The line about a key exchange that the guard cannot see."""
