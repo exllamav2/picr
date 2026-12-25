@@ -428,6 +428,10 @@ The runs used Go 1.27, Rust 1.100, Node 26.13 and Python 3.15.
   not notice that. v0.55.0 needs quic-go v0.67.0.
 - The Rust guard does not work with libp2p 0.56.0. A TLS session there
   gives the guard no evidence.
+- Use rustls 0.23.49 or newer in Rust: `cargo update -p rustls`. A listener with
+  0.23.45 to 0.23.48 [rejects some TLS dials from Rust
+  nodes](https://github.com/rustls/rustls/issues/3520), with and without PICR. The
+  dialer then gets the alert `MissingExtension`.
 - The six JavaScript sets are libp2p 3.3.12, 3.5.1, 3.5.5, 3.5.6, 3.6.1
   and 3.6.2, each with the `@libp2p` packages of about the same date. The
   oldest set has `@libp2p/noise` 17.0.4 and `@libp2p/tls` 3.1.11, the

@@ -137,6 +137,12 @@ own level. So the text of the refusal is in the printed error of a dial once and
   settles. `libp2p-noise` 0.47.0 has only classical `/noise`.
 - A mapper answers with a `ProtocolSuite`. `ProtocolSuite::Unobservable` is for a transport that
   can never tell. To use it for a transport that can tell turns off its learned pins.
+- rust-libp2p gives rustls the same server name for every peer, so rustls remembers one key
+  exchange group for all of them. After a TLS dial to a peer that only has X25519, the next dial
+  offers only an X25519 key share, whoever the peer is. A listener with Go 1.26, OpenSSL 3.5 or 4.1,
+  or rustls then asks for X25519MLKEM768, and the session has level 3. That was tried by hand on 25
+  December 2026 with a listener in each language. To the guard, a listener that took the X25519
+  share would look like a downgrade.
 - [`guard_mapping.json`](../../tests/vectors/guard_mapping.json) is the shared list. The unit tests
   compare it with the production mapping in both directions.
 
@@ -288,11 +294,11 @@ versions in the committed `Cargo.lock`:
 | `libp2p-quic` | 0.14.0 |
 | `libp2p-yamux` | 0.48.0 |
 | `quinn` | 0.11.12 |
-| `rustls` | 0.23.48 |
+| `rustls` | 0.23.49 |
 | `futures-rustls` | 0.26.0 |
 | `snow` | 0.10.3 |
 | `multistream-select` | 0.14.0 |
 | `tokio` (tests only) | 1.55.0 |
 
 Note 012 read rust-libp2p `main`, with rustls 0.23.46 and multistream-select 0.15.0. The method
-`CommonState::negotiated_key_exchange_group()` that the guard uses is also in rustls 0.23.48.
+`CommonState::negotiated_key_exchange_group()` that the guard uses is also in rustls 0.23.49.
