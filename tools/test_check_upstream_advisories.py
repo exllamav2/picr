@@ -297,6 +297,40 @@ class TestOurFiles(unittest.TestCase):
                 self.assertEqual(code, 2, f"{name} with {text!r}")
                 self.assertIn(name, out)
 
+    def test_a_notice_for_a_later_allowed_release(self):
+        # The extra allows aioquic below 1.11 and pip installs the newest one.
+        # A notice for 1.10 alone, with no patched version yet, is about us.
+        self.assertEqual(m.load_ours(m.ROOT)["upper"], {
+            ("pip", "aioquic"): ("<", (1, 11)),
+            ("pip", "setuptools"): ("<", (float("inf"),)),
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            for path in TD.glob("*.json"):
+                (Path(folder) / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            planted = notice([vuln("aioquic", ">= 1.10.0", eco="pip")])
+            (Path(folder) / "aiortc_aioquic.json").write_text(json.dumps([planted]))
+            code, out = self.run_check(m.ROOT, Path(folder), strict=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("AFFECTED     GHSA-xxxx-yyyy-zzzz", out)
+        self.assertIn("1.9.3 or a later release that pyproject.toml allows", out)
+
+    def test_the_allowed_range(self):
+        ours_193 = (1, 9, 3)
+        for rng, patched, mark in (
+            (">= 1.10.0", "", "affected"),
+            ("= 1.10.0", "", "affected"),
+            ("> 1.10.0", "", "affected"),
+            (">= 1.10.0, < 1.10.1", "1.10.1", "affected"),
+            ("< 1.9.0", "1.9.0", "ok"),
+            (">= 1.11", "", "ok"),
+            (">= 1.9.0, < 1.9.3", "1.9.3", "ok"),
+            ("> 1.9.2, < 1.9.3", "", "ok"),
+        ):
+            got = m.judge_version(rng, m.parse_patched(patched), ours_193, ("<", (1, 11)))
+            self.assertEqual(got, mark, (rng, patched))
+        self.assertEqual(m.judge_version("> 1.10.0", [], ours_193, ("<=", (1, 10, 0))), "ok")
+        self.assertEqual(m.judge_version(">= 1.10.0", [], ours_193, ("<=", (1, 10, 0))), "affected")
+
     def test_a_pre_release_of_ours_is_compared(self):
         for text, version in (("0.24.0-dev.1", (0, 24, 0)), ("v2.0.0+incompatible", (2, 0, 0)), ("v0.52.0", V520)):
             self.assertEqual(m.our_version(text), version)
