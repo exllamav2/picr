@@ -113,7 +113,7 @@ settings.
 | A peer with a pin of level 3 comes back with plain Noise | `SuiteWeakened`: refused, or only logged with `on_weakened = Log`. The tests of each guard show it with real connections, and [`tools/mitm`](../tools/mitm/README.md) with an attacker who removes TLS. |
 | An attacker removes TLS on the first contact | Accepted. For the pin store this is a peer that has no TLS. A floor or a static pin above 0 refuses it. |
 | The same, and both peers run the negotiation check | Both refuse, before the pin store sees the session. `tools/mitm` shows this too. |
-| A peer does not run the negotiation check | Accepted and counted as absent, or refused with the option for it. An attacker cannot cause this, because the answer comes through the secured channel. |
+| A peer does not run the negotiation check | Accepted and counted as absent, or refused with the option for it. An attacker cannot cause this, because the answer comes through the secured channel. In Rust this needs the check at every step of the builder that takes security protocols. |
 | Somebody changes a bound offer | The verification fails, and the transport closes the connection. Only the Noise profile in Go and the demo carry offers. |
 | The registry does not know the suite, or the transport did not report it although it can | `SuiteUnknown`, logged. The session counts as level 0, so a learned pin, a floor or a static pin above 0 refuses it. |
 | The transport can never report its suite | `SuiteUnknown` and `TransportUnobserved`, logged. A floor or a static pin above 0 refuses it. The learned pin is not read and not changed. |
@@ -139,7 +139,7 @@ connect there.
 | TLS over TCP, WebSocket or a relay | Suite known | Suite known | Suite known when dialed, unobservable when accepted | Suite known from Python 3.15 on, unobservable before |
 | Noise over the same | X25519, level 0 | X25519, level 0 | X25519, level 0 | X25519, level 0 |
 | QUIC | Suite known, with `Protect` or `NewGater` | Unobservable, with `quic_transport` or `Behaviour` | Unobservable, with `protect` or `guardedGater` | Suite known |
-| WebTransport | Suite known, with `Protect` or `NewGater` | Unobservable, with `Behaviour` | Unobservable, with `protect` or `guardedGater` | Suite known |
+| WebTransport | Suite known, with `Protect` or `NewGater` | Not in rust-libp2p outside a browser | Unobservable, with `protect` or `guardedGater` | Suite known |
 | WebRTC | Unobservable, with `Protect` or `NewGater` | Unobservable, with `self_securing_transport` or `Behaviour` | Unobservable, with `protect` or `guardedGater` | Unobservable |
 
 Where the table names a function, the guard does not see the connection without
@@ -158,7 +158,7 @@ QUIC.
   wrapped there. The same holds for `protect` in JavaScript.
 - **Rust:** the `Behaviour` can be a moment late. If two sessions with one peer are
   finished at the same moment, one wrapped and one not, both get in. The guard
-  closes the second one as soon as the first one runs, and protocol handlers can
+  judges the second one as soon as the first one runs, and protocol handlers can
   run until then. If swarms share a guard, the first one can belong to a swarm
   that the program does not poll, and then the second one stays. The `Behaviour`
   does not work with the multiplexer mplex, where it would refuse every peer that
@@ -181,7 +181,9 @@ The pages of the guards say how to set this up:
 **Over TCP, WebSocket or a relay,** a guard refuses after the security handshake
 and before the connection carries anything of a muxer or the application. The
 handshake itself may already have chosen a muxer. The negotiation check refuses
-at the same point.
+at the same point. All this holds for the protocols that the guard wraps. Go and
+Rust judge one that is not wrapped when its muxer is set up, but still before a
+stream handler runs, apart from the case above where the `Behaviour` is late.
 
 **Over QUIC, WebTransport and WebRTC,** the transport has its own streams. The
 guard refuses before libp2p registers the connection and before a stream handler

@@ -68,7 +68,7 @@ because its js-libp2p does not read the certificates of py-libp2p.
     `with_tcp`, `with_websocket` and `with_relay_client`. libp2p does not tell a
     behaviour which protocol ran, so TLS that is not wrapped counts as level 0,
     even when it was hybrid. When two sessions with one peer are finished at the
-    same moment, one wrapped and one not, both get in, and the guard closes the
+    same moment, one wrapped and one not, both get in, and the guard judges the
     second one as soon as the first one runs. The behaviour needs Yamux: with
     mplex it would refuse every peer that has a pin. When the guard accepts a
     session that nobody wraps, it writes

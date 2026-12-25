@@ -286,6 +286,11 @@ which also makes a function return a default value. For the other languages it w
 script of our own, which is not in this repository. A fault that makes a test hang
 counts as noticed. TypeScript ran without a check of its types.
 
+The numbers are of 25 December 2026, 01:17 UTC. Code that is newer is not in them:
+`Protect` in Go, `protect` in JavaScript, `tls_and_noise` and the `Behaviour` in Rust,
+and the newest log lines. For the `Behaviour`, 39 faults were planted by hand. The tests
+did not notice 7 of them. Three were gaps that have a test now, and 4 change nothing.
+
 | Package | Changes | Do not compile | Noticed by a test | Left |
 |---|---|---|---|---|
 | `picr-core` | 405 | 67 | 321 | 17 |
