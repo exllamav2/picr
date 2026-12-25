@@ -424,6 +424,10 @@ same message and fields in the log of each language, and names the reset call
 of that language. [What the guard logs](design/pin-files.md#what-the-guard-logs)
 lists every line, its fields and how often it is written.
 
+Only the side that refuses has the reason. The other side sees a closed
+connection. When a listener refuses, the dial on the other side can even
+succeed, and the connection closes right after it.
+
 The `RefusedError` has the peer, the security protocol and the findings. libp2p
 puts other errors around it, so a program has to look for it:
 
