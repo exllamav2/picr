@@ -30,6 +30,10 @@ restart](#keep-the-pins-over-a-restart) says how to save them.
 The guard judges only the connections that pass through it. A transport that
 the program did not wrap is not judged at all, not even against a static pin.
 
+Put TLS first in your list of security protocols, as the programs do. The
+dialer's order decides, and a dialer that offers Noise first gets Noise, which
+is classical: the guard then learns no pin over TCP.
+
 No package is on crates.io, npm or PyPI. The lines below install a release
 straight from GitHub. To work with a checkout instead, see [Use a
 checkout](#use-a-checkout). [Tested libp2p
