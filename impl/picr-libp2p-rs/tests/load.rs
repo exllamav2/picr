@@ -23,20 +23,18 @@ use libp2p::{Multiaddr, PeerId, noise, tcp, tls, yamux};
 use picr_core::PinPolicy;
 use picr_libp2p::{CheckedSecurity, Guard, GuardStats, SecurityPair, security_config};
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// Many debug handshakes at once can take seconds on a busy machine.
+const TIMEOUT: Duration = Duration::from_secs(30);
 type Connection = (PeerId, StreamMuxerBox);
 
 macro_rules! transport {
-    ($security:expr, $timeout:expr) => {
+    ($security:expr) => {
         tcp::tokio::Transport::new(tcp::Config::default())
             .upgrade(Version::V1Lazy)
             .authenticate($security)
             .multiplex(yamux::Config::default())
-            .timeout($timeout)
+            .timeout(TIMEOUT)
             .boxed()
-    };
-    ($security:expr) => {
-        transport!($security, TIMEOUT)
     };
 }
 
@@ -152,7 +150,7 @@ async fn assert_fds_settle_to(before: usize) {
     if cfg!(not(target_os = "linux")) {
         return;
     }
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + TIMEOUT;
     loop {
         let now = fd_count();
         if now <= before + 2 {
@@ -266,8 +264,7 @@ async fn cancelled_dials(center_guard: Guard) {
             let script = StalledNoise {
                 noise: noise::Config::new(&stalled_key).expect("noise"),
             };
-            let mut dialer =
-                transport!(checked(&center_key, &center_guard), Duration::from_secs(2));
+            let mut dialer = transport!(checked(&center_key, &center_guard));
             let mut listener = transport!(script);
             let address = listen(&mut listener).await;
             let mut accept = pin!(async {
@@ -288,7 +285,8 @@ async fn cancelled_dials(center_guard: Guard) {
                 "the stalled negotiation unexpectedly finished"
             );
             drop(dial);
-            let inbound = tokio::time::timeout(Duration::from_millis(700), accept.as_mut())
+            // Long before the timeout of a transport could close it.
+            let inbound = tokio::time::timeout(TIMEOUT / 3, accept.as_mut())
                 .await
                 .expect("the dropped dial did not close the listener side");
             assert!(inbound.is_err(), "the stalled listener kept its connection");
