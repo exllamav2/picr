@@ -414,3 +414,52 @@ pub fn security_config(
     CheckedSecurity::new(SecurityPair::new(tls, noise), guard)
         .map_err(SecurityConfigError::Protocols)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use libp2p::futures::io::Cursor;
+    use picr_core::PinPolicy;
+
+    use super::*;
+    use crate::guard::testlog::capture;
+
+    impl StreamEvidence for Cursor<Vec<u8>> {}
+
+    #[test]
+    fn a_refused_check_is_logged() {
+        let (subscriber, lines) = capture();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let guard = Guard::new(PinPolicy::default()).expect("valid policy");
+        let check = NegotiationCheck::new(vec!["/noise".to_owned()]).expect("a valid list");
+        let peer = PeerId::random();
+
+        // The first message of the peer is not the header of multistream-select.
+        let session = (peer, Cursor::new(b"\x03hi\n".to_vec()));
+        let result = finish::<_, Infallible>(
+            session,
+            "/noise".to_owned(),
+            Role::Listener,
+            Arc::new(check),
+            false,
+            guard,
+        )
+        .now_or_never()
+        .expect("a recorded stream never waits");
+
+        assert!(matches!(result, Err(CheckedSecurityError::Negotiation(_))));
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for part in [
+            "WARN",
+            "message=picr: refused negotiation check",
+            &peer.to_string(),
+            "/noise",
+            "the peer did not send a multistream-select header",
+            "a reset does not help against a refused negotiation check",
+        ] {
+            assert!(lines[0].contains(part), "{part} missing in {}", lines[0]);
+        }
+    }
+}
