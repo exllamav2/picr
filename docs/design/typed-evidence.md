@@ -59,7 +59,7 @@ the observation registry does not count as a binding.
 | `SuiteUnknown` | Never | Emitted when no registry-known suite is available | Emitted |
 | Global floor | Applies | Applies | Applies |
 | Static pin | Applies | Applies | Applies; inability to observe cannot waive a host-configured floor |
-| Learned-pin findings (`SuiteWeakened`, `BindingLost`, post-expiry findings) | None, even below the learned level | Below the learned level or missing a previously pinned binding | Never minted from unobservable evidence |
+| Learned-pin findings (`SuiteWeakened`, `BindingLost`, post-expiry findings) | `SuiteWeakened` below the learned level, `PostExpiryBelowPrior` below an expired one. Never a lost binding | Below the learned level or missing a previously pinned binding | Never minted from unobservable evidence |
 | Learned-pin state | Can refresh, raise, pin binding, and update `last_suite` | Can refresh only according to the normal learned-pin rules | Neither read nor written |
 | Lazy expiry | Applies normally | Applies normally | Does not trigger or consume expiry |
 | Additional audit | Normal learned-pin events | Normal learned-pin events | `TransportUnobserved` marks host provenance |

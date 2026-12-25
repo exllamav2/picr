@@ -91,8 +91,9 @@ which CI runs.
   peer can therefore still connect over QUIC or WebRTC.
 - **A floor or a static pin above 0 refuses every QUIC session**, also an honest one
   with a post-quantum key exchange, because libp2p-quic does not say which group ran. A
-  host that needs post-quantum QUIC can leave QUIC out, or use a release of rust-libp2p
-  with `Config::require_post_quantum`.
+  host that wants only post-quantum sessions has to leave QUIC out for now. rust-libp2p has
+  a setting that refuses classical QUIC, `Config::require_post_quantum`
+  ([#6854](https://github.com/libp2p/rust-libp2p/pull/6854)), but it is in no release yet.
 
 [Internals](INTERNALS.md#suite-mapping) has the exact mapping.
 

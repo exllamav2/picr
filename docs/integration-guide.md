@@ -478,10 +478,11 @@ session which group ran, but not the server.
 [the enforcement decision](design/learned-pin-default-enforcement.md).
 
 - `on_weakened`: `Refuse` by default, enforcing the learned pin.
-  This also refuses a peer that honestly rolled back or whose transports
-  differ before offer binding is available. Set it explicitly to `Log`
-  for measurement-first migration, and pair enforcement with `reset` as
-  the operator escape.
+  This also refuses a peer that honestly rolled back, or that comes back
+  over a transport with a lower level. A verified binding does not change
+  that (spec §7.2 rule 3). Set it explicitly to `Log` for
+  measurement-first migration, and pair enforcement with `reset` as the
+  operator escape.
 - `on_binding_lost`: `Log` by default. Setting it to `Refuse` refuses a
   peer that stops binding its offer. That locks out peers whose
   transports differ in binding support unless you key by
