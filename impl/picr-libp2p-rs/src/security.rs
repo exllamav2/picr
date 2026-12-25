@@ -287,15 +287,17 @@ where
         }
         ExchangeError::Connection(error) => CheckedSecurityError::Connection { peer, error },
     })?;
+    let mut mark = None;
     if stream.observed_by() != Some(guard.guard_id()) {
         let outcome = guard.observe(&peer, &ran, &stream);
         guard
             .check_verdict(peer, ran, outcome)
             .map_err(|refused| CheckedSecurityError::Security(GuardError::Refused(refused)))?;
+        mark = guard.mark(peer);
     }
     Ok((
         peer,
-        CheckedStream::new(stream, exchange, Some(guard.guard_id())),
+        CheckedStream::new(stream, exchange, Some(guard.guard_id())).marked(mark),
     ))
 }
 

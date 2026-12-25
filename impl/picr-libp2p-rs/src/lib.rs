@@ -20,10 +20,12 @@
 // An error type that another release may extend is #[non_exhaustive].
 #![warn(clippy::exhaustive_enums)]
 
+mod behaviour;
 pub mod bp_t_noise;
 mod error;
 mod evidence;
 mod guard;
+mod marks;
 mod negotiation;
 mod quic;
 mod security;
@@ -35,8 +37,9 @@ pub use picr_core;
 #[doc(inline)]
 pub use picr_core::create_pin_file;
 
+pub use behaviour::Behaviour;
 pub use error::{GuardError, RefusedError};
-pub use evidence::{GuardedStream, StreamEvidence};
+pub use evidence::{GuardedConnection, GuardedStream, StreamEvidence};
 pub use guard::{
     DEFAULT_AUDIT_CAPACITY, DialAdvice, Guard, GuardId, GuardStats, PinFileOpenError,
     PinFileStatus, ProtocolSuite, SuiteReport, default_protocol_suite,

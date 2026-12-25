@@ -64,13 +64,15 @@ where
     D: StreamEvidence,
 {
     let id = guard.guard_id();
+    let mut mark = None;
     if stream.observed_by() != Some(id) {
         let outcome = guard.observe(&peer, &protocol, &stream);
         guard
             .check_verdict(peer, protocol, outcome)
             .map_err(GuardError::Refused)?;
+        mark = guard.mark(peer);
     }
-    Ok((peer, GuardedStream::new(stream, id)))
+    Ok((peer, GuardedStream::new(stream, id).marked(mark)))
 }
 
 impl<C, U, D, E> InboundConnectionUpgrade<C> for GuardedSecurity<U>

@@ -5,10 +5,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libp2p::PeerId;
 use picr_core::{
-    AuditEvent, AuthenticatedPeer, ConfigError, Pin, PinPolicy, PinStore, Session, SuiteId,
-    SuiteRegistry, Time, Verdict, group,
+    Action, AuditEvent, AuthenticatedPeer, ConfigError, EventKind, Finding, Pin, PinPolicy,
+    PinStore, Session, SuiteId, SuiteRegistry, Time, Verdict, group,
 };
 
+use crate::marks::{Marks, StreamMark};
 use crate::negotiation::{Exchange, ExchangeError, NegotiationError, NegotiationErrorKind};
 use crate::{RefusedError, StreamEvidence};
 
@@ -153,6 +154,8 @@ impl LineLimit {
 
 struct Shared {
     store: PinStore<PeerId>,
+    // The static pins of the store, which gives none back.
+    static_pins: HashMap<PeerId, u8>,
     events: VecDeque<AuditEvent<PeerId>>,
     audit_capacity: usize,
     dropped_events: u64,
@@ -332,6 +335,7 @@ pub struct Guard {
     observe_unguarded_transports: bool,
     id: GuardId,
     pin_file_writer: Option<Arc<pinfile::PinFileWriter>>,
+    marks: Arc<Marks>,
 }
 
 impl Guard {
@@ -342,6 +346,7 @@ impl Guard {
         Ok(Self {
             shared: Arc::new(Mutex::new(Shared {
                 store: PinStore::new(policy)?,
+                static_pins: HashMap::new(),
                 events: VecDeque::new(),
                 audit_capacity: DEFAULT_AUDIT_CAPACITY,
                 dropped_events: 0,
@@ -359,6 +364,7 @@ impl Guard {
             observe_unguarded_transports: true,
             id: GuardId(NEXT_GUARD_ID.fetch_add(1, Ordering::Relaxed)),
             pin_file_writer: None,
+            marks: Arc::default(),
         })
     }
 
@@ -481,7 +487,10 @@ impl Guard {
     /// [`Guard::reset`] leaves it alone. It is not in the pin file, so set it
     /// at every start. Level 0 takes it back.
     pub fn set_static_pin(&self, peer: PeerId, level: u8) -> Result<(), ConfigError> {
-        lock(&self.shared).store.set_static_pin(peer, level)
+        let mut shared = lock(&self.shared);
+        shared.store.set_static_pin(peer, level)?;
+        shared.static_pins.insert(peer, level);
+        Ok(())
     }
 
     /// Forget everything learned about this peer. Static pins are
@@ -647,6 +656,72 @@ impl Guard {
         outcome
     }
 
+    /// Judge a connection that no wrapped upgrade has judged. Nobody can say which
+    /// security protocol ran, nor whether it proves who the peer is, and libp2p
+    /// hands the connection on as the peer that it claims. So it is held against
+    /// the pins of that peer as a session of level 0 without a binding, and it
+    /// changes nothing (spec section 7.6).
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn check_unguarded(&self, peer: PeerId) -> Result<(), RefusedError> {
+        let outcome = self.observe_unguarded(&peer);
+        self.check_verdict(peer, UNKNOWN_PROTOCOL.to_owned(), outcome)
+    }
+
+    fn observe_unguarded(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {
+        let sampled = self.now();
+        let mut shared = lock(&self.shared);
+        let now = shared.apply_time(sampled);
+        let session = Session::unbound(now, None);
+        let mut outcome = shared
+            .store
+            .observe_unauthenticated(peer, &session, &self.registry);
+        let mut flag = |finding, action| {
+            if action == Action::Refuse {
+                outcome.verdict = Verdict::Refuse;
+            }
+            outcome.events.push(AuditEvent {
+                peer: *peer,
+                time: now,
+                suite: None,
+                binding_verified: false,
+                kind: EventKind::Finding { finding, action },
+            });
+        };
+        let policy = shared.store.policy();
+        let (on_weakened, on_binding_lost) = (policy.on_weakened, policy.on_binding_lost);
+        if let Some(&pinned) = shared.static_pins.get(peer)
+            && pinned > 0
+        {
+            let below = Finding::BelowStaticPin { pinned, actual: 0 };
+            flag(below, Action::Refuse);
+        }
+        if let Some(pin) = shared.store.pin(peer, now) {
+            if pin.level > 0 {
+                let pinned = pin.level;
+                flag(Finding::SuiteWeakened { pinned, actual: 0 }, on_weakened);
+            }
+            if pin.binding {
+                flag(Finding::BindingLost, on_binding_lost);
+            }
+        }
+        shared.stats.record(&outcome);
+        for event in &outcome.events {
+            shared.queue(event.clone());
+        }
+        outcome
+    }
+
+    /// The marks that show `Behaviour` which connections this guard has judged.
+    pub(crate) fn marks(&self) -> &Arc<Marks> {
+        &self.marks
+    }
+
+    /// The mark for the stream of a session that this guard has judged and
+    /// accepted.
+    pub(crate) fn mark(&self, peer: PeerId) -> Option<StreamMark> {
+        self.marks.add(peer)
+    }
+
     /// Write the log line of a refused session and return the error for it. An
     /// accepted session gets a line if it is below the learned pin, or if the
     /// guard cannot see its key exchange.
@@ -795,6 +870,11 @@ fn warn_about(
 
 const NOTE_UNOBSERVED: &str = " (the transport cannot report its key exchange)";
 const NOTE_UNKNOWN_SUITE: &str = " (the suite is unknown)";
+const NOTE_UNGUARDED: &str = " (no guard wraps its security protocol)";
+pub(crate) const ADVICE_UNGUARDED: &str = "wrap every security protocol, and leave out those that do not prove who the peer is, such as plaintext";
+const ADVICE_RESET: &str = "if the peer changed on purpose, call reset(peer)";
+// The security protocol in a line about a session that no guard wraps.
+const UNKNOWN_PROTOCOL: &str = "unknown";
 
 fn below_learned_pin(actual: u8, pinned: u8, note: &str) -> String {
     format!("level {actual} is below the learned pin {pinned}{note}")
@@ -804,8 +884,6 @@ fn below_learned_pin(actual: u8, pinned: u8, note: &str) -> String {
 // it is below the learned pin. The counters and the audit events have the
 // findings of other kinds.
 fn describe_weaker(outcome: &picr_core::Outcome<PeerId>) -> Option<String> {
-    use picr_core::{EventKind, Finding};
-
     let mut note = "";
     for event in &outcome.events {
         match event.kind {
@@ -817,6 +895,7 @@ fn describe_weaker(outcome: &picr_core::Outcome<PeerId>) -> Option<String> {
                 finding: Finding::SuiteWeakened { pinned, actual },
                 ..
             } => return Some(below_learned_pin(actual, pinned, note)),
+            EventKind::Unauthenticated => note = NOTE_UNGUARDED,
             _ => {}
         }
     }
@@ -827,8 +906,6 @@ fn describe_weaker(outcome: &picr_core::Outcome<PeerId>) -> Option<String> {
 // only logs are no reason. They can explain one: an unknown suite has level 0,
 // whatever it is. The texts are the same in the guards of all four languages.
 pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String, &'static str) {
-    use picr_core::{Action, EventKind, Finding};
-
     let mut refusing = Vec::new();
     let mut note = "";
     for event in &outcome.events {
@@ -841,11 +918,18 @@ pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String,
                 }
             }
             EventKind::TransportUnobserved => note = NOTE_UNOBSERVED,
+            EventKind::Unauthenticated => note = NOTE_UNGUARDED,
             _ => {}
         }
     }
 
-    let mut advice = "if the peer changed on purpose, call reset(peer)";
+    // Without a guard, a reset could let an attacker in.
+    let changed = if note == NOTE_UNGUARDED {
+        ADVICE_UNGUARDED
+    } else {
+        ADVICE_RESET
+    };
+    let mut advice = changed;
     let mut reasons = Vec::new();
     for finding in refusing {
         match finding {
@@ -867,9 +951,7 @@ pub(crate) fn describe_refusal(outcome: &picr_core::Outcome<PeerId>) -> (String,
             }
             Finding::SuiteWeakened { pinned, actual } => {
                 reasons.push(below_learned_pin(actual, pinned, note));
-                if note == NOTE_UNKNOWN_SUITE
-                    && advice == "if the peer changed on purpose, call reset(peer)"
-                {
+                if note == NOTE_UNKNOWN_SUITE && advice == changed {
                     advice = "add the suite to the registry if it is strong enough";
                 }
             }
