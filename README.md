@@ -93,8 +93,7 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" 
 
 <!-- changes from: impl/picr-libp2p-rs/examples/add_picr.rs -->
 ```diff
-+let guard = Guard::new(PinPolicy::default()).map_err(|error| error.to_string())?;
-+let quic_guard = guard.clone();
++let guard = Guard::new(PinPolicy::default())?;
 
  let mut swarm = SwarmBuilder::with_existing_identity(keypair)
      .with_tokio()
@@ -103,16 +102,14 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" 
 -        (tls::Config::new, noise::Config::new),
 +        guard.tls_and_noise(),
          yamux::Config::default,
-     )
-     .map_err(|error| format!("security config: {error}"))?
+     )?
 -    .with_quic()
-+    .with_other_transport(move |keypair| {
-+        quic_transport(libp2p::quic::Config::new(keypair), quic_guard)
-+    })
-+    .map_err(|error| format!("quic transport: {error}"))?
++    .with_other_transport(|keypair| {
++        quic_transport(libp2p::quic::Config::new(keypair), guard.clone())
++    })?
 +    // The behaviour judges what the lines above do not wrap. A node with
 +    // behaviours of its own makes it the first field of its behaviour.
-+    .with_behaviour(|_| Behaviour::new(guard))
++    .with_behaviour(|_| Behaviour::new(guard.clone()))?
 ```
 
 </details>
