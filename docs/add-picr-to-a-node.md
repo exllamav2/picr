@@ -373,6 +373,16 @@ assert wrapped.guard is guard
 print("peer", host.get_id(), "guarded; stats:", guard.stats())
 ```
 
+## Check that it works
+
+Connect another node to yours, then read the guard's counters: `Stats()` in Go,
+`stats()` in the other three. Every session that the guard judges counts as
+accepted or refused. If both counts are 0 while a peer is connected, that
+connection did not pass the guard, for example because the guard was made and
+never put into the node. In Rust the `Behaviour` counts what no wrapper judged
+too, so also look for `picr: no guard wraps the security protocol of a
+connection` in the log.
+
 ## Use a checkout
 
 With a checkout, or with the unpacked source tarball of a release, name the
