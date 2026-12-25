@@ -22,6 +22,7 @@ use libp2p::futures::task::{ArcWake, AtomicWaker, waker_ref};
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt};
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
+use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::swarm::{Config, NetworkBehaviour, SwarmEvent};
 use libp2p::{
@@ -43,6 +44,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 #[behaviour(prelude = "libp2p::swarm::derive_prelude")]
 struct App {
     picr: Behaviour,
+    /// The same once more. Nearly every host leaves it out.
+    again: Toggle<Behaviour>,
     ping: ping::Behaviour,
 }
 
@@ -52,6 +55,7 @@ type Peer = Swarm<ping::Behaviour>;
 fn app(guard: &Guard) -> App {
     App {
         picr: Behaviour::new(guard.clone()),
+        again: None.into(),
         ping: ping::Behaviour::default(),
     }
 }
@@ -464,6 +468,40 @@ async fn a_wrapped_session_is_not_judged_again() {
                 }
             });
         }
+    }
+}
+
+/// A library can bring the behaviour, and the program too. Neither of them takes a
+/// judged connection for an unjudged one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_behaviour_can_be_there_twice() {
+    for host_dials in [true, false] {
+        let key = Keypair::generate_ed25519();
+        let id = key.public().to_peer_id();
+        let guard = guard();
+        let mut host = host(&Keypair::generate_ed25519(), &guard, Wrapped::OnlyTls);
+        host.behaviour_mut().again = Some(Behaviour::new(guard.clone())).into();
+
+        let mut wrapped = peer(&key, Speaks::Tls);
+        for accepted in 1..=3 {
+            let seen = connect(&mut host, &mut wrapped, TCP, host_dials).await;
+            assert!(matches!(seen, Seen::Works), "{seen:?}");
+            assert_stats(&guard, |stats| stats.accepted = accepted);
+        }
+        let mut forgotten = peer(&key, Speaks::Noise);
+        let seen = connect(&mut host, &mut forgotten, TCP, host_dials).await;
+        assert_refused(seen, id, "unknown", STRIPPED);
+
+        // What nobody has judged gets in only if both of them agree. So it counts twice.
+        let mut stranger = peer(&Keypair::generate_ed25519(), Speaks::Noise);
+        let seen = connect(&mut host, &mut stranger, TCP, host_dials).await;
+        assert!(matches!(seen, Seen::Works), "{seen:?}");
+        assert_stats(&guard, |stats| {
+            stats.accepted = 3 + 2;
+            stats.refused = 1;
+            stats.suite_unknown = 1 + 2;
+            stats.suite_weakened = 1;
+        });
     }
 }
 

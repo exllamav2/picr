@@ -586,6 +586,11 @@ impl Guard {
     /// `TransportUnobserved` marker, but it never reads or writes the
     /// peer's learned record for it.
     ///
+    /// Next to a [`Behaviour`](crate::Behaviour), use
+    /// [`self_securing_transport`](crate::self_securing_transport) instead. The
+    /// behaviour does not know of a session that is only observed here. It judges the
+    /// session once more, and can refuse an honest peer that has a pin.
+    ///
     /// This writes nothing to the log, not even for a refusal. The wrapped
     /// transports of this crate do that.
     pub fn observe_unobservable(&self, peer: &PeerId) -> picr_core::Outcome<PeerId> {

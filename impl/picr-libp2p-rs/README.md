@@ -217,8 +217,11 @@ use picr_libp2p::security_config;
   the dialer decides, so put TLS first.
 - **It costs one round trip.** [`tools/interop`](../../tools/interop/README.md#cost) has
   measurements. The connection timeout of the transport ends a check that gets no answer.
-- It covers TCP, WebSocket and relayed connections. QUIC and WebRTC do not choose their
-  security protocol this way.
+- **It covers TCP, WebSocket and relayed connections**, if `with_websocket` and
+  `with_relay_client` get the same upgrade. The behaviour does not know of the check: over a
+  protocol that is not wrapped, a peer without a pin gets in, also with
+  `require_negotiation_check()`. QUIC and WebRTC do not choose their security protocol this
+  way.
 
 ## Experimental BP-T Noise codec
 
@@ -241,8 +244,10 @@ connections.
 - **The behaviour can be a moment late.** Two sessions with one peer can be finished at the
   same moment, one of them wrapped and one not. libp2p does not say which connection has
   which session, so the behaviour lets both in. It closes the second one as soon as the
-  first one runs, and protocol handlers can run until then. A wrapped protocol does not have
-  this gap.
+  first one runs, and protocol handlers can run until then. If several swarms share a guard,
+  the first one can belong to another swarm. Then the second one stays until that swarm
+  runs, however long that takes, so poll every swarm. A wrapped protocol does not have this
+  gap.
 - **The behaviour does not know what a `/dnsaddr` address leads to.** With a plain
   `with_quic()`, a QUIC connection to such an address counts as level 0. `quic_transport`
   does not have this problem.

@@ -42,12 +42,16 @@ Only the last protocol of an address names the transport, without `/p2p` and `/c
 can choose the address, and libp2p ignores some parts of it. `libp2p-tcp` 0.45 dials
 `/ip4/1.1.1.1/udp/1/quic-v1/ip4/1.2.3.4/tcp/4001` over TCP, and a relay ignores what follows
 `/p2p-circuit`. A guard that looked for `quic-v1` anywhere in the address would take both for QUIC,
-where a learned pin does not count.
+where a learned pin does not count. What follows a `/dnsaddr` name does not count either. The behaviour
+gets the address before the name is looked up, and `libp2p-dns` 0.45 compares it with the records byte by
+byte. So `/dnsaddr/example.com/quic-v1` can lead to `/ip4/1.2.3.4/tcp/52483`, because the port has the
+same two bytes as `/quic-v1`.
 
 **No session is judged twice.** The stream of a guarded upgrade is a `GuardedStream`. It says
 which guard has judged it, so `GuardedSecurity` inside `GuardedSecurity` or `CheckedSecurity`
 with the same guard counts once. Two different guards both judge; do not nest them by accident.
-The next section says how the behaviour finds out.
+The next section says how the behaviour finds out. A swarm can have the behaviour twice, for example when
+a library brings it too. Then both judge a connection that no wrapper has judged, so it counts twice.
 
 ## How the behaviour knows a judged connection
 
@@ -96,7 +100,9 @@ Two cases make a connection wait longer for its decision:
 - **An upgrade of your own that waits for something else than its stream**, for example for a timer. The
   session looks finished meanwhile, so an unjudged connection of the same peer stays until it is.
 - **Swarms that share a guard.** They also share the marks. A connection of one swarm can be undecided
-  until the other swarm has taken its own.
+  until the other swarm has taken its own. If the program does not poll that swarm, this has no end. The
+  same is true for a judged stream that a program uses outside a swarm and does not poll. So poll every
+  swarm.
 
 ## What the caller sees of a refusal
 
@@ -221,9 +227,9 @@ not build libp2p. CI tests it separately. It uses `picr-core` by path and `libp2
 | `guard::tests::*` | Protocol mapping, pin learning, pre-dial queries, audit queueing, overflow and dropped-event counting, and the refuse decision | No network I/O |
 | `bp_t_noise::tests::*` | Shared BP-T carrier vectors, exact protobuf framing edge cases, size boundaries and role-aware verification | Payload bytes are supplied directly; no Noise handshake or upstream extension hook runs |
 | `marks::tests::*` | How a connection finds its own mark, step by step, and in 4,000 random orders of 40 events with up to eight sessions of one peer. A judged connection is never refused, and an unjudged one is always found | Polls and tasks are simulated; no network I/O |
-| `behaviour::tests::*` | The transport that an address names, also in crafted addresses, and one log line for each transport that nobody wraps | No network I/O |
+| `behaviour::tests::*` | The transport that an address names, also in crafted addresses and behind a `/dnsaddr` name, and one log line for each transport that nobody wraps | No network I/O and no DNS |
 | `guard::tests::a_session_that_nobody_wraps_is_held_against_every_pin_and_changes_nothing` | Every pin and policy that can refuse such a session, with the text and the advice of the refusal | No network I/O |
-| `tests/behaviour.rs` | Hosts with the behaviour and stock libp2p peers. Noise that the program has not wrapped is refused below a pin, over TCP, WebSocket and a relay, for the dialer and the listener, also beside an open or a stalled session that was judged. Of two sessions at the same moment the judged one stays. Wrapped sessions are judged once, also in 300 connections, eight at a time, where one ends while the next one begins. A multiplexer with a waker of its own shows the limit above | A small protocol without any proof stands for plaintext, and Yamux behind a waker of its own for mplex |
+| `tests/behaviour.rs` | Hosts with the behaviour and stock libp2p peers. Noise that the program has not wrapped is refused below a pin, over TCP, WebSocket and a relay, for the dialer and the listener, also beside an open or a stalled session that was judged. Of two sessions at the same moment the judged one stays. Wrapped sessions are judged once, also in 300 connections, eight at a time, where one ends while the next one begins, and also when the swarm has the behaviour twice. A multiplexer with a waker of its own shows the limit above | A small protocol without any proof stands for plaintext, and Yamux behind a waker of its own for mplex |
 | `one_call_guards_tls_and_noise` | Two real TCP hosts with `tls_and_noise` choose TLS and make a pin, and the same peer with Noise alone is refused | Nothing |
 | `real_plain_noise_connects_but_cannot_pin` | Two real TCP localhost swarms complete Noise and yamux through the wrapper | Nothing. It also demonstrates the real limit that plain `/noise` is level 0 and cannot pin |
 | `guard::pinfile::tests::*` | Real pin files, atomic replacement, restart enforcement, external-change detection, failed-save retry, concurrent flush/reset, 20 SIGKILL rounds and full-disk behaviour when `PICR_SMALL_DIR` is present | No network I/O; filesystem directories are temporary |
