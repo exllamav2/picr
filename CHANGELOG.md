@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- A weekly CI job checks the security notices that the upstream libp2p
-  projects publish themselves against the versions this tree asks for
-  (`tools/check_upstream_advisories.py`, `advisories.yml`).
-
 ## 0.3.0-alpha
 
 This release fixes a gap in the pin store and two in the guards, and keeps the
@@ -299,6 +295,9 @@ true, and in TypeScript `undefined`.
   the pin file of every other one. `tools/mitm` has 70 cases.
 - `tools/try_libp2p_version.py` runs the tests of a guard with other versions of
   libp2p.
+- `tools/check_upstream_advisories.py` compares the versions in the lock files with
+  the security notices that the libp2p projects and their QUIC and TLS libraries
+  publish. CI runs it every week.
 - Programs planted small faults in all eight packages, one after the other, to see
   which ones no test notices. [The testing page](docs/testing.md#planted-faults) has
   the numbers and what was left.

@@ -1,10 +1,10 @@
-# Judged notices that must stay quiet. One JSON object per line:
-# {"ghsa_id": "...", "date": "...", "reason": "...", "fixed_in": "<version>"}
-# counts only while every version of ours is at or above fixed_in; when the
-# notice names no package, "name" and "eco" say which of our packages the
-# version belongs to. An entry that cannot be compared does not count.
-# {"ghsa_id": "...", "date": "...", "reason": "...", "not_used": true}
-# for a notice about a package we do not carry.
-{"ghsa_id": "GHSA-3w36-v2mx-qw5j", "date": "2026-12-25", "reason": "connection-scope limits bypass, fix landed in go-libp2p v0.54.0", "fixed_in": "0.54.0", "name": "github.com/libp2p/go-libp2p", "eco": "go"}
-{"ghsa_id": "GHSA-rfjw-28mx-5937", "date": "2026-12-25", "reason": "WebTransport certhash checked against last cert not leaf, names no package; fixed by go-libp2p v0.55.0", "fixed_in": "0.55.0", "name": "github.com/libp2p/go-libp2p", "eco": "go"}
-{"ghsa_id": "GHSA-g43j-h43w-w2g4", "date": "2026-12-25", "reason": "py-libp2p PubSub empty-topic retention; no fixed release, risk noted for the prototype at the pinned version", "fixed_in": "0.8.3", "name": "libp2p", "eco": "pip"}
+# Notices that somebody has judged, one JSON object per line:
+#   {"ghsa_id": ..., "date": ..., "reason": ..., "fixed_in": "<version>"}
+#   counts only while every version of ours is at or above fixed_in.
+#   {"ghsa_id": ..., "date": ..., "reason": ..., "not_used": true}
+#   counts only while none of our lock files has the package.
+# When the notice names no package that we can place, "name" and "eco" (go,
+# rust, npm or pip) say which one it is about.
+{"ghsa_id": "GHSA-3w36-v2mx-qw5j", "date": "2026-12-25", "reason": "The range has no end. The source of v0.54.0 has the fix.", "fixed_in": "0.54.0"}
+{"ghsa_id": "GHSA-rfjw-28mx-5937", "date": "2026-12-25", "reason": "Names no package. The range ends at v0.54.0.", "fixed_in": "0.55.0", "name": "github.com/libp2p/go-libp2p", "eco": "go"}
+{"ghsa_id": "GHSA-g43j-h43w-w2g4", "date": "2026-12-25", "reason": "Gives a commit instead of a version. In 0.8.3 pubsub.py removes a topic when its last subscriber has gone.", "fixed_in": "0.8.3", "name": "libp2p", "eco": "pip"}

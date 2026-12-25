@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_upstream_advisories as m  # noqa: E402
 
+# All 84 notices that the nine projects had published on 25 December 2026, with
+# the fields that the tool reads.
 TD = Path(__file__).resolve().parent / "testdata" / "advisories"
 
 
@@ -82,6 +85,12 @@ class TestRanges(unittest.TestCase):
         self.assertEqual(m.judge_version("> 0.7.0", m.parse_patched(">= 0.11.18"), (0, 12, 0)), "ok")
         self.assertEqual(m.judge_version("> 0.7.0", m.parse_patched(">= 0.11.18"), (0, 8, 0)), "affected")
 
+    def test_one_of_several_fixes_is_not_enough(self):
+        # GHSA-47m2-4cr7-mhcw: three release lines have a fix, 0.50 has none.
+        patched = m.parse_patched("v0.49.1, v0.54.1, v0.55.0")
+        self.assertEqual(m.judge_version("<= v0.54.0", patched, (0, 50, 0)), "affected")
+        self.assertEqual(m.judge_version("<= v0.54.0", patched, (0, 54, 1)), "ok")
+
     def test_patched_below_cannot_tell(self):
         # outside the range but below the smallest patched = cannot tell.
         self.assertEqual(m.judge_version("< 0.49.4", m.parse_patched("0.49.5"), (0, 49, 4)), "cannot tell")
@@ -125,6 +134,12 @@ class TestNamesAndNotices(unittest.TestCase):
         for name in ("go-libp2p-pubsub", "@libp2p/gossipsub", "@libp2p/webrtc"):
             nn = notice([vuln(name, "< 99.0")])
             self.assertEqual(m.judge_notice(o, nn)[0], "not used", name)
+
+    def test_a_name_on_the_list_of_unused_ones_counts_once_we_have_it(self):
+        n = notice([vuln("@libp2p/webrtc", "< 6.0.28", eco="npm")])
+        self.assertEqual(m.judge_notice(ours(), n)[0], "not used")
+        self.assertEqual(m.judge_notice(ours(npm={"@libp2p/webrtc": {(6, 0, 27)}}), n)[0], "affected")
+        self.assertEqual(m.judge_notice(ours(npm={"@libp2p/webrtc": {(6, 0, 28)}}), n)[0], "ok")
 
     def test_aliases_and_url_and_submodule(self):
         o = ours(
@@ -175,41 +190,140 @@ class TestNamesAndNotices(unittest.TestCase):
         self.assertTrue(any("quinn-proto" in d for _, d in hits), hits)
 
 
-class TestIgnoreFile(unittest.TestCase):
-    def setUp(self):
-        self.n = notice([vuln("github.com/libp2p/go-libp2p", ">= 0.42.0")], ghsa="GHSA-3w36")
+class TestJudgedNotices(unittest.TestCase):
+    GO = "github.com/libp2p/go-libp2p"
 
-    def test_fixed_in_rearmed_by_downgrade(self):
-        o = ours(go={"github.com/libp2p/go-libp2p": {V520}})
-        rules = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "date": "2026-12-25",
-                             "reason": "fixed upstream", "fixed_in": "0.54.0"}}
-        self.assertFalse(m.ignored(o, self.n, rules))  # 0.52.0 < 0.54.0: still loud
-        o2 = ours(go={"github.com/libp2p/go-libp2p": {(0, 55, 0)}})
-        self.assertTrue(m.ignored(o2, self.n, rules))
+    def rule(self, **fields):
+        return {"GHSA-1": {"ghsa_id": "GHSA-1", "date": "2026-12-25", "reason": "r", **fields}}
 
-    def test_not_used_quiet(self):
-        rules = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "date": "2026-12-25",
-                             "reason": "test only", "not_used": True}}
-        self.assertTrue(m.ignored(ours(), self.n, rules))
+    def test_fixed_in_ends_with_a_downgrade(self):
+        n = notice([vuln(self.GO, ">= 0.42.0")], ghsa="GHSA-1")
+        rules = self.rule(fixed_in="0.54.0")
+        for version, quiet in (((0, 53, 9), False), ((0, 54, 0), True), ((0, 55, 0), True)):
+            self.assertEqual(m.ignored(ours(go={self.GO: {version}}), n, rules), quiet, version)
+        # One old version of the package beside a new one is enough.
+        self.assertFalse(m.ignored(ours(go={self.GO: {V520, (0, 55, 0)}}), n, rules))
 
-    def test_fixed_in_with_name_when_notice_names_nothing(self):
-        # GHSA-rfjw style: range '<= 0.54.0' but package name/eco empty.
-        n = notice([vuln("", "<= 0.54.0", eco="")], ghsa="GHSA-rfjw")
-        rules = {"GHSA-rfjw": {"ghsa_id": "GHSA-rfjw", "fixed_in": "0.55.0",
-                               "name": "github.com/libp2p/go-libp2p", "eco": "go"}}
-        o55 = ours(go={"github.com/libp2p/go-libp2p": {(0, 55, 0)}})
-        self.assertTrue(m.ignored(o55, n, rules))
-        o52 = ours(go={"github.com/libp2p/go-libp2p": {V520}})
-        self.assertFalse(m.ignored(o52, n, rules))
+    def test_not_used_ends_when_we_have_the_package(self):
+        n = notice([vuln("left-pad", "< 1.0", eco="npm")], ghsa="GHSA-1")
+        rules = self.rule(not_used=True)
+        self.assertTrue(m.ignored(ours(), n, rules))
+        self.assertFalse(m.ignored(ours(npm={"left-pad": {(0, 9, 0)}}), n, rules))
 
-    def test_uncomparable_fixed_in_stays_loud(self):
-        rules = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "fixed_in": "1.0.0",
-                               "name": "we-do-not-carry-this", "eco": "go"}}
-        self.assertFalse(m.ignored(ours(), self.n, rules))
-        # and without a name field, when the notice has no matchable entry
-        n = notice([vuln("", "< 1.0", eco="")], ghsa="GHSA-3w36")
-        rules2 = {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "fixed_in": "1.0.0"}}
-        self.assertFalse(m.ignored(ours(), n, rules2))
+    def test_the_entry_names_the_package_when_the_notice_does_not(self):
+        n = notice([vuln("", "<= 0.54.0", eco="")], ghsa="GHSA-1")
+        rules = self.rule(fixed_in="0.55.0", name=self.GO, eco="go")
+        self.assertTrue(m.ignored(ours(go={self.GO: {(0, 55, 0)}}), n, rules))
+        self.assertFalse(m.ignored(ours(go={self.GO: {V520}}), n, rules))
+
+    def test_what_cannot_be_compared_stays_loud(self):
+        n = notice([vuln("", "< 1.0", eco="")], ghsa="GHSA-1")
+        self.assertFalse(m.ignored(ours(), n, self.rule(fixed_in="1.0.0")))
+        self.assertFalse(m.ignored(ours(), n, self.rule(fixed_in="1.0.0", name="nobody-has-this", eco="go")))
+        self.assertFalse(m.ignored(ours(), notice([], ghsa="GHSA-2"), self.rule(not_used=True)))
+
+    def test_an_incomplete_line_is_an_error(self):
+        full = self.rule(fixed_in="1.0.0")["GHSA-1"]
+        wrong = [
+            "not json",
+            "[]",
+            json.dumps({k: v for k, v in full.items() if k != "reason"}),
+            json.dumps({k: v for k, v in full.items() if k != "fixed_in"}),
+            json.dumps(full | {"not_used": True}),
+            json.dumps(full | {"fixed_in": "soon"}),
+            json.dumps(full | {"name": "libp2p"}),
+            json.dumps(full | {"name": "libp2p", "eco": "cargo"}),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ignore"
+            path.write_text("# a comment\n\n" + json.dumps(full) + "\n")
+            self.assertEqual(m.load_ignore(path), {"GHSA-1": full})
+            for line in wrong:
+                path.write_text(line + "\n")
+                with self.assertRaises(m.ReadError, msg=line):
+                    m.load_ignore(path)
+
+
+class TestOurFiles(unittest.TestCase):
+    FILES = (
+        "impl/Cargo.lock",
+        "impl/picr-js/package-lock.json",
+        "impl/picr-libp2p-go/go.mod",
+        "impl/picr-libp2p-js/package-lock.json",
+        "impl/picr-libp2p-py/pyproject.toml",
+        "impl/picr-libp2p-rs/Cargo.lock",
+        "tools/interop/browser/package-lock.json",
+    )
+
+    def tree(self):
+        """A copy of the files that the tool reads."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in self.FILES:
+            path = Path(folder.name) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text((m.ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
+        return Path(folder.name)
+
+    def run_check(self, root, notices=TD, strict=True):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = m.check(root, strict, m.IGNORE, notices)
+        return code, out.getvalue()
+
+    def test_every_file_is_read(self):
+        got = m.load_ours(m.ROOT)
+        for eco, name in (
+            ("go", "github.com/libp2p/go-libp2p"),
+            ("go", "github.com/quic-go/webtransport-go"),
+            ("rust", "quinn-proto"),
+            ("rust", "libp2p-quic"),
+            ("npm", "@libp2p/yamux"),
+            ("npm", "@libp2p/webtransport"),
+            ("pip", "libp2p"),
+            ("pip", "aioquic"),
+        ):
+            self.assertIn(name, got[eco])
+
+    def test_a_missing_or_empty_file_is_an_error(self):
+        for name in self.FILES:
+            for text in (None, "", "{}", '{"packages": {}}'):
+                root = self.tree()
+                if text is None:
+                    (root / name).unlink()
+                else:
+                    (root / name).write_text(text)
+                code, out = self.run_check(root)
+                self.assertEqual(code, 2, f"{name} with {text!r}")
+                self.assertIn(name, out)
+
+    def test_a_pre_release_of_ours_is_compared(self):
+        for text, version in (("0.24.0-dev.1", (0, 24, 0)), ("v2.0.0+incompatible", (2, 0, 0)), ("v0.52.0", V520)):
+            self.assertEqual(m.our_version(text), version)
+
+    def test_no_recorded_notice_is_open_for_this_tree(self):
+        code, out = self.run_check(m.ROOT)
+        self.assertEqual(code, 0, out)
+
+    def test_the_old_go_libp2p_is_affected(self):
+        root = self.tree()
+        path = root / "impl/picr-libp2p-go/go.mod"
+        path.write_text(re.sub(r"(libp2p/go-libp2p) v\S+", r"\1 v0.52.0", path.read_text()))
+        code, out = self.run_check(root, strict=False)
+        self.assertEqual(code, 1)
+        for ghsa in ("GHSA-75jg-4r3c-pwmg", "GHSA-3w36-v2mx-qw5j", "GHSA-rwqr-wxww-rrx5"):
+            self.assertIn(f"AFFECTED     {ghsa}", out)
+
+    def test_a_page_that_cannot_be_read_hides_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in TD.glob("*.json"):
+                (Path(folder) / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            (Path(folder) / "libp2p_go-libp2p.json").write_text("<html>")
+            (Path(folder) / "rustls_rustls.json").write_text(json.dumps([notice([vuln("rustls", ">= 0.1", eco="rust")])]))
+            code, out = self.run_check(m.ROOT, Path(folder))
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR libp2p/go-libp2p", out)
+        self.assertIn("AFFECTED     GHSA-xxxx-yyyy-zzzz", out)
 
 
 class TestCheckEndToEnd(unittest.TestCase):
@@ -224,7 +338,8 @@ class TestCheckEndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             for repo in m.REPOS:
                 (Path(td) / f"{repo.replace('/', '_')}.json").write_text("[]")
-            self.assertEqual(m.check(Path("/nonexistent"), False, None, Path(td)), 2)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(m.check(m.ROOT, False, None, Path(td)), 2)
 
     def test_strict_and_lenient_exit(self):
         with tempfile.TemporaryDirectory() as td:
@@ -234,10 +349,10 @@ class TestCheckEndToEnd(unittest.TestCase):
                 )
             buf = io.StringIO()
             with redirect_stdout(buf):
-                self.assertEqual(m.check(Path("/nonexistent"), False, None, Path(td)), 0)
+                self.assertEqual(m.check(m.ROOT, False, None, Path(td)), 0)
             buf = io.StringIO()
             with redirect_stdout(buf):
-                self.assertEqual(m.check(Path("/nonexistent"), True, None, Path(td)), 1)
+                self.assertEqual(m.check(m.ROOT, True, None, Path(td)), 1)
             self.assertIn("brand-new-name", buf.getvalue())
 
     def test_pagination_via_monkeypatched_page(self):
@@ -251,34 +366,11 @@ class TestCheckEndToEnd(unittest.TestCase):
             got = m.fetch("x/y", None)
         self.assertEqual([g["ghsa_id"] for g in got], ["a", "b"])
 
-
-class TestPlantedFaults(unittest.TestCase):
-    """One load-bearing rule out at a time: a test must fail each time."""
-
-    def setUp(self):
-        self.o = ours(go={"github.com/quic-go/quic-go": {(0, 60, 0)}})
-
-    def test_union_rule_removed_misses_second_alternative(self):
-        # '<0.5.16, >=0.6.0 <0.6.3': judging only the FIRST alternative
-        # must turn the 0.6.1 hit into a miss.
-        self.assertEqual(m.judge_version("< 0.5.16, >= 0.6.0 < 0.6.3", [], (0, 6, 1)), "affected")
-        alts = m.parse_range("< 0.5.16, >= 0.6.0 < 0.6.3")
-        first_only = all(m._cmp(op, b, (0, 6, 1)) for op, b in alts[0])
-        self.assertFalse(first_only)
-
-    def test_alias_table_removed_loses_match(self):
-        n = notice([vuln("quic-go", "<= 0.60.0")])
-        self.assertEqual(m.judge_notice(self.o, n)[0], "affected")
-        with mock.patch.object(m, "ALIASES", {}):
-            self.assertEqual(m.judge_notice(self.o, n)[0], "cannot tell")
-
-    def test_fixed_in_removed_hides_downgrade(self):
-        n = notice([vuln("github.com/libp2p/go-libp2p", ">= 0.42.0")], ghsa="GHSA-3w36")
-        o = ours(go={"github.com/libp2p/go-libp2p": {V520}})
-        rules = {"GHSA-3w36": {"fixed_in": "0.54.0", "date": "d", "reason": "r"}}
-        self.assertFalse(m.ignored(o, n, rules))
-        broken = rules | {"GHSA-3w36": {"ghsa_id": "GHSA-3w36", "not_used": True}}
-        self.assertTrue(m.ignored(o, n, broken))
+    def test_an_answer_without_notices_is_an_error(self):
+        for body in ("[]", '{"message": "Not Found"}', "<html>"):
+            with mock.patch.object(m, "_page", return_value=(body, {})):
+                with self.assertRaises(m.ReadError, msg=body):
+                    m.fetch("x/y", None)
 
 
 if __name__ == "__main__":
