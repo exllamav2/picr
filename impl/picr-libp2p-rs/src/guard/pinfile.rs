@@ -1034,6 +1034,8 @@ mod tests {
 
     #[test]
     fn missing_damaged_existing_and_dead_link_fail_without_replacing() {
+        use std::error::Error as _;
+
         let dir = TestDir::new();
         let missing = dir.path().join("missing.bin");
         let error = match Guard::open(&missing, PinPolicy::default()) {
@@ -1041,6 +1043,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("create_pin_file"));
+        assert!(error.source().is_some_and(|cause| cause.is::<io::Error>()));
         // A new file is no help when the old one is there.
         let denied = PinFileOpenError::Canonicalize {
             path: missing,
@@ -1059,7 +1062,14 @@ mod tests {
             );
         }
         fs::write(&path, b"damaged").unwrap();
-        assert!(Guard::open(&path, PinPolicy::default()).is_err());
+        let error = Guard::open(&path, PinPolicy::default())
+            .err()
+            .expect("a damaged pin file opened");
+        assert!(
+            error
+                .source()
+                .is_some_and(|cause| cause.is::<PinStoreLoadError>())
+        );
         assert_eq!(fs::read(&path).unwrap(), b"damaged");
 
         let before = fs::read(&path).unwrap();
