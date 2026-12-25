@@ -61,9 +61,9 @@ of audit events, their fields, what is deleted and what is saved all count.
   no cryptography and no expiry. The model check covers every history of three
   operations, or four for a store that is full, with two or three peers. It says
   nothing about longer ones.
-- **It is all one computer.** The connections run over loopback. No test has the
-  delays and losses of a real network, and the [long runs](#long-runs) took ten
-  minutes at most.
+- **It is all one computer.** The connections run over loopback. Only the [mixed
+  networks](#long-runs) had delays and losses, and those were simulated. No node ran
+  for longer than two hours.
 - **CI tests each guard with one version of its libp2p.** Its `INTERNALS.md` names
   the versions. [Others were tried by
   hand](add-picr-to-a-node.md#tested-libp2p-versions). A version that nobody tried
