@@ -45,7 +45,7 @@ test("the main entry exports these names and no others", () => {
     "DEFAULT_AUDIT_CAPACITY", "Guard", "GuardedEncrypter", "HYBRID_NOISE_PROTOCOLS",
     "NOISE_PROTOCOL", "NegotiationError", "RefusedError", "TLS_GROUP_NAME_TO_SUITE", "TLS_PROTOCOL",
     "UNOBSERVABLE", "canonicalPeerId", "checkedEncrypters", "defaultSuiteMapper", "guardedGater",
-    "guardedNoise", "guardedTls", "peerKey", "tlsGroupNameToSuite", "tlsGroupSuite",
+    "guardedNoise", "guardedTls", "peerKey", "protect", "tlsGroupNameToSuite", "tlsGroupSuite",
     "wrapConnectionEncrypter", "wrapConnectionEncrypterFactory",
   ]);
   // TypeScript lets only a subclass call `pinsChanged`.
