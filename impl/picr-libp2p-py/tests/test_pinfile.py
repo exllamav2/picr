@@ -566,7 +566,17 @@ class PinFileSaveTest(PinFileCase):
         guard = self.open(path)
         learn(guard, "a")
         guard.flush()
-        before = os.stat(path)
+
+        def version() -> tuple[int, ...]:
+            # Without the time of the last access, which on some systems
+            # changes when a program only looks.
+            status = os.stat(path)
+            return (
+                status.st_ino, status.st_mode, status.st_size,
+                status.st_mtime_ns, status.st_ctime_ns,
+            )
+
+        before = version()
 
         self.assertEqual(learn(guard, "a"), picr.Verdict.Accept)
         self.assertEqual(weaker(guard, "a"), picr.Verdict.Refuse)
@@ -580,7 +590,7 @@ class PinFileSaveTest(PinFileCase):
         self.assertFalse(guard.restore_pin(pid("d"), picr.Pin(0, False, T0)))
         self.assertFalse(self.unsaved(guard))
         guard.close()
-        self.assertEqual(os.stat(path), before)
+        self.assertEqual(version(), before)
 
     def test_removing_an_expired_pin_is_a_change(self) -> None:
         path = self.new_pin_file()
