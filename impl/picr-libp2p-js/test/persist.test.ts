@@ -621,7 +621,8 @@ test("a file that cannot be replaced loses no pin", {
   const tick = stopTime(t);
   const { lines, logger } = recorder();
   const guard = await open(file, { logger });
-  const code = process.platform === "win32" ? "EBUSY" : "EACCES";
+  // Windows: EPERM while the old file is open elsewhere, EBUSY while the new one is.
+  const denied = process.platform === "win32" ? /^(EPERM|EBUSY)$/ : /^EACCES$/;
   const release = blockFile(file);
   // On Windows a save tries again for about a second before it fails.
   const failures = (count: number) => until(() => {
@@ -630,7 +631,7 @@ test("a file that cannot be replaced loses no pin", {
   }, `failure ${count}`);
   try {
     observe(guard, "a", HYBRID);
-    const flushed = assert.rejects(guard.flush(), { code });
+    const flushed = assert.rejects(guard.flush(), { code: denied });
     await failures(1);
     await flushed;
     tick(10_000);
@@ -646,6 +647,8 @@ test("a file that cannot be replaced loses no pin", {
   await until(() => !guard.pinFileStatus().unsaved, "the save that works");
   assert.deepEqual(pinsIn(file).map(([key]) => key), [pid("a")]);
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ["pins"]);
+  const code = fileLines(lines)[0]?.[2] ?? "";
+  assert.match(code, denied);
   assert.deepEqual(fileLines(lines), [
     ["error", "picr: saving the pins failed", code],
     ["warn", "picr: saving the pins works again"],

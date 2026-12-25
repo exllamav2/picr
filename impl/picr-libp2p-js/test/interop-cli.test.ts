@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { savePins } from "picr-js/persist";
@@ -180,6 +182,14 @@ function makeScratch(t) {
   return directory;
 }
 
+async function fileExists(file, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(file)) {
+    assert.ok(Date.now() < deadline, `${path.basename(file)} is still missing`);
+    await sleep(10);
+  }
+}
+
 function summaries(result) {
   return result.records.filter((record) => record.type === "summary");
 }
@@ -216,21 +226,26 @@ test("interop dialer reports one outcome when its pins cannot be saved", async (
   const directory = makeScratch(t);
   const pinsDirectory = path.join(directory, "pins");
   mkdirSync(pinsDirectory);
+  const connected = path.join(directory, "connected");
   const marker = path.join(directory, "registered");
   const result = await runInteropPair({
     mode: "tls",
     listenerKey: path.join(directory, "server.key"),
     dialerKey: path.join(directory, "client.key"),
-    listenerArgs: [],
+    listenerArgs: ["--registered-file", connected],
     dialerArgs: [
       "--pins-file", path.join(pinsDirectory, "client.pins"),
       "--registered-file", marker,
     ],
-    // The dialer waits for the marker before it stops and saves.
+    // The dialer waits for its marker before it stops and saves. It gets it
+    // after the listener has seen the connection: the listener only looks from
+    // time to time, and could miss a connection that ends at once.
     dialerStarted: async (dialer) => {
       assert.equal((await dialer.nextRecord()).type, "ready");
       rmSync(pinsDirectory, { recursive: true });
+      await fileExists(connected);
       writeFileSync(marker, "");
+      rmSync(connected);
     },
   });
 
