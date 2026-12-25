@@ -17,6 +17,6 @@
     "libp2p": "3.6.2",
     "picr-js": "file:../../../impl/picr-js",
     "picr-libp2p-js": "file:../../../impl/picr-libp2p-js",
-    "playwright": "1.58.2"
+    "playwright": "1.66.1"
   }
 }
