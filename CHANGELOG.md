@@ -142,9 +142,10 @@ true, and in TypeScript `undefined`.
 **Guards**
 
 - **A refusal has the same form everywhere:** a `RefusedError` with the peer, the
-  protocol and the outcome, and the text `picr pin store refused session with
-  <peer> negotiated as <protocol>: <reason> [<findings>]`. In Rust it was only a
-  variant of a generic enum. `quic_transport` returns `GuardError<E>` too.
+  protocol and the outcome, and the text
+  `picr pin store refused session with <peer> negotiated as <protocol>: <reason> [<findings>]`.
+  In Rust it was only a variant of a generic enum. `quic_transport` returns
+  `GuardError<E>` too.
 - **A suite mapper in Go and Rust gives one of three answers:** the suite that
   ran, no suite this time, or a transport that can never tell. In Go it returns a
   `SuiteReport` instead of a suite and a boolean: `SuiteRan(suite)`,
@@ -172,10 +173,10 @@ true, and in TypeScript `undefined`.
   not wait for that. A missing or damaged file is an error. Before each save the
   guard checks whether something else has changed the file, and then does not
   overwrite it. Every language can read the files of the others. Static pins are
-  not in the file, so a program sets them at every start. `python -m
-  picr.pin_file` creates, shows and checks a file, and resets a peer while the
-  node is stopped. Run as root, `create` warns that the guard of a node of another
-  user cannot open the file.
+  not in the file, so a program sets them at every start.
+  `python -m picr.pin_file` creates, shows and checks a file, and resets a peer
+  while the node is stopped. Run as root, `create` warns that the guard of a node
+  of another user cannot open the file.
   [Pin files](docs/design/pin-files.md) has the rules, and what is different on
   Windows.
 - **Pins on disk without a guard.** Each core can create, load and save such a
