@@ -62,7 +62,7 @@ any other address.
 | `first-contact-under-mitm` | 1 in each direction | The attacker removes TLS, and the dialer has no pin. The session is accepted without a finding, and it makes no pin. |
 | `first-contact-checked` | 1 in each direction | The same, but both nodes run the negotiation check. Both refuse, because both support TLS. The pin store never sees the session. |
 | `tls-tamper` | 1 in each direction | The attacker lets TLS through and removes the post-quantum groups from the ClientHello. The handshake fails, because TLS 1.3 authenticates its messages. There is no session, so the guard has nothing to judge. |
-| `classical-only-control` | 20, Rust dials Go | No attacker. The Go node has no post-quantum TLS (`GODEBUG=tlsmlkem=0`). The session runs X25519. The dialer accepts, has no finding and learns no pin. |
+| `classical-only-control` | 20, Rust dials Go | No attacker. The Go node has no post-quantum TLS (`GODEBUG=tlsmlkem=0`). The session runs P-384 (`0x0018`), the first classical group of rustls. The dialer accepts, has no finding and learns no pin. |
 
 ## What this shows, and what not
 
