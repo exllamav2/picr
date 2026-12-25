@@ -6,8 +6,10 @@ usage: check_upstream_advisories.py [--root REPO] [--strict]
 
 Reads https://api.github.com/repos/<repo>/security-advisories?state=published
 for every repository whose packages this repository depends on, and judges
-each notice against every package name and version in our lock files. Results:
-"affected" (exit 1), "not affected", and "cannot tell" (printed, exit 0;
+each notice against every package name and version in our lock files. For
+Python it judges every version that pyproject.toml allows, because pip installs
+the newest of them. Results: "affected" (exit 1), "not affected", and "cannot
+tell" (printed, exit 0;
 with --strict exit 1). A page or a lock file that cannot be read is an error
 (exit 2), because silence must not look like good news. A notice listed in
 the ignore file stays quiet: "fixed_in" only while every version of ours is at
@@ -217,6 +219,8 @@ def load_ours(root):
     packages would otherwise drop out of the check without a word.
     """
     ours = {e: {} for e in ECOS}
+    # (eco, name) -> ("<" or "<=", version) for a range of allowed versions
+    upper = ours["upper"] = {}
 
     def read(path, eco, packages):
         try:
@@ -245,7 +249,19 @@ def load_ours(root):
         ]
 
     def pyproject(text):
-        return re.findall(r'"([A-Za-z0-9_.-]+)\s*(?:==|>=|~=)\s*([0-9][0-9.]*)', text)
+        found = []
+        for name, op, version, rest in re.findall(
+                r'"([A-Za-z0-9_.-]+)\s*(==|>=|~=)\s*([0-9][0-9.]*)([^";]*)', text):
+            found.append((name, version))
+            end = re.search(r"(<=?)\s*([0-9][0-9.]*)", rest)
+            if end:
+                upper["pip", name] = (end[1], parse_version(end[2]))
+            elif op == "~=":
+                parts = parse_version(version)
+                upper["pip", name] = ("<", parts[:-2] + (parts[-2] + 1,))
+            elif op == ">=":
+                upper["pip", name] = ("<", (float("inf"),))
+        return found
 
     read("impl/picr-libp2p-go/go.mod", "go", go_mod)
     read("impl/Cargo.lock", "rust", cargo_lock)
@@ -268,11 +284,29 @@ def norm_name(ours, eco, raw):
     return n
 
 
-def judge_version(range_text, patched, v):
-    """One of our versions vs one range: affected / cannot_tell / ok."""
+def _allows_affected(alts, patched, lowest, upper):
+    """Is a release from `lowest` up to `upper`, as ("<", version), in one of
+    the alternatives and below the largest patched version?"""
+    fixed = max((_padded(p, 4) for p in patched), default=None)
+    # If any release is, then one of these is: the lowest allowed one, a bound
+    # of the notice, or a release just above such a bound.
+    for bound in [lowest] + [bound for alt in alts for _, bound in alt]:
+        for w in (_padded(bound, 4), _padded(bound, 4) + (1,)):
+            if (_cmp(">=", lowest, w) and _cmp(*upper, w)
+                    and (fixed is None or _cmp("<", fixed, w))
+                    and any(all(_cmp(op, b, w) for op, b in alt) for alt in alts)):
+                return True
+    return False
+
+
+def judge_version(range_text, patched, v, upper=None):
+    """One of our versions vs one range: affected / cannot_tell / ok. With
+    `upper`, every release from that version up to there counts too."""
     alts = parse_range(range_text)
     if alts is None:
         return "cannot tell"
+    if upper and _allows_affected(alts, patched, v, upper):
+        return "affected"
     v4 = _padded(v, 4)
     if any(all(_cmp(op, b, v) for op, b in alt) for alt in alts):
         if patched and v4 >= max(_padded(p, 4) for p in patched):
@@ -306,7 +340,7 @@ def judge_notice(ours, notice):
             hits = [e for e in ECOS if n in ours[e]]
             if raw and hits:
                 got = [
-                    (e, v2, judge_version(rng, patched, v2))
+                    (e, v2, judge_version(rng, patched, v2, ours.get("upper", {}).get((e, n))))
                     for e in hits
                     for v2 in sorted(ours[e][n])
                 ]
@@ -329,9 +363,12 @@ def judge_notice(ours, notice):
             marks.append("cannot tell")
             details.append(f"unknown name {eco}:{raw} range {rng!r}")
             continue
-        got = [(v2, judge_version(rng, patched, v2)) for v2 in sorted(ours_vs)]
+        upper = ours.get("upper", {}).get((eco, name))
+        got = [(v2, judge_version(rng, patched, v2, upper)) for v2 in sorted(ours_vs)]
         if any(g == "affected" for _, g in got):
             hit = ", ".join(".".join(map(str, v2)) for v2, g in got if g == "affected")
+            if upper:
+                hit += " or a later release that pyproject.toml allows"
             marks.append("affected")
             details.append(f"{eco}:{name} {rng!r} hits {hit}")
         elif any(g == "cannot tell" for _, g in got):
