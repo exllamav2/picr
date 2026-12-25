@@ -67,9 +67,18 @@ use crate::{Guard, RefusedError};
 /// # }
 /// ```
 ///
-/// A refused connection never becomes part of the swarm. No protocol handler runs,
-/// and no other behaviour hears of it. The program gets a `DialError::Denied` or a
-/// `ListenError::Denied`, and [`RefusedError::find`] finds the refusal in it.
+/// Nearly every refusal comes at once. The connection then never becomes part of the
+/// swarm: no protocol handler runs, and the other behaviours only see a connection
+/// that failed. The program gets a `DialError::Denied` or a `ListenError::Denied`, and
+/// [`RefusedError::find`] finds the refusal in it. The first point below has the
+/// exception.
+///
+/// # What it needs
+///
+/// **Yamux**, and an executor with one task for each connection, as `SwarmBuilder` has
+/// it. It does not work with `libp2p-mplex`, or with any other multiplexer that polls
+/// the connection with a waker of its own: it would refuse every peer that has a pin.
+/// With such a multiplexer, leave the behaviour out and wrap every security protocol.
 ///
 /// # What it cannot do
 ///
@@ -88,9 +97,6 @@ use crate::{Guard, RefusedError};
 ///   comes from [`quic_transport`](crate::quic_transport).
 ///
 /// So wrap all you can, and let this find the rest.
-///
-/// It needs one task for each connection, and a multiplexer that reads the
-/// connection in this task. `SwarmBuilder` and Yamux do that.
 pub struct Behaviour {
     guard: Guard,
     actions: VecDeque<ToSwarm<RefusedError, ()>>,

@@ -10,11 +10,15 @@ use std::error::Error;
 use std::future::Future;
 use std::io;
 use std::num::NonZeroU8;
+use std::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libp2p::core::UpgradeInfo;
 use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
 use libp2p::futures::future::BoxFuture;
+use libp2p::futures::task::{ArcWake, AtomicWaker, waker_ref};
 use libp2p::futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt};
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
@@ -63,6 +67,8 @@ enum Wrapped {
     Twice,
     /// TLS, but not the Noise beside it, and not QUIC.
     OnlyTls,
+    /// TLS, with the negotiation check, and QUIC, but not the Noise.
+    AllButNoise,
 }
 
 fn host(key: &Keypair, guard: &Guard, wrapped: Wrapped) -> Host {
@@ -120,6 +126,23 @@ fn host_with(key: &Keypair, guard: &Guard, wrapped: Wrapped, config: fn(Config) 
                 )
                 .expect("TCP")
                 .with_quic()
+        ),
+        Wrapped::AllButNoise => finish!(
+            builder
+                .with_tcp(
+                    tcp,
+                    (
+                        |key: &_| {
+                            let tls = tls::Config::new(key).expect("TLS");
+                            CheckedSecurity::new(tls, guard.clone())
+                        },
+                        noise::Config::new
+                    ),
+                    yamux
+                )
+                .expect("TCP")
+                .with_other_transport(quic)
+                .expect("QUIC")
         ),
     }
 }
@@ -304,6 +327,32 @@ async fn a_forgotten_noise_is_held_against_the_pin() {
                 stats.suite_weakened = 1;
             });
             drop(before);
+        }
+    }
+}
+
+/// An open connection of the peer hides nothing, whatever has judged it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_connection_does_not_hide_a_new_one() {
+    for (wrapped, first) in [
+        (Wrapped::OnlyTls, TCP),
+        (Wrapped::AllButNoise, TCP),
+        (Wrapped::AllButNoise, QUIC),
+    ] {
+        for host_dials in [true, false] {
+            let key = Keypair::generate_ed25519();
+            let id = key.public().to_peer_id();
+            let guard = guard();
+            assert!(guard.restore_pin(id, learned_pin()));
+            let mut host = host(&Keypair::generate_ed25519(), &guard, wrapped);
+            let mut before = peer(&key, Speaks::Tls);
+            let seen = connect(&mut host, &mut before, first, host_dials).await;
+            assert!(matches!(seen, Seen::Works), "{wrapped:?} {first} {seen:?}");
+
+            let mut after = peer(&key, Speaks::Noise);
+            let seen = connect(&mut host, &mut after, TCP, host_dials).await;
+            assert_refused(seen, id, "unknown", STRIPPED);
+            assert!(host.is_connected(&id));
         }
     }
 }
@@ -760,8 +809,8 @@ async fn only_a_wrapped_transport_lets_a_dial_try_the_next_address() {
     }
 }
 
-/// Dial as `key` with TLS, and say nothing after the handshake. The listener has
-/// judged the session then, but it has no connection yet.
+/// Dial as `key` with TLS, ask for a multiplexer that nobody has, and say nothing
+/// more. The listener has judged the session then, but it has no connection yet.
 async fn stalled(address: &Multiaddr, key: &Keypair) -> impl Sized + use<> {
     let port = address
         .iter()
@@ -778,9 +827,14 @@ async fn stalled(address: &Multiaddr, key: &Keypair) -> impl Sized + use<> {
     socket.read_exact(&mut answer).await.expect("read");
     assert_eq!(answer, *choice);
     let tls = tls::Config::new(key).expect("TLS");
-    tls.upgrade_outbound(socket, "/tls/1.0.0")
+    let (_, mut session) = tls
+        .upgrade_outbound(socket, "/tls/1.0.0")
         .await
-        .expect("handshake")
+        .expect("handshake");
+    let unknown = b"\x13/multistream/1.0.0\n\x06/none\n";
+    session.write_all(unknown).await.expect("write");
+    session.flush().await.expect("write");
+    session
 }
 
 /// Run the host until `done`, but not longer.
@@ -801,11 +855,16 @@ async fn run_until(host: &mut Host, done: impl Fn(&Host) -> bool) {
 /// is no such session to hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_that_stalls_hides_nothing() {
-    for alive in [true, false] {
+    for (wrapped, alive) in [
+        (Wrapped::OnlyTls, true),
+        (Wrapped::OnlyTls, false),
+        (Wrapped::AllButNoise, true),
+        (Wrapped::AllButNoise, false),
+    ] {
         let key = Keypair::generate_ed25519();
         let id = key.public().to_peer_id();
         let guard = guard();
-        let mut host = host(&Keypair::generate_ed25519(), &guard, Wrapped::OnlyTls);
+        let mut host = host(&Keypair::generate_ed25519(), &guard, wrapped);
         let host_id = *host.local_peer_id();
         let address = listen(&mut host, TCP).await;
 
@@ -859,24 +918,42 @@ async fn a_session_that_stalls_hides_nothing() {
             stats.refused = 1;
             stats.suite_unknown = 1;
             stats.suite_weakened = 1;
+            if wrapped == Wrapped::AllButNoise {
+                stats.negotiation_absent = 1;
+            }
         });
         drop(session);
     }
 }
 
 /// The host does not look at its connections until the guard has judged one.
-async fn look_away_until_pinned(guard: &Guard, id: &PeerId) {
-    within("the pin", async {
-        while guard.pin(id).is_none() {
+async fn look_away_until_judged(guard: &Guard) {
+    within("a judged session", async {
+        while guard.stats().accepted == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await;
 }
 
-/// Two sessions with one peer are finished before the host looks at either. The
-/// guard has judged one of them. Whatever the order, that one stays and the other
-/// one goes.
+/// The refusal that an event of the host reports, and whether the host had let the
+/// connection in at first.
+fn refusal(event: SwarmEvent<AppEvent>) -> Option<(RefusedError, bool)> {
+    let find = |error: &(dyn Error + 'static)| {
+        let refused = RefusedError::find(error).unwrap_or_else(|| panic!("{error:?}"));
+        Some((refused.clone(), false))
+    };
+    match event {
+        SwarmEvent::Behaviour(AppEvent::Picr(refused)) => Some((refused, true)),
+        SwarmEvent::OutgoingConnectionError { error, .. } => find(&error),
+        SwarmEvent::IncomingConnectionError { error, .. } => find(&error),
+        _ => None,
+    }
+}
+
+/// Two sessions with one pinned peer are finished before the host looks at either. The
+/// guard has judged one of them. Whatever the order, that one stays and the other one
+/// goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn of_two_sessions_at_the_same_moment_the_judged_one_stays() {
     let mut let_in = [0; 4];
@@ -885,6 +962,9 @@ async fn of_two_sessions_at_the_same_moment_the_judged_one_stays() {
         let key = Keypair::generate_ed25519();
         let id = key.public().to_peer_id();
         let guard = guard();
+        // The pin is there from the start, so the unjudged session is never a first
+        // contact, however fast it is.
+        assert!(guard.restore_pin(id, learned_pin()));
         let mut host = host(&Keypair::generate_ed25519(), &guard, Wrapped::OnlyTls);
         let host_id = *host.local_peer_id();
         let address = listen(&mut host, TCP).await;
@@ -908,54 +988,53 @@ async fn of_two_sessions_at_the_same_moment_the_judged_one_stays() {
                         | SwarmEvent::IncomingConnectionError { .. }
                 ) {}
             });
-            if !host_dials {
-                within("a socket", async {
-                    while !matches!(
-                        host.select_next_some().await,
-                        SwarmEvent::IncomingConnection { .. }
-                    ) {}
-                })
-                .await;
-            }
-            if judged && judged_first {
-                look_away_until_pinned(&guard, &id).await;
-            }
             tasks.push((judged, task));
+            if host_dials && judged_first && judged {
+                look_away_until_judged(&guard).await;
+            }
         }
-        look_away_until_pinned(&guard, &id).await;
+        let mut refusals = Vec::new();
+        if !host_dials {
+            // Both peers have their socket before the host takes the first one.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            within("two sockets", async {
+                let mut sockets = 0;
+                while sockets < 2 {
+                    match host.select_next_some().await {
+                        SwarmEvent::IncomingConnection { .. } => sockets += 1,
+                        event => refusals.extend(refusal(event)),
+                    }
+                }
+            })
+            .await;
+        }
+        look_away_until_judged(&guard).await;
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         tasks.sort_by_key(|(judged, _)| *judged);
         let [(_, unjudged), (_, judged)] = &mut tasks[..] else {
             unreachable!("two peers")
         };
-        let mut refusals = Vec::new();
         within("the end of the unjudged connection", async {
-            loop {
+            let mut gone = false;
+            while !gone || host.network_info().connection_counters().num_established() != 1 {
                 tokio::select! {
                     biased;
-                    event = host.select_next_some() => match event {
-                        SwarmEvent::Behaviour(AppEvent::Picr(refused)) => {
-                            let_in[round % 4] += 1;
-                            refusals.push(refused);
-                        }
-                        SwarmEvent::OutgoingConnectionError { error, .. } => {
-                            refusals.push(RefusedError::find(&error).expect("ours").clone());
-                        }
-                        SwarmEvent::IncomingConnectionError { error, .. } => {
-                            refusals.push(RefusedError::find(&error).expect("ours").clone());
-                        }
-                        _ => {}
-                    },
-                    ended = &mut *unjudged => return ended.expect("the peer"),
+                    event = host.select_next_some() => refusals.extend(refusal(event)),
+                    ended = &mut *unjudged, if !gone => {
+                        ended.expect("the peer");
+                        gone = true;
+                    }
                 }
             }
         })
         .await;
-        assert_eq!(refusals.len(), 1);
-        let refused = Seen::Refused(refusals.remove(0));
-        assert_refused(refused, id, "unknown", STRIPPED);
         assert!(!judged.is_finished() && host.is_connected(&id));
+        let [(refused, was_in)] = &refusals[..] else {
+            panic!("not one refusal: {refusals:?}")
+        };
+        let_in[round % 4] += i32::from(*was_in);
+        assert_refused(Seen::Refused(refused.clone()), id, "unknown", STRIPPED);
         assert_stats(&guard, |stats| {
             stats.accepted = 1;
             stats.refused = 1;
@@ -1045,6 +1124,168 @@ async fn reconnects_are_never_mixed_up() {
             });
         }
         assert_eq!(guards[0].stats().accepted, 100);
+    }
+}
+
+/// Yamux on a stream that it polls with a waker of its own, as mplex does.
+#[derive(Clone, Default)]
+struct OwnWaker(yamux::Config);
+
+struct Detour<C> {
+    stream: C,
+    waiting: Arc<Waiting>,
+}
+
+#[derive(Default)]
+struct Waiting(AtomicWaker);
+
+impl ArcWake for Waiting {
+    fn wake_by_ref(waiting: &Arc<Self>) {
+        waiting.0.wake();
+    }
+}
+
+impl<C: Unpin> Detour<C> {
+    fn new(stream: C) -> Self {
+        let waiting = Arc::default();
+        Self { stream, waiting }
+    }
+
+    fn poll<T>(
+        &mut self,
+        cx: &Context<'_>,
+        poll: impl FnOnce(pin::Pin<&mut C>, &mut Context<'_>) -> Poll<T>,
+    ) -> Poll<T> {
+        self.waiting.0.register(cx.waker());
+        let waker = waker_ref(&self.waiting);
+        poll(
+            pin::Pin::new(&mut self.stream),
+            &mut Context::from_waker(&waker),
+        )
+    }
+}
+
+impl<C: AsyncRead + Unpin> AsyncRead for Detour<C> {
+    fn poll_read(
+        mut self: pin::Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        self.poll(cx, |stream, cx| stream.poll_read(cx, buf))
+    }
+}
+
+impl<C: AsyncWrite + Unpin> AsyncWrite for Detour<C> {
+    fn poll_write(
+        mut self: pin::Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.poll(cx, |stream, cx| stream.poll_write(cx, buf))
+    }
+
+    fn poll_flush(mut self: pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll(cx, |stream, cx| stream.poll_flush(cx))
+    }
+
+    fn poll_close(mut self: pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll(cx, |stream, cx| stream.poll_close(cx))
+    }
+}
+
+impl UpgradeInfo for OwnWaker {
+    type Info = <yamux::Config as UpgradeInfo>::Info;
+    type InfoIter = <yamux::Config as UpgradeInfo>::InfoIter;
+
+    fn protocol_info(&self) -> Self::InfoIter {
+        self.0.protocol_info()
+    }
+}
+
+impl<C> InboundConnectionUpgrade<C> for OwnWaker
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Output = <yamux::Config as InboundConnectionUpgrade<Detour<C>>>::Output;
+    type Error = <yamux::Config as InboundConnectionUpgrade<Detour<C>>>::Error;
+    type Future = <yamux::Config as InboundConnectionUpgrade<Detour<C>>>::Future;
+
+    fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
+        self.0.upgrade_inbound(Detour::new(socket), info)
+    }
+}
+
+impl<C> OutboundConnectionUpgrade<C> for OwnWaker
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Output = <yamux::Config as OutboundConnectionUpgrade<Detour<C>>>::Output;
+    type Error = <yamux::Config as OutboundConnectionUpgrade<Detour<C>>>::Error;
+    type Future = <yamux::Config as OutboundConnectionUpgrade<Detour<C>>>::Future;
+
+    fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
+        self.0.upgrade_outbound(Detour::new(socket), info)
+    }
+}
+
+/// The documentation says that the behaviour does not work with such a multiplexer.
+/// It takes every connection for one that nobody has judged. So a peer without a pin
+/// gets in, and a peer with one is refused, although its session was as strong as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_multiplexer_with_a_waker_of_its_own_does_not_work() {
+    for host_dials in [true, false] {
+        for pinned in [false, true] {
+            let key = Keypair::generate_ed25519();
+            let id = key.public().to_peer_id();
+            let guard = guard();
+            let mut host = SwarmBuilder::with_new_identity()
+                .with_tokio()
+                .with_tcp(
+                    tcp::Config::default(),
+                    guard.tls_and_noise(),
+                    OwnWaker::default,
+                )
+                .expect("TCP")
+                .with_behaviour(|_| app(&guard))
+                .expect("behaviour")
+                .build();
+            // Noise makes no pin. The first session with TLS makes one.
+            let speaks = if pinned { Speaks::Tls } else { Speaks::Noise };
+            let mut peer = peer(&key, speaks);
+            if host_dials {
+                let address = listen(&mut peer, TCP).await;
+                host.dial(anyway(id, address)).expect("dial");
+            } else {
+                let address = listen(&mut host, TCP).await;
+                let host_id = *host.local_peer_id();
+                peer.dial(anyway(host_id, address)).expect("dial");
+            }
+            let mut refused = None;
+            within("the second judgement", async {
+                while guard.stats().suite_unknown == 0 || (pinned && refused.is_none()) {
+                    tokio::select! {
+                        _ = peer.select_next_some() => {}
+                        event = host.select_next_some() => {
+                            refused = refused.take().or(refusal(event));
+                        }
+                    }
+                }
+            })
+            .await;
+            if pinned {
+                let (refused, was_in) = refused.expect("a refusal");
+                assert!(was_in);
+                assert_refused(Seen::Refused(refused), id, "unknown", STRIPPED);
+            } else {
+                assert!(host.is_connected(&id));
+            }
+            assert_stats(&guard, |stats| {
+                stats.accepted = if pinned { 1 } else { 2 };
+                stats.refused = u64::from(pinned);
+                stats.suite_unknown = 1;
+                stats.suite_weakened = u64::from(pinned);
+            });
+        }
     }
 }
 

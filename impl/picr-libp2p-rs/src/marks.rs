@@ -57,6 +57,17 @@ struct Undecided {
     task: Option<Waker>,
 }
 
+impl Undecided {
+    /// Whether the connection runs in the task of `waker`. `Waker::will_wake` is too
+    /// strict for this: it also compares the addresses of the functions, and an
+    /// optimised build can have the same functions twice.
+    fn runs_in(&self, waker: &Waker) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|own| own.data() == waker.data())
+    }
+}
+
 /// What a connection learns about its own stream.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Claim {
@@ -190,18 +201,17 @@ impl StreamMark {
             return true;
         };
         // The handler of a connection runs before its stream. So a connection whose
-        // task is not known here has not polled this stream.
-        let owner = entry.undecided.values_mut().find(|connection| {
-            connection.candidates.contains(&self.id)
-                && connection
-                    .task
-                    .as_ref()
-                    .is_some_and(|own| own.will_wake(task))
-        });
-        let claimed = owner.is_some();
-        if let Some(owner) = owner {
-            owner.judged = true;
-            owner.candidates.clear();
+        // task is not known here has not polled this stream. A swarm with two
+        // behaviours of this guard looks twice for the mark of a connection.
+        let mut claimed = false;
+        for connection in entry.undecided.values_mut() {
+            if connection.candidates.contains(&self.id) && connection.runs_in(task) {
+                connection.judged = true;
+                connection.candidates.clear();
+                claimed = true;
+            }
+        }
+        if claimed {
             entry.marks.remove(&self.id);
         } else {
             entry.marks.insert(self.id, waits);
@@ -296,6 +306,7 @@ impl fmt::Debug for Search {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
+    use std::task::{RawWaker, RawWakerVTable};
 
     use libp2p::futures::task::{ArcWake, waker};
 
@@ -365,6 +376,49 @@ mod tests {
         assert!(marks.search(peer).is_none());
         drop(search);
         assert!(is_empty(&marks));
+    }
+
+    /// A library can add the behaviour, and the program too. Then one connection has
+    /// two handlers.
+    #[test]
+    fn a_connection_can_look_twice_for_its_mark() {
+        let marks = marks();
+        let peer = PeerId::random();
+        let mut mark = marks.add(peer);
+        let searches = [(); 2].map(|()| marks.search(peer).expect("a candidate"));
+        let (_, own) = task();
+        for search in &searches {
+            assert_eq!(search.claim(&own), Claim::Later);
+        }
+        poll(&mut mark, &own, WAITS);
+        for search in &searches {
+            assert_eq!(search.claim(&own), Claim::Judged);
+        }
+        drop(searches);
+        assert!(is_empty(&marks));
+    }
+
+    /// An optimised build can have the functions of a waker twice, at two addresses.
+    /// The task is still the same.
+    #[test]
+    fn only_the_data_of_a_waker_names_the_task() {
+        fn copy(data: *const ()) -> RawWaker {
+            RawWaker::new(data, &OTHER)
+        }
+        fn nothing(_: *const ()) {}
+        static OTHER: RawWakerVTable = RawWakerVTable::new(copy, nothing, nothing, nothing);
+
+        let marks = marks();
+        let peer = PeerId::random();
+        let mut mark = marks.add(peer);
+        let search = marks.search(peer).expect("a candidate");
+        let (_, own) = task();
+        assert_eq!(search.claim(&own), Claim::Later);
+        // SAFETY: none of these functions looks at the data.
+        let same_task = unsafe { Waker::from_raw(RawWaker::new(own.data(), &OTHER)) };
+        assert!(!own.will_wake(&same_task));
+        poll(&mut mark, &same_task, WAITS);
+        assert_eq!(search.claim(&own), Claim::Judged);
     }
 
     /// Somebody can hold a session between its security handshake and the
