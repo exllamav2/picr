@@ -80,17 +80,17 @@ and Noise and between two peers that run it.
 - **A pin needs evidence.** Only a session of level 1 or higher makes a pin, or
   one with a verified binding. Plain Noise is level 0, so it makes none. A
   session keeps a pin alive only when it reaches the level of the pin.
-- **Below the pin is weaker.** A session below the level of a live pin is
-  `SuiteWeakened`, bound or not. An unbound session of a peer that has bound its
-  offer before is `BindingLost`.
+- **Below the pin is weaker.** A session below the level of a pin that has not
+  expired is `SuiteWeakened`, bound or not. An unbound session of a peer that has
+  bound its offer before is `BindingLost`.
 - **The order in an offer matters.** Two honest peers whose offers list the same
   suites in different orders can get another suite in each direction, and then
   refuse each other. Every offer should list its strongest suite first.
 - **A pin ends.** One that no session has refreshed for `max_age`, 180 days by
   default, expires. A weaker session after that is only logged.
 - **The store has a limit** of 100,000 pins by default. A full store removes its
-  expired pins. If all are live, it keeps them, and a new peer gets no pin
-  (`StoreFull`).
+  expired pins. If none has expired, it keeps them all, and a new peer gets no
+  pin (`StoreFull`).
 
 | Finding | By default | Setting |
 | --- | --- | --- |
@@ -216,7 +216,8 @@ that needs a lasting record has to store the events itself.
   the pin expire. Until then the weaker sessions are refused, after that they are
   only logged.
 - **A full store.** New identities cost nothing. An attacker with many of them
-  can fill the store, and new peers then get no pin. The live pins stay.
+  can fill the store, and new peers then get no pin. Pins that have not expired
+  stay.
 - **Availability.** An attacker who can block the strong suites causes a refusal
   instead of a weak session. That is the price of refusing.
 - **Wrong input.** PICR believes its host. It cannot notice a transport that the

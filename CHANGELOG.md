@@ -14,9 +14,9 @@ Many public names have changed, because the four languages now use the same word
   with a binding profile of your own. The cores did not compare a bound session
   with the pin, because both offers were authenticated. But an offer covers only
   the suites that it lists. With the Go profile on both sides, a host accepted
-  classical Noise below a live hybrid TLS pin, and without the profile it refused
-  the same session. A bound session below a live pin is now `SuiteWeakened`, and
-  one below an expired pin `PostExpiryBelowPrior`, like any other.
+  classical Noise below a pin from hybrid TLS, and without the profile it refused
+  the same session. A bound session below a pin is now `SuiteWeakened`, and one
+  below an expired pin `PostExpiryBelowPrior`, like any other.
   Two honest peers whose offers list the same suites in different orders can now
   refuse each other below a pin. Offers should list the strongest suite first.
 - **Python guard: a session that does not prove its peer no longer passes for a
