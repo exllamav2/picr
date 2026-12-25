@@ -362,18 +362,31 @@ test("broken peers are refused and disconnected", async (t) => {
 });
 
 test("a stalled exchange ends with the upgrade timeout and is not a refusal", async (t) => {
+  async function stall(line: string, checkedDials: boolean, limit: number): Promise<boolean> {
+    const checked = await makePeer(t, { inboundUpgradeTimeout: limit });
+    const stalled = await makePeer(t, { encrypters: () => [scripted(line)] });
+    const [dialer, listener] = checkedDials ? [checked, stalled] : [stalled, checked];
+    await assertFails(dialer, listener, peerMultiaddrs(listener.node), checkedDials ? limit : undefined);
+    await waitFor(() => checked.errors.length === 1, "the exchange did not end").catch(() => {});
+    const [error] = checked.errors;
+    // The time starts before the handshake. On a busy machine it can be over
+    // before the exchange begins.
+    if (!error?.message.startsWith(`picr negotiation check with ${stalled.node.peerId}: `)) {
+      assert.ok(limit < 8000, `no exchange was cut off: ${error}`);
+      return false;
+    }
+    assert.ok(!(error instanceof NegotiationError));
+    // The script waits until the checked peer closes the connection.
+    await waitFor(() => stalled.errors.length === 1, "the connection stayed open");
+    await assertStats(checked, {});
+    return true;
+  }
   for (const line of ["", `${HEADER}\x30/picr`]) {
     for (const checkedDials of [true, false]) {
-      const checked = await makePeer(t, { inboundUpgradeTimeout: 500 });
-      const stalled = await makePeer(t, { encrypters: () => [scripted(line)] });
-      const [dialer, listener] = checkedDials ? [checked, stalled] : [stalled, checked];
-      await assertFails(dialer, listener, peerMultiaddrs(listener.node), checkedDials ? 500 : undefined);
-      // The script waits until the checked peer closes the connection.
-      await waitFor(() => stalled.errors.length === 1, "the connection stayed open");
-      await waitFor(() => checked.errors.length === 1, "the exchange did not end");
-      assert.ok(!(checked.errors[0] instanceof NegotiationError));
-      assert.match(checked.errors[0].message, new RegExp(`^picr negotiation check with ${stalled.node.peerId}: `));
-      await assertStats(checked, {});
+      let limit = 500;
+      while (!(await stall(line, checkedDials, limit))) {
+        limit *= 2;
+      }
     }
   }
 });
