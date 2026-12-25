@@ -35,7 +35,7 @@ connection gater; see its [README](../impl/picr-libp2p-go/README.md)
 for every knob.
 
 ```sh
-go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha
+go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 ```
 
 <!-- snippet: impl/picr-libp2p-go/examples/addpicr/main.go -->
@@ -110,7 +110,7 @@ is unguarded. Many programs set up Noise only. The guard learns nothing from
 Noise, so add TLS, as the program below does.
 
 ```toml
-picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
+picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
 ```
 
 <!-- snippet: impl/picr-libp2p-rs/examples/add_picr.rs -->
@@ -189,8 +189,8 @@ Node 26 runs the TypeScript program below as it is, without a build step.
 
 ```sh
 npm install \
-  https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-js-0.2.0-alpha.tgz \
-  https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-libp2p-js-0.2.0-alpha.tgz
+  https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
+  https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz
 ```
 
 The program also imports `libp2p`, `@libp2p/tcp` and `@libp2p/yamux`
@@ -202,7 +202,7 @@ release](../README.md#verifying-a-release) says, and install the files that
 you checked:
 
 ```sh
-npm install ./picr-js-0.2.0-alpha.tgz ./picr-libp2p-js-0.2.0-alpha.tgz
+npm install ./picr-js-0.3.0-alpha.tgz ./picr-libp2p-js-0.3.0-alpha.tgz
 ```
 
 <!-- snippet: impl/picr-libp2p-js/examples/add_picr.ts -->
@@ -260,8 +260,8 @@ the swarm for connections the upgrader never sees; see its
 
 ```sh
 pip install \
-  "picr @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
+  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
 
 <!-- snippet: impl/picr-libp2p-py/examples/add_picr.py -->

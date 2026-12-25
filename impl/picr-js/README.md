@@ -18,7 +18,7 @@ Use the package directly to add PICR to another transport.
 Node 26 or newer:
 
 ```sh
-npm install https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-js-0.2.0-alpha.tgz
+npm install https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz
 ```
 
 In a checkout nothing has to be installed or built. Node runs the `.ts` files

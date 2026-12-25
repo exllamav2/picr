@@ -12,8 +12,8 @@ Python 3.11 or newer, for py-libp2p 0.8.3 ([tested versions](../../docs/add-picr
 
 ```sh
 pip install \
-  "picr @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
+  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
 
 `install` puts every connection of the host in front of one guard:

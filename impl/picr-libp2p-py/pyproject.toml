@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "picr-libp2p"
-version = "0.2.0a0"
+version = "0.3.0a0"
 readme = "README.md"
 description = "Prototype PICR learned floor guard for py-libp2p"
 requires-python = ">=3.11"
@@ -12,7 +12,7 @@ license = "Apache-2.0"
 # The tests below import the sibling source checkout because picr is not
 # published yet. Package metadata still declares the exact alpha dependency
 # that a published guard artifact needs.
-dependencies = ["picr==0.2.0a0"]
+dependencies = ["picr==0.3.0a0"]
 
 [project.optional-dependencies]
 # The guard reads py-libp2p internals and wraps private aioquic methods, so

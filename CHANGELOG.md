@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0-alpha
+
 This release fixes a gap in the pin store and two in the guards, and keeps the
 pins over a restart. Two peers that both take part can now protect their first
 contact too. The guards judge more transports and say why they refuse a session.

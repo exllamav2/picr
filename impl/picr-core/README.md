@@ -19,7 +19,7 @@ Use the crate directly to add PICR to another transport.
 Rust 1.88 or newer:
 
 ```toml
-picr-core = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
+picr-core = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
 ```
 
 ## Use

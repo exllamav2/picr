@@ -3,7 +3,7 @@ module github.com/exllamav2/picr/impl/picr-libp2p-go
 go 1.26.0
 
 require (
-	github.com/exllamav2/picr/impl/picr-go v0.2.0-alpha
+	github.com/exllamav2/picr/impl/picr-go v0.3.0-alpha
 	github.com/libp2p/go-libp2p v0.52.0
 	github.com/libp2p/go-reuseport v0.4.0
 	github.com/multiformats/go-multiaddr v0.16.1

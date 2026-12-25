@@ -207,7 +207,7 @@ tests on the versions below.
 | `@multiformats/multiaddr` | 13.0.3 |
 | `@types/node` | 26.6.12 |
 | `typescript` | 7.1.2 |
-| `picr-js` | local `../picr-js`, version 0.2.0-alpha |
+| `picr-js` | local `../picr-js`, version 0.3.0-alpha |
 
 `@libp2p/interface`, `@libp2p/noise`, `@libp2p/peer-id`, `@libp2p/tls`, `@libp2p/utils` and
 `picr-js` are needed at run time. The other packages are for the tests and the type check.

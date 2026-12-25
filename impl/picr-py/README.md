@@ -19,7 +19,7 @@ Use the package directly to add PICR to another transport.
 Python 3.11 or newer:
 
 ```sh
-pip install "picr @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-py"
+pip install "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py"
 ```
 
 ## Use

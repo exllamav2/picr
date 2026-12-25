@@ -19,7 +19,7 @@ Use the module directly to add PICR to another transport.
 Go 1.22 or newer:
 
 ```sh
-go get github.com/exllamav2/picr/impl/picr-go@v0.2.0-alpha
+go get github.com/exllamav2/picr/impl/picr-go@v0.3.0-alpha
 ```
 
 ## Use

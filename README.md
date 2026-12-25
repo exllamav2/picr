@@ -68,7 +68,7 @@ A guard wraps the security layer of a node that you already have. For
 go-libp2p:
 
 ```sh
-go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha
+go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.3.0-alpha
 ```
 
 <!-- changes from: impl/picr-libp2p-go/examples/addpicr/main.go -->
@@ -91,7 +91,7 @@ go get github.com/exllamav2/picr/impl/picr-libp2p-go@v0.2.0-alpha
 <summary><b>rust-libp2p</b></summary>
 
 ```toml
-picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" }
+picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.3.0-alpha" }
 ```
 
 <!-- changes from: impl/picr-libp2p-rs/examples/add_picr.rs -->
@@ -126,8 +126,8 @@ picr-libp2p = { git = "https://github.com/exllamav2/picr", tag = "v0.2.0-alpha" 
 
 ```sh
 npm install \
-  https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-js-0.2.0-alpha.tgz \
-  https://github.com/exllamav2/picr/releases/download/v0.2.0-alpha/picr-libp2p-js-0.2.0-alpha.tgz
+  https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-js-0.3.0-alpha.tgz \
+  https://github.com/exllamav2/picr/releases/download/v0.3.0-alpha/picr-libp2p-js-0.3.0-alpha.tgz
 ```
 
 <!-- changes from: impl/picr-libp2p-js/examples/add_picr.ts -->
@@ -151,8 +151,8 @@ npm install \
 
 ```sh
 pip install \
-  "picr @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-py" \
-  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.2.0-alpha#subdirectory=impl/picr-libp2p-py"
+  "picr @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-py" \
+  "picr-libp2p @ git+https://github.com/exllamav2/picr@v0.3.0-alpha#subdirectory=impl/picr-libp2p-py"
 ```
 
 <!-- changes from: impl/picr-libp2p-py/examples/add_picr.py -->
@@ -222,8 +222,8 @@ protection of production traffic.
   for example WebRTC, QUIC in rust-libp2p and inbound TLS on Node.js. Floors
   and static pins apply there, learned pins do not. The [threat
   model](docs/threat-model.md) lists every transport.
-- **Packages.** Every package has the same version, `0.2.0-alpha`, in Python
-  written as `0.2.0a0`. Nothing is on crates.io, npm or PyPI, so install a guard
+- **Packages.** Every package has the same version, `0.3.0-alpha`, in Python
+  written as `0.3.0a0`. Nothing is on crates.io, npm or PyPI, so install a guard
   together with its core, as above. On its own, pip or npm looks for the core
   there. Source releases are on GitHub, and the [changelog](CHANGELOG.md) lists
   what changed.
@@ -280,7 +280,7 @@ two files of the same name that end with `.sha256` and `.sigstore.json`. With
 directory. Set `version` to the release number without the tag's leading `v`.
 
 ```sh
-version=0.2.0-alpha
+version=0.3.0-alpha
 archive="picr-$version.tar.gz"
 sha256sum --check "$archive.sha256"
 gh attestation verify "$archive" -R exllamav2/picr
